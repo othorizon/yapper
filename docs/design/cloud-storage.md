@@ -32,3 +32,16 @@ Optional one-way cloud storage for Blurt: syncs local user data to an Alibaba Cl
 - `BlurtApp/App/OSSStore.swift`: login Keychain storage (`service = "Blurt Cloud Storage"`), status/sync/cleanup bridge to `oss_sync.py`, debounced sync triggered on store changes (`FixWatcher`), cards (`.blurtCardsChanged`), screen text (`.blurtScreenTextChanged`), dictation writes, plus a 5-minute periodic sync timer and daily cleanup timer.
 - `BlurtApp/MainWindow/Scripts.swift`: `Scripts.handoff` pipes Keychain credentials via `--oss-stdin` when cloud storage is enabled.
 - `BlurtApp/Settings/PrivacyStoragePanes.swift` & `CloudStorageSheet.swift`: Cloud Storage group at the top of Settings → Storage (status, enable switch, Sync Now, configuration sheet with Alibaba Cloud OSS quick setup / S3-compatible mode, Agent link expiry selector with custom minutes, and automatic cleanup selector).
+
+## Team Cloud Presigned Mode
+
+In Blurt Cloud Team Edition (`docs/design/team-cloud.md`), clients never hold Alibaba Cloud AK/SK credentials:
+
+- `oss_sync.py` supports `--team-stdin` receiving `{"server_url", "access_token"}` and runs `TeamPresignedStorageClient`:
+  - Requests upload authorization from `POST /api/v1/storage/presign-upload` with `category`, `filename`, `content_type`, `size_bytes`, and `sha256`.
+  - Server enforces per-user prefix isolation (`users/{user_id}/{category}/{YYYY}/{MM}/{ulid}{ext}`) and supports SHA-256 deduplication per user.
+  - Files `<= 16 MiB` upload directly to OSS via a single presigned `PUT` URL; files `> 16 MiB` (such as screen recordings) upload directly via presigned multipart `PUT` URLs (`8 MiB` chunks).
+  - After direct upload completes, the client calls `POST /api/v1/storage/commit` to finalize multipart uploads and mark the `user_files` receipt as `committed`.
+  - Download links are obtained via `GET /api/v1/storage/presign-download?file_id=...`, gated by file ownership or two-level Project/Item ACL.
+- Local atomic ledger (`oss-state.json`), SHA-256 verification, and safe local cleanup (`cleanup --trash`) remain active; cleanup checks the server-confirmed `file_id` receipt before removing local files.
+- Team mode enables OSS direct upload automatically on sign-in and cannot be toggled off by members; server-side voice asset archival (`voice_assets`) is independent of local cleanup settings.

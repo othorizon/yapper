@@ -2494,3 +2494,224 @@ tr.conflict td:first-child {
   background: var(--hover);
   color: var(--ink);
 }
+
+
+/* Blurt Cloud Team Edition */
+.team-login-gate {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.team-login-card {
+  width: 100%;
+  max-width: 380px;
+  padding: 28px;
+  border-radius: 14px;
+  border: 1px solid var(--border, #e4e4e7);
+  background: var(--surface, #fff);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.team-login-sub,
+.team-archival-note {
+  font-size: 12px;
+  opacity: 0.72;
+  margin: 0;
+}
+.team-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.team-field input,
+.team-dev-form input,
+.team-inline input,
+.team-inline select {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #d4d4d8);
+  background: transparent;
+  color: inherit;
+}
+.team-btn-primary,
+.team-btn-secondary {
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.team-btn-primary {
+  background: var(--accent, #2563eb);
+  color: #fff;
+  border: 0;
+}
+.team-btn-secondary {
+  background: transparent;
+  color: inherit;
+  border: 1px solid var(--border, #d4d4d8);
+}
+.team-btn-primary.small,
+.team-btn-secondary.small {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.team-link-btn {
+  background: transparent;
+  border: 0;
+  color: var(--accent, #2563eb);
+  cursor: pointer;
+  font-size: 12px;
+}
+.team-error {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+  font-size: 12px;
+}
+.team-divider {
+  text-align: center;
+  font-size: 12px;
+  opacity: 0.65;
+  margin-top: 6px;
+}
+.team-dev-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.team-workspace {
+  padding: 18px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.team-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.team-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.team-tabs {
+  display: inline-flex;
+  gap: 4px;
+}
+.team-tabs button {
+  border: 1px solid var(--border, #d4d4d8);
+  background: transparent;
+  color: inherit;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.team-tabs button.active {
+  background: var(--accent, #2563eb);
+  color: #fff;
+  border-color: transparent;
+}
+.team-grid {
+  display: grid;
+  grid-template-columns: 260px 1fr;
+  gap: 16px;
+}
+.team-col,
+.team-card {
+  border: 1px solid var(--border, #e4e4e7);
+  border-radius: 10px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.team-col-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-weight: 600;
+  font-size: 13px;
+}
+.team-inline {
+  display: flex;
+  gap: 6px;
+}
+.team-inline input,
+.team-inline select {
+  flex: 1;
+}
+.team-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.team-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #e4e4e7);
+  font-size: 13px;
+}
+.team-list li.selected {
+  border-color: var(--accent, #2563eb);
+}
+.team-badge {
+  font-size: 11px;
+  font-style: normal;
+  padding: 2px 6px;
+  border-radius: 99px;
+  background: rgba(127, 127, 127, 0.14);
+  margin-left: 6px;
+}
+.team-row-actions {
+  display: flex;
+  gap: 8px;
+}
+.team-empty {
+  opacity: 0.65;
+  justify-content: center;
+}
+.team-account {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+.team-token-box {
+  padding: 8px;
+  border-radius: 6px;
+  background: rgba(234, 179, 8, 0.15);
+  word-break: break-all;
+  font-family: monospace;
+  font-size: 12px;
+}
+.team-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 90;
+}
+.team-modal {
+  width: 100%;
+  max-width: 440px;
+  background: var(--surface, #fff);
+  border-radius: 12px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}

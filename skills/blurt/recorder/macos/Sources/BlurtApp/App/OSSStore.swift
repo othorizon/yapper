@@ -37,7 +37,10 @@ final class OSSStore: ObservableObject {
         self.hasCredentials = settings.isConfigured && Key.hasPair(slot: settings.credentialSlot)
     }
 
-    var isActive: Bool { config.enabled && config.isConfigured && hasCredentials }
+    var isActive: Bool {
+        if TeamAuthStore.currentCredentials() != nil { return true }
+        return config.enabled && config.isConfigured && hasCredentials
+    }
 
     /// Start background periodic sync and daily cleanup timers (called once at launch).
     func startScheduling() {
@@ -172,6 +175,35 @@ final class OSSStore: ObservableObject {
             return
         }
         guard !syncing else { return }
+        if let team = TeamAuthStore.currentCredentials() {
+            guard let stdin = try? JSONSerialization.data(withJSONObject: [
+                "server_url": team.serverURL,
+                "access_token": team.accessToken,
+                "user_prefix": team.userPrefix,
+            ]) else { return }
+            syncing = true
+            lastError = nil
+            var args = ["sync", "--team-stdin"]
+            if full { args.append("--full") }
+            let current = transfers
+            Scripts.call("oss_sync.py", args, stdin: stdin, timeout: 120, cancellation: current, idleTimeout: true) { [weak self] r in
+                guard let self, self.transfers === current else { return }
+                self.syncing = false
+                switch r {
+                case .success(let o):
+                    self.hasArchives = self.hasArchives || (o["synced_files"] as? Int ?? 0) > 0
+                    self.syncedFiles = o["synced_files"] as? Int ?? self.syncedFiles
+                    self.lastSync = o["synced_at"] as? String ?? self.lastSync
+                    self.lastError = nil
+                    self.refreshStatus()
+                case .failure(let f):
+                    NSLog("blurt team cloud sync: %@", f.message)
+                    self.lastError = f.localized
+                }
+                done?(r)
+            }
+            return
+        }
         guard let stdin = Self.credentialsStdinData() else {
             lastError = T("main.error.oss_no_credentials")
             done?(.failure(.init(code: "oss_no_credentials", message: "Missing credentials")))

@@ -36,6 +36,8 @@ PRESETS = {
     # docs/design/first-minute-speech.md §2.5
     "dashscope": {"base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "deepseek-v4.1-flash",
                   "vision_model": "qwen3.6-flash", "protocol": "openai"},
+    "team": {"base_url": "", "model": "deepseek-v4.1-flash",
+             "vision_model": "qwen3.6-flash", "protocol": "openai"},
     "openai": {"base_url": "https://api.openai.com/v1", "model": "", "protocol": "openai"},
     "anthropic": {"base_url": "https://api.anthropic.com", "model": "", "protocol": "anthropic"},
 }
@@ -109,6 +111,9 @@ def settings(cloud: dict | None) -> dict:
     out["protocol"] = out["protocol"] or "openai"
     out["key"] = c.get("key") or ""
     out["provider"] = c.get("provider") or "custom"
+    for meta_k in ("take_id", "source_type", "stage", "job"):
+        if c.get(meta_k):
+            out[meta_k] = str(c[meta_k])
     if not out["base_url"] or not out["model"] or not out["key"]:
         raise CloudError("cloud polish is not set up (base URL, model and key)", "config")
     if out["protocol"] not in ("openai", "anthropic"):
@@ -206,6 +211,14 @@ def request(cfg: dict, msgs: list[dict], max_tokens: int) -> tuple[str, dict, di
                 body.update(extra)
                 break
     headers = {"Authorization": "Bearer " + cfg["key"], "Content-Type": "application/json"}
+    if cfg.get("take_id"):
+        headers["X-Blurt-Take-Id"] = cfg["take_id"]
+    if cfg.get("source_type"):
+        headers["X-Blurt-Source-Type"] = cfg["source_type"]
+    if cfg.get("stage"):
+        headers["X-Blurt-Stage"] = cfg["stage"]
+    if cfg.get("job"):
+        headers["X-Blurt-Job"] = cfg["job"]
     return url, body, headers
 
 
@@ -247,7 +260,7 @@ def _send(url: str, body: dict, headers: dict, timeout: float) -> dict:
 
 
 def _http_error(e: urllib.error.HTTPError) -> CloudError:
-    code = {401: "auth", 403: "auth", 402: "auth", 429: "rate_limited"}.get(e.code, "server")
+    code = {401: "auth", 403: "auth", 402: "quota_exceeded", 429: "rate_limited"}.get(e.code, "server")
     return CloudError(f"HTTP {e.code}", code)
 
 

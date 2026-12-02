@@ -224,6 +224,25 @@ enum CloudStore {
     /// What a job's request carries to the scripts ({"provider", "base_url", "model", "protocol", "key"}, the model
     /// also as translate's and Copy Text from Screen's), nil when the job runs on this Mac or has no key.
     static func payload(_ job: CloudJob) -> [String: Any]? {
+        if let team = TeamAuthStore.currentCredentials() {
+            let model: String
+            switch job {
+            case .vision: model = team.defaults.vision
+            case .translate: model = team.defaults.translate
+            case .polish: model = team.defaults.polish
+            }
+            return [
+                "provider": "team",
+                "service": "team",
+                "base_url": "\(team.serverURL)/api/v1/proxy",
+                "model": model,
+                "protocol": "openai",
+                "key": team.accessToken,
+                "translate_model": team.defaults.translate,
+                "vision_model": team.defaults.vision,
+                "job": job.rawValue,
+            ]
+        }
         guard case .cloud(let id, let model) = route(job), let s = setup.service(id), let k = key(s), !model.isEmpty else { return nil }
         return payload(s, model: model, key: k)
     }

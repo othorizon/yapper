@@ -76,6 +76,9 @@ import { HomePage } from './components/HomePage';
 import { CardsPage } from './components/CardsPage';
 import { PhonePage } from './components/PhonePage';
 import { ScreenTextPage } from './components/ScreenTextPage';
+import { TeamLoginGate } from './components/TeamLoginGate';
+import { TeamWorkspacePanel } from './components/TeamWorkspace';
+import { teamApi, type TeamSessionStatus } from './team';
 import { useOff } from './components/useCapabilities';
 import { useRemoteStatus } from './settings/phone';
 import { phoneNeedsAttention, placeShown } from './capabilities';
@@ -108,7 +111,7 @@ const loadSaved = (): Saved => {
   }
 };
 
-type Screen = { kind: 'main' } | { kind: 'settings' };
+type Screen = { kind: 'main' } | { kind: 'settings' } | { kind: 'team' };
 type Detail = { kind: 'session'; dir: string; project: string | null } | { kind: 'job'; id: string } | { kind: 'recording'; dir: string } | null;
 interface Toast {
   msg: string;
@@ -210,6 +213,10 @@ export default function App() {
     return r && r.spec && r.result !== 'off' ? r.label : '';
   };
   const [welcome, setWelcome] = useState<{ onb: Onboarding; firstRun: boolean } | null>(null);
+  const [teamSession, setTeamSession] = useState<TeamSessionStatus | null>(null);
+  useEffect(() => {
+    void teamApi.status().then(setTeamSession, () => setTeamSession({ signed_in: false, server_url: '', bootstrap: null }));
+  }, []);
   const [toast, setToastState] = useState<Toast | null>(null);
   const [kindCounts, setKindCounts] = useState<Record<string, number>>({});
   const [scrollTo, setScrollTo] = useState<{ uid: string; n: number } | null>(null);
@@ -1756,6 +1763,14 @@ export default function App() {
   };
 
   // ---------------------------------------------------------------- render
+  if (teamSession && !teamSession.signed_in)
+    return (
+      <div className="app" data-platform={platform} lang={lang}>
+        <TeamLoginGate initialUrl={teamSession.server_url} onSignedIn={(st) => setTeamSession(st)} />
+        {toast && <div className="shell-toast" role="status">{toast.msg}</div>}
+      </div>
+    );
+
   if (welcome)
     return (
       <div className="app wl-app" data-platform={platform} lang={lang}>
@@ -1813,6 +1828,15 @@ export default function App() {
             )}
           </>
         )}
+        <button
+          className={`mw-tool ${screen.kind === 'team' ? 'on' : ''}`}
+          onClick={() => setScreen(screen.kind === 'team' ? { kind: 'main' } : { kind: 'team' })}
+          aria-label={t('team.toolbar.title')}
+          title={t('team.toolbar.title')}
+          data-testid="team-cloud"
+        >
+          <Icon name="cloud" size={16} />
+        </button>
         <button className="mw-tool" onClick={(e) => menu.open(moreMenu(), { x: 0, y: 0, anchor: e.currentTarget }, t('mw.more'))} aria-label={t('mw.more')} title={t('mw.more')} aria-haspopup="menu" data-testid="more">
           <Icon name="more" size={16} />
         </button>
@@ -1855,6 +1879,18 @@ export default function App() {
         )}
       </div>
 
+      {screen.kind === 'team' && teamSession?.bootstrap && (
+        <main className="mw-wide content">
+          <TeamWorkspacePanel
+            bootstrap={teamSession.bootstrap}
+            onSignOut={() => {
+              setScreen({ kind: 'main' });
+              setTeamSession({ signed_in: false, server_url: teamSession.server_url, bootstrap: null });
+            }}
+            onToast={(m) => showToast(m)}
+          />
+        </main>
+      )}
       {screen.kind === 'settings' && status && (
         <main className="mw-wide content">
           <section className="pad st-host">

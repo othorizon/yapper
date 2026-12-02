@@ -1,0 +1,70 @@
+# Blurt Cloud Team Edition
+
+Architecture and contracts for the pure cloud-managed team edition of Blurt (`server/`, `web/apps/admin/`, `skills/blurt/scripts/`, `apps/desktop/`, `web/apps/desktop/`, and `skills/blurt/recorder/macos/`).
+
+## 1. Goals & Product Boundaries
+
+- **Pure Team Cloud Mode**: Desktop clients (macOS native Swift and Windows/Linux Tauri) require signing in to a Team Server. Local personal mode, manual upstream API key entry, local OSS AK/SK configuration, and local offline ASR/LLM model downloads are removed from active client workflows.
+- **Single-Team Self-Hosted Server**: One Go server instance (`server/`) backed by PostgreSQL serves one company/team. All authenticated users belong to the same team directory and can share projects and items with one another.
+- **Zero Media Proxy Bottleneck**: Voice memos, screenshots, item attachments, and screen recordings are uploaded directly from the client to Alibaba Cloud OSS via server-issued short-lived presigned URLs (single PUT for ≤ 16 MiB, multipart presigned PUTs for > 16 MiB). Each user is strictly isolated under `users/{user_id}/...`.
+- **Enterprise Voice Asset Archival**: Every voice input proxied through the server (`dictation`, `voice_memo`, `recording`) is archived asynchronously into `voice_assets` (`user_id`, `timestamp`, `audio_path`, `raw_text`, `polished_text`, `corrected_text`, `source_type`, `metadata`, `memory_status = 'pending'`) for downstream Hindsight enterprise memory ingestion.
+- **Cloud-Native Collaboration & Agent Access**: Projects and items live in PostgreSQL with two-level ACL (Project + Item, private by default, `read` / `write` sharing). Organizing captures and recordings runs asynchronously on the server via Alibaba Cloud Bailian (Vision + DeepSeek). Member agents (Claude Code, Codex, Cursor, etc.) access items via Streamable HTTP MCP (`/mcp`) using personal Bearer tokens.
+
+## 2. Authentication (EAT Portal OIDC + Desktop PKCE Relay)
+
+EAT Portal uses Casdoor with a single registered `redirectUri` (`https://<domain>/auth/callback`) and `clientType: "confidential"` (`requiresApproval: false` by default).
+
+### Flow
+1. **Portal / Web Login**: Browser opens `GET /auth/login`. Server creates an ephemeral `state`, `nonce`, and upstream PKCE S256 `verifier` stored in a short-lived HttpOnly cookie-bound auth session, then redirects (`302`) to Casdoor's authorization endpoint (`scope=openid profile email`, `redirect_uri={PUBLIC_BASE_URL}/auth/callback`).
+2. **Desktop Login**: Desktop client binds a loopback listener on `http://127.0.0.1:<port>/callback`, generates client PKCE (`desktop_verifier`, `desktop_challenge`) and `desktop_state`, and opens system browser to `GET /auth/login?desktop_callback=http://127.0.0.1:<port>/callback&desktop_challenge=<S256>&desktop_state=<opaque>`. Server validates loopback host strictly (`127.0.0.1` or `localhost`) and follows the same single Casdoor callback.
+3. **Callback (`GET /auth/callback`)**: Server verifies `state`, exchanges code with `client_secret` + upstream PKCE verifier, validates ID Token signature, `iss`, `aud`, `exp`, and `nonce`, and upserts the local user by **`(oidc_issuer, oidc_sub)`**.
+   - Web sessions receive an HttpOnly SameSite=Lax session cookie.
+   - Desktop logins receive a 60-second single-use `desktop_code` bound to `desktop_challenge`, redirected to `http://127.0.0.1:<port>/callback?code=...&state=...`.
+4. **Desktop Exchange (`POST /api/v1/auth/desktop/exchange`)**: Client presents `{code, code_verifier}` and receives a 15-minute JWT `access_token` plus a 30-day rotating `refresh_token` stored in the OS Keychain / Credential Manager.
+5. **Dev / Emergency Login**: `POST /api/v1/auth/dev-login` returns `404` unless `DEV_LOCAL_AUTH_ENABLED=true`.
+6. **Admin Assignment**: Users matching `INITIAL_ADMIN_EMAILS` or `INITIAL_ADMIN_SUBS` are promoted to `admin` on sign-in; admins can promote/demote other members in the Admin Portal.
+
+## 3. Model Proxy & Native Usage Metering (Alibaba Cloud Bailian)
+
+The server exclusively stores the DashScope API key (AES-256-GCM encrypted in `provider_configs`, bootstrapped from env).
+
+### Default Model Catalog
+| Role | Default Model | Usage Unit |
+|---|---|---|
+| Speech Recognition (ASR) | `qwen3-asr-flash` | `asr_seconds` (DashScope `usage.seconds`, WAV header fallback) |
+| Polish / Translate / Text | `deepseek-v4.1-flash` | `tokens` (`usage.total_tokens`) |
+| Vision / Screen Text / Organize | `qwen3.6-flash` | `tokens` (`usage.total_tokens`) |
+
+- `GET /api/v1/bootstrap` delivers the active catalog, defaults, user quotas, OSS direct-upload policy, and `/mcp` URL. Clients bind these defaults automatically.
+- Proxy routes:
+  - `POST /api/v1/proxy/chat/completions` (OpenAI-compatible JSON & SSE; injects `enable_thinking: false` for DashScope low-latency polish/translate; enforces quota pre-check and atomic ledger deduction).
+  - `POST /api/v1/proxy/asr/chat/completions` & `POST /api/v1/proxy/asr/native` (compatible with `skills/blurt/scripts/transcribe.py` `DashScope` backend).
+- Default per-user caps: `DEFAULT_TOKEN_LIMIT = 50,000,000` tokens, `DEFAULT_ASR_SECONDS_LIMIT = 360,000` seconds (100 hours). Exceeding quota returns HTTP `402` (`quota_exceeded`).
+
+## 4. Enterprise Voice Asset Pipeline (`voice_assets`)
+
+- Clients attach `X-Blurt-Take-Id`, `X-Blurt-Source-Type` (`dictation` | `voice_memo` | `recording`), and `X-Blurt-Stage` (`window` | `final`) to ASR and polish requests.
+- Server returns ASR/polish results immediately without blocking on storage I/O. An async worker pool archives raw WAV bytes to OSS at `users/{user_id}/asr-audio/{YYYY}/{MM}/{DD}/{take_id}.wav` and upserts `voice_assets` by `take_id`.
+- Clients call `POST /api/v1/assets/voice/finalize` on take completion (for multi-chunk stitching and context metadata) or manual user correction (`corrected_text`).
+- Archival is mandatory and independent of client local disk cleanup settings.
+
+## 5. OSS Presigned Direct Upload
+
+- `POST /api/v1/storage/presign-upload`: Server validates user, checks `(user_id, sha256)` deduplication, generates a server-controlled key `users/{user_id}/{category}/{YYYY}/{MM}/{ulid}{ext}`, and signs either a single OSS V4 Presigned PUT URL (`<= 16 MiB`) or initiates an OSS Multipart Upload and returns presigned `uploadPart` URLs (`8 MiB` parts).
+- `POST /api/v1/storage/commit`: Completes multipart upload if applicable, verifies/records `etag` and `size_bytes`, and transitions `user_files.status` to `committed`.
+- `GET /api/v1/storage/presign-download?file_id=...`: Validates that the caller owns the file or holds `read`/`write` access to a project/item referencing the file, then returns a short-lived OSS V4 Presigned GET URL.
+
+## 6. Cloud Projects, Items & Two-Level ACL
+
+- Projects (`projects`) and Items (`items`) default to `visibility = 'private'`.
+- Sharing tables (`project_shares`, `item_shares`) grant `read` or `write` access to specific team members.
+- Effective access for `(user, item)` is `max(item_owner, project_owner, project_share, item_share)`:
+  - `owner`: full control (edit, state change, delete, move, manage shares).
+  - `write`: edit content/metadata, transition K3 state, attach files, call MCP write tools (`update_item`, `mark_fixed`).
+  - `read`: view item and presign-download attachments; all mutations return `403`.
+- Optimistic concurrency: `PATCH /api/v1/items/{id}` accepts `expected_version` and returns `409 Conflict` on mismatch.
+
+## 7. Cloud Organize & Streamable HTTP MCP
+
+- **Cloud Organize (`POST /api/v1/organize/jobs`)**: Clients extract keyframes locally (`frames.py`), upload media directly to OSS, and submit `file_ids` + `take_ids`/transcripts. Server workers run Bailian `qwen3.6-flash` (vision) + `deepseek-v4.1-flash` (structured JSON) asynchronously to create/enrich items in PostgreSQL.
+- **Streamable HTTP MCP (`POST /mcp`)**: Authenticated via personal long-lived Bearer tokens (`blt_mcp_...`, SHA-256 hashed in `mcp_tokens`). Implements MCP JSON-RPC 2.0 over Streamable HTTP with ACL-enforced tools: `list_projects`, `search_items`, `get_item`, `create_item`, `update_item`, `mark_fixed`, and `bundle_items`.

@@ -166,6 +166,16 @@ enum CloudSpeech {
             env[VolcengineSpeech.appIDVariable] = pair.appID
             env[VolcengineSpeech.tokenVariable] = pair.token
         }
+        // Blurt Cloud Team Edition: route ASR through Team Server Bailian proxy automatically.
+        if let team = TeamAuthStore.currentCredentials() {
+            env["BLURT_TEAM_SERVER_URL"] = team.serverURL
+            env["BLURT_TEAM_TOKEN"] = team.accessToken
+            env["DASHSCOPE_API_KEY"] = team.accessToken
+            env["DASHSCOPE_BASE_URL"] = "\(team.serverURL)/api/v1/proxy/asr"
+            env["DASHSCOPE_ASR_MODEL"] = team.defaults.asr
+            cached = env
+            return env
+        }
         // DashScope: Model Studio's key under Cloud services (one key: first-minute-speech.md §4.3), else the key set
         // for speech alone, at that service's address (Singapore for an international account). Cloud services first:
         // the key the user last pasted and tested there must be the one dictation sends (2026-10-31: an older

@@ -2260,11 +2260,15 @@ class DashScope:
     retries, timeout = 4, 120.0
 
     def __init__(self, args):
-        self.key = api_key("DASHSCOPE_API_KEY")
+        team_url = (os.environ.get("BLURT_TEAM_SERVER_URL") or "").strip().rstrip("/")
+        team_token = (os.environ.get("BLURT_TEAM_TOKEN") or "").strip()
+        self.team_mode = bool(team_url and team_token)
+        self.key = team_token if self.team_mode else api_key("DASHSCOPE_API_KEY")
         if not self.key:
-            raise Fail("no API key: set DASHSCOPE_API_KEY", "auth")
+            raise Fail("no API key: set DASHSCOPE_API_KEY or sign in to Team Server", "auth")
         # its own variable: BLURT_ASR_BASE_URL is the OpenAI-compatible service's (both can be set in the app)
-        self.base = (os.environ.get("DASHSCOPE_BASE_URL") or "https://dashscope.aliyuncs.com/compatible-mode/v1").rstrip("/")
+        default_base = f"{team_url}/api/v1/proxy/asr" if self.team_mode else "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        self.base = (os.environ.get("DASHSCOPE_BASE_URL") or default_base).rstrip("/")
         # the model picked in Settings (CloudSpeech: DASHSCOPE_ASR_MODEL), else the registry's
         self.model = os.environ.get("DASHSCOPE_ASR_MODEL") or args.model or "qwen3-asr-flash"
         self.args = args
@@ -2272,6 +2276,16 @@ class DashScope:
         self.terms: list[str] = []
         self.field = ""
         self.last: dict = {}
+
+    def _headers(self) -> dict[str, str]:
+        h = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
+        take_id = (os.environ.get("BLURT_TAKE_ID") or "").strip()
+        if take_id:
+            h["X-Blurt-Take-Id"] = take_id
+        source_type = (os.environ.get("BLURT_SOURCE_TYPE") or "").strip()
+        if source_type:
+            h["X-Blurt-Source-Type"] = source_type
+        return h
 
     def set_vocab(self, terms: list[dict]) -> bool:
         """The dictation's words as Qwen3-ASR's context (measured: 27 of 35 terms with them, §2.4)."""
@@ -2349,7 +2363,7 @@ class DashScope:
                                     for i, t in enumerate(self.terms[:2000])}
         data = _post(dashscope_native_url(self.base), json.dumps({"model": self.model, "input": {"messages": messages},
                                                                    "parameters": params}).encode(),
-                     {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"},
+                     self._headers(),
                      retries=self.retries, timeout=self.timeout)
         text = (data.get("output") or {}).get("text") if isinstance(data, dict) else None
         if text is None:
@@ -2363,7 +2377,7 @@ class DashScope:
                                 {"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": audio}}]}],
                    "asr_options": {"enable_itn": True, **({"language": self.args.language} if self.args.language else {})}}
         data = _post(f"{self.base}/chat/completions", json.dumps(payload).encode(),
-                     {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"},
+                     self._headers(),
                      retries=self.retries, timeout=self.timeout)
         try:
             text = data["choices"][0]["message"]["content"]

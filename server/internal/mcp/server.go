@@ -1,0 +1,434 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/blurt/team-server/internal/auth"
+	"github.com/blurt/team-server/internal/collab"
+	"github.com/blurt/team-server/internal/httpx"
+	"github.com/blurt/team-server/internal/storage"
+)
+
+const ProtocolVersion = "2025-03-26"
+
+// Server implements Streamable HTTP MCP (/mcp) with personal Bearer token auth and 2-level ACL.
+type Server struct {
+	collab  *collab.Service
+	storage *storage.Service
+}
+
+// NewServer constructs the Streamable HTTP MCP handler.
+func NewServer(collabSvc *collab.Service, storeSvc *storage.Service) *Server {
+	return &Server{collab: collabSvc, storage: storeSvc}
+}
+
+// RegisterRoutes mounts the Streamable HTTP MCP endpoint (caller wraps with auth.RequireMCPToken).
+func (s *Server) RegisterRoutes(r chi.Router) {
+	r.Post("/mcp", s.handlePost)
+	r.Get("/mcp", s.handleGet)
+	r.Delete("/mcp", s.handleDelete)
+}
+
+type rpcRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      any             `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type rpcResponse struct {
+	JSONRPC string    `json:"jsonrpc"`
+	ID      any       `json:"id,omitempty"`
+	Result  any       `json:"result,omitempty"`
+	Error   *rpcError `json:"error,omitempty"`
+}
+
+func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
+	// Stateless Streamable HTTP server: GET SSE channel not required unless client upgrades.
+	w.WriteHeader(http.StatusMethodNotAllowed)
+}
+
+func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
+	u, ok := auth.FromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "unauthorized", "missing MCP authentication")
+		return
+	}
+
+	var req rpcRequest
+	if err := httpx.DecodeJSON(r, &req, 2<<20); err != nil {
+		httpx.WriteJSON(w, http.StatusBadRequest, rpcResponse{
+			JSONRPC: "2.0",
+			Error:   &rpcError{Code: -32700, Message: "parse error: " + err.Error()},
+		})
+		return
+	}
+
+	// JSON-RPC notifications have no id and expect 202 Accepted.
+	if req.ID == nil && strings.HasPrefix(req.Method, "notifications/") {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+
+	res, rpcErr := s.dispatch(r.Context(), u, req)
+	resp := rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res, Error: rpcErr}
+
+	if strings.Contains(r.Header.Get("Accept"), "text/event-stream") && !strings.Contains(r.Header.Get("Accept"), "application/json") {
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		b, _ := json.Marshal(resp)
+		_, _ = fmt.Fprintf(w, "event: message\ndata: %s\n\n", b)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) dispatch(ctx context.Context, u *auth.Principal, req rpcRequest) (any, *rpcError) {
+	switch req.Method {
+	case "initialize":
+		return map[string]any{
+			"protocolVersion": ProtocolVersion,
+			"capabilities": map[string]any{
+				"tools": map[string]any{"listChanged": false},
+			},
+			"serverInfo": map[string]any{
+				"name":    "blurt-team-cloud",
+				"version": "1.0.0",
+			},
+		}, nil
+
+	case "ping":
+		return map[string]any{}, nil
+
+	case "tools/list":
+		return map[string]any{"tools": toolDefinitions()}, nil
+
+	case "tools/call":
+		var params struct {
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return nil, &rpcError{Code: -32602, Message: "invalid tools/call params"}
+		}
+		result, isErr := s.callTool(ctx, u, params.Name, params.Arguments)
+		b, _ := json.MarshalIndent(result, "", "  ")
+		return map[string]any{
+			"content": []map[string]any{
+				{"type": "text", "text": string(b)},
+			},
+			"isError": isErr,
+		}, nil
+
+	default:
+		return nil, &rpcError{Code: -32601, Message: "method not found: " + req.Method}
+	}
+}
+
+func (s *Server) callTool(ctx context.Context, u *auth.Principal, name string, rawArgs json.RawMessage) (any, bool) {
+	switch name {
+	case "list_projects":
+		list, err := s.collab.ListProjects(ctx, u.UserID)
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		return map[string]any{"projects": list}, false
+
+	case "search_items":
+		var args struct {
+			Scope     string   `json:"scope"`
+			ProjectID string   `json:"project_id"`
+			Query     string   `json:"query"`
+			States    []string `json:"state"`
+			Kinds     []string `json:"kind"`
+			Limit     int      `json:"limit"`
+		}
+		_ = json.Unmarshal(rawArgs, &args)
+		items, err := s.collab.ListItems(ctx, u.UserID, collab.ListItemsQuery{
+			Scope:     args.Scope,
+			ProjectID: args.ProjectID,
+			Query:     args.Query,
+			States:    args.States,
+			Kinds:     args.Kinds,
+			Limit:     args.Limit,
+		})
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		return map[string]any{"items": items}, false
+
+	case "get_item":
+		var args struct {
+			UID          string `json:"uid"`
+			ID           string `json:"id"`
+			IncludeLinks bool   `json:"include_links"`
+		}
+		_ = json.Unmarshal(rawArgs, &args)
+		itemID := args.UID
+		if itemID == "" {
+			itemID = args.ID
+		}
+		it, err := s.collab.GetItem(ctx, u.UserID, itemID)
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		links := make([]map[string]any, 0)
+		if s.storage != nil {
+			for _, att := range it.Attachments {
+				if dlURL, rec, err := s.storage.PresignDownload(ctx, u.UserID, att.FileID); err == nil {
+					links = append(links, map[string]any{
+						"file_id":      att.FileID,
+						"filename":     rec.Filename,
+						"content_type": rec.ContentType,
+						"download_url": dlURL,
+					})
+				}
+			}
+		}
+		return map[string]any{"item": it, "attachment_links": links}, false
+
+	case "create_item":
+		var args collab.CreateItemInput
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]any{"error": "invalid arguments: " + err.Error()}, true
+		}
+		it, err := s.collab.CreateItem(ctx, u.UserID, args)
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		return map[string]any{"item": it}, false
+
+	case "update_item":
+		var args struct {
+			UID             string         `json:"uid"`
+			ID              string         `json:"id"`
+			ExpectedVersion *int           `json:"expected_version"`
+			Title           *string        `json:"title"`
+			Kind            *string        `json:"kind"`
+			State           *string        `json:"state"`
+			BodyMD          *string        `json:"body_md"`
+			Severity        *string        `json:"severity"`
+			WorkMeta        map[string]any `json:"work_meta"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]any{"error": "invalid arguments: " + err.Error()}, true
+		}
+		itemID := args.UID
+		if itemID == "" {
+			itemID = args.ID
+		}
+		it, err := s.collab.UpdateItem(ctx, u.UserID, itemID, collab.UpdateItemInput{
+			ExpectedVersion: args.ExpectedVersion,
+			Title:           args.Title,
+			Kind:            args.Kind,
+			State:           args.State,
+			BodyMD:          args.BodyMD,
+			Severity:        args.Severity,
+			WorkMeta:        args.WorkMeta,
+		})
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		return map[string]any{"item": it}, false
+
+	case "mark_fixed":
+		var args struct {
+			UID    string `json:"uid"`
+			ID     string `json:"id"`
+			Claim  string `json:"claim"`
+			Commit string `json:"commit"`
+			PR     string `json:"pr"`
+			Note   string `json:"note"`
+			Agent  string `json:"agent"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]any{"error": "invalid arguments: " + err.Error()}, true
+		}
+		itemID := args.UID
+		if itemID == "" {
+			itemID = args.ID
+		}
+		claim := args.Claim
+		if claim == "" {
+			claim = "fixed"
+		}
+		// Per Blurt contract, agents report completion as `to_verify`; only humans mark `done`.
+		state := "to_verify"
+		wm := map[string]any{
+			"claim":  claim,
+			"commit": args.Commit,
+			"pr":     args.PR,
+			"note":   args.Note,
+			"agent":  args.Agent,
+		}
+		it, err := s.collab.UpdateItem(ctx, u.UserID, itemID, collab.UpdateItemInput{
+			State:    &state,
+			WorkMeta: wm,
+		})
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		return map[string]any{"item": it}, false
+
+	case "bundle_items":
+		var args struct {
+			UIDs      []string `json:"uids"`
+			ProjectID string   `json:"project_id"`
+			States    []string `json:"state"`
+		}
+		_ = json.Unmarshal(rawArgs, &args)
+		var items []collab.Item
+		if len(args.UIDs) > 0 {
+			for _, id := range args.UIDs {
+				if it, err := s.collab.GetItem(ctx, u.UserID, id); err == nil {
+					items = append(items, *it)
+				}
+			}
+		} else {
+			list, err := s.collab.ListItems(ctx, u.UserID, collab.ListItemsQuery{
+				ProjectID: args.ProjectID,
+				States:    args.States,
+				Limit:     50,
+			})
+			if err != nil {
+				return map[string]any{"error": err.Error()}, true
+			}
+			items = list
+		}
+		var md strings.Builder
+		for _, it := range items {
+			fmt.Fprintf(&md, "## [%s] %s (%s / %s)\n\n", it.ItemCode, it.Title, it.Kind, it.State)
+			if it.Quote != "" {
+				fmt.Fprintf(&md, "> %s\n\n", it.Quote)
+			}
+			if it.BodyMD != "" {
+				fmt.Fprintf(&md, "%s\n\n", it.BodyMD)
+			}
+			if s.storage != nil {
+				for _, att := range it.Attachments {
+					if dlURL, rec, err := s.storage.PresignDownload(ctx, u.UserID, att.FileID); err == nil {
+						fmt.Fprintf(&md, "- Attachment (%s): %s\n", rec.Filename, dlURL)
+					}
+				}
+			}
+			md.WriteString("---\n\n")
+		}
+		return map[string]any{"count": len(items), "markdown": md.String()}, false
+
+	default:
+		return map[string]any{"error": errors.New("unknown tool: " + name).Error()}, true
+	}
+}
+
+func toolDefinitions() []map[string]any {
+	return []map[string]any{
+		{
+			"name":        "list_projects",
+			"description": "List cloud projects owned by or shared with the authenticated user.",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			"name":        "search_items",
+			"description": "Search personal and shared items with optional scope (mine|shared|all), project_id, query, state, and kind filters.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"scope":      map[string]any{"type": "string", "enum": []string{"mine", "shared", "all"}},
+					"project_id": map[string]any{"type": "string"},
+					"query":      map[string]any{"type": "string"},
+					"state":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"kind":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"limit":      map[string]any{"type": "integer"},
+				},
+			},
+		},
+		{
+			"name":        "get_item",
+			"description": "Fetch full details and short-lived presigned attachment download URLs for an item.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"uid"},
+				"properties": map[string]any{
+					"uid": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			"name":        "create_item",
+			"description": "Create a new cloud item in the user's inbox or a writable project.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"title"},
+				"properties": map[string]any{
+					"project_id": map[string]any{"type": "string"},
+					"title":      map[string]any{"type": "string"},
+					"kind":       map[string]any{"type": "string"},
+					"body_md":    map[string]any{"type": "string"},
+					"quote":      map[string]any{"type": "string"},
+					"severity":   map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			"name":        "update_item",
+			"description": "Update an item's title, body, kind, severity, or state (requires owner or write permission).",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"uid"},
+				"properties": map[string]any{
+					"uid":              map[string]any{"type": "string"},
+					"expected_version": map[string]any{"type": "integer"},
+					"title":            map[string]any{"type": "string"},
+					"kind":             map[string]any{"type": "string"},
+					"state":            map[string]any{"type": "string"},
+					"body_md":          map[string]any{"type": "string"},
+					"severity":         map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			"name":        "mark_fixed",
+			"description": "Report an item as ready for human verification (transitions state to to_verify with commit/PR/note).",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"uid"},
+				"properties": map[string]any{
+					"uid":    map[string]any{"type": "string"},
+					"claim":  map[string]any{"type": "string", "enum": []string{"fixed", "wontfix"}},
+					"commit": map[string]any{"type": "string"},
+					"pr":     map[string]any{"type": "string"},
+					"note":   map[string]any{"type": "string"},
+					"agent":  map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			"name":        "bundle_items",
+			"description": "Bundle items into a single Markdown handoff with fresh presigned attachment URLs.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"uids":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"project_id": map[string]any{"type": "string"},
+					"state":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				},
+			},
+		},
+	}
+}

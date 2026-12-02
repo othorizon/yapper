@@ -263,7 +263,27 @@ pub fn route(job: &str) -> Option<(Value, String)> {
 }
 
 /// The request's `cloud` object for polish.py (polish_cloud.settings), with the key; None: the job stays local.
+/// In Blurt Cloud Team Edition, when a Team session is active, all polish/translate/vision jobs automatically route
+/// through the Team Server's Bailian proxy using the server-configured defaults (`deepseek-v4.1-flash`, `qwen3.6-flash`).
 pub fn payload(job: &str) -> Option<Value> {
+    if let Some((server_url, token, defaults, _)) = crate::team_auth::current_credentials() {
+        let model = match job {
+            "vision" => defaults.vision.as_str(),
+            "translate" => defaults.translate.as_str(),
+            _ => defaults.polish.as_str(),
+        };
+        return Some(json!({
+            "provider": "team",
+            "service": "team",
+            "base_url": format!("{server_url}/api/v1/proxy"),
+            "model": model,
+            "protocol": "openai",
+            "key": token,
+            "translate_model": defaults.translate,
+            "vision_model": defaults.vision,
+            "job": job,
+        }));
+    }
     let (svc, model) = route(job)?;
     let k = key(svc["id"].as_str()?)?;
     Some(request(&svc, &model, &k))
@@ -274,6 +294,15 @@ pub fn payload(job: &str) -> Option<Value> {
 /// address when one was set), an OpenAI one the OpenAI-compatible recogniser's. Only for transcribe.py — never in the
 /// environment of anything else Blurt starts.
 pub fn speech_env() -> Vec<(&'static str, String)> {
+    if let Some((server_url, token, defaults, _)) = crate::team_auth::current_credentials() {
+        return vec![
+            ("BLURT_TEAM_SERVER_URL", server_url.clone()),
+            ("BLURT_TEAM_TOKEN", token.clone()),
+            ("DASHSCOPE_API_KEY", token),
+            ("DASHSCOPE_BASE_URL", format!("{server_url}/api/v1/proxy/asr")),
+            ("DASHSCOPE_ASR_MODEL", defaults.asr),
+        ];
+    }
     let mut out = vec![];
     for svc in setup()["services"].as_array().cloned().unwrap_or_default() {
         let (Some(id), Some(p)) = (svc["id"].as_str(), svc["preset"].as_str()) else { continue };
@@ -510,6 +539,15 @@ fn store_key(_id: &str, _k: &str) -> Result<(), String> {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 fn delete_key(_id: &str) {}
+
+/// Shared secret store write/delete wrappers used by `team_auth` for refresh tokens.
+pub fn store_secret(id: &str, k: &str) -> Result<(), String> {
+    store_key(id, k)
+}
+
+pub fn delete_secret(id: &str) {
+    delete_key(id)
+}
 
 #[cfg(test)]
 mod tests {

@@ -34,6 +34,9 @@ pub mod settings;
 pub mod setup;
 pub mod shell_icons; // Windows: the Shell reads Blurt's icon again after an install
 pub mod skill;
+pub mod team_auth;
+pub mod team_cloud;
+pub mod team_oss;
 pub mod tray;
 pub mod viewer; // one computer driving another: the list, pairing, a window per computer (crates/blurt-remote viewer.rs)
 pub mod viewer_keys;
@@ -1369,6 +1372,34 @@ pub fn run() {
             viewer::viewer_get_clipboard,
             viewer::viewer_stop_transfer,
             viewer::viewer_decode_failed,
+            team_auth::team_providers,
+            team_auth::team_status,
+            team_auth::team_bootstrap,
+            team_auth::team_login_dev,
+            team_auth::team_login_oidc,
+            team_auth::team_logout,
+            team_oss::team_oss_status,
+            team_oss::team_oss_sync_now,
+            team_cloud::team_members_list,
+            team_cloud::team_projects_list,
+            team_cloud::team_projects_create,
+            team_cloud::team_projects_delete,
+            team_cloud::team_project_shares_list,
+            team_cloud::team_project_shares_set,
+            team_cloud::team_project_shares_remove,
+            team_cloud::team_items_list,
+            team_cloud::team_items_create,
+            team_cloud::team_items_update,
+            team_cloud::team_items_delete,
+            team_cloud::team_item_shares_list,
+            team_cloud::team_item_shares_set,
+            team_cloud::team_item_shares_remove,
+            team_cloud::team_organize_submit,
+            team_cloud::team_organize_status,
+            team_cloud::team_mcp_tokens_list,
+            team_cloud::team_mcp_tokens_create,
+            team_cloud::team_mcp_tokens_revoke,
+            team_cloud::team_voice_finalize,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Blurt");

@@ -1,0 +1,189 @@
+package users
+
+import (
+	"net/http"
+	"strconv"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"github.com/blurt/team-server/internal/auth"
+	"github.com/blurt/team-server/internal/httpx"
+)
+
+// RegisterMemberRoutes mounts bootstrap & team directory endpoints for authenticated users.
+func (s *Service) RegisterMemberRoutes(r chi.Router) {
+	r.Get("/api/v1/bootstrap", s.handleBootstrap)
+	r.Get("/api/v1/models", s.handleModels)
+	r.Get("/api/v1/team/members", s.handleTeamMembers)
+}
+
+// RegisterAdminRoutes mounts admin management endpoints (caller must wrap with auth.RequireAdmin).
+func (s *Service) RegisterAdminRoutes(r chi.Router) {
+	r.Get("/api/v1/admin/users", s.handleAdminListUsers)
+	r.Patch("/api/v1/admin/users/{id}", s.handleAdminUpdateUser)
+	r.Get("/api/v1/admin/provider", s.handleAdminGetProvider)
+	r.Put("/api/v1/admin/provider", s.handleAdminUpdateProvider)
+	r.Get("/api/v1/admin/usage/ledger", s.handleAdminUsageLedger)
+}
+
+func (s *Service) handleBootstrap(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.FromContext(r.Context())
+	u, err := s.GetUser(r.Context(), p.UserID)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "user_load_failed", err.Error())
+		return
+	}
+	prov, err := s.GetProviderSettings(r.Context())
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "provider_load_failed", err.Error())
+		return
+	}
+
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"user": u,
+		"quota": map[string]any{
+			"token_limit":           u.TokenLimit,
+			"token_used":            u.TokenUsed,
+			"token_remaining":       maxInt64(0, u.TokenLimit-u.TokenUsed),
+			"asr_seconds_limit":     u.ASRSecondsLimit,
+			"asr_seconds_used":      u.ASRSecondsUsed,
+			"asr_seconds_remaining": maxInt64(0, u.ASRSecondsLimit-u.ASRSecondsUsed),
+		},
+		"models": map[string]any{
+			"provider":       prov.Provider,
+			"proxy_base_url": s.cfg.PublicBaseURL + "/api/v1/proxy",
+			"asr_base_url":   s.cfg.PublicBaseURL + "/api/v1/proxy/asr",
+			"defaults": map[string]string{
+				"asr":       prov.DefaultASR,
+				"polish":    prov.DefaultText,
+				"translate": prov.DefaultText,
+				"vision":    prov.DefaultVision,
+			},
+			"available": prov.Models,
+		},
+		"storage": map[string]any{
+			"mode":                  "presigned",
+			"mandatory":             true,
+			"oss_configured":        s.cfg.OSSConfigured(),
+			"user_prefix":           "users/" + u.ID.String(),
+			"max_single_part_bytes": 16 * 1024 * 1024,
+			"multipart_chunk_bytes": 8 * 1024 * 1024,
+		},
+		"mcp": map[string]any{
+			"endpoint": s.cfg.PublicBaseURL + "/mcp",
+		},
+	})
+}
+
+func (s *Service) handleModels(w http.ResponseWriter, r *http.Request) {
+	prov, err := s.GetProviderSettings(r.Context())
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "provider_load_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"provider": prov.Provider,
+		"defaults": map[string]string{
+			"asr":       prov.DefaultASR,
+			"polish":    prov.DefaultText,
+			"translate": prov.DefaultText,
+			"vision":    prov.DefaultVision,
+		},
+		"models": prov.Models,
+	})
+}
+
+func (s *Service) handleTeamMembers(w http.ResponseWriter, r *http.Request) {
+	members, err := s.ListTeamMembers(r.Context())
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "list_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "members": members})
+}
+
+func (s *Service) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
+	list, err := s.ListUsers(r.Context())
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "list_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "users": list})
+}
+
+func (s *Service) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
+	uid, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "invalid user id")
+		return
+	}
+	var in AdminUpdateUserInput
+	if err := httpx.DecodeJSON(r, &in, 32<<10); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	u, err := s.UpdateUser(r.Context(), uid, in)
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "update_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "user": u})
+}
+
+func (s *Service) handleAdminGetProvider(w http.ResponseWriter, r *http.Request) {
+	prov, err := s.GetProviderSettings(r.Context())
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "load_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "provider": prov})
+}
+
+func (s *Service) handleAdminUpdateProvider(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.FromContext(r.Context())
+	var in UpdateProviderInput
+	if err := httpx.DecodeJSON(r, &in, 128<<10); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	prov, err := s.UpdateProviderSettings(r.Context(), p.UserID, in)
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "update_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "provider": prov})
+}
+
+func (s *Service) handleAdminUsageLedger(w http.ResponseWriter, r *http.Request) {
+	var filterUser *uuid.UUID
+	if raw := r.URL.Query().Get("user_id"); raw != "" {
+		uid, err := uuid.Parse(raw)
+		if err != nil {
+			httpx.WriteError(w, http.StatusBadRequest, "bad_request", "invalid user_id")
+			return
+		}
+		filterUser = &uid
+	}
+	limit := 100
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			limit = n
+		}
+	}
+	rows, err := s.ListUsageLedger(r.Context(), filterUser, limit)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "list_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "entries": rows})
+}
+
+func maxInt64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}

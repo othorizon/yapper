@@ -1,0 +1,23 @@
+# syntax=docker/dockerfile:1
+
+FROM node:22-slim AS web-builder
+WORKDIR /src/web
+RUN corepack enable && corepack prepare pnpm@10.22.0 --activate
+COPY web/package.json web/pnpm-workspace.yaml web/pnpm-lock.yaml* web/tsconfig.base.json ./
+COPY web/packages ./packages
+COPY web/apps/admin ./apps/admin
+RUN pnpm --filter @blurt/admin install --no-frozen-lockfile && pnpm --filter @blurt/admin build
+
+FROM golang:1.24-bookworm AS go-builder
+WORKDIR /src/server
+COPY server/go.mod server/go.sum* ./
+RUN go mod download
+COPY server/ ./
+COPY --from=web-builder /src/web/apps/admin/dist ./internal/webui/dist
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/blurt-server ./cmd/blurt-server
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata && rm -rf /var/lib/apt/lists/*
+COPY --from=go-builder /out/blurt-server /usr/local/bin/blurt-server
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/blurt-server"]

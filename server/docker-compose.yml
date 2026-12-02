@@ -1,0 +1,14 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: blurt
+      POSTGRES_PASSWORD: blurt_dev_password
+      POSTGRES_DB: blurt_team
+    ports:
+      - "54329:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U blurt -d blurt_team"]
+      interval: 2s
+      timeout: 3s
+      retries: 20

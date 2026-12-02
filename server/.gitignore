@@ -1,0 +1,4 @@
+/blurt-server
+/bin/
+.env
+.env.*

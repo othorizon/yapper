@@ -1153,6 +1153,119 @@ def cleanup_synced(cfg: OSSConfig, *, days: int | None = None, dry_run: bool = F
             "deleted": len(deleted_paths), "bytes": freed_bytes, "paths": deleted_paths, "dry_run": dry_run}
 
 
+def _classify_team_category(path: Path, subpath: str) -> str:
+    low = subpath.lower()
+    ext = path.suffix.lower()
+    if "dictation" in low and ext in (".wav", ".m4a", ".mp3"):
+        return "asr_audio"
+    if ext in (".mp4", ".mov", ".webm", ".mkv"):
+        return "recording"
+    if ext in (".wav", ".m4a", ".mp3", ".ogg", ".opus"):
+        return "voice_memo"
+    if ext in (".png", ".jpg", ".jpeg", ".webp", ".heic"):
+        if "items/" in low:
+            return "item_media"
+        return "screenshot"
+    return "item_media"
+
+
+def _team_oss_cfg(server_url: str, user_prefix: str = "") -> OSSConfig:
+    return OSSConfig(
+        enabled=True,
+        preset="team-presigned",
+        region="team",
+        endpoint=server_url.rstrip("/"),
+        bucket="team-oss",
+        prefix=user_prefix or "team",
+        path_style=False,
+        link_ttl_minutes=DEFAULT_LINK_TTL_MINUTES,
+        cleanup_days=clamp_cleanup_days(((global_config().get("storage") or {}).get("oss") or {}).get("cleanup_days")),
+    )
+
+
+def sync_team_files(server_url: str, access_token: str, *, full: bool = False,
+                    only_paths: list[Path] | None = None, user_prefix: str = "") -> dict:
+    """Sync local Blurt media to Alibaba Cloud OSS via Team Server presigned direct upload URLs."""
+    import team_client  # noqa: PLC0415
+
+    client = team_client.TeamClient(server_url, access_token, timeout=120.0)
+    cfg = _team_oss_cfg(server_url, user_prefix=user_prefix)
+    candidates = collect_sync_files(only_paths=only_paths)
+    prefix = source_prefix(cfg)
+    lock = blurt_home() / ".oss-state.lock"
+
+    def sync_one(candidate):
+        path, subpath = candidate
+        with _path_lock(subpath):
+            if not path.is_file():
+                return {}, False
+            logical = remote_key_for_path(path, prefix)
+            receipt_id = _receipt_id(path, logical, prefix)
+            entry = _entry(cfg, receipt_id)
+            before = path.stat()
+            if (not full and entry.get("logical") == logical and entry.get("file_id")
+                    and before.st_size == entry.get("size") and before.st_mtime_ns == entry.get("mtime_ns")
+                    and _file_digest(path) == entry.get("sha256")
+                    and _same_file_version(before, path.stat())):
+                return entry, False
+            cat = _classify_team_category(path, subpath)
+            res = client.upload_file_direct(
+                path,
+                category=cat,
+                local_meta={"subpath": subpath, "mtime_ns": before.st_mtime_ns},
+                progress_cb=_progress,
+            )
+            after = path.stat()
+            if not _same_file_version(before, after):
+                raise OSSError("oss_upload_failed", f"File changed during upload: {path}")
+            new_entry = {
+                "logical": logical,
+                "key": res["object_key"],
+                "file_id": res["file_id"],
+                "sha256": res["sha256"],
+                "size": before.st_size,
+                "mtime_ns": before.st_mtime_ns,
+                "etag": res.get("etag") or res["sha256"][:32],
+                "synced_at": now_iso(),
+            }
+            _record(cfg, receipt_id, new_entry)
+            return new_entry, True
+
+    uploaded = skipped = uploaded_bytes = 0
+    errors = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_SYNC_WORKERS) as pool:
+        futures = {pool.submit(sync_one, candidate): candidate[0] for candidate in candidates}
+        for future in concurrent.futures.as_completed(futures):
+            try:
+                entry, changed = future.result()
+                _progress()
+                if changed:
+                    uploaded += 1
+                    uploaded_bytes += int(entry.get("size") or 0)
+                else:
+                    skipped += 1
+            except Exception as e:  # noqa: BLE001
+                errors.append((getattr(e, "code", "oss_upload_failed"), f"{futures[future].name}: {e}"))
+
+    synced_at = now_iso()
+    with file_lock(lock):
+        state = _load_state(cfg)
+        state.update(last_sync=synced_at, last_error=errors[0][0] if errors else None)
+        save_json(_state_file(), state)
+    return {
+        "ok": not errors,
+        "code": errors[0][0] if errors else None,
+        "error": "; ".join(e for _, e in errors[:3]) or None,
+        "mode": "team-presigned",
+        "uploaded": uploaded,
+        "skipped": skipped,
+        "failed": len(errors),
+        "bytes": uploaded_bytes,
+        "synced_files": sum(bool(e.get("file_id") or e.get("etag")) for e in state["files"].values()),
+        "synced_at": synced_at,
+    }
+
+
 def status_summary() -> dict:
     cfg = load_oss_config()
     st = _load_state(cfg if cfg.bucket and cfg.endpoint else None)
@@ -1221,6 +1334,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--full", action="store_true")
     s.add_argument("--path", nargs="*", default=None)
     s.add_argument("--stdin", action="store_true")
+    s.add_argument("--team-stdin", action="store_true")
 
     sub.add_parser("status")
 
@@ -1234,9 +1348,40 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--file", required=True)
     s.add_argument("--ttl", type=int, default=None)
     s.add_argument("--stdin", action="store_true")
+    s.add_argument("--team-stdin", action="store_true")
 
     args = p.parse_args(argv)
     try:
+        if getattr(args, "team_stdin", False):
+            team_in = _read_stdin_json()
+            server_url = str(team_in.get("server_url") or os.environ.get("BLURT_TEAM_SERVER_URL") or "").strip()
+            access_token = str(team_in.get("access_token") or os.environ.get("BLURT_TEAM_TOKEN") or "").strip()
+            user_prefix = str(team_in.get("user_prefix") or "").strip()
+            if not server_url or not access_token:
+                raise OSSError("auth", "team_stdin requires server_url and access_token")
+            if args.cmd == "sync":
+                only = [Path(x) for x in args.path] if args.path else None
+                res = sync_team_files(server_url, access_token, full=args.full, only_paths=only, user_prefix=user_prefix)
+                _emit(res)
+                if not res.get("ok"):
+                    sys.exit(1)
+                return
+            if args.cmd == "presign":
+                import team_client  # noqa: PLC0415
+                fp = real(Path(args.file))
+                sync_res = sync_team_files(server_url, access_token, only_paths=[fp], user_prefix=user_prefix)
+                if not sync_res.get("ok"):
+                    raise OSSError(sync_res.get("code") or "oss_upload_failed", sync_res.get("error") or "upload failed")
+                cfg_team = _team_oss_cfg(server_url, user_prefix=user_prefix)
+                prefix = source_prefix(cfg_team)
+                logical = remote_key_for_path(fp, prefix)
+                entry = _entry(cfg_team, _receipt_id(fp, logical, prefix))
+                fid = entry.get("file_id")
+                if not fid:
+                    raise OSSError("oss_upload_failed", "missing file_id receipt after team sync")
+                dl = team_client.TeamClient(server_url, access_token).presign_download(fid)
+                _emit({"ok": True, "url": dl["download_url"], "file_id": fid, "expires_in_seconds": dl.get("expires_in_seconds")})
+                return
         override = _read_stdin_json() if getattr(args, "stdin", False) else None
         if args.cmd == "status":
             _emit(status_summary())

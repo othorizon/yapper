@@ -288,6 +288,21 @@ def make_item(entry_id: str, project: str | None, lang: str | None) -> dict:
     return {"id": r["id"], "uid": r["uid"], "title": fields["title"], "kind": fields["kind"], "project": pid, "path": r["path"]}
 
 
+def _sync_team_correction(entry_id: str, text: str | None) -> None:
+    """Best-effort sync of manual dictation correction into Team Server voice_assets."""
+    try:
+        import team_client  # noqa: PLC0415
+        url = team_client.server_url_from_env_or_config()
+        tok = team_client.token_from_env()
+        if not url or not tok:
+            return
+        team_client.TeamClient(url, tok, timeout=10.0).finalize_voice_asset(
+            {"take_id": entry_id, "corrected_text": text}
+        )
+    except Exception:  # noqa: BLE001 — never fail local history edit on transient network error
+        return
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -332,6 +347,7 @@ def main(argv: list[str] | None = None) -> None:
             out = {"ok": True, "restored": restore(es if isinstance(es, list) else [])}
         elif a.cmd == "correct":
             correct(a.id, a.text)
+            _sync_team_correction(a.id, a.text)
             out = {"ok": True}
         elif a.cmd == "clear":
             clear()

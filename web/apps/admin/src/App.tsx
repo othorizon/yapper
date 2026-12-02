@@ -1,0 +1,760 @@
+import { useEffect, useState } from 'react';
+import {
+  api,
+  buildMCPClientConfig,
+  formatQuotaPercent,
+  type AuthProviders,
+  type BootstrapData,
+  type ItemRow,
+  type MCPTokenInfo,
+  type ProjectRow,
+  type ProviderSettings,
+  type ShareEntry,
+  type TeamMember,
+  type UsageLedgerRow,
+  type UserRow,
+  type VoiceAssetRow,
+} from './api';
+
+type Tab = 'overview' | 'items' | 'mcp' | 'admin-users' | 'admin-provider' | 'admin-assets';
+
+export default function App() {
+  const [providers, setProviders] = useState<AuthProviders | null>(null);
+  const [boot, setBoot] = useState<BootstrapData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [tab, setTab] = useState<Tab>('overview');
+
+  // Dev login form
+  const [devEmail, setDevEmail] = useState('');
+  const [devName, setDevName] = useState('');
+
+  // Member data
+  const [projects, setProjects] = useState<ProjectRow[]>([]);
+  const [items, setItems] = useState<ItemRow[]>([]);
+  const [members, setMembers] = useState<TeamMember[]>([]);
+  const [itemScope, setItemScope] = useState<'all' | 'mine' | 'shared'>('all');
+  const [selectedProject, setSelectedProject] = useState<string>('');
+  const [newProjName, setNewProjName] = useState('');
+  const [newItemTitle, setNewItemTitle] = useState('');
+  const [newItemBody, setNewItemBody] = useState('');
+  const [shareTarget, setShareTarget] = useState<{ kind: 'project' | 'item'; id: string; title: string } | null>(null);
+  const [shares, setShares] = useState<ShareEntry[]>([]);
+  const [shareUserId, setShareUserId] = useState('');
+  const [sharePerm, setSharePerm] = useState<'read' | 'write'>('read');
+
+  // MCP tokens
+  const [mcpTokens, setMcpTokens] = useState<MCPTokenInfo[]>([]);
+  const [mcpEndpoint, setMcpEndpoint] = useState('');
+  const [newTokenName, setNewTokenName] = useState('');
+  const [createdToken, setCreatedToken] = useState('');
+
+  // Admin data
+  const [adminUsers, setAdminUsers] = useState<UserRow[]>([]);
+  const [providerCfg, setProviderCfg] = useState<ProviderSettings | null>(null);
+  const [providerKeyInput, setProviderKeyInput] = useState('');
+  const [usageRows, setUsageRows] = useState<UsageLedgerRow[]>([]);
+  const [voiceAssets, setVoiceAssets] = useState<VoiceAssetRow[]>([]);
+  const [notice, setNotice] = useState('');
+
+  async function loadSession() {
+    setLoading(true);
+    setError('');
+    try {
+      const p = await api.providers();
+      setProviders(p);
+      try {
+        const b = await api.bootstrap();
+        setBoot(b);
+      } catch {
+        setBoot(null);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadSession();
+  }, []);
+
+  useEffect(() => {
+    if (!boot) return;
+    if (tab === 'items') {
+      void refreshItems();
+    } else if (tab === 'mcp') {
+      void refreshMCP();
+    } else if (tab === 'admin-users' && boot.user.role === 'admin') {
+      void api.adminListUsers().then((r) => setAdminUsers(r.users));
+    } else if (tab === 'admin-provider' && boot.user.role === 'admin') {
+      void api.adminGetProvider().then((r) => setProviderCfg(r.provider));
+    } else if (tab === 'admin-assets' && boot.user.role === 'admin') {
+      void Promise.all([api.adminUsageLedger(), api.adminVoiceAssets()]).then(([u, v]) => {
+        setUsageRows(u.entries);
+        setVoiceAssets(v.assets);
+      });
+    }
+  }, [boot, tab, itemScope, selectedProject]);
+
+  async function refreshItems() {
+    const [pr, ir, mr] = await Promise.all([
+      api.listProjects(),
+      api.listItems({ scope: itemScope, project_id: selectedProject || undefined }),
+      api.teamMembers(),
+    ]);
+    setProjects(pr.projects);
+    setItems(ir.items);
+    setMembers(mr.members);
+  }
+
+  async function refreshMCP() {
+    const r = await api.listMCPTokens();
+    setMcpEndpoint(r.mcp_endpoint);
+    setMcpTokens(r.tokens);
+  }
+
+  async function openShareModal(kind: 'project' | 'item', id: string, title: string) {
+    setShareTarget({ kind, id, title });
+    const r = kind === 'project' ? await api.listProjectShares(id) : await api.listItemShares(id);
+    setShares(r.shares);
+  }
+
+  async function addShare() {
+    if (!shareTarget || !shareUserId) return;
+    const r =
+      shareTarget.kind === 'project'
+        ? await api.upsertProjectShare(shareTarget.id, shareUserId, sharePerm)
+        : await api.upsertItemShare(shareTarget.id, shareUserId, sharePerm);
+    setShares(r.shares);
+    setShareUserId('');
+    await refreshItems();
+  }
+
+  async function removeShare(targetUserId: string) {
+    if (!shareTarget) return;
+    if (shareTarget.kind === 'project') {
+      await api.removeProjectShare(shareTarget.id, targetUserId);
+      setShares((await api.listProjectShares(shareTarget.id)).shares);
+    } else {
+      await api.removeItemShare(shareTarget.id, targetUserId);
+      setShares((await api.listItemShares(shareTarget.id)).shares);
+    }
+    await refreshItems();
+  }
+
+  if (loading) {
+    return <div className="center-shell">加载中…</div>;
+  }
+
+  if (!boot) {
+    return (
+      <div className="center-shell">
+        <div className="login-card">
+          <h1>Blurt Team</h1>
+          <p className="muted">登录团队账号以管理待办、额度与 MCP 凭证。</p>
+          {error && <div className="alert-error">{error}</div>}
+          {providers?.oidc_enabled && (
+            <a className="btn-primary full" href="/auth/login?return_to=/">
+              使用 EAT 账号登录
+            </a>
+          )}
+          {providers?.dev_local_auth && (
+            <form
+              className="dev-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setError('');
+                try {
+                  await api.devLogin(devEmail, devName);
+                  await loadSession();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                }
+              }}
+            >
+              <div className="divider">开发登录</div>
+              <input
+                type="email"
+                required
+                placeholder="邮箱"
+                value={devEmail}
+                onChange={(e) => setDevEmail(e.target.value)}
+              />
+              <input
+                type="text"
+                placeholder="姓名（可选）"
+                value={devName}
+                onChange={(e) => setDevName(e.target.value)}
+              />
+              <button className="btn-secondary full" type="submit">
+                登录
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const isAdmin = boot.user.role === 'admin';
+
+  return (
+    <div className="layout">
+      <aside className="sidebar">
+        <div className="brand">Blurt Team</div>
+        <nav>
+          <button className={tab === 'overview' ? 'active' : ''} onClick={() => setTab('overview')}>
+            概览与额度
+          </button>
+          <button className={tab === 'items' ? 'active' : ''} onClick={() => setTab('items')}>
+            项目与待办
+          </button>
+          <button className={tab === 'mcp' ? 'active' : ''} onClick={() => setTab('mcp')}>
+            MCP 接入
+          </button>
+          {isAdmin && (
+            <>
+              <div className="nav-section">团队管理</div>
+              <button className={tab === 'admin-users' ? 'active' : ''} onClick={() => setTab('admin-users')}>
+                成员与额度
+              </button>
+              <button className={tab === 'admin-provider' ? 'active' : ''} onClick={() => setTab('admin-provider')}>
+                百炼模型配置
+              </button>
+              <button className={tab === 'admin-assets' ? 'active' : ''} onClick={() => setTab('admin-assets')}>
+                用量与语音资产
+              </button>
+            </>
+          )}
+        </nav>
+        <div className="sidebar-footer">
+          <div className="user-name">{boot.user.display_name || boot.user.email}</div>
+          <div className="muted small">{isAdmin ? '管理员' : '成员'}</div>
+          <button
+            className="btn-ghost small"
+            onClick={async () => {
+              await api.logout();
+              setBoot(null);
+            }}
+          >
+            退出登录
+          </button>
+        </div>
+      </aside>
+
+      <main className="content">
+        {notice && (
+          <div className="notice" onClick={() => setNotice('')}>
+            {notice}
+          </div>
+        )}
+
+        {tab === 'overview' && (
+          <section>
+            <h2>概览与额度</h2>
+            <div className="cards-grid">
+              <div className="card">
+                <div className="card-label">文本 / 视觉额度（Tokens）</div>
+                <div className="card-metric">
+                  {boot.quota.token_used.toLocaleString()} / {boot.quota.token_limit.toLocaleString()}
+                </div>
+                <div className="bar">
+                  <div
+                    className="bar-fill"
+                    style={{ width: `${formatQuotaPercent(boot.quota.token_used, boot.quota.token_limit)}%` }}
+                  />
+                </div>
+              </div>
+              <div className="card">
+                <div className="card-label">语音识别额度（秒）</div>
+                <div className="card-metric">
+                  {boot.quota.asr_seconds_used.toLocaleString()} / {boot.quota.asr_seconds_limit.toLocaleString()}
+                </div>
+                <div className="bar">
+                  <div
+                    className="bar-fill"
+                    style={{ width: `${formatQuotaPercent(boot.quota.asr_seconds_used, boot.quota.asr_seconds_limit)}%` }}
+                  />
+                </div>
+              </div>
+              <div className="card">
+                <div className="card-label">默认模型（百炼托管）</div>
+                <ul className="kv-list">
+                  <li>
+                    <span>语音识别</span>
+                    <code>{boot.models.defaults.asr}</code>
+                  </li>
+                  <li>
+                    <span>润色与翻译</span>
+                    <code>{boot.models.defaults.polish}</code>
+                  </li>
+                  <li>
+                    <span>视觉理解</span>
+                    <code>{boot.models.defaults.vision}</code>
+                  </li>
+                </ul>
+              </div>
+              <div className="card">
+                <div className="card-label">云端存储目录</div>
+                <code>{boot.storage.user_prefix}/</code>
+                <p className="muted small">录音、截图与备忘录通过直链上传至阿里云 OSS，语音文本将归档至企业资产库。</p>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {tab === 'items' && (
+          <section>
+            <div className="section-head">
+              <h2>项目与待办</h2>
+              <div className="segmented">
+                {(['all', 'mine', 'shared'] as const).map((sc) => (
+                  <button key={sc} className={itemScope === sc ? 'active' : ''} onClick={() => setItemScope(sc)}>
+                    {sc === 'all' ? '全部' : sc === 'mine' ? '我的' : '共享给我'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="two-col">
+              <div className="card">
+                <h3>项目</h3>
+                <ul className="project-list">
+                  <li className={selectedProject === '' ? 'selected' : ''} onClick={() => setSelectedProject('')}>
+                    <span>全部项目</span>
+                  </li>
+                  <li className={selectedProject === 'inbox' ? 'selected' : ''} onClick={() => setSelectedProject('inbox')}>
+                    <span>待处理</span>
+                  </li>
+                  {projects.map((p) => (
+                    <li
+                      key={p.id}
+                      className={selectedProject === p.id ? 'selected' : ''}
+                      onClick={() => setSelectedProject(p.id)}
+                    >
+                      <span>
+                        <strong>{p.key}</strong> {p.name}
+                        {p.permission !== 'owner' && (
+                          <em className="badge">{p.permission === 'write' ? '可编辑' : '只读'}</em>
+                        )}
+                      </span>
+                      {p.permission === 'owner' && (
+                        <button
+                          className="btn-ghost small"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void openShareModal('project', p.id, p.name);
+                          }}
+                        >
+                          分享
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                <form
+                  className="inline-form"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!newProjName.trim()) return;
+                    await api.createProject(newProjName.trim(), '', '');
+                    setNewProjName('');
+                    await refreshItems();
+                  }}
+                >
+                  <input
+                    placeholder="新建项目名称"
+                    value={newProjName}
+                    onChange={(e) => setNewProjName(e.target.value)}
+                  />
+                  <button className="btn-secondary" type="submit">
+                    新建
+                  </button>
+                </form>
+              </div>
+
+              <div className="card">
+                <h3>待办事项</h3>
+                <form
+                  className="stack-form"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!newItemTitle.trim()) return;
+                    await api.createItem({
+                      project_id: selectedProject && selectedProject !== 'inbox' ? selectedProject : undefined,
+                      title: newItemTitle.trim(),
+                      kind: 'task',
+                      body_md: newItemBody.trim(),
+                    });
+                    setNewItemTitle('');
+                    setNewItemBody('');
+                    await refreshItems();
+                  }}
+                >
+                  <input
+                    placeholder="添加待办标题…"
+                    value={newItemTitle}
+                    onChange={(e) => setNewItemTitle(e.target.value)}
+                  />
+                  <div className="inline-form">
+                    <input
+                      placeholder="补充说明（可选）"
+                      value={newItemBody}
+                      onChange={(e) => setNewItemBody(e.target.value)}
+                    />
+                    <button className="btn-primary" type="submit">
+                      创建
+                    </button>
+                  </div>
+                </form>
+
+                <ul className="item-list">
+                  {items.map((it) => (
+                    <li key={it.id} className="item-row">
+                      <div>
+                        <div className="item-title">
+                          <code>{it.item_code}</code> {it.title}
+                          <span className="badge">{it.state}</span>
+                          {it.permission !== 'owner' && (
+                            <span className="badge">{it.permission === 'write' ? '协作可编辑' : '只读'}</span>
+                          )}
+                        </div>
+                        {it.body_md && <div className="muted small">{it.body_md}</div>}
+                      </div>
+                      <div className="row-actions">
+                        {it.permission !== 'read' && it.state !== 'done' && (
+                          <button
+                            className="btn-secondary small"
+                            onClick={async () => {
+                              await api.updateItem(it.id, { state: 'done', expected_version: it.version });
+                              await refreshItems();
+                            }}
+                          >
+                            标记完成
+                          </button>
+                        )}
+                        {it.permission === 'owner' && (
+                          <button
+                            className="btn-ghost small"
+                            onClick={() => void openShareModal('item', it.id, it.title)}
+                          >
+                            分享
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                  {items.length === 0 && <li className="muted">暂无事项</li>}
+                </ul>
+              </div>
+            </div>
+
+            {shareTarget && (
+              <div className="modal-backdrop" onClick={() => setShareTarget(null)}>
+                <div className="modal" onClick={(e) => e.stopPropagation()}>
+                  <h3>分享：{shareTarget.title}</h3>
+                  <div className="inline-form">
+                    <select value={shareUserId} onChange={(e) => setShareUserId(e.target.value)}>
+                      <option value="">选择成员…</option>
+                      {members
+                        .filter((m) => m.id !== boot.user.id)
+                        .map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.display_name || m.email} ({m.email})
+                          </option>
+                        ))}
+                    </select>
+                    <select value={sharePerm} onChange={(e) => setSharePerm(e.target.value as 'read' | 'write')}>
+                      <option value="read">只读</option>
+                      <option value="write">读写</option>
+                    </select>
+                    <button className="btn-primary" onClick={() => void addShare()}>
+                      添加
+                    </button>
+                  </div>
+                  <ul className="share-list">
+                    {shares.map((s) => (
+                      <li key={s.target_user_id}>
+                        <span>
+                          {s.display_name || s.email} <em className="badge">{s.permission === 'write' ? '读写' : '只读'}</em>
+                        </span>
+                        <button className="btn-ghost small" onClick={() => void removeShare(s.target_user_id)}>
+                          移除
+                        </button>
+                      </li>
+                    ))}
+                    {shares.length === 0 && <li className="muted small">当前为私有，未分享给任何人。</li>}
+                  </ul>
+                  <button className="btn-secondary" onClick={() => setShareTarget(null)}>
+                    关闭
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {tab === 'mcp' && (
+          <section>
+            <h2>Streamable HTTP MCP 接入</h2>
+            <div className="card">
+              <div className="card-label">接入地址</div>
+              <code>{mcpEndpoint || boot.mcp.endpoint}</code>
+              <form
+                className="inline-form mt"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const r = await api.createMCPToken(newTokenName.trim() || 'My Agent');
+                  setCreatedToken(r.token);
+                  setNewTokenName('');
+                  await refreshMCP();
+                }}
+              >
+                <input
+                  placeholder="令牌名称（例如 Claude Code）"
+                  value={newTokenName}
+                  onChange={(e) => setNewTokenName(e.target.value)}
+                />
+                <button className="btn-primary" type="submit">
+                  生成个人令牌
+                </button>
+              </form>
+              {createdToken && (
+                <div className="token-reveal">
+                  <div>新令牌仅展示一次，请妥善保存：</div>
+                  <code>{createdToken}</code>
+                </div>
+              )}
+              <pre className="code-block">
+                {buildMCPClientConfig(mcpEndpoint || boot.mcp.endpoint, createdToken || '<YOUR_MCP_TOKEN>')}
+              </pre>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>名称</th>
+                    <th>前缀</th>
+                    <th>最近使用</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {mcpTokens.map((t) => (
+                    <tr key={t.id}>
+                      <td>{t.name}</td>
+                      <td>
+                        <code>{t.token_prefix}…</code>
+                      </td>
+                      <td>{t.last_used_at ? new Date(t.last_used_at).toLocaleString() : '未使用'}</td>
+                      <td>
+                        <button
+                          className="btn-ghost small"
+                          onClick={async () => {
+                            await api.revokeMCPToken(t.id);
+                            await refreshMCP();
+                          }}
+                        >
+                          吊销
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {tab === 'admin-users' && isAdmin && (
+          <section>
+            <h2>成员与额度管理</h2>
+            <div className="card">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>成员</th>
+                    <th>角色</th>
+                    <th>状态</th>
+                    <th>Token 用量 / 上限</th>
+                    <th>语音秒数 / 上限</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {adminUsers.map((u) => (
+                    <tr key={u.id}>
+                      <td>
+                        <div>{u.display_name || '—'}</div>
+                        <div className="muted small">{u.email}</div>
+                      </td>
+                      <td>{u.role}</td>
+                      <td>{u.status}</td>
+                      <td>
+                        {u.token_used.toLocaleString()} / {u.token_limit.toLocaleString()}
+                      </td>
+                      <td>
+                        {u.asr_seconds_used.toLocaleString()} / {u.asr_seconds_limit.toLocaleString()}
+                      </td>
+                      <td className="row-actions">
+                        <button
+                          className="btn-secondary small"
+                          onClick={async () => {
+                            const nextRole = u.role === 'admin' ? 'member' : 'admin';
+                            await api.adminUpdateUser(u.id, { role: nextRole });
+                            setAdminUsers((await api.adminListUsers()).users);
+                          }}
+                        >
+                          设为{u.role === 'admin' ? '成员' : '管理员'}
+                        </button>
+                        <button
+                          className="btn-secondary small"
+                          onClick={async () => {
+                            await api.adminUpdateUser(u.id, { token_limit: u.token_limit + 50_000_000 });
+                            setAdminUsers((await api.adminListUsers()).users);
+                            setNotice(`已为 ${u.email} 增加 50M Token 额度`);
+                          }}
+                        >
+                          +50M 额度
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {tab === 'admin-provider' && isAdmin && providerCfg && (
+          <section>
+            <h2>阿里云百炼配置</h2>
+            <form
+              className="card stack-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const res = await api.adminUpdateProvider({
+                  base_url: providerCfg.base_url,
+                  api_key: providerKeyInput.trim() || undefined,
+                  default_asr: providerCfg.default_asr,
+                  default_text: providerCfg.default_text,
+                  default_vision: providerCfg.default_vision,
+                });
+                setProviderCfg(res.provider);
+                setProviderKeyInput('');
+                setNotice('百炼配置已保存');
+              }}
+            >
+              <label>
+                <span>DashScope Base URL</span>
+                <input
+                  value={providerCfg.base_url}
+                  onChange={(e) => setProviderCfg({ ...providerCfg, base_url: e.target.value })}
+                />
+              </label>
+              <label>
+                <span>DashScope API Key（{providerCfg.has_api_key ? '已配置，留空保持不变' : '未配置'}）</span>
+                <input
+                  type="password"
+                  placeholder="sk-..."
+                  value={providerKeyInput}
+                  onChange={(e) => setProviderKeyInput(e.target.value)}
+                />
+              </label>
+              <label>
+                <span>默认语音识别模型（ASR）</span>
+                <input
+                  value={providerCfg.default_asr}
+                  onChange={(e) => setProviderCfg({ ...providerCfg, default_asr: e.target.value })}
+                />
+              </label>
+              <label>
+                <span>默认文本润色 / 翻译模型</span>
+                <input
+                  value={providerCfg.default_text}
+                  onChange={(e) => setProviderCfg({ ...providerCfg, default_text: e.target.value })}
+                />
+              </label>
+              <label>
+                <span>默认视觉模型</span>
+                <input
+                  value={providerCfg.default_vision}
+                  onChange={(e) => setProviderCfg({ ...providerCfg, default_vision: e.target.value })}
+                />
+              </label>
+              <button className="btn-primary" type="submit">
+                保存配置
+              </button>
+            </form>
+          </section>
+        )}
+
+        {tab === 'admin-assets' && isAdmin && (
+          <section>
+            <h2>用量流水与企业语音资产</h2>
+            <div className="card">
+              <h3>企业语音资产（Hindsight 待消费）</h3>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>来源</th>
+                    <th>音频路径</th>
+                    <th>ASR 原文</th>
+                    <th>润色文本</th>
+                    <th>状态</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {voiceAssets.map((v) => (
+                    <tr key={v.id}>
+                      <td>{new Date(v.timestamp).toLocaleString()}</td>
+                      <td>{v.source_type}</td>
+                      <td>
+                        <code>{v.audio_path || '—'}</code>
+                      </td>
+                      <td>{v.raw_text}</td>
+                      <td>{v.corrected_text || v.polished_text}</td>
+                      <td>
+                        <span className="badge">{v.memory_status}</span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="card mt">
+              <h3>最近模型调用流水</h3>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>成员</th>
+                    <th>模型</th>
+                    <th>任务</th>
+                    <th>Tokens</th>
+                    <th>ASR 秒数</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {usageRows.map((u) => (
+                    <tr key={u.id}>
+                      <td>{new Date(u.created_at).toLocaleString()}</td>
+                      <td>{u.user_display_name || u.user_email}</td>
+                      <td>
+                        <code>{u.model}</code>
+                      </td>
+                      <td>{u.job_type}</td>
+                      <td>{u.total_tokens}</td>
+                      <td>{u.asr_seconds}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+      </main>
+    </div>
+  );
+}
