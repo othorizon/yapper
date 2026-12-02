@@ -621,6 +621,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         MissingFolder.warnIfCurrentMissing(recording: true)     // its folder is gone: this one goes to Unassigned
         let target = ProjectStore.shared.captureTarget
         let dir = newSessionDir(in: target)
+        do {
+            try App.beginPendingRecording(in: dir)
+        } catch {
+            emit(["event": "record_failed", "reason": "writer"])
+            toast(T("app.record.failed.writer"))
+            return
+        }
         takeProject = target.isInbox ? nil : target
         // little room left: say so before the take, not after it failed (BlurtCore RecordingFailure.lowSpace)
         let free = (try? dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
@@ -656,6 +663,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if useLast, let r = opts.lastRegion { self.begin(r) } else { self.pick() }
         }
+    }
+
+    static func beginPendingRecording(in dir: URL) throws {
+        try Data().write(to: dir.appendingPathComponent(".recording-pending"), options: .atomic)
     }
 
     /// K7: a recording is organised as soon as it ends (record.process "off" = just keep the video).
@@ -697,7 +708,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Save Video Only (BA-66): kept, not handed to an agent — the skill can still organize it later
         if videoOnly { m["video_only"] = true }
         if let d = try? JSONSerialization.data(withJSONObject: m, options: [.prettyPrinted, .sortedKeys]) {
-            try? d.write(to: dir.appendingPathComponent("meta.json"))
+            if (try? d.write(to: dir.appendingPathComponent("meta.json"), options: .atomic)) != nil {
+                try? FileManager.default.removeItem(at: dir.appendingPathComponent(".recording-pending"))
+            }
         }
         App.sayRecovered(event, duration: dur)
         if videoOnly {

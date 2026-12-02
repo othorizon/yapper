@@ -476,7 +476,7 @@ final class Snapper {
         let vocab = DictationVocabulary.shared.payload()
         let t0 = CACurrentMediaTime()
         // nothing here could structure it: no cloud model, no local polish model downloaded
-        let noModel = DictationCloud.payload() == nil && Dictation.shared.polishModel == nil
+        let noModel = !DictationCloud.ready && Dictation.shared.polishModel == nil
         s.transcription = .pending
         hanging.update(s)
         var working = Island.Toast(text: Loc.t("capture.voice.structuring", table: "Capture"), actionTitle: nil, action: nil)

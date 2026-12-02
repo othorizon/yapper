@@ -4,6 +4,10 @@
    (K1 `items.py doc`: a session or a project, absolute paths, uid identity, the K3 state, projects). */
 import type { Action, Platform, State, ThemePref } from "@blurt/ui";
 
+export class MissingHandoffFiles extends Error {
+  constructor(readonly paths: string[]) { super("oss_missing_files"); }
+}
+
 export type Host = "browser" | "macos" | "tauri";
 
 /** What the canvas shows: one capture session's batch, or a project (or the inbox) with filters (K1 doc scope). */
@@ -169,6 +173,7 @@ export interface OpsResult {
   doc?: ReviewDoc;
 }
 export interface HandoffResult {
+  expires_at?: string;
   /** H-0012 */
   id: string;
   path: string;

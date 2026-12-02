@@ -650,7 +650,12 @@ final class WebHostController: NSViewController, WKScriptMessageHandler, WKNavig
 
     /// The page's download button: a copy in Downloads, named after its batch.
     static func download(_ f: URL) {
-        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
+        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
+        #if BLURT_DEV
+        let dir = downloads.appendingPathComponent("Blurt Dev", isDirectory: true)
+        #else
+        let dir = downloads
+        #endif
         let base = f.lastPathComponent
         var dest = dir.appendingPathComponent(base)
         var n = 2
@@ -659,6 +664,9 @@ final class WebHostController: NSViewController, WKScriptMessageHandler, WKNavig
             n += 1
         }
         do {
+            #if BLURT_DEV
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            #endif
             try FileManager.default.copyItem(at: f, to: dest)
             DistributedNotificationCenter.default().post(name: .init("com.apple.DownloadFileFinished"), object: dest.path)
             appDelegate?.toast(T("main.toast.downloaded", dest.lastPathComponent), icon: .check)

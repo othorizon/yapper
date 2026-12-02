@@ -357,7 +357,13 @@ public final class HotkeyCenter {
         }
         /// Only the menu-bar app registers these (a recording started from the chat has no menu or window to open).
         public var residentOnly: Bool { [.toggleRecord, .openMenu, .openMain, .voice, .project, .cards, .reformat, .text, .translateText].contains(self) }
-        public var defaultCombo: KeyCombo? { defaultKey.flatMap { KeyCombo(mods: defaultHotkeyMods, key: $0) } }
+        public var defaultCombo: KeyCombo? {
+            #if BLURT_DEV
+            return nil
+            #else
+            return defaultKey.flatMap { KeyCombo(mods: defaultHotkeyMods, key: $0) }
+            #endif
+        }
         var carbonID: UInt32 { 100 + UInt32(Action.allCases.firstIndex(of: self)!) }
     }
 

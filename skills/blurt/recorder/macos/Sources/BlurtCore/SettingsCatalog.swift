@@ -278,6 +278,7 @@ public enum SettingsCatalog {
         sec("privacy.permissions", "settings.privacy.permissions_live"),
         sec("privacy.data", "settings.privacy.data"),
 
+        sec("storage.cloud", "settings.storage.cloud"),
         sec("storage.recordings", "settings.storage.recordings"),
         sec("storage.models", "settings.storage.models"),
         sec("storage.files", "settings.storage.app_data"),
@@ -467,6 +468,10 @@ public enum SettingsCatalog {
             // Storage
             // (the storage rows themselves — folders, videos, models, files — come from the disk; the sections and
             // their keywords are what search lands on)
+            whole("storage.cloud"),
+            row("storage.cloud_sync", "storage.cloud", "settings.storage.cloud.sync", detail: S("settings.storage.cloud.sync.detail")),
+            row("storage.cloud_link_ttl", "storage.cloud", "settings.storage.cloud.link_ttl", detail: S("settings.storage.cloud.link_ttl.detail")),
+            row("storage.cloud_cleanup", "storage.cloud", "settings.storage.cloud.cleanup", detail: S("settings.storage.cloud.cleanup.detail")),
             whole("storage.recordings"),
             row("storage.auto_delete", "storage.recordings", "settings.storage.videos.auto", detail: S("settings.storage.videos.footer")),
             whole("storage.models", detail: S("settings.storage.model.footer")),

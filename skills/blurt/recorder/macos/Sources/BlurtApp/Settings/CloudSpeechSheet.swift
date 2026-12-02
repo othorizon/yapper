@@ -144,7 +144,7 @@ enum CloudSpeech {
         let services = CloudStore.setup.services
         // a key no request can carry (stray "ç" from ⌥C, a space) is never sent: the other key, if any, is
         func usable(_ k: String?) -> String? { k.flatMap { CloudKeyCheck.problem($0) == nil ? $0 : nil } }
-        if let k = usable(Key.read(openAIModel)) {
+        if Key.has(openAIModel), let k = usable(Key.read(openAIModel)) {
             let s = setup
             env["BLURT_ASR_API_KEY"] = k
             if !s.effectiveBaseURL.isEmpty { env["BLURT_ASR_BASE_URL"] = s.effectiveBaseURL }
@@ -171,7 +171,7 @@ enum CloudSpeech {
         // the key the user last pasted and tested there must be the one dictation sends (2026-10-31: an older
         // speech-only key with stray characters won, so Test passed and every take failed)
         let ms = services.first { $0.preset == "dashscope" }
-        if let k = usable(ms.flatMap({ CloudStore.Key.read($0.id) })) ?? usable(Key.read(dashScopeModel)) {
+        if let k = usable(ms.flatMap({ CloudStore.Key.read($0.id) })) ?? (Key.has(dashScopeModel) ? usable(Key.read(dashScopeModel)) : nil) {
             env["DASHSCOPE_API_KEY"] = k
             if !dashScopeChoice.isEmpty { env["DASHSCOPE_ASR_MODEL"] = dashScopeChoice }
             if let m = ms, m.effectiveBaseURL != CloudPreset.preset("dashscope")?.endpoint(.china)?.baseURL {
@@ -187,12 +187,8 @@ enum CloudSpeech {
     /// again, so the next take sends the key the user just saved (2026-10-31: Test passed on the new key while the
     /// server kept sending the old one).
     static func invalidate() {
-        lock.lock(); let before = cached; cached = nil; lock.unlock()
-        guard let before else { return }
-        DispatchQueue.global(qos: .utility).async {
-            guard environment() != before else { return }
-            DispatchQueue.main.async { VoiceInput.restartForNewKeys() }
-        }
+        lock.lock(); let wasInUse = cached != nil; cached = nil; lock.unlock()
+        if wasInUse { DispatchQueue.main.async { VoiceInput.restartForNewKeys() } }
     }
 
     // MARK: Test (CloudSpeechCheck)
@@ -250,8 +246,32 @@ enum CloudSpeech {
         }
     }
 
-    /// At launch: every script the app starts gets the keys (ScriptRunner.extraEnvironment).
-    static func install() { ScriptRunner.extraEnvironment = { CloudSpeech.environment() } }
+    /// Inventory commands only need to know which speech models can run. Background jobs such as OSS status
+    /// need neither credentials nor their presence. Only transcription and explicit speech tests receive secrets.
+    static func install() {
+        ScriptRunner.extraEnvironment = { script, args in
+            guard URL(fileURLWithPath: script).lastPathComponent == "transcribe.py", let command = args.first,
+                  Config.shared["privacy.local_asr"] as? Bool != true else { return [:] }
+            switch command {
+            case "run", "note", "serve", "check-cloud", "bench":
+                return environment()
+            case "models", "dictation-models", "backends", "auto", "recommend", "probe":
+                var available = Set<String>()
+                if Key.has(openAIModel) { available.insert(openAIModel) }
+                if Key.has(dashScopeModel) { available.insert(dashScopeModel) }
+                for service in CloudStore.connected {
+                    switch service.preset {
+                    case "openai": available.insert(openAIModel)
+                    case "dashscope": available.insert(dashScopeModel)
+                    case VolcengineSpeech.preset: available.insert(VolcengineSpeech.modelID)
+                    default: break
+                    }
+                }
+                return ["BLURT_AVAILABLE_ASR": available.sorted().joined(separator: ",")]
+            default: return [:]
+            }
+        }
+    }
 
     // MARK: the key (login Keychain)
 
@@ -296,7 +316,7 @@ enum CloudSpeech {
             return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
         }
 
-        static func has(_ account: String) -> Bool { read(account) != nil }
+        static func has(_ account: String) -> Bool { testing ? read(account) != nil : credentialExists(query(account)) }
     }
 
     private static func trimmed(_ s: String) -> String { s.trimmingCharacters(in: .whitespaces) }

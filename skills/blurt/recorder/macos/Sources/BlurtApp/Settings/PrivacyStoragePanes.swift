@@ -96,10 +96,11 @@ final class PrivacyModel: ObservableObject {
 struct PrivacyPane: View {
     @StateObject var perms = Permissions()
     @StateObject var m = PrivacyModel()
+    @ObservedObject private var oss = OSSStore.shared
     @ObservedObject var speech = SpeechModel.shared
 
     var body: some View {
-        SettingsPage(.privacy, lead: SettingsLead(text: PrivacyPromise.text)) {
+        SettingsPage(.privacy, lead: SettingsLead(text: PrivacyPromise.text(syncing: oss.config.enabled, hasArchives: oss.hasArchives || oss.config.isConfigured))) {
             SettingsGroup("privacy.permissions", content: {
                 PermissionsSummary(p: perms)
             })
@@ -136,10 +137,16 @@ struct PrivacyPane: View {
 /// send what they need to it, so "nothing is uploaded" would be untrue then — and where the files are (a link to
 /// Storage).
 enum PrivacyPromise {
-    @MainActor static var text: Text {
+    @MainActor static func text(syncing: Bool, hasArchives: Bool) -> Text {
         // record.agents = [] turns every agent off; unset is the registry's default order (agents on)
         let agentsOff = Agents.shared.order?.isEmpty == true
-        let line = T(agentsOff ? "settings.privacy.recordings_screenshots_items_stay" : "settings.privacy.stay_with_agents")
+        let line: String
+        if syncing || hasArchives {
+            let storage = T(syncing ? "settings.privacy.cloud_on" : "settings.privacy.cloud_paused")
+            line = agentsOff ? storage : storage + (Loc.isChinese ? "" : " ") + T("settings.privacy.agent_receives")
+        } else {
+            line = T(agentsOff ? "settings.privacy.recordings_screenshots_items_stay" : "settings.privacy.stay_with_agents")
+        }
         var text = AttributedString(line.hasSuffix("。") ? line : line + " ")     // no space after a full-width stop
         var link = AttributedString(T("settings.privacy.where_files"))
         link.link = URL(string: "blurt-settings:storage")
@@ -777,6 +784,7 @@ struct StorageRow: View {
 
 struct StoragePane: View {
     @StateObject var m = StorageModel()
+    @ObservedObject private var oss = OSSStore.shared
     /// what each model is used for (its rows say it in Speech's words)
     @ObservedObject private var speech = SpeechModel.shared
     @ObservedObject private var dictationModels = DictationModels.shared
@@ -786,9 +794,14 @@ struct StoragePane: View {
         var id: String { switch self { case .auto(let d): return "a\(d)" } }
     }
     @State var ask: Ask?
+    @State private var showCloudSheet = false
+    @State private var customTTL = false
+    @State private var customTTLText = ""
 
     var body: some View {
         SettingsPage(.storage, lead: summary) {
+            cloudGroup
+
             SettingsGroup("storage.recordings", content: {
                 if m.loaded { recordings }
                 SettingRow("storage.auto_delete", icon: "clock.arrow.circlepath") {
@@ -821,8 +834,17 @@ struct StoragePane: View {
             }
         }
         .task { await m.load() }
+        .task { oss.refreshStatus() }
         .task { if speech.state == nil { await speech.load() } }
         .task { dictationModels.loadIfNeeded() }
+        .onAppear {
+            if !CloudStorageConfig.linkTTLChoices.contains(oss.config.linkTTLMinutes) {
+                customTTLText = "\(oss.config.linkTTLMinutes)"
+            }
+        }
+        .sheet(isPresented: $showCloudSheet) {
+            CloudStorageSheet { showCloudSheet = false }.buttonStyle(.automatic)
+        }
         // the one question left: a policy that deletes on its own from now on (a Move to Trash has Undo instead)
         .alert(alertTitle, isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }), presenting: ask) { a in
             Button(T("settings.storage.videos.auto_on"), role: .destructive) {
@@ -833,9 +855,85 @@ struct StoragePane: View {
         } message: { a in
             if case .auto(let d) = a {
                 let c = m.videos(olderThan: d)
-                Text(T("settings.storage.videos.auto_confirm") + " " + TP("settings.storage.videos.count", c.count) + " (" + byteString(c.reduce(0) { $0 + $1.bytes }) + "). " + T("settings.storage.videos.confirm"))
+                let totalBytes = c.reduce(Int64(0)) { $0 + $1.bytes }
+                let msg = "\(T("settings.storage.videos.auto_confirm")) \(TP("settings.storage.videos.count", c.count)) (\(byteString(totalBytes))). \(T("settings.storage.videos.confirm"))"
+                Text(msg)
             }
         }
+    }
+
+    @ViewBuilder var cloudGroup: some View {
+        SettingsGroup("storage.cloud", content: {
+            SettingRow("storage.cloud_sync", detail: cloudDetail, icon: "icloud",
+                       detailColor: oss.lastError != nil ? Color.brandAttnInk : nil) {
+                HStack(spacing: 8) {
+                    if oss.config.isConfigured && oss.hasCredentials {
+                        if oss.syncing {
+                            BrandSpinnerView(size: 10)
+                        } else if oss.isActive {
+                            Button(T("settings.storage.cloud.sync_now")) { oss.syncNow(full: false) }
+                                .buttonStyle(SettingsOutlinedButtonStyle())
+                        }
+                        Button(T("settings.storage.cloud.edit")) { showCloudSheet = true }
+                            .buttonStyle(SettingsOutlinedButtonStyle())
+                        Toggle("", isOn: Binding(get: { oss.isActive }, set: { oss.setEnabled($0) }))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    } else {
+                        Button(T("settings.storage.cloud.setup")) { showCloudSheet = true }
+                            .buttonStyle(SettingsOutlinedButtonStyle())
+                    }
+                }
+            }
+            SettingRow("storage.cloud_link_ttl", icon: "link") {
+                HStack(spacing: 6) {
+                    if customTTL || !CloudStorageConfig.linkTTLChoices.contains(oss.config.linkTTLMinutes) {
+                        TextField("", text: $customTTLText, onEditingChanged: { editing in
+                            if !editing { applyCustomTTL() }
+                        })
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 64)
+                            .multilineTextAlignment(.trailing)
+                            .onSubmit { applyCustomTTL() }
+                        Text(T("settings.storage.cloud.minutes_unit"))
+                            .font(.system(size: SettingsMetrics.detailSize))
+                            .foregroundStyle(.secondary)
+                    }
+                    ChoicePopup(
+                        label: T("settings.storage.cloud.link_ttl"),
+                        choices: CloudStorageConfig.linkTTLChoices.map { ($0, linkTTLTitle($0)) }
+                            + [(-1, T("settings.storage.cloud.ttl.custom"))],
+                        selection: Binding(
+                            get: {
+                                (customTTL || !CloudStorageConfig.linkTTLChoices.contains(oss.config.linkTTLMinutes))
+                                    ? -1 : oss.config.linkTTLMinutes
+                            },
+                            set: { v in
+                                if v == -1 {
+                                    customTTLText = "\(oss.config.linkTTLMinutes)"
+                                    customTTL = true
+                                } else {
+                                    customTTL = false
+                                    oss.setLinkTTL(v)
+                                }
+                            }
+                        ),
+                        dividers: [CloudStorageConfig.linkTTLChoices.count]
+                    )
+                }
+                .disabled(!(oss.config.isConfigured && oss.hasCredentials))
+            }
+            SettingRow("storage.cloud_cleanup", icon: "clock.arrow.circlepath") {
+                ChoicePopup(
+                    label: T("settings.storage.cloud.cleanup"),
+                    choices: [(0, T("settings.storage.videos.never"))]
+                        + CloudStorageConfig.cleanupChoices.filter { $0 > 0 }.map { ($0, T("settings.storage.videos.after", $0)) },
+                    selection: Binding(get: { oss.config.cleanupDays }, set: { oss.setCleanupDays($0) }),
+                    dividers: [1]
+                )
+                .disabled(!(oss.config.isConfigured && oss.hasCredentials))
+            }
+        })
     }
 
     var alertTitle: String {
@@ -847,6 +945,32 @@ struct StoragePane: View {
     /// those videos to the Trash right away.
     func setAuto(_ d: Int) {
         if d == 0 { m.setAutoDelete(nil) } else if m.videos(olderThan: d).isEmpty { m.setAutoDelete(d) } else { ask = .auto(d) }
+    }
+
+    var cloudDetail: String {
+        if let err = oss.lastError, !err.isEmpty { return err }
+        guard oss.config.isConfigured && oss.hasCredentials else { return T("settings.storage.cloud.sync.detail") }
+        if oss.syncing { return T("settings.storage.cloud.syncing") }
+        if !oss.isActive { return T("settings.storage.cloud.paused", oss.config.bucket) }
+        if oss.syncedFiles > 0 {
+            return T("settings.storage.cloud.synced", oss.config.bucket, TP("settings.storage.cloud.files_count", oss.syncedFiles))
+        }
+        return T("settings.storage.cloud.connected", oss.config.bucket)
+    }
+
+    func linkTTLTitle(_ minutes: Int) -> String {
+        switch minutes {
+        case 60: return T("settings.storage.cloud.ttl.1h")
+        case 1440: return T("settings.storage.cloud.ttl.24h")
+        default: return T("settings.storage.cloud.ttl.minutes", minutes)
+        }
+    }
+
+    func applyCustomTTL() {
+        let digits = customTTLText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard customTTL || !CloudStorageConfig.linkTTLChoices.contains(oss.config.linkTTLMinutes) else { return }
+        if let minutes = Int(digits) { oss.setLinkTTL(CloudStorageConfig.clampTTL(minutes)) }
+        customTTLText = String(oss.config.linkTTLMinutes)
     }
 
     // MARK: summary

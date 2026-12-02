@@ -230,9 +230,8 @@ enum AgentSetupServer {
             return check
         }
         onMain {
-            let before = CloudSpeech.environment()
             CloudStore.connect(svc, key: plan.credential)
-            CloudServiceSheetModel.afterChange(speechBefore: before)
+            CloudServiceSheetModel.afterChange(svc)
             CloudModelsUI.shared.bump()
         }
         step(.connect, svc.id, .done, name)

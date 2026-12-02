@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BlurtHost, SessionDoc, UserOp } from "../src/host";
+import { createBrowserHost } from "../src/hosts";
 import { applyUserOps } from "./apply";
 import { DONE_SHOWN_MS, ReviewStore } from "../src/store";
 import { clone } from "../src/sync";
@@ -266,6 +267,23 @@ describe("K3 state actions", () => {
     expect(m.sent.at(-1)!.ops).toEqual([{ op: "state", id: "I-002", state: "to_verify", undo: true }]);
     s.dispose();
     vi.useRealTimers();
+  });
+  it.each(["en", "zh-Hans"])("shows the missing paths from a failed browser handoff in %s", async (lang) => {
+    const paths = ["/project/A.png", "/project/B\n2.png"];
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async (_url, init) => init?.method === "POST"
+      ? Response.json({ code: "oss_missing_files", missing_files: paths }, { status: 400 })
+      : Response.json({ ...doc(), _caps: ["handoff"] })));
+    const store = new ReviewStore(createBrowserHost(), { lang });
+    try {
+      await store.load();
+      await store.handoff(store.data.items, "instruction");
+      expect(alert).toHaveBeenCalledWith([store.t("handoff.missing_files"), ...paths].join("\n"));
+    } finally {
+      store.dispose();
+      alert.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
   it("hand off copies the instruction for the user's own agent (handoff), and never sends a state op", async () => {
     vi.useFakeTimers();

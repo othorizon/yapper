@@ -30,6 +30,8 @@ enum Scripts {
         var description: String { message }
         /// What to tell the user: the code's own sentence when there is one, else a general one.
         var localized: String {
+            if code == "oss_timeout" { return T("main.error.timeout") }
+            if code == "oss_missing_files" { return T("main.error.oss_missing_files") + "\n" + message }
             let k = "main.error.\(code)"
             return T(k) == k ? T("main.error.generic") : T(k)
         }
@@ -45,18 +47,20 @@ enum Scripts {
 
     /// Runs `script args…` off the main thread; `done` gets stdout (or the error) on the main queue.
     static func run(_ script: String, _ args: [String], stdin: Data? = nil, timeout: TimeInterval = 60,
+                    cancellation: ScriptCancellation? = nil, idleTimeout: Bool = false,
                     done: @escaping (Result<Data, Error>) -> Void) {
         Task.detached {
             let r: Result<Data, Error>
-            do { r = .success(try await ScriptRunner.shared.run(script, args, stdin: stdin, timeout: timeout)) } catch { r = .failure(error) }
+            do { r = .success(try await ScriptRunner.shared.run(script, args, stdin: stdin, timeout: timeout, cancellation: cancellation, idleTimeout: idleTimeout)) } catch { r = .failure(error) }
             await MainActor.run { done(r) }
         }
     }
 
     /// run() for the {"ok": …} CLIs: the decoded object, or a Failure carrying the CLI's code.
     static func call(_ script: String, _ args: [String], stdin: Data? = nil, timeout: TimeInterval = 60,
+                    cancellation: ScriptCancellation? = nil, idleTimeout: Bool = false,
                      done: @escaping (Result<[String: Any], Failure>) -> Void) {
-        run(script, args, stdin: stdin, timeout: timeout) { r in
+        run(script, args, stdin: stdin, timeout: timeout, cancellation: cancellation, idleTimeout: idleTimeout) { r in
             switch r {
             case .success(let d):
                 guard let o = json(d), o["ok"] as? Bool == true else {
@@ -71,6 +75,8 @@ enum Scripts {
                 done(.failure(Failure(code: "no_scripts", message: p)))
             case .failure(ScriptError.uvMissing):
                 done(.failure(Failure(code: "no_uv", message: "uv not found")))
+            case .failure(ScriptError.timeout):
+                done(.failure(Failure(code: "timeout", message: "Timed out")))
             case .failure(let e):
                 done(.failure(Failure(code: "failed", message: "\(e)")))
             }
@@ -116,8 +122,31 @@ enum Scripts {
     }
 
     /// handoff.py create --items … --mark: the hand-off sheet, marked handed_off(external) — called when the user copies.
-    static func handoff(_ uids: [String], done: @escaping (Result<[String: Any], Failure>) -> Void) {
-        call("handoff.py", ["create", "--items"] + uids + ["--lang", Loc.isChinese ? "zh" : "en", "--to", "external", "--mark"], timeout: 30, done: done)
+    /// When cloud storage (OSS) is enabled, credentials are piped over stdin so handoff.py uploads screenshots,
+    /// attachments and the note and returns a time-limited presigned URL.
+    @MainActor static func handoff(_ uids: [String], done: @escaping (Result<[String: Any], Failure>) -> Void) {
+        var args = ["create", "--items"] + uids + ["--lang", Loc.isChinese ? "zh" : "en", "--to", "external", "--mark"]
+        let ossOn = OSSStore.isEnabledInConfig()
+        var stdin: Data?
+        if ossOn {
+            args.append("--oss-stdin")
+            guard let data = OSSStore.handoffCredentialsStdin() else {
+                done(.failure(Failure(code: "oss_no_credentials", message: "Missing credentials")))
+                return
+            }
+            stdin = data
+        }
+        let transfers = OSSStore.shared.transfers
+        call("handoff.py", args, stdin: stdin, timeout: ossOn ? 120 : 30,
+             cancellation: ossOn ? transfers : nil, idleTimeout: ossOn) { result in
+            Task { @MainActor in
+                if ossOn && transfers !== OSSStore.shared.transfers {
+                    done(.failure(Failure(code: "oss_paused", message: "Cloud settings changed")))
+                } else {
+                    done(result)
+                }
+            }
+        }
     }
 
     /// Debounced, coalescing `index.py update <paths>` for the FSEvents watcher.

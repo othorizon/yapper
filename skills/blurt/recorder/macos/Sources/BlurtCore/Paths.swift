@@ -11,6 +11,15 @@ public enum BlurtPaths {
         env("BLURT_HOME").map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".blurt")
     }
+    #if BLURT_DEV
+    public static var devEnvironment: [String: String] {
+        let cache = home.appendingPathComponent("cache")
+        return ["BLURT_HOME": home.path, "BLURT_WORKSPACE": workspace.path,
+                "XDG_CACHE_HOME": cache.path, "HF_HOME": cache.appendingPathComponent("huggingface").path,
+                "HF_HUB_CACHE": cache.appendingPathComponent("huggingface/hub").path,
+                "TORCH_HOME": cache.appendingPathComponent("torch").path, "UV_CACHE_DIR": cache.appendingPathComponent("uv").path]
+    }
+    #endif
     /// ~/.blurt/config.json (shared with record.py)
     public static var config: URL { home.appendingPathComponent("config.json") }
     /// ~/.blurt/index.db (C3; written only by index.py, opened read-only here)

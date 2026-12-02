@@ -120,8 +120,7 @@ public final class SkillCLI {
     /// Mac where everything was already installed. With UV_OFFLINE=1 the cached packages are used as they are (0.2 s);
     /// only when that fails (nothing cached yet: the first use ever) does it run again online, as before.
     public func read(_ script: String, _ args: [String], timeout: TimeInterval = 60) async throws -> CLIResult {
-        let env = ScriptRunner.extraEnvironment().merging(["BLURT_LANG": Loc.language.hasPrefix("zh") ? "zh" : "en",
-                                                           "UV_OFFLINE": "1"]) { _, mine in mine }
+        let env = ["BLURT_LANG": Loc.language.hasPrefix("zh") ? "zh" : "en", "UV_OFFLINE": "1"]
         if let r = try? await run(script, args, env: env, timeout: min(timeout, SkillCLI.offlineReadTimeout)), r.ok { return r }
         return try await run(script, args, timeout: timeout)
     }
@@ -150,7 +149,7 @@ public final class SkillCLI {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: uv)
         p.arguments = ["run", "-q"] + packages.flatMap { ["--with", $0] } + [url.path] + args
-        p.environment = environment().merging(extra) { _, new in new }
+        p.environment = environment().merging(ScriptRunner.extraEnvironment(script, args)) { _, new in new }.merging(extra) { _, new in new }
         return p
     }
 }

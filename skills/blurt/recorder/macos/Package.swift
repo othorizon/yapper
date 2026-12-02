@@ -36,6 +36,7 @@ var targets: [Target] = [
 ]
 // WP5: IndexReader tests + the 20k-row perf budget (`swift test`; needs Xcode's XCTest, `swift build` ignores it)
 targets.append(.testTarget(name: "BlurtCoreTests", dependencies: ["BlurtCore", "BlurtObjC"], path: "Tests/BlurtCoreTests"))
+targets.append(.testTarget(name: "BlurtAppTests", dependencies: ["BlurtApp", "BlurtCore"], path: "Tests/BlurtAppTests"))
 targets.append(.testTarget(name: "BlurtRemoteKitTests", dependencies: ["BlurtRemoteKit"], path: "Tests/BlurtRemoteKitTests"))
 if sparkle {
     targets.append(.binaryTarget(

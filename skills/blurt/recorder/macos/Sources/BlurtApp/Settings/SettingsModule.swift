@@ -17,9 +17,11 @@ enum SettingsModule {
         FixWatcher.shared.onChange = { _ in
             Spotlight.shared.refreshSoon()
             Retention.sweep()
+            Task { @MainActor in OSSStore.shared.scheduleSync() }
         }
         FixWatcher.shared.start()
         Retention.sweep()
+        Task { @MainActor in OSSStore.shared.startScheduling() }
 
         // Spotlight: from index.db; build the index first when there is none yet (index.py scan, C3)
         Task.detached(priority: .utility) {

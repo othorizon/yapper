@@ -2,7 +2,7 @@
    files at /files/<path>: a v2 session-relative path segment by segment, a v3 absolute path as ONE percent-encoded
    segment (`files/%2FUsers%2Fjohn%2F…`; review.py unquotes it and serves it only from registered stores, session
    dirs and $BLURT_HOME/handoff). */
-import { isAbs, type BlurtHost, type HandoffResult, type OpsResult, type PollResult, type ReviewDoc } from "../host";
+import { isAbs, MissingHandoffFiles, type BlurtHost, type HandoffResult, type OpsResult, type PollResult, type ReviewDoc } from "../host";
 
 export const encodeRel = (rel: string) => String(rel).split("/").map(encodeURIComponent).join("/");
 export const filePath = (p: string) => (isAbs(p) ? encodeURIComponent(p) : encodeRel(p));
@@ -16,7 +16,16 @@ export function createBrowserHost(opts: { base?: string; win?: Window } = {}): B
   }
   async function post(path: string, body: string): Promise<Response> {
     const r = await fetch(base + path, { method: "POST", headers: { "Content-Type": "application/json" }, body });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    if (!r.ok) {
+      if (path === "api/handoff") {
+        const error = await r.json().catch(() => null);
+        if (error?.code === "oss_missing_files" && Array.isArray(error.missing_files)
+            && error.missing_files.every((p: unknown) => typeof p === "string")) {
+          throw new MissingHandoffFiles(error.missing_files);
+        }
+      }
+      throw new Error(`HTTP ${r.status}`);
+    }
     return r;
   }
 
@@ -54,7 +63,16 @@ export function createBrowserHost(opts: { base?: string; win?: Window } = {}): B
     /* review.py POST /api/handoff {uids, what} → {id, path, text}; the page copies the text. Offered only when the
        doc says review.py has it (`_caps` includes "handoff", see ReviewStore.canHandoff). */
     handoff(uids, what) {
-      const r = post("api/handoff", JSON.stringify({ uids, what })).then((x) => x.json() as Promise<HandoffResult>);
+      const request = async () => {
+        const body = JSON.stringify({ uids, what });
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const response = await post("api/handoff", body);
+          const result: HandoffResult = await response.json();
+          if (!result.expires_at || Date.parse(result.expires_at) > Date.now()) return result;
+        }
+        throw new Error("oss_timeout");
+      };
+      const r = request();
       copyLater(r.then((x) => x.text));
       return r;
     },

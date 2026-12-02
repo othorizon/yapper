@@ -8,6 +8,7 @@
    state only where that step changed it (UndoEntry.states), so an agent's state written meanwhile is never undone. */
 import { resolveLang, systemLanguages } from "@blurt/i18n";
 import { actionForKey, canDo, isInbox, KINDS, menuCase, migrate, stateOf, targetOf, type Action, type State } from "@blurt/ui";
+import { MissingHandoffFiles } from "./host";
 import type { BlurtHost, Item, MountOptions, ProjectRef, ReviewDoc, UserOp } from "./host";
 import { fieldLabel, humanizeKey } from "./fields";
 import { makeI18n, SEVERITIES, TYPES, type I18n } from "./i18n";
@@ -381,7 +382,11 @@ export class ReviewStore {
       const r = await h(live.map((i) => i.uid || i.id), what);
       this.showToast(this.t(what === "full" ? "handoff.copied.full" : "handoff.copied.instruction", { id: r.id }), false, "copy");
       this.pollNow();
-    } catch {
+    } catch (error) {
+      if (error instanceof MissingHandoffFiles) {
+        window.alert([this.t("handoff.missing_files"), ...error.paths].join("\n"));
+        return;
+      }
       this.showToast(this.t("handoff.failed"), false, "x");
     }
   };

@@ -1019,6 +1019,8 @@ def adopt_snapshot(m: dict, snap: Path) -> None:
 
 def installed(m: dict) -> bool:
     if not m.get("local", True):
+        if m.get("id") in os.environ.get("BLURT_AVAILABLE_ASR", "").split(","):
+            return True
         # every one of its variables when it needs a pair (Volcengine: App ID + Access Token), else any one
         return (all if m.get("keys_all") else any)(os.environ.get(k) for k in m.get("keys", []))
     if m.get("builtin"):

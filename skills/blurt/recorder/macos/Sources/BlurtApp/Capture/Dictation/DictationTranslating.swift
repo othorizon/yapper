@@ -38,7 +38,7 @@ extension Dictation {
 
     /// What would translate a take now.
     var translateEngine: DictationTranslateRoute.Engine {
-        DictationTranslateRoute.engine(cloudReady: Dictation.translateCloud != nil, useCloud: true, localModel: polishModel != nil)
+        DictationTranslateRoute.engine(cloudReady: CloudStore.route(.translate) != .local, useCloud: true, localModel: polishModel != nil)
     }
 
     /// While listening: the take will be translated (the island's ear shows it).
@@ -109,7 +109,7 @@ extension Dictation {
     func warmTranslator() {
         guard !WarmServer.running("polish-serve"), polishServer?.isRunning != true else { return }
         if polishModel != nil { warmPolish(); return }
-        guard Dictation.translateCloud != nil else { return }
+        guard CloudStore.route(.translate) != .local else { return }
         polishServer = WarmSpawn.start("polish.py", ["serve"], server: "polish-serve")
     }
 
@@ -177,7 +177,7 @@ extension Dictation {
         let engine = DictationTranslateRoute.Engine(rawValue: rec.engine) ?? .none
         // a Translate job set to this Mac on purpose is never second-guessed
         guard CloudStore.setup.choice(.translate) == .auto,
-              DictationTranslateRoute.suggestsCloud(engine: engine, cloudReady: Dictation.translateCloud != nil,
+              DictationTranslateRoute.suggestsCloud(engine: engine, cloudReady: CloudStore.route(.translate) != .local,
                                                     useCloud: true, alreadySaid: said) else { return }
         Dictation.set("translate_cloud_hint", true)
         var t = Island.Toast(text: Loc.t("dictation.translate.toast.cloud_hint", table: "Dictation"),

@@ -776,3 +776,17 @@
 "main.rec.review" = "查看事项";
 "main.rec.copy_request" = "复制「%@」";
 "main.rec.request_copied" = "已复制，请粘贴到 Agent 的对话中";
+
+"main.error.oss_no_credentials" = "未找到云存储的 AccessKey。请在「设置 > 存储」中重新填写。";
+"main.error.oss_auth" = "AccessKey 验证失败。请检查 AccessKey ID 和 Secret。";
+"main.error.oss_no_bucket" = "找不到该 Bucket。请检查名称和地域。";
+"main.error.oss_forbidden" = "没有写入该 Bucket 的权限。请检查权限策略。";
+"main.error.oss_network" = "无法连接云存储服务。请检查网络或 Endpoint。";
+"main.error.oss_upload_failed" = "无法上传文件到云存储。请稍后重试。";
+"main.error.oss_save_failed" = "无法保存云存储设置。请检查钥匙串和文件权限后重试。";
+"main.error.oss_read_failed" = "无法下载测试文件。请检查存储桶的读取权限。";
+"main.error.oss_cleanup_failed" = "部分文件无法移到废纸篓。请检查文件权限后重试。";
+"main.error.oss_trash_unsupported" = "此系统无法将文件移到废纸篓。";
+"main.error.oss_archive_changed" = "云端副本已更改或不存在。本机文件已保留，请重新同步。";
+"main.error.oss_missing_files" = "部分文件在本机和云端都找不到。";
+"main.error.oss_paused" = "云存储设置已更改。请重试。";

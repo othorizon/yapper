@@ -1382,7 +1382,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             let now = self.model.items(uids: items.map(\.uid)).filter { !$0.discarded && !$0.readOnly }
             // what handoff.py --mark moves: new, to do (and handed off again, which stays as it is)
             let moving = now.filter { ["new", "todo"].contains($0.state) }
-            switch await Scripts.awaiting({ Scripts.handoff(now.map(\.uid), done: $0) }) {
+            var result = await Scripts.awaiting { Scripts.handoff(now.map(\.uid), done: $0) }
+            // The Mac can sleep between the script's reply and this main-actor clipboard write.
+            if case .success(let data) = result, Self.handoffExpired(data) {
+                result = await Scripts.awaiting { Scripts.handoff(now.map(\.uid), done: $0) }
+            }
+            if case .success(let data) = result, Self.handoffExpired(data) {
+                result = .failure(.init(code: "oss_timeout", message: "Link expired"))
+            }
+            switch result {
             case .success(let o):
                 step.value = moving.map { ($0.uid, $0.state) }
                 step.after = Dictionary(moving.map { ($0.uid, "handed_off") }, uniquingKeysWith: { a, _ in a })
@@ -1401,6 +1409,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             }
         }
     }
+    static func handoffExpired(_ result: [String: Any], now: Date = Date()) -> Bool {
+        guard let text = result["expires_at"] as? String else { return false }
+        return ISO8601DateFormatter().date(from: text).map { $0 <= now } ?? true
+    }
+
     /// A hand-off being written (⌘↩ pressed twice: one note).
     private var handingOff = false
 
@@ -2175,6 +2188,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     func windowWillClose(_ notification: Notification) {
         saveState(open: false)
+        shownFullPage?.didHide()
         page?.didHide()
         palette.close()
         if QLPreviewPanel.sharedPreviewPanelExists(), QLPreviewPanel.shared().isVisible { QLPreviewPanel.shared().orderOut(nil) }

@@ -409,18 +409,24 @@ def _session_of(item: dict) -> Path | None:
     return Path(s) if s else None
 
 
-def _asset_name(adir: Path, src: Path, clip: bool = False) -> Path:
+def _asset_name(adir: Path, src: Path, clip: bool = False, *, item: dict) -> Path:
     ext = src.suffix.lower() or ".bin"
+    names = [p.name for p in adir.glob("*")]
+    names.extend(Path(f["path"]).name for f in item.get("frames") or [] if isinstance(f, dict) and f.get("path"))
+    if item.get("clip"):
+        names.append(Path(item["clip"]).name)
     if clip:
         name, n = f"clip{ext}", 2
-        while (adir / name).exists():
+        while name in names:
             name, n = f"clip-{n}{ext}", n + 1
         return adir / name
     marked = ".marked" if src.name.endswith(f".marked{src.suffix}") else ""
-    taken = {int(m.group(1)) for p in adir.glob("*") if (m := re.match(r"(\d+)\.", p.name))} if adir.is_dir() else set()
-    n = 1
-    while n in taken:
-        n += 1
+    # Keep the high-water mark even when cleanup removes every numbered picture or Undo drops its reference.
+    counter = media_path(adir, ".frame-sequence")
+    previous = int(counter.read_text()) if counter.exists() else 0
+    n = 1 + max([previous, *(int(m[1]) for name in names if (m := re.match(r"(\d+)\.", name)))])
+    adir.mkdir(parents=True, exist_ok=True)
+    write_text_atomic(counter, str(n))
     return adir / f"{n}{marked}{ext}"
 
 
@@ -450,7 +456,7 @@ def import_media(item: dict, key: str, value, ctx: Path | None, root: Path, *, a
             fail(f"{p}: media path is outside its store or session", "bad_media_path")
         if not src.is_file():
             if owned is not None:
-                return stored(_asset_name(owned, src, clip))
+                return stored(_asset_name(owned, src, clip, item=item))
             if src.is_relative_to(real(root)):
                 return os.path.relpath(src, root).replace(os.sep, "/")
             # An unfinished/legacy session can name a frame before it is written. Keep a missing assets reference;
@@ -459,7 +465,7 @@ def import_media(item: dict, key: str, value, ctx: Path | None, root: Path, *, a
         assets = media_path(root, "assets")
         if assets in src.parents and (owned is None or src.is_relative_to(owned)):
             return stored(src)
-        dst = media_path(root, str(_asset_name(_asset_dir(root, item["uid"]), src, clip)))
+        dst = media_path(root, str(_asset_name(_asset_dir(root, item["uid"]), src, clip, item=item)))
         st.link_or_copy(src, dst)
         return stored(dst)
     if key == "clip":
@@ -529,7 +535,7 @@ def attach(ref: str, frames: list[str], files: list[str], text: str | None, rest
             adir = media_path(root, str(_asset_dir(root, it["uid"]).relative_to(root)))
             adir.mkdir(parents=True, exist_ok=True)
             dst, n = adir / Path(f).name, 2
-            while dst.exists():  # its own name kept (the agent and the user read it), numbered if taken
+            while dst.exists() or str(dst) in (it.get("attachments") or []):  # its own name kept (the agent and the user read it), numbered if taken
                 dst, n = adir / f"{Path(f).stem}-{n}{Path(f).suffix}", n + 1
             shutil.copyfile(f, dst)
             kept.append(str(dst))
@@ -1648,12 +1654,16 @@ def reindex_touched() -> None:
     cost of the write that already happened."""
     paths = list(dict.fromkeys(TOUCHED))
     TOUCHED.clear()
+    reindex_paths(paths)
+
+
+def reindex_paths(paths) -> None:
     if not paths or os.environ.get("BLURT_NO_INDEX") or not (blurt_home() / "index.db").is_file():
         return
     try:
         import index  # noqa: PLC0415
         with contextlib.redirect_stdout(io.StringIO()):
-            index.update_paths(paths)
+            index.update_paths(list(paths))
     except (Exception, SystemExit):
         pass
 

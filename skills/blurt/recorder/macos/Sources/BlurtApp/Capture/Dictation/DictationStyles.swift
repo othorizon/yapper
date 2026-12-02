@@ -97,7 +97,7 @@ extension Dictation {
 
     /// Polish is on but nothing can run it — no local polish model downloaded, no cloud model: every style would read
     /// the same (the words as said), so a style change says what it takes instead of pretending.
-    var stylesNeedModel: Bool { Dictation.polishOn && polishModel == nil && DictationCloud.payload() == nil }
+    var stylesNeedModel: Bool { Dictation.polishOn && polishModel == nil && !DictationCloud.ready }
 
     /// "Changing styles needs a polish model" with Download…, each time a style is asked for (⇧, ⌥L) while there is none.
     func sayStylesNeedModel(via: String) {
@@ -322,7 +322,7 @@ extension Dictation {
     /// The structuring pass for the last take, once (reformat-last, the chip): the same model pass Structured runs at
     /// key-up, on Light's text (the transcript when there is none). Off the dictation's path.
     func withStructured(_ lp: DictationLastPaste, _ then: @escaping () -> Void) {
-        guard lp.structured == nil, !lp.structuredTried, Dictation.polishOn, polishModel != nil || DictationCloud.payload() != nil else { return then() }
+        guard lp.structured == nil, !lp.structuredTried, Dictation.polishOn, polishModel != nil || DictationCloud.ready else { return then() }
         lp.structuredTried = true
         let src = lp.light ?? lp.raw
         guard !src.isEmpty else { return then() }

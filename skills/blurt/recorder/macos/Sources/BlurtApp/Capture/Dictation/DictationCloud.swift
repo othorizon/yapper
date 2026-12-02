@@ -25,7 +25,7 @@ enum DictationCloud {
     static func payload() -> [String: Any]? { CloudStore.payload(.polish) }
 
     /// polish runs in the cloud: what the reminder and the rows ask
-    static var ready: Bool { payload() != nil }
+    static var ready: Bool { CloudStore.route(.polish) != .local }
 
     /// How much longer than the local model's limit the app waits for an answer: polish.py's cloud limit (4 s and
     /// 6 ms a character, polish_cloud) — after it the local model answers instead.
@@ -35,7 +35,7 @@ enum DictationCloud {
 
     enum Key {
         static func read(_ p: Provider) -> String? { CloudStore.Key.read(p.rawValue) }
-        static func has(_ p: Provider) -> Bool { read(p) != nil }
+        static func has(_ p: Provider) -> Bool { CloudStore.Key.has(p.rawValue) }
     }
 
     // MARK: what the cloud model is told besides the dictation

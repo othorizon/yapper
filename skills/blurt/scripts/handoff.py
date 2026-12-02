@@ -15,16 +15,22 @@ Claude Code and Codex read local images directly.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import datetime
 import json
 import os
 import re
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+import items as item_storage
 import jobs  # noqa: E402
+import oss_sync  # noqa: E402
+from _common import real  # noqa: E402
 
 ITEMS_PY = SCRIPTS / "items.py"
 PROJECTS_PY = SCRIPTS / "projects.py"
@@ -32,9 +38,10 @@ PROJECTS_PY = SCRIPTS / "projects.py"
 
 # ------------------------------------------------------------------ the storage CLIs (P1: items.py, projects.py)
 class CliError(Exception):
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, missing_files: list[str] | None = None):
         super().__init__(message)
         self.code = code
+        self.missing_files = missing_files
 
 
 def cli(script: Path, *args: str, timeout: float = 60) -> dict:
@@ -141,6 +148,18 @@ T = {
         "instr_many": "Please handle these {n} items — details and screenshots are in {path}. Report back on each with "
                       "the blurt MCP tool mark_fixed when you start and when you're done; if that fails, run the command "
                       "in the note.",
+        "instr_one_oss": "Please handle {id} — details and screenshots are at {url}. The link and every file link inside "
+                         "expire at {expires_at}. Download this file and all referenced screenshots and attachments to a "
+                         "local folder first, then continue working. Report back with the blurt MCP tool mark_fixed when "
+                         "you start and when you're done; if that fails, run the command in the note.",
+        "instr_many_oss": "Please handle these {n} items — details and screenshots are at {url}. The link and every file "
+                          "link inside expire at {expires_at}. Download this file and all referenced screenshots and "
+                          "attachments to a local folder first, then continue working. Report back on each with the blurt "
+                          "MCP tool mark_fixed when you start and when you're done; if that fails, run the command in "
+                          "the note.",
+        "oss_note_notice": "> **Link expiry**: This file and all screenshot/attachment links below expire at {expires_at}. "
+                           "Download this file and all linked files to a local directory before "
+                           "starting work.",
     },
     "zh": {
         "title_one": "{project} · {id}", "title_many": "{project} 的 {n} 个事项", "title_bare": "{n} 个事项",
@@ -159,12 +178,18 @@ T = {
         "severity": {"critical": "严重", "high": "高", "medium": "中", "low": "低"},
         "instr_one": "请处理 {id}，详情和截图见 {path}。开始和做完时用 blurt MCP 工具 mark_fixed 报告；调用失败就运行说明里的命令。",
         "instr_many": "请处理这 {n} 个事项，详情和截图见 {path}。开始和做完时用 blurt MCP 工具 mark_fixed 逐条报告；调用失败就运行说明里的命令。",
+        "instr_one_oss": "请处理 {id}，详情和截图见 {url}。链接于 {expires_at} 过期。请先下载说明、截图和附件，再继续工作。开始和做完时用 blurt MCP 工具 mark_fixed 报告；调用失败就运行说明里的命令。",
+        "instr_many_oss": "请处理这 {n} 个事项，详情和截图见 {url}。链接于 {expires_at} 过期。请先下载说明、截图和附件，再继续工作。开始和做完时用 blurt MCP 工具 mark_fixed 逐条报告；调用失败就运行说明里的命令。",
+        "oss_note_notice": "> **链接有效期提示**：链接于 {expires_at} 过期。请先下载说明、截图和附件，再继续工作。",
     },
 }
 
 
-def instruction(lang: str, ids: list[str], note: Path) -> str:
+def instruction(lang: str, ids: list[str], note: Path, *, url: str | None = None, expires_at: str | None = None) -> str:
     t = T[lang]
+    if url:
+        return (t["instr_one_oss"].format(id=ids[0], url=url, expires_at=expires_at) if len(ids) == 1
+                else t["instr_many_oss"].format(n=len(ids), url=url, expires_at=expires_at))
     return (t["instr_one"].format(id=ids[0], path=note) if len(ids) == 1
             else t["instr_many"].format(n=len(ids), path=note))
 
@@ -191,7 +216,7 @@ def _text(v) -> str:
     return str(v).strip()
 
 
-def frames_of(it: dict) -> list[tuple[Path, dict]]:
+def frames_of(it: dict, *, include_archived: bool = False) -> list[tuple[Path, dict]]:
     """The item's frames that exist, as absolute paths (front-matter paths are relative to the store)."""
     store = Path(it["store"]) if it.get("store") else None
     out = []
@@ -203,12 +228,18 @@ def frames_of(it: dict) -> list[tuple[Path, dict]]:
             if store is None:
                 continue
             p = store / p
-        if p.is_file():
+        if include_archived or p.is_file():
             out.append((p.resolve(), f))
     return out
 
 
-def render_item(n: int, it: dict, lang: str, show_project: bool = False) -> str:
+def render_item(
+    n: int,
+    it: dict,
+    lang: str,
+    show_project: bool = False,
+    url_map: dict[Path, str] | None = None,
+) -> str:
     t = T[lang]
     kind = it.get("kind") or "item"
     meta = [f"uid {it['uid']}", t["kind"].get(kind, kind)]
@@ -248,22 +279,43 @@ def render_item(n: int, it: dict, lang: str, show_project: bool = False) -> str:
     refs = [r for r in (it.get("code_refs") or []) if _text(r)] if isinstance(it.get("code_refs"), list) else []
     if refs:
         parts.append(f"**{t['code']}** " + ", ".join(f"`{_text(r)}`" for r in refs))
-    # v1.0.23: files the user dropped on the item (a PDF, a video…), referenced where they are
+    # v1.0.23: files the user dropped on the item (a PDF, a video…), referenced where they are (or presigned OSS URLs)
     files = [a for a in (it.get("attachments") or []) if isinstance(a, str) and a] if isinstance(it.get("attachments"), list) else []
     if files:
-        parts.append(f"**{t['files']}**\n" + "\n".join(f"- `{a}`" + ("" if Path(a).exists() else f" ({t['missing']})") for a in files))
-    for i, (p, f) in enumerate(frames_of(it), 1):
+        lines = []
+        for a in files:
+            ap = Path(a)
+            if url_map is not None:
+                u = url_map.get(real(ap))
+                if u:
+                    lines.append(f"- `{ap.name}`: {u}")
+                    continue
+            lines.append(f"- `{a}`" + ("" if ap.exists() else f" ({t['missing']})"))
+        parts.append(f"**{t['files']}**\n" + "\n".join(lines))
+    for i, (p, f) in enumerate(frames_of(it, include_archived=url_map is not None), 1):
         label = f"{t['frame']} {i}"
         if _mmss(f.get("t")) is not None:
             label += f" · {_mmss(f.get('t'))}"
         cap = _text(f.get("caption")).replace("]", ")").replace("[", "(").replace("\n", " ")
         if cap:
             label += f" — {cap}"
-        parts.append(f"![{label}]({_link(p)})")
+        target = url_map.get(real(p)) if url_map is not None else None
+        parts.append(f"![{label}]({target or _link(p)})")
     return "\n\n".join(parts)
 
 
-def render(hid: str, created: str, items: list[dict], proj: dict | None, lang: str, to: str = "external") -> str:
+def render(
+    hid: str,
+    created: str,
+    items: list[dict],
+    proj: dict | None,
+    lang: str,
+    to: str = "external",
+    *,
+    url_map: dict[Path, str] | None = None,
+    ttl_minutes: int | None = None,
+    expires_at: str | None = None,
+) -> str:
     t = T[lang]
     same = proj is not None
     pname = (proj or {}).get("name") or ""
@@ -279,6 +331,8 @@ def render(hid: str, created: str, items: list[dict], proj: dict | None, lang: s
           f"items: {json.dumps([i['uid'] for i in items])}", f"to: {to}", f"lang: {lang}", "---"]
     rule = t["rule_external"]
     intro = []
+    if ttl_minutes and expires_at:
+        intro.append(t["oss_note_notice"].format(ttl=ttl_minutes, expires_at=expires_at))
     if same and proj.get("id") != "inbox" and proj.get("path"):
         intro.append(t["folder"].format(path=proj["path"]))
     # the fallback names the item when there is one (nothing to fill in), and asks the agent for its name so the
@@ -289,8 +343,9 @@ def render(hid: str, created: str, items: list[dict], proj: dict | None, lang: s
     start = f"{cmd} state {uid} --state in_progress --agent {who}"
     end = f"{cmd} state {uid} --state to_verify --claim fixed --note \"…\" --agent {who}"
     intro += [t["mcp"], t["nomcp"].format(start=start, end=end), t["verify"], rule]
-    body = [f"# {title}", "\n".join(intro)] + [render_item(n, it, lang, show_project=not same)
-                                                for n, it in enumerate(items, 1)]
+    body = [f"# {title}", "\n".join(intro)] + [
+        render_item(n, it, lang, show_project=not same, url_map=url_map) for n, it in enumerate(items, 1)
+    ]
     return "\n".join(fm) + "\n" + "\n\n".join(body) + "\n"
 
 
@@ -361,8 +416,34 @@ def front_matter(text: str) -> dict:
     return out
 
 
+def _referenced_files(items: list[dict]) -> list[Path]:
+    paths = {}
+    for it in items:
+        for path, _ in frames_of(it, include_archived=True):
+            paths[real(path)] = None
+        for path in it.get("attachments") or []:
+            if isinstance(path, str) and path:
+                paths[real(path)] = None
+    return list(paths)
+
+
+def _read_keychain_pair(slot: str) -> dict:
+    """Read only for a user-requested external handoff. Secrets stay in this process."""
+    def read(account):
+        result = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", "Blurt Cloud Storage",
+                                 "-a", account, "-w"], capture_output=True, text=True, timeout=30)
+        return result.stdout.rstrip("\n") if result.returncode == 0 else ""
+    try:
+        if slot:
+            pair = json.loads(read(slot))
+            return pair if isinstance(pair, dict) else {}
+        return {name: read(name) for name in ("access_key_id", "access_key_secret")}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+
 def create(refs: list[str], lang: str | None = None, to: str = "external", mark: bool = False,
-           items: list[dict] | None = None) -> dict:
+           items: list[dict] | None = None, oss_override: dict | None = None, *, local_only: bool = False) -> dict:
     """Write a note for these items. `items` = already-fetched items, else each REF is looked up."""
     lang = ui_lang(lang)
     its = items if items is not None else [item(r) for r in refs]
@@ -384,13 +465,94 @@ def create(refs: list[str], lang: str | None = None, to: str = "external", mark:
             it["_project"] = rows.get(it.get("project")) or {"name": it.get("project")}
     hid = next_id()
     note = handoff_dir() / f"{hid}.md"
-    text = render(hid, jobs.now_iso(), uniq, proj, lang, to)
+    created_iso = jobs.now_iso()
+    text = render(hid, created_iso, uniq, proj, lang, to)
     tmp = note.with_name(f".{note.name}.tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, note)
-    if mark:  # only what can still be handed off (K3: new, to do, or handed off again); the rest keep their state
-        mark_external(hid, [it["uid"] for it in uniq if it.get("state") in ("new", "todo", "handed_off")])
+
+    mark_uids = [it["uid"] for it in uniq if mark and it.get("state") in ("new", "todo", "handed_off")]
+    try:
+        cfg = oss_sync.load_oss_config(oss_override)
+        if not local_only and cfg.enabled:
+            if (oss_override is None and sys.platform == "darwin" and os.environ.get("BLURT_TEST_COMMANDS") != "1" and
+                    not (cfg.access_key_id and cfg.access_key_secret)):
+                raw = (oss_sync.global_config().get("storage") or {}).get("oss") or {}
+                pair = _read_keychain_pair(raw.get("credential_slot", ""))
+                cfg.access_key_id = pair.get("access_key_id", "")
+                cfg.access_key_secret = pair.get("access_key_secret", "")
+            client = oss_sync.ObjectStorageClient(cfg)
+            keys = oss_sync.ensure_archived(client, _referenced_files(uniq))
+            ttl_minutes = cfg.link_ttl_minutes
+            def publish():
+                now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+                expires = now + datetime.timedelta(minutes=ttl_minutes)
+                expires_at = expires.astimezone().isoformat(timespec="seconds")
+                urls = {p: client.presign_get(k, ttl_minutes * 60, now) for p, k in keys.items()}
+                cloud_text = render(hid, created_iso, uniq, proj, lang, to, url_map=urls,
+                                    ttl_minutes=ttl_minutes, expires_at=expires_at)
+                key = oss_sync._join_key(oss_sync.source_prefix(cfg), "shares", uuid.uuid4().hex, note.name)
+                client.put_bytes(key, cloud_text.encode(), "text/markdown; charset=utf-8")
+                oss_sync.record_published_note(cfg)
+                result = describe(hid, cloud_text, url=client.presign_get(key, ttl_minutes * 60, now),
+                                  ttl_minutes=ttl_minutes, expires_at=expires_at)
+                return result, expires
+
+            result, expires = publish()
+            with _cloud_handoff_state(hid, mark_uids):
+                # Lock waits and item/index writes can exhaust even a freshly published note.
+                margin = datetime.timedelta(seconds=2)
+                if datetime.datetime.now(datetime.timezone.utc) + margin >= expires:
+                    result, expires = publish()
+                cfg.check_active()
+                if datetime.datetime.now(datetime.timezone.utc) + margin >= expires:
+                    raise oss_sync.OSSError("oss_timeout", "Links expired while preparing the instruction")
+                return result
+    except oss_sync.OSSError as e:
+        raise CliError(e.code, str(e), e.missing_files) from None
+    except item_storage.ItemsError as e:
+        raise CliError(e.code, str(e)) from None
+    except TimeoutError as e:
+        raise CliError("locked", str(e)) from None
+    except OSError as e:
+        raise CliError("oss_upload_failed", str(e)) from None
+
+    mark_external(hid, mark_uids)
     return describe(hid, text)
+
+
+@contextlib.contextmanager
+def _cloud_handoff_state(hid: str, uids: list[str]):
+    """Serialize state changes through delivery and roll them back if the note cannot be delivered."""
+    paths = []
+    for uid in uids:
+        path, _, merged = item_storage.locate(None, uid)
+        if path is None and not merged:
+            raise CliError("no_item", f"no item {uid}")
+        if path and not merged:
+            paths.append(path)
+    stores = {s.root: s for s in (item_storage.st.store_of_item(path) for path in paths)}
+    originals = {}
+    with contextlib.ExitStack() as locks:
+        for root in sorted(stores):
+            locks.enter_context(stores[root].lock())
+        try:
+            for path in paths:
+                it = item_storage.load(path)
+                if item_storage.state_of(it) not in ("new", "todo", "handed_off"):
+                    continue
+                originals[path] = path.read_text(encoding="utf-8")
+                item_storage.set_state(it, "handed_off", {"to": "external", "handoff": hid}, "user")
+                it["updated"] = item_storage.now_iso()
+                item_storage.st.write_item(path, it)
+                item_storage.touch_batch(it)
+            item_storage.reindex_paths(originals)
+            yield
+        except BaseException:
+            for path, original in originals.items():
+                item_storage.write_text_atomic(path, original)
+            item_storage.reindex_paths(originals)
+            raise
 
 
 def mark_external(hid: str, uids: list[str]) -> None:
@@ -398,7 +560,14 @@ def mark_external(hid: str, uids: list[str]) -> None:
         set_work(uids, "handed_off", to="external", handoff=hid, by="user")
 
 
-def describe(hid: str, text: str | None = None) -> dict:
+def describe(
+    hid: str,
+    text: str | None = None,
+    *,
+    url: str | None = None,
+    ttl_minutes: int | None = None,
+    expires_at: str | None = None,
+) -> dict:
     note = handoff_dir() / f"{hid}.md"
     if text is None:
         try:
@@ -410,8 +579,19 @@ def describe(hid: str, text: str | None = None) -> dict:
     body = strip_front_matter(text)
     ids = re.findall(r"^## \d+\. (\S+) · ", body, re.M) or uids
     lang = fm.get("lang") if fm.get("lang") in T else "en"
-    return {"ok": True, "id": hid, "path": str(note), "instruction": instruction(lang, ids, note), "full": body,
-            "items": uids}
+    out = {
+        "ok": True,
+        "id": hid,
+        "path": str(note),
+        "instruction": instruction(lang, ids, note, url=url, expires_at=expires_at),
+        "full": body,
+        "items": uids,
+    }
+    if url:
+        out["url"] = url
+        out["ttl_minutes"] = ttl_minutes
+        out["expires_at"] = expires_at
+    return out
 
 
 def emit(obj: dict) -> None:
@@ -437,12 +617,21 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--lang", choices=["en", "zh", "zh-Hans"])
     s.add_argument("--to", choices=["external"], default="external", help="(the only one; accepted for old callers)")
     s.add_argument("--mark", action="store_true")
+    s.add_argument("--oss-stdin", action="store_true", help="Read OSS credentials JSON from stdin")
     s = sub.add_parser("get")
     s.add_argument("id")
     a = p.parse_args(argv)
     try:
         if a.cmd == "create":
-            emit(create(a.items, a.lang, a.to, a.mark))
+            oss_override = None
+            if a.oss_stdin:
+                raw = sys.stdin.read().strip()
+                if raw:
+                    try:
+                        oss_override = json.loads(raw)
+                    except ValueError as e:
+                        fail("bad_args", f"invalid OSS stdin JSON: {e}")
+            emit(create(a.items, a.lang, a.to, a.mark, oss_override=oss_override))
         else:
             if not re.fullmatch(r"H-\d{4,}", a.id):
                 fail("bad_args", "a hand-off id looks like H-0012")

@@ -58,6 +58,10 @@ enum CloudStore {
     }
 
     private static func loadOrMigrate() -> CloudSetup {
+        #if BLURT_DEV
+        // Dev has no previous edition to import. This also keeps first launch off the Keychain.
+        return CloudSetup(json: recordConfig()["cloud"] as? [String: Any])
+        #else
         if let o = recordConfig()["cloud"] as? [String: Any] {
             let s = CloudSetup(json: o)
             guard (o["v"] as? Int ?? 1) < 2 else { return s }
@@ -88,6 +92,7 @@ enum CloudStore {
         setRecordConfig("cloud", s.json)
         emit(["event": "cloud_migrated", "services": s.services.map(\.id), "jobs": Dictionary(uniqueKeysWithValues: s.jobs.map { ($0.key.rawValue, choiceName($0.value)) })])
         return s
+        #endif
     }
 
     // MARK: services and their keys
@@ -99,7 +104,7 @@ enum CloudStore {
         lock.lock()
         if let k = keyed[s.id] { lock.unlock(); return k }
         lock.unlock()
-        let has = key(s) != nil
+        let has = Key.has(s.id) || (s.preset == "dashscope" && !Key.testBuild && CloudSpeech.Key.has(CloudSpeech.dashScopeModel))
         lock.lock(); keyed[s.id] = has; lock.unlock()
         return has
     }
@@ -201,7 +206,9 @@ enum CloudStore {
     // MARK: where a job goes
 
     static func route(_ job: CloudJob) -> CloudRoute {
-        CuratedRouting.resolve(job, choice: setup.choice(job), connected: connected, list: CuratedModels.list)
+        let choice = setup.choice(job)
+        if choice == .local { return .local }
+        return CuratedRouting.resolve(job, choice: choice, connected: connected, list: CuratedModels.list)
     }
 
     /// A model Blurt didn't measure on a job: the curated option to switch to (CuratedRouting.recommendation).
@@ -248,6 +255,11 @@ enum CloudStore {
             [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
         }
 
+        static func has(_ account: String) -> Bool {
+            if testBuild { return read(account) != nil }
+            return credentialExists(query(account))
+        }
+
         static func read(_ account: String) -> String? {
             if testBuild {
                 testLock.lock(); defer { testLock.unlock() }
@@ -289,4 +301,13 @@ enum CloudStore {
 func M(_ key: String, _ args: CVarArg...) -> String {
     let fmt = Loc.string(key, table: "Models")
     return args.isEmpty ? fmt : String(format: fmt, locale: Loc.locale, arguments: args)
+}
+
+// Presence checks must never request password data or show authentication UI.
+func credentialExists(_ query: [String: Any]) -> Bool {
+    var metadata = query
+    metadata[kSecReturnAttributes as String] = true
+    metadata[kSecMatchLimit as String] = kSecMatchLimitOne
+    metadata[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+    return SecItemCopyMatching(metadata as CFDictionary, nil) == errSecSuccess
 }

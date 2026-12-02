@@ -651,7 +651,9 @@ def swift_build(scratch: Path, triple: str | None = None) -> Path | None:
     """`swift build -c release` (Command Line Tools are enough) → the blurt-recorder executable, or None."""
     cmd = ["swift", "build", "-c", "release", "--package-path", str(SWIFT_DIR), "--scratch-path", str(scratch),
            "--product", "blurt-recorder"]
-    if test_hooks():  # a build for tests: the app honours BLURT_TEST_* (main.swift); every other build ignores them
+    if Path(__file__).with_name(".dev-edition").exists():
+        cmd += ["-Xswiftc", "-DBLURT_DEV"]
+    elif test_hooks():  # a build for tests: the app honours BLURT_TEST_* (main.swift); every other build ignores them
         cmd += ["-Xswiftc", "-DBLURT_TEST_HOOKS"]
     if triple:
         cmd += ["--triple", triple]
@@ -711,7 +713,8 @@ def native_binary(build: bool = True) -> Path | None:
     if os.environ.get("BLURT_UNIVERSAL"):  # release builds: arm64 + x86_64 in one binary
         parts = []
         for arch in ("arm64", "x86_64"):
-            built = swift_build(scratch, f"{arch}-apple-macosx13.0")
+            built = swift_build(scratch / arch if Path(__file__).with_name(".dev-edition").exists() else scratch,
+                                f"{arch}-apple-macosx13.0")
             if not built:
                 return None
             parts.append(str(built))
@@ -773,8 +776,9 @@ def native_binary(build: bool = True) -> Path | None:
     if car.exists():
         shutil.copy(car, APP_BUNDLE / "Contents" / "Resources" / "Assets.car")
     stamp.write_text(digest)          # before signing: the signature seals Resources/
-    sign_app(APP_BUNDLE)
-    ensure_app_installed(force=True)
+    if not Path(__file__).with_name(".dev-edition").exists():
+        sign_app(APP_BUNDLE)
+        ensure_app_installed(force=True)
     return exe
 
 
@@ -802,6 +806,8 @@ def ensure_app_installed(force: bool = False) -> Path | None:
     """Keep a double-clickable recorder where people look for apps — done automatically on first use / update.
     Opt out with ~/.blurt/config.json → {"record": {"install_app": false}}. With a non-default BLURT_HOME (tests, CI)
     nothing is installed unless that config says {"install_app": true} — a test build must never replace the real app."""
+    if Path(__file__).with_name(".dev-edition").exists():
+        return None  # installed Dev bundles are signed only by the build host
     setting = global_config().get("record", {}).get("install_app")
     if setting is False or (setting is not True and "BLURT_HOME" in os.environ):
         return None
@@ -967,6 +973,8 @@ def cmd_start(a) -> None:
     cmd_file = session / ".cmd"
     cmd_file.unlink(missing_ok=True)
     started = datetime.now().astimezone().isoformat(timespec="seconds")
+    pending = session / ".recording-pending"
+    pending.touch()
     save_json(STATE_FILE, {"pid": os.getpid(), "session": str(session), "engine": engine, "started_at": started})
     meta = {"started_at": started, "engine": engine}
     out(f"SESSION {session}  engine={engine}")
@@ -1003,6 +1011,7 @@ def cmd_start(a) -> None:
     n_markers = sum(1 for l in events.open(encoding="utf-8") if '"marker"' in l) if events.exists() else 0
     meta.update({k: v for k, v in result.items() if k not in ("event", "file")}, video=final.name, duration=dur)
     save_json(session / "meta.json", meta)
+    pending.unlink()
     shots = session / "shots.jsonl"
     n_shots = len({json.loads(l)["n"] for l in shots.open(encoding="utf-8") if l.strip()}) if shots.exists() else 0
     extra = {k: result[k] for k in ("recovered", "lost_seconds", "ended_early") if k in result}

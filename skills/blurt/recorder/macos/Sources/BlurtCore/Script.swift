@@ -66,6 +66,12 @@ public enum ShellEnv {
     public static func agentEnvironment() -> [String: String] {
         var env = inherited.merging(loginShell) { _, fromShell in fromShell }
         for (k, v) in inherited where k.hasPrefix("BLURT_") { env[k] = v }
+        #if BLURT_DEV
+        // A login shell may point to production caches or an older executable.
+        env = env.filter { DevProfile.inherited($0.key) }
+        env.merge(BlurtPaths.devEnvironment) { _, dev in dev }
+        if let exe = Bundle.main.executablePath { env["BLURT_APP_BIN"] = exe }
+        #endif
         env["PATH"] = path
         env["BLURT_APP"] = "1"
         // this executable answers `--speech` (macOS's recogniser for transcribe.py's `apple` backend)
@@ -134,13 +140,50 @@ public enum ScriptError: Error, CustomStringConvertible {
     }
 }
 
+/// All transfers started with one cloud configuration. Revocation also covers a process still launching.
+public final class ScriptCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var processes = [ObjectIdentifier: Process]()
+    private var cancelled = false
+    public init() {}
+
+    fileprivate func launch(_ process: Process) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !cancelled else { throw CancellationError() }
+        try process.run()
+        processes[ObjectIdentifier(process)] = process
+    }
+
+    fileprivate func finished(_ process: Process) {
+        lock.lock()
+        processes.removeValue(forKey: ObjectIdentifier(process))
+        lock.unlock()
+    }
+
+    public func cancel() {
+        lock.lock()
+        cancelled = true
+        let active = Array(processes.values)
+        lock.unlock()
+        for process in active where process.isRunning {
+            kill(process.processIdentifier, SIGKILL)
+        }
+    }
+}
+
 /// What one run() collects, behind a lock (pipes are drained on background queues).
 private final class RunState: @unchecked Sendable {
     private let lock = NSLock()
     private var out = Data(), err = Data(), timedOut = false
     var cont: CheckedContinuation<Data, Error>?
 
-    func append(_ d: Data, out isOut: Bool) { lock.lock(); if isOut { out.append(d) } else { err.append(d) }; lock.unlock() }
+    private var lastOutput = ProcessInfo.processInfo.systemUptime
+    func idle(for seconds: TimeInterval) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return ProcessInfo.processInfo.systemUptime - lastOutput >= seconds
+    }
+    func append(_ d: Data, out isOut: Bool) { lock.lock(); lastOutput = ProcessInfo.processInfo.systemUptime; if isOut { out.append(d) } else { err.append(d) }; lock.unlock() }
     func markTimedOut() { lock.lock(); timedOut = true; lock.unlock() }
     func snapshot() -> (Data, Data, Bool) { lock.lock(); defer { lock.unlock() }; return (out, err, timedOut) }
     func finish(_ r: Result<Data, Error>) {
@@ -153,7 +196,7 @@ public final class ScriptRunner {
     public static let shared = ScriptRunner()
     /// Variables every script gets on top of the login shell's (the app's cloud speech keys from the Keychain:
     /// CloudSpeech); they win over the shell's.
-    public static var extraEnvironment: () -> [String: String] = { [:] }
+    public static var extraEnvironment: (String, [String]) -> [String: String] = { _, _ in [:] }
     public init() {}
 
     /// uv on the user's PATH (login shell), else ~/.blurt/bin/uv. Looked up each time: onboarding may install it.
@@ -179,15 +222,32 @@ public final class ScriptRunner {
         p.arguments = ["run", "-q", try scriptURL(script).path] + args
         // BLURT_LANG: the app's own UI language (its --lang or per-app language), which a script can't read from
         // config or the global AppleLanguages — handoff.ui_lang() reads it first
-        p.environment = ShellEnv.agentEnvironment().merging(ScriptRunner.extraEnvironment()) { _, mine in mine }
+        p.environment = ShellEnv.agentEnvironment().merging(ScriptRunner.extraEnvironment(script, args)) { _, mine in mine }
             .merging(["BLURT_LANG": Loc.language.hasPrefix("zh") ? "zh" : "en"]) { _, mine in mine }
         return p
     }
 
     /// `uv run -q <script> args…` → stdout. Throws .failed on a non-zero exit (stdout kept: the C2 CLIs explain
     /// themselves there), .timeout after `timeout` seconds (the process is terminated).
-    public func run(_ script: String, _ args: [String], stdin: Data? = nil, timeout: TimeInterval = 60) async throws -> Data {
+    public func run(_ script: String, _ args: [String], stdin: Data? = nil, timeout: TimeInterval = 60,
+                    cancellation: ScriptCancellation? = nil, idleTimeout: Bool = false) async throws -> Data {
         let p = try process(script, args)
+        if cancellation != nil || idleTimeout {
+            // Cloud scripts use only the standard library. Own the Python process itself:
+            // terminating a uv wrapper can leave its child finishing the transfer.
+            guard let uv = p.executableURL?.path else { throw ScriptError.uvMissing }
+            let probe = ShellEnv.runCapture(uv, ["run", "-q", "--no-project", "--python", ">=3.10", "python",
+                                                "-I", "-c", "import sys; print(sys.executable)"],
+                                            env: p.environment, timeout: timeout)
+            guard probe.status == 0, let executable = String(decoding: probe.out, as: UTF8.self)
+                .split(separator: "\n").last.map(String.init), executable.hasPrefix("/"),
+                  FileManager.default.isExecutableFile(atPath: executable) else {
+                throw ScriptError.failed(status: probe.status ?? -1, stdout: Data(), stderr: "Could not locate Python")
+            }
+            p.executableURL = URL(fileURLWithPath: executable)
+            p.arguments = [try scriptURL(script).path] + args
+        }
+        if idleTimeout { p.environment?["BLURT_TRANSFER_PROGRESS"] = "1" }
         let out = Pipe(), err = Pipe(), inp = Pipe()
         p.standardOutput = out
         p.standardError = err
@@ -207,24 +267,46 @@ public final class ScriptRunner {
                     group.leave()
                 }
             }
+            let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+            timer.setEventHandler {
+                guard p.isRunning, !idleTimeout || st.idle(for: timeout) else { return }
+                st.markTimedOut()
+                if idleTimeout || cancellation != nil {
+                    kill(p.processIdentifier, SIGKILL)
+                } else {
+                    p.terminate()
+                }
+            }
             p.terminationHandler = { pr in
+                timer.cancel()
+                cancellation?.finished(pr)
                 _ = group.wait(timeout: .now() + 2)
                 let (o, e, t) = st.snapshot()
                 if t { st.finish(.failure(ScriptError.timeout(timeout))); return }
                 st.finish(pr.terminationStatus == 0 ? .success(o)
                           : .failure(ScriptError.failed(status: pr.terminationStatus, stdout: o, stderr: String(decoding: e, as: UTF8.self))))
             }
-            do { try p.run() } catch { st.finish(.failure(error)); return }
+            do {
+                if let cancellation { try cancellation.launch(p) } else { try p.run() }
+            } catch {
+                timer.cancel()
+                timer.resume()
+                try? out.fileHandleForWriting.close()
+                try? err.fileHandleForWriting.close()
+                st.finish(.failure(error))
+                return
+            }
+            if idleTimeout {
+                timer.schedule(deadline: .now() + timeout, repeating: min(timeout, 5))
+            } else {
+                timer.schedule(deadline: .now() + timeout)
+            }
+            timer.resume()
             if let d = stdin {
                 DispatchQueue.global().async {
                     try? inp.fileHandleForWriting.write(contentsOf: d)
                     try? inp.fileHandleForWriting.close()
                 }
-            }
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                guard p.isRunning else { return }
-                st.markTimedOut()
-                p.terminate()
             }
         }
     }

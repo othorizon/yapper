@@ -288,8 +288,10 @@ def make_handler(scope: dict | Path, done: threading.Event, app_seen: threading.
                 try:
                     h = handoff.create(uids, mark=True)
                 except handoff.CliError as e:
-                    return self._json(400, {"ok": False, "error": str(e), "code": e.code})
+                    return self._json(400, {"ok": False, "error": str(e), "code": e.code,
+                                            **({"missing_files": e.missing_files} if e.missing_files else {})})
             return self._json(200, {"ok": True, "id": h["id"], "path": h["path"], "items": h["items"],
+                                    **({"expires_at": h["expires_at"]} if h.get("expires_at") else {}),
                                     "text": h["full"] if what == "full" else h["instruction"]})
 
     return H
@@ -350,7 +352,9 @@ def app_candidates(info: dict) -> list[Path]:
     """Blurt.app bundles that would read this BLURT_HOME: the one that last ran, the built one, the installed one."""
     out = [Path(info["path"])] if info.get("path") else []
     out.append(BLURT_HOME / "Blurt.app")
-    if "BLURT_HOME" not in os.environ:
+    if Path(__file__).with_name(".dev-edition").exists():
+        out.extend([Path("/Applications/Blurt.app"), Path.home() / "Applications" / "Blurt.app"])
+    elif "BLURT_HOME" not in os.environ:
         out.append(Path.home() / "Applications" / "Blurt.app")
     return [p for p in dict.fromkeys(out) if (p / "Contents" / "MacOS" / "blurt-recorder").exists()]
 

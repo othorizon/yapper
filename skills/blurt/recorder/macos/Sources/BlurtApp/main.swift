@@ -45,6 +45,11 @@ if ProcessInfo.processInfo.environment["BLURT_HOME"] == nil, !CommandLine.argume
 }
 #endif
 
+#if BLURT_DEV
+for name in ProcessInfo.processInfo.environment.keys where !DevProfile.inherited(name) { unsetenv(name) }
+for (name, value) in BlurtPaths.devEnvironment { setenv(name, value, 1) }
+#endif
+
 // macOS's speech recognition for transcribe.py's `apple` backend (Capture/AppleSpeech.swift): answers and exits.
 switch CommandLine.arguments.dropFirst().first {
 case "--speech": AppleSpeech.runCLI(Array(CommandLine.arguments.dropFirst(2)))

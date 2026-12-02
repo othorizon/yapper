@@ -59,7 +59,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _common import global_config, parse_config_text  # noqa: E402
+from _common import blurt_home, global_config, parse_config_text  # noqa: E402
 
 REGISTRY = Path(__file__).with_name("agents.json")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -1034,7 +1034,8 @@ def command(agent: str, mode: str, prompt: str, repo: str | Path, vars: dict | N
     if mcp and hm.get("args"):  # the blurt MCP server, usable without approval prompts in an unattended run
         uv = uv_path(clean_env(env))  # *_json: a TOML string for codex's -c (a Windows path's backslashes escaped)
         argv += _fill(hm["args"], {**vals, "mcp_server": str(MCP_SERVER), "mcp_server_json": json.dumps(str(MCP_SERVER)),
-                                   "uv": uv, "uv_json": json.dumps(uv)})
+                                   "uv": uv, "uv_json": json.dumps(uv),
+                                   "dev_sandbox_cache_json": json.dumps(str(sandbox_uv_cache()))})
     if processing_run:
         p = processing(agent, cfg, env, kind=processing_run if processing_run in KINDS else "cards")
         argv += p["args"]
@@ -1397,7 +1398,8 @@ def install(agent: str, skill: bool = True, mcp: bool = True, dry_run: bool = Fa
     if not d:
         raise ValueError(f"unknown agent {agent!r}")
     env = dict(os.environ if env is None else env)  # CODEX_HOME & co. decide which config gets written
-    vals = {"mcp_server": str(MCP_SERVER), "skill": str(SKILL_ROOT), "uv": uv_path(env)}
+    vals = {"mcp_server": str(MCP_SERVER), "skill": str(SKILL_ROOT), "uv": uv_path(env),
+            "dev_cache": str(blurt_home() / "cache" / "uv")}
     changes, ok = [], True
     if skill:
         if d.get("skill_dir") and not has_skill(SKILL_ROOT):
@@ -1506,7 +1508,7 @@ def install(agent: str, skill: bool = True, mcp: bool = True, dry_run: bool = Fa
                     ok = False
         else:
             changes.append({"action": "manual", "what": "mcp", "how": (d.get("fix") or {}).get("en", ""),
-                            "command": [vals["uv"], "run", "--script", str(MCP_SERVER)]})
+                            "command": [vals["uv"], *_mcp_args(str(MCP_SERVER))]})
     return {"changes": changes, "applied": (not dry_run) and ok}
 
 
@@ -1522,6 +1524,13 @@ MANUAL_PROMPT = {
 }
 
 
+def _mcp_args(server: str) -> list[str]:
+    args = ["run", "--script", server]
+    if (SCRIPTS / ".dev-edition").is_file():
+        return ["--cache-dir", str(blurt_home() / "cache" / "uv"), *args]
+    return args
+
+
 def manual(lang: str = "en", env: dict | None = None) -> dict:
     """What any agent needs to use Blurt, for the by-hand sheet: the skill folder, the MCP server as the common
     `mcpServers` JSON (real absolute paths, written by json.dumps: a Windows path's backslashes escaped), the same as a
@@ -1529,11 +1538,12 @@ def manual(lang: str = "en", env: dict | None = None) -> dict:
     env = os.environ if env is None else env
     uv = uv_path(env)
     server = str(MCP_SERVER)
-    args = ["run", "--script", server]
+    args = _mcp_args(server)
     L = "zh" if (lang or "").startswith("zh") else "en"
     return {"skill": str(SKILL_ROOT), "skill_ok": has_skill(SKILL_ROOT), "server": server, "command": uv, "args": args,
             "mcp_json": json.dumps({"mcpServers": {"blurt": {"command": uv, "args": args}}}, ensure_ascii=False, indent=2),
-            "prompt": MANUAL_PROMPT[L].format(skill=str(SKILL_ROOT), uv=uv, server=server),
+            "prompt": MANUAL_PROMPT[L].format(skill=str(SKILL_ROOT), uv=uv, server=server,
+                                              dev_cache=json.dumps(str(blurt_home() / "cache" / "uv"), ensure_ascii=False)),
             "clients_file": str(mcp_clients_file())}
 
 
@@ -1722,7 +1732,7 @@ def prompt_work(refs: list[str], handoff_id: str | None = None, lang: str | None
     one already. project_name None = looked up from the items' project."""
     import handoff
     lang = handoff.ui_lang(lang)
-    h = handoff.describe(handoff_id) if handoff_id else handoff.create(refs, lang, items=items)
+    h = handoff.describe(handoff_id) if handoff_id else handoff.create(refs, lang, items=items, local_only=True)
     its = list(items) if items is not None else []
     if not its:
         for u in h["items"]:

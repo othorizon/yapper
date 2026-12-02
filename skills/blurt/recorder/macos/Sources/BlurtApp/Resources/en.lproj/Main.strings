@@ -775,3 +775,17 @@
 "main.rec.review" = "Show Items";
 "main.rec.copy_request" = "Copy “%@”";
 "main.rec.request_copied" = "Copied. Paste it into your agent’s chat.";
+
+"main.error.oss_no_credentials" = "Your cloud storage AccessKey is missing. Re-enter it in Settings > Storage.";
+"main.error.oss_auth" = "AccessKey verification failed. Check your AccessKey ID and Secret.";
+"main.error.oss_no_bucket" = "Bucket not found. Check the bucket name and region.";
+"main.error.oss_forbidden" = "Can’t write to this bucket. Check its access policy.";
+"main.error.oss_network" = "Can’t connect to cloud storage. Check your network and endpoint.";
+"main.error.oss_upload_failed" = "Couldn’t upload files to cloud storage. Try again in a moment.";
+"main.error.oss_save_failed" = "Couldn’t save cloud storage settings. Check Keychain and file permissions, then try again.";
+"main.error.oss_read_failed" = "Can’t download the test file. Check the bucket’s read permissions.";
+"main.error.oss_cleanup_failed" = "Some files couldn’t be moved to the Trash. Check their permissions and try again.";
+"main.error.oss_trash_unsupported" = "Moving files to the Trash is unavailable on this system.";
+"main.error.oss_archive_changed" = "A cloud copy changed or is missing. The local file was kept. Sync again.";
+"main.error.oss_missing_files" = "Some files are missing from both this device and cloud storage.";
+"main.error.oss_paused" = "Cloud storage settings changed. Try again.";

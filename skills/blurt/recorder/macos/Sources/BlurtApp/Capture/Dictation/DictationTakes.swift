@@ -591,6 +591,7 @@ extension Dictation {
             }
             if !r.voiceDropped.isEmpty { entry.voiceDropped = r.voiceDropped }
             DictationHistory.shared.append(entry, always: labKeep)
+            Task { @MainActor in OSSStore.shared.scheduleSync() }
             if !terms.isEmpty { DispatchQueue.global(qos: .utility).async { DictationVocabulary.shared.recordHits(terms) } }
             if result == .pasted, let f = field, let loc = at { DictationWatch.shared.start(field: f, inserted: text, location: loc) }
             // reformat-last's material: the versions, and where the text went (only while it stays untouched) — the

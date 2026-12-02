@@ -272,7 +272,7 @@ final class ScreenTextCopy {
     static var translateCloud: [String: Any]? { CloudStore.payload(.translate) }
 
     static func warmTranslator() {
-        guard translateCloud == nil, !WarmServer.running("polish-serve") else { return }
+        guard CloudStore.route(.translate) == .local, !WarmServer.running("polish-serve") else { return }
         if WarmSpawn.start("polish.py", ["serve", "--preload"], server: "polish-serve") != nil { warmSpawned = CACurrentMediaTime() }
     }
 

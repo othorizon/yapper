@@ -121,3 +121,72 @@ agents' Connect, and a real organising run.
   existed with a one-click confirmation, so SKILL.md §1 now uses it when the app is installed.
 - **New agents are connect-only.** CodeBuddy Code's CLI mirrors Claude Code's flags (`-p`, `--permission-mode`,
   `--allowedTools`). A least-privilege headless run, like Claude's, could be added once it is checked on a real install.
+
+## Blurt Dev on macOS
+
+Install the separately signed `Blurt Dev.app` in Applications. Its bundle ID is
+`dev.blurt.recorder.dev`. Launch Services can open `blurt-dev://open` and
+`blurt-dev-app://` for this app. Its bundle declares neither the release document types nor a
+Services menu entry. Sparkle is omitted. Recording start and review notifications target the Dev
+namespace, Spotlight uses `dev.blurt.items.dev`, and the helper process is named `blurt-dev-rec`.
+Login, phone remote, dictation and global shortcuts start off. Enabling the phone remote advertises
+`_blurt-dev._tcp`. Screen capture, microphone and other macOS permissions belong to the Dev app.
+
+| Location or setting | Blurt Dev default |
+| --- | --- |
+| App settings, index, model downloads, job state, sockets and installed skill | `~/.blurt-dev` |
+| Inbox and unassigned recordings | `~/Blurt Dev` |
+| Project store, including a project also used by Blurt | `<project>/.blurt-dev` |
+| Model and package caches | `~/.blurt-dev/cache` including `huggingface/hub`, `torch` and `uv` |
+| Preferences and hotkey registry | `dev.blurt.recorder.dev`, `~/Library/Caches/dev.blurt.recorder.dev/hotkeys` |
+| Received downloads | `~/Downloads/Blurt Dev` |
+| External agent registration | Skill and MCP server named `blurt-dev` |
+| Keychain services | `Blurt Dev Cloud Polish`, `Blurt Dev Cloud Speech`, `Blurt Dev Cloud Storage`, `Blurt Dev iPhone Remote`, `Blurt Dev Remote Viewer` |
+| OSS | Off initially, prefix defaults to `blurt-dev` |
+
+The app and bundled Python CLIs use `BLURT_DEV_HOME` and `BLURT_DEV_WORKSPACE` for explicit path
+overrides. Keep overrides, manual exports and any configured OSS destination separate. Both editions
+may select the same source project. Each writes its own hidden store. External agent programs still
+use their own user accounts and settings files. Connecting an agent adds the Dev entry there.
+
+A fresh Dev configuration starts with no cloud connections and skips the release legacy
+credential migration. Home refresh and Settings connection state use readiness or noninteractive
+Keychain metadata. Reading the secret is reserved for operations that use it. A closed Home
+window stops its timer. An idle, disabled OSS store and unrelated script launches have no reason
+to load speech keys. Real cloud tasks can request access to their own Dev service.
+
+### Rebuild and sign
+
+On the existing `macos-build` machine as its normal build user, run this from the complete
+checkout, including its working changes. Use an unused numeric build number for each delivery.
+The build needs Xcode, Python 3.10 or newer, OpenSSL 3 and the macOS disk image tools.
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
+BLURT_BUILD_NUMBER=1430 scripts/macos-dev/build.sh "$PWD/dist/macos"
+```
+
+The entry copies tracked and nonignored untracked skill files into a temporary Dev tree, builds
+both release architectures via `record.py build`, then calls `scripts/dmg/make-dmg.sh`. For a
+git-less export, copy the same files at their relative paths and set `BLURT_SOURCE_MANIFEST`
+to the absolute path of the NUL-delimited output of `git ls-files -co --exclude-standard -z`.
+The final file is created without replacing any existing file. The release packaging entry stays
+available under its usual name.
+
+The fixed local identity is **Blurt Dev Local Code Signing**. Public SHA-256 fingerprint
+`9C3852457ED06001A36FD3F2D651A1845C495434F601DA291E0CE4950BF714A8`. SHA-1 for the macOS
+certificate requirement is `42356A1548A0BF01DDE63E5983F823CF2F595421`. The app's designated
+requirement pins its identifier and this leaf certificate. The DMG uses `dev.blurt.recorder.dev.dmg`
+and pins the same leaf. The certificate expires on 2036-11-29 UTC.
+
+The signing script reuses the build user's owner-only `~/Library/Application Support/Blurt Dev Signing/`.
+The nonextractable key resides in its dedicated keychain. The local signing helper receives that
+specific identity through Security.framework. Keep the directory, helper and access files on that
+machine. Losing the identity requires creating a new identity and receiving new authorizations.
+Running `scripts/macos-dev/sign.sh` on the initialized host prints the public SHA-1 fingerprint.
+Signing or verification errors stop the build. Neither a trust installation nor an Apple account
+is used. [Apple Security.framework signing interface](https://github.com/apple-oss-distributions/Security/blob/main/OSX/libsecurity_codesigning/lib/SecCodeSigner.h)
+
+A private self-signed build has no Developer ID or Apple notarization. Check the delivered SHA-256
+before installing it. When Gatekeeper blocks a verified download, use macOS's per-app Open Anyway
+control in Privacy & Security if that control is available under your device policy.

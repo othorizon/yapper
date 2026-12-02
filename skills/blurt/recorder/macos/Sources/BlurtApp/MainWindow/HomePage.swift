@@ -374,7 +374,7 @@ final class HomeModel: ObservableObject {
         case .screenText:
             // copying needs nothing; translating needs a model (ScreenTextCopy.needsModel: no cloud model and no
             // local one) — said on its key, not as trouble: ⌥C works
-            let noModel = ScreenTextCopy.translateCloud == nil && Dictation.shared.polishModel == nil
+            let noModel = CloudStore.route(.translate) == .local && Dictation.shared.polishModel == nil
             r.keys = [key(.text), key(.translateText, unavailable: noModel ? Loc.t("capture.text.translate_needs_model", table: "Capture") : nil)].compactMap { $0 }
             conflict([.text, .translateText], into: &r)
         case .recording:

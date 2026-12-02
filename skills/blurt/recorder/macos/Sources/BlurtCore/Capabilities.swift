@@ -25,7 +25,15 @@ public enum Capability: String, CaseIterable, Sendable {
 
     public var isOn: Bool { Capability.isOn(self, in: Config.shared) }
 
-    public static func isOn(_ c: Capability, in config: Config) -> Bool { config[c.configKey] as? Bool ?? true }
+    private var defaultEnabled: Bool {
+        #if BLURT_DEV
+        return self != .dictation && self != .phone
+        #else
+        return true
+        #endif
+    }
+
+    public static func isOn(_ c: Capability, in config: Config) -> Bool { config[c.configKey] as? Bool ?? c.defaultEnabled }
 
     /// The ones turned off, as the rules below take them.
     public static var off: Set<Capability> { Set(allCases.filter { !$0.isOn }) }
@@ -34,7 +42,7 @@ public enum Capability: String, CaseIterable, Sendable {
     /// capability's raw value). false: config.json refused the write.
     @discardableResult
     public static func set(_ c: Capability, on: Bool, in config: Config = .shared) -> Bool {
-        guard config.set(c.configKey, on ? nil : false) else { return false }
+        guard config.set(c.configKey, on == c.defaultEnabled ? nil : on) else { return false }
         NotificationCenter.default.post(name: didChange, object: c.rawValue)
         return true
     }

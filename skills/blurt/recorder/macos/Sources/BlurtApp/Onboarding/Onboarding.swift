@@ -103,7 +103,11 @@ final class OnboardingModel: ObservableObject {
     @Published var walked = false
     /// "Open Blurt at login" on the last step: on the first time (dictation needs Blurt running); opened again later,
     /// as it is now — Done never turns back on what the user turned off in Settings → General
+    #if BLURT_DEV
+    @Published var openAtLogin = LoginItem.enabled
+    #else
     @Published var openAtLogin = Onboarding.needed ? true : LoginItem.enabled
+    #endif
     @Published var tryText = ""
     /// the first dictation landed while the last step showed
     @Published var tried = false

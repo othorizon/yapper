@@ -51,6 +51,18 @@ def blurt_workspace() -> Path:
 
 
 BLURT_HOME = blurt_home()
+if Path(__file__).with_name(".dev-edition").exists():
+    from _dev_profile import inherited  # generated in the signed Dev skill
+    for name in tuple(os.environ):
+        if not inherited(name):
+            del os.environ[name]
+    cache = BLURT_HOME / "cache"
+    for name, relative in {"HF_HOME": "huggingface", "HF_HUB_CACHE": "huggingface/hub",
+                           "XDG_CACHE_HOME": "", "TORCH_HOME": "torch", "UV_CACHE_DIR": "uv"}.items():
+        os.environ[name] = str(cache / relative)
+    if os.environ.get("BLURT_NO_INDEX") == "1":
+        os.environ["UV_CACHE_DIR"] = str(BLURT_HOME / "sandbox" / "uv-cache")
+
 MODELS_DIR = BLURT_HOME / "models"
 GLOBAL_CONFIG = BLURT_HOME / "config.json"
 STATE_FILE = BLURT_HOME / "recording.json"

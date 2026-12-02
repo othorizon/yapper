@@ -226,7 +226,7 @@ final class Dictation {
 
     static var settings: [String: Any] { recordConfig()["dictation"] as? [String: Any] ?? [:] }
     static func set(_ key: String, _ value: Any?) { Config.shared.set("record.dictation.\(key)", value) }
-    static var enabled: Bool { settings["enabled"] as? Bool ?? true }
+    static var enabled: Bool { Capability.dictation.isOn }
     /// Fn unless the user picked another key (≤ 0.8 stored nothing for right ⌥, the old default: they get Fn now)
     static var key: DictationTrigger.Key { DictationTrigger.Key(rawValue: settings["key"] as? String ?? "") ?? .fn }
     static var mode: DictationTrigger.Mode { DictationTrigger.Mode(rawValue: settings["mode"] as? String ?? "") ?? .auto }

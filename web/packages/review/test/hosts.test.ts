@@ -10,6 +10,18 @@ function fakeWindow(extra: Record<string, unknown> = {}, href = "http://127.0.0.
 }
 
 describe("browser host (review.py)", () => {
+  it("renews a response that expired before the browser could copy it", async () => {
+    const replies = ["2000-01-01T00:00:00Z", "2099-01-01T00:00:00Z"];
+    const fetch = vi.fn(async () => Response.json({ expires_at: replies.shift(), text: String(replies.length) }));
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const res = await createBrowserHost().handoff!(["U"], "instruction");
+      expect(res.text).toBe("0");
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it("GET / poll with ETag / POST ops / files (v2 relative, v3 absolute)", async () => {
     const calls: [string, RequestInit | undefined][] = [];
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {

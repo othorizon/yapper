@@ -131,7 +131,9 @@ final class ServiceProvider: NSObject {
     }
 
     func register() {
+        #if !BLURT_DEV
         NSApp.servicesProvider = self
         NSRegisterServicesProvider(self, "Blurt")     // = Info.plist NSPortName (the executable is "blurt-recorder")
+        #endif
     }
 }

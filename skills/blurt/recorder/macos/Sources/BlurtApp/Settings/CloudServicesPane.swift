@@ -359,11 +359,12 @@ final class CloudServiceSheetModel: ObservableObject {
         name = editing?.name ?? ""
         if let e = editing {
             Task.detached(priority: .userInitiated) {
-                let k = CloudStore.key(e)
+                let has = CloudStore.hasKey(e)
+                let k = e.info.pairCredential ? CloudStore.key(e) : nil
                 // the App ID is no secret: shown again, so a new token can go with it
                 let id = e.info.pairCredential ? VolcengineSpeech.split(k)?.appID : nil
                 await MainActor.run {
-                    self.stored = k != nil
+                    self.stored = has
                     if let id, self.appID.isEmpty { self.appID = id }
                 }
             }
@@ -596,11 +597,10 @@ final class CloudServiceSheetModel: ObservableObject {
             // a service Blurt never measured: the features chosen go on its model (Custom Model's save, once each)
             let picked = isOther ? CloudJob.allCases.filter(jobs.contains) : []
             let m = model.trimmingCharacters(in: .whitespaces)
-            let speechBefore = CloudSpeech.environment()
             CloudStore.connect(svc, key: typed.isEmpty ? nil : typed)
             for j in picked { CloudStore.setChoice(.cloud(service: svc.id, model: m), for: j) }
             key = ""
-            Self.afterChange(speechBefore: speechBefore)
+            Self.afterChange(svc)
             CloudModelsUI.shared.bump()
             done()
         }
@@ -608,17 +608,16 @@ final class CloudServiceSheetModel: ObservableObject {
 
     func remove(then done: () -> Void) {
         guard let e = editing else { return done() }
-        let speechBefore = CloudSpeech.environment()
         CloudStore.remove(e)
-        Self.afterChange(speechBefore: speechBefore)
+        Self.afterChange(e)
         done()
     }
 
     /// The jobs follow: polish and translate on their next request, ⌥C's server, the speech jobs' list.
-    static func afterChange(speechBefore: [String: String]) {
+    static func afterChange(_ service: CloudService) {
         Dictation.shared.apply()
         ScreenTextRefine.modeChanged()
-        if CloudSpeech.environment() != speechBefore {
+        if ["openai", "dashscope", VolcengineSpeech.preset].contains(service.preset) {
             // a speech job already on this service started with the old key: the next take starts a new server
             _ = VoiceInput.endUnresponsiveServer(why: "cloud_key")
             Task { await SpeechModel.shared.load() }
@@ -1114,10 +1113,9 @@ final class CustomModelModel: ObservableObject {
                 if case .refuse(let code) = outcome { check = .failed(CloudText.checkFailure(code)) }
                 return
             }
-            let speechBefore = CloudSpeech.environment()
             if existing == nil || !typed.isEmpty { CloudStore.connect(svc, key: typed.isEmpty ? nil : typed) }
             CloudStore.setChoice(.cloud(service: svc.id, model: m), for: job)
-            CloudServiceSheetModel.afterChange(speechBefore: speechBefore)
+            CloudServiceSheetModel.afterChange(svc)
             CloudModelsUI.shared.bump()
             check = .idle
             done()

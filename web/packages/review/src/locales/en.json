@@ -156,6 +156,7 @@
   "handoff.copy_full.hint": "Copies everything about this item.",
   "handoff.copied.instruction": "Instruction copied · {id}",
   "handoff.copied.full": "Full text copied · {id}",
+  "handoff.missing_files": "Some files are missing from both this device and cloud storage.",
   "handoff.failed": "Couldn’t copy the instruction",
   "project.label": "Project",
   "project.move_to_project": "Move to Project…",
