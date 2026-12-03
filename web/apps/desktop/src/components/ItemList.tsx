@@ -224,8 +224,6 @@ export const ItemList = memo(function ItemList(p: ListRowsProps) {
                     )}
                   </>
                 )}
-              </span>
-              <span className="mw-c-ring" onMouseDown={(e) => e.stopPropagation()}>
                 {syncStatus === 'syncing' && (
                   <span className="mw-sync-pill syncing" data-testid="row-sync-syncing" title={t('team.storage.syncing')}>
                     {t('team.storage.syncing')}
@@ -236,6 +234,8 @@ export const ItemList = memo(function ItemList(p: ListRowsProps) {
                     {t('main.sync.failed')}
                   </span>
                 )}
+              </span>
+              <span className="mw-c-ring" onMouseDown={(e) => e.stopPropagation()}>
                 {/* the ring opens the window's state menu (App's stateMenuFor, the Mac's StateMenu) */}
                 <button
                   type="button"

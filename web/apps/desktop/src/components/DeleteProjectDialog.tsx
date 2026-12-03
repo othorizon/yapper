@@ -46,7 +46,7 @@ export function DeleteProjectDialog({
         {error && <div className="team-error">{error}</div>}
         <div className="mw-sheet-foot">
           <button ref={cancelRef} type="button" onClick={onCancel} disabled={busy} data-testid="delete-project-cancel">
-            {t('common.cancel')}
+            {t('action.cancel')}
           </button>
           <button
             type="button"

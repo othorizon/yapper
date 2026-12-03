@@ -118,7 +118,7 @@ export function TeamLoginGate({
               onClick={() => void cancelOIDC()}
               data-testid="team-oidc-cancel"
             >
-              {t('common.cancel')}
+              {t('action.cancel')}
             </button>
           )}
         </div>

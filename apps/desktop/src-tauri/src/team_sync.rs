@@ -1013,7 +1013,7 @@ pub async fn sync_now(app: &AppHandle) -> Result<(), String> {
     }
     let _lock = pull_mutex().lock().await;
     pulling_flag().store(true, Ordering::SeqCst);
-    let res = run_pull_inner(app, false).await;
+    let res = run_pull_inner(app, true).await;
     pulling_flag().store(false, Ordering::SeqCst);
     notify_changed(Some(app));
     res

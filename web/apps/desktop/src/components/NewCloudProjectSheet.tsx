@@ -90,7 +90,7 @@ export function NewCloudProjectSheet({
 
         <div className="mw-sheet-foot">
           <button type="button" onClick={onClose} disabled={busy}>
-            {t('common.cancel')}
+            {t('action.cancel')}
           </button>
           <button type="submit" className="primary" disabled={busy || !name.trim()} data-testid="new-project-submit">
             {t('main.new_project.create')}
