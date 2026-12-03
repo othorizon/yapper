@@ -1472,5 +1472,21 @@
   "st.models.speech.ask.message": "录音会发送给{1}。之后可在「模型」中更改。",
   "st.models.speech.ask.message.linux": "录音会发送给{1}。之后可在「模型」中更改。",
   "st.models.speech.ask.use": "改用",
-  "st.models.speech.ask.later": "暂不"
+  "st.models.speech.ask.later": "暂不",
+  "st.settings.kit.account": "账号",
+  "st.settings.kw.pane.account": "账号, 团队, 退出登录, 额度, 用量, MCP, 令牌, 服务器",
+  "st.settings.account.section.profile": "账号信息",
+  "st.settings.account.section.usage": "用量与额度",
+  "st.settings.account.section.mcp": "MCP 访问",
+  "st.settings.account.user": "当前账号",
+  "st.settings.account.user.detail": "当前登录的成员与服务器。",
+  "st.settings.account.quota": "当前用量",
+  "st.settings.account.quota.detail": "团队模型与语音识别额度。",
+  "st.settings.account.mcp.detail": "创建令牌后，本机或远端 Agent 可通过 MCP 访问团队事项。",
+  "st.settings.kw.account.user": "账号, 退出登录, 服务器, 邮箱",
+  "st.settings.kw.account.quota": "额度, 用量, Token, 语音, 限额",
+  "st.settings.kw.account.mcp": "MCP, 令牌, 密钥, Agent, 远端, 服务地址, 删除",
+  "st.settings.storage.cloud": "云存储",
+  "st.settings.storage.cloud.detail": "与团队云存储的同步状态。",
+  "st.settings.kw.storage.cloud": "云存储, 同步, 上传, OSS"
 }

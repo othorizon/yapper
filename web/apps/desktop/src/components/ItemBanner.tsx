@@ -13,6 +13,8 @@ export function bannerTitle(a: string): string {
   switch (a) {
     case 'progress':
       return t('main.banner.show_progress');
+    case 'retry_sync':
+      return t('main.banner.retry_sync');
     default:
       return menuCase(t(`action.${a}`)); // done, wontfix
   }
@@ -29,7 +31,7 @@ export function ItemBanner({ row, plan, text, onAction, onMore }: {
   return (
     <div className={`mw-banner tone-${plan.tone}`} role="group" aria-label={text} data-testid="item-banner">
       <span className="mw-banner-ic">
-        {plan.icon === 'spinner' ? <span className="mw-spinner sm" /> : <StatusRing state={row.state} size={16} />}
+        {plan.icon === 'spinner' ? <span className="mw-spinner sm" /> : plan.icon === 'warn' ? <Icon name="warning" size={16} /> : <StatusRing state={row.state} size={16} />}
       </span>
       <span className="mw-banner-text" title={text}>{text}</span>
       <span className="mw-banner-acts">

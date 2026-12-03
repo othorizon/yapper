@@ -215,6 +215,21 @@ pub fn end(name: &str, pid: u32) {
     }
 }
 
+/// Recycle the warm speech server (`asr-serve`) whenever Team Cloud credentials rotate or sign out,
+/// so the next take starts with fresh Bearer tokens in `speech_env()` (mirrors macOS `CloudSpeech.invalidate()`).
+pub fn invalidate_speech() {
+    let Some(rec) = record(ASR) else {
+        return;
+    };
+    if let Some(pid) = rec.pid {
+        if alive(pid) && is_python(pid) != Some(false) {
+            end(ASR, pid);
+            return;
+        }
+    }
+    let _ = std::fs::remove_file(info_path(ASR));
+}
+
 /// A request in flight is hung: no answer after 3 s while the server's CPU hasn't moved for 2 s (the idle CPU decides,
 /// whatever the audio's length — a server that works keeps its CPU moving).
 pub fn hung(waited: f64, cpu_idle: f64) -> bool {

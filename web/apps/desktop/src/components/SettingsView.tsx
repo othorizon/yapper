@@ -24,10 +24,12 @@ import { ProjectGlyph } from './glyphs';
 import { OkMark } from './Welcome';
 import '../settings/settings.css';
 import { AgentsPane } from './AgentsSettings';
-import { DictationPane, ModelsPane, ScreenTextPane } from './DictationSettings';
+import { DictationPane, ScreenTextPane } from './DictationSettings';
 import { StoragePane } from './StorageSettings';
+import { AccountPane } from './AccountPane';
+import { NewCloudProjectSheet } from './NewCloudProjectSheet';
 import { PhonePane } from '../settings/PhonePane';
-import { revealLabel } from '../reveal';
+import type { TeamBootstrap, TeamSessionStatus, TeamSyncSnapshot } from '../team';
 
 const REPO = 'https://github.com/AGIHunt/blurt';
 const guideURL = () => `${REPO}/blob/main/docs/guide.md#${lang() === 'zh-Hans' ? encodeURIComponent('中文') : 'english'}`;
@@ -60,7 +62,29 @@ export function resolveLink(link: string | undefined | null, last: string | unde
   return [p, null];
 }
 
-export function SettingsView({ status: given, onToast, onLang, onWelcome, onBack, onGo }: { status: AppStatus; onToast: (m: string) => void; onLang: (lang: string) => void; onWelcome?: () => void; onBack?: () => void; onGo?: (p: Place) => void }) {
+export function SettingsView({
+  status: given,
+  teamSession = null,
+  teamSync,
+  onTeamSignedOut,
+  onTeamBootstrap,
+  onToast,
+  onLang,
+  onWelcome,
+  onBack,
+  onGo,
+}: {
+  status: AppStatus;
+  teamSession?: TeamSessionStatus | null;
+  teamSync?: TeamSyncSnapshot;
+  onTeamSignedOut?: () => void;
+  onTeamBootstrap?: (b: TeamBootstrap) => void;
+  onToast: (m: string) => void;
+  onLang: (lang: string) => void;
+  onWelcome?: () => void;
+  onBack?: () => void;
+  onGo?: (p: Place) => void;
+}) {
   // read again when Settings opens and whenever the shortcuts change: GNOME binds the dictation key (the portal's
   // dialog) after the app started, and app_status says which key it bound
   const [status, setStatus] = useState(given);
@@ -249,6 +273,13 @@ export function SettingsView({ status: given, onToast, onLang, onWelcome, onBack
       {searching ? (
         <SearchResults query={query} groups={groups} stops={stops} sel={sel} setSel={setSel} open={open} clear={() => setQuery('')} setQuery={setQuery} hotkeys={s.hotkeys}
           counts={counts} dictKey={portal ? portalKey || S('dictation.key.portal.unset') : S(`dictation.key.${s.config.record?.dictation?.key === 'either_option' ? 'either_option' : 'right_option'}`)} />
+      ) : cur === 'account' ? (
+        <AccountPane
+          session={teamSession}
+          onSignedOut={() => onTeamSignedOut?.()}
+          onBootstrap={(b) => onTeamBootstrap?.(b)}
+          onToast={onToast}
+        />
       ) : cur === 'general' ? (
         <GeneralPane status={status} cfg={cfg} save={save} onToast={onToast} onLang={onLang} onWelcome={onWelcome} checkUpdates={checkUpdates} off={off} shown={shown} />
       ) : cur === 'cards' ? (
@@ -260,7 +291,7 @@ export function SettingsView({ status: given, onToast, onLang, onWelcome, onBack
       ) : cur === 'screentext' ? (
         <ScreenTextPane cfg={cfg} save={save} goTranslate={() => go('speech', 'speech.translate')} openHistory={onGo && (() => onGo('screen_text'))} linux={status.platform === 'gnome'} />
       ) : cur === 'speech' ? (
-        <ModelsPane status={status} onToast={onToast} />
+        <TeamModelsPane session={teamSession} />
       ) : cur === 'shortcuts' ? (
         <ShortcutsPane s={s} status={status} reload={reload} goDictation={() => go('dictation', 'dictation.key')} off={off} />
       ) : cur === 'phone' ? (
@@ -272,7 +303,7 @@ export function SettingsView({ status: given, onToast, onLang, onWelcome, onBack
       ) : cur === 'privacy' ? (
         <PrivacyPane go={go} />
       ) : (
-        <StoragePane status={status} s={s} save={save} onToast={onToast} />
+        <StoragePane status={status} s={s} save={save} onToast={onToast} teamSession={teamSession} teamSync={teamSync} />
       )}
     </div>
   );
@@ -801,21 +832,36 @@ function ShortcutsPane({ s, status, reload, goDictation, off }: { s: Settings; s
   );
 }
 
-// ------------------------------------------------------------------ Projects
+// ------------------------------------------------------------------ Team-Managed Models (Pure Cloud)
 
-/** "C:\Users\ann\code\acme-web" → "…\code\acme-web" (the full path is the tooltip; the Mac's "/…/proj/x") */
-function shortPath(p: string): string {
-  const parts = p.split(/[\\/]/).filter(Boolean);
-  return parts.length > 2 ? `…\\${parts.slice(-2).join('\\')}` : p;
+function TeamModelsPane({ session }: { session: TeamSessionStatus | null }) {
+  const defaults = session?.bootstrap?.models?.defaults;
+  const available = session?.bootstrap?.models?.available ?? [];
+  return (
+    <Page id="speech" lead={t('settings.models.team_managed.lead')}>
+      <Group id="speech.jobs" title={S('speech.section.jobs')}>
+        <Line icon="waveform" title={S('speech.purpose.dictation')} detail={defaults?.asr || 'qwen3-asr-flash'} />
+        <Line icon="spark" title={S('speech.purpose.polish')} detail={defaults?.polish || 'deepseek-v4.1-flash'} />
+        <Line icon="languages" title={S('models.job.translate')} detail={defaults?.translate || 'deepseek-v4.1-flash'} />
+        <Line icon="eye" title={S('models.job.vision')} detail={defaults?.vision || 'qwen3.6-flash'} />
+      </Group>
+      {available.length > 0 && (
+        <Group id="speech.services" title={t('team.account.models')}>
+          {available.map((m) => (
+            <Line key={m.id} icon="cube" title={m.name || m.id} detail={m.id} />
+          ))}
+        </Group>
+      )}
+    </Page>
+  );
 }
 
-/** Settings → Projects (the Mac's ProjectsPane): the folders, each a quiet row — its folder in its own colour, the
- *  name, the path shortened — with nothing at rest; a ⋯ at the row's end on hover (and the same menu on a right-click)
- *  holds Show in File Explorer and Send New Snaps Here. The header keeps Add Project Folder… and a ⋯ for Show
- *  Unassigned in File Explorer. "New ones go to" below is the one control for where snaps go. */
+// ------------------------------------------------------------------ Projects
+
 function ProjectsPane({ onToast }: { onToast: (m: string) => void }) {
   const [list, setList] = useState<ProjectList | null>(null);
   const [menuAt, setMenuAt] = useState<{ entries: MenuEntry[]; at: MenuAt } | null>(null);
+  const [creating, setCreating] = useState(false);
   const load = useCallback(() => api.projects().then(setList, (e) => onToast(String(e))), [onToast]);
   useEffect(() => {
     load();
@@ -826,24 +872,26 @@ function ProjectsPane({ onToast }: { onToast: (m: string) => void }) {
   const use = (id: string) => api.useProject(id === 'inbox' ? 'auto' : id).then(load, (e) => onToast(String(e)));
   const projects = [...list.projects].sort((a, b) => (b.last_used ?? '').localeCompare(a.last_used ?? ''));
   const rowMenu = (p: ProjectList['projects'][number]): MenuEntry[] => [
-    { label: revealLabel(), run: () => api.reveal(p.path).catch((e) => onToast(String(e))) },
-    { label: S('settings.projects.make_current'), checked: current === p.id, disabled: !p.exists || current === p.id, run: () => use(p.id) },
+    { label: S('settings.projects.make_current'), checked: current === p.id, disabled: current === p.id, run: () => use(p.id) },
   ];
-  const headMenu: MenuEntry[] = [{ label: S('settings.general.open_unassigned'), run: () => api.reveal(list.inbox.path).catch((e) => onToast(String(e))) }];
   return (
     <Page id="projects">
-      <Group id="projects.list" title={S('settings.projects.list_heading')} footer={S('settings.general.projects.hint')}
+      <Group id="projects.list" title={S('settings.projects.list_heading')} footer={t('settings.general.projects.hint')}
         accessory={<span className="st-ctl">
-          <button className="link st-more st-more-on" aria-label={S('settings.general.open_unassigned')} title={S('settings.general.open_unassigned')}
-            onClick={(e) => setMenuAt({ entries: headMenu, at: { x: 0, y: 0, anchor: e.currentTarget } })}><Icon name="more" size={14} /></button>
-          <button onClick={() => api.openFolder().catch((e) => onToast(String(e)))}>{S('settings.projects.add')}</button>
+          <button onClick={() => setCreating(true)} data-testid="settings-new-project">{t('main.new_project.button')}</button>
         </span>}>
+        {projects.length === 0 && <Line icon="folder" title={t('settings.projects.empty')} />}
         {projects.map((p) => (
-          <div key={p.id} className="st-proj" title={p.path} onContextMenu={(e) => {
+          <div key={p.id} className="st-proj" onContextMenu={(e) => {
             e.preventDefault();
             setMenuAt({ entries: rowMenu(p), at: { x: e.clientX, y: e.clientY } });
           }}>
-            <Line icon="folder" glyph={p.exists ? <ProjectGlyph id={p.id} size={16} /> : undefined} title={p.name} detail={p.exists ? shortPath(p.path) : S('win.projects.missing')} warn={!p.exists}>
+            <Line
+              icon="folder"
+              glyph={<ProjectGlyph id={p.id} size={16} />}
+              title={p.name}
+              detail={[p.key, p.permission && p.permission !== 'owner' ? t('main.sidebar.shared_projects') : null].filter(Boolean).join(' · ')}
+            >
               <button className="link st-more" aria-label={S('agents.more.named', p.name)} onClick={(e) => setMenuAt({ entries: rowMenu(p), at: { x: 0, y: 0, anchor: e.currentTarget } })}>
                 <Icon name="more" size={14} />
               </button>
@@ -854,11 +902,20 @@ function ProjectsPane({ onToast }: { onToast: (m: string) => void }) {
       <Group id="projects.capture">
         <Row id="projects.capture_into">
           <Popup label={S('settings.general.capture_into')} value={current} wide dividers={projects.length ? [1] : []}
-            choices={[['inbox', S('settings.general.none')], ...projects.filter((p) => p.exists).map((p) => [p.id, p.name] as [string, string])]}
+            choices={[['inbox', S('settings.general.none')], ...projects.map((p) => [p.id, p.name] as [string, string])]}
             onChange={use} />
         </Row>
       </Group>
       {menuAt && <Menu entries={menuAt.entries} at={menuAt.at} onClose={() => setMenuAt(null)} />}
+      {creating && (
+        <NewCloudProjectSheet
+          onClose={() => setCreating(false)}
+          onCreated={() => {
+            setCreating(false);
+            load();
+          }}
+        />
+      )}
     </Page>
   );
 }

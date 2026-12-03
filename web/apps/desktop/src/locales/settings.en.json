@@ -1472,5 +1472,21 @@
   "st.models.speech.ask.message": "Recordings are sent to {1}. You can change this in Models.",
   "st.models.speech.ask.message.linux": "Recordings are sent to {1}. You can change this in Models.",
   "st.models.speech.ask.use": "Use It",
-  "st.models.speech.ask.later": "Not Now"
+  "st.models.speech.ask.later": "Not Now",
+  "st.settings.kit.account": "Account",
+  "st.settings.kw.pane.account": "account, team, sign out, quota, tokens, usage, MCP, token, server",
+  "st.settings.account.section.profile": "Profile",
+  "st.settings.account.section.usage": "Usage & Quota",
+  "st.settings.account.section.mcp": "MCP Access",
+  "st.settings.account.user": "Signed in as",
+  "st.settings.account.user.detail": "Signed-in team member and server.",
+  "st.settings.account.quota": "Usage",
+  "st.settings.account.quota.detail": "Team model and speech quota.",
+  "st.settings.account.mcp.detail": "Use a token to connect a local or remote agent to your team’s items over MCP.",
+  "st.settings.kw.account.user": "account, sign out, logout, server, email",
+  "st.settings.kw.account.quota": "quota, usage, tokens, speech, ASR, limit",
+  "st.settings.kw.account.mcp": "MCP, token, key, agent, remote, endpoint, revoke",
+  "st.settings.storage.cloud": "Cloud Storage",
+  "st.settings.storage.cloud.detail": "Sync status with your team’s cloud storage.",
+  "st.settings.kw.storage.cloud": "cloud, sync, storage, OSS, upload"
 }

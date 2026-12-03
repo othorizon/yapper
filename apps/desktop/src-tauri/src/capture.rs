@@ -957,6 +957,7 @@ pub(crate) fn file_now(app: &AppHandle, session: &Path, ns: Vec<u64>, project: &
                 job.step("write", "done", None);
                 job.finish("done", None);
                 crate::items::bump();
+                crate::team_sync::enqueue_sync(&app, &uids);
                 island::refresh_cards(&app);
                 island::refresh(&app);
                 let Some(first) = made.first() else { return };

@@ -116,11 +116,16 @@ export interface ProjectRow {
   slug: string;
   path: string;
   store: string;
-  kind: 'repo' | 'folder' | 'inbox';
+  kind: 'repo' | 'folder' | 'inbox' | 'cloud';
   exists: boolean;
   description?: string;
   pinned?: boolean;
   last_used?: string;
+  cloud?: boolean;
+  permission?: 'owner' | 'write' | 'read';
+  visibility?: 'private' | 'shared';
+  owner_id?: string;
+  owner_name?: string;
   /** K3 counts over items that aren't discarded: open = new … in progress; inbox = new + to verify */
   items: number;
   open_items: number;

@@ -130,7 +130,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let _ = app.run_on_main_thread(win_popup::take_right_click);
     *app.state::<TrayState>().live.lock().unwrap() = Some(Live { shape: shape(&rows), rows, handles, menu });
     // what the menu shows changed
-    for ev in ["projects://changed", "jobs://changed", "index://changed", "hotkeys://changed", "remote://status", "capabilities://changed", "cards://changed", "dictation://changed"] {
+    for ev in ["projects://changed", "jobs://changed", "index://changed", "hotkeys://changed", "remote://status", "capabilities://changed", "cards://changed", "dictation://changed", "team://auth-changed", "team://sync-changed"] {
         let h = app.clone();
         app.listen_any(ev, move |_| refresh_soon(&h));
     }
@@ -588,6 +588,7 @@ fn keyed(rows: &[Value], text: String, action: &str) -> (String, Option<String>)
 }
 
 /// "164 / 716 MB", "0.4 / 1.6 GB": both in the total's unit (the done figure never flips MB → GB mid-way)
+#[allow(dead_code)]
 fn size_pair(done: f64, total: f64) -> (String, String) {
     if total >= 1000.0 {
         (format!("{:.1}", done / 1024.0), format!("{:.1} GB", total / 1024.0))
@@ -627,6 +628,13 @@ fn job_line(j: &Value) -> String {
 
 /// The menu as it should be now (worked out off the main thread).
 fn plan(app: &AppHandle) -> Vec<Node> {
+    if !crate::team_auth::is_signed_in() {
+        return vec![
+            Node::Item { id: "sign_in".into(), text: l10n::t("tray.sign_in"), enabled: true, key: None },
+            Node::Sep,
+            Node::Item { id: "quit".into(), text: l10n::t("tray.quit"), enabled: true, key: None },
+        ];
+    }
     let st = app.state::<AppState>();
     let cap = st.capture.state();
     let hk = hotkeys::rows(app);
@@ -670,31 +678,7 @@ fn plan(app: &AppHandle) -> Vec<Node> {
     } else if cap["picking"] == true {
         rows.push(Node::Item { id: "picking".into(), text: l10n::t("tray.selecting"), enabled: false, key: None });
     } else {
-        // dictation has no speech model yet: the first row says so and leads to it (SpeechSetup.menuRow's .getModel)
-        let download = *app.state::<TrayState>().download.lock().unwrap();
-        if let Some((done, total)) = download {
-            // a short title that keeps the menu its idle width ("Speech model · 164 / 716 MB"), both figures in the
-            // total's unit so the row doesn't change width as the bytes tick; the submenu says what is going on and
-            // names what Show and Stop act on
-            let title = if total > 0.0 {
-                let (d, t) = size_pair(done, total);
-                l10n::tf("tray.models.row", &[("done", d), ("total", t)])
-            } else {
-                l10n::t("tray.models.downloading_start")
-            };
-            let pct = if total > 0.0 { ((done / total) * 100.0).floor().min(99.0) as i64 } else { 0 };
-            let kids = vec![
-                Node::Item { id: "models_status".into(), text: l10n::tf("tray.models.status", &[("pct", pct.to_string())]), enabled: false, key: None },
-                Node::Sep,
-                item("models", l10n::t("tray.models.show_download"), None),
-                item("models_stop", l10n::t("tray.models.stop_download"), None),
-            ];
-            rows.push(Node::Sub { id: "sub:download".into(), text: title, kids });
-            rows.push(Node::Sep);
-        } else if dictation && *crate::dictation::commands::READY.lock().unwrap() == Some(false) && dictation_on() {
-            rows.push(item("get_model", l10n::t("tray.get_model"), None));
-            rows.push(Node::Sep);
-        }
+        // Pure Team Cloud mode: local model downloads are disabled; speech runs through Team Server.
         // the skill and the app don't speak the same contract: said until it's fixed (Settings → General too)
         if let Some(m) = crate::housekeeping::mismatch(crate::housekeeping::skill_contract(st.runner().scripts.as_deref())) {
             rows.push(item("contract", l10n::t(&format!("tray.contract.{m}")), None));
@@ -805,7 +789,7 @@ fn plan(app: &AppHandle) -> Vec<Node> {
             }
             sub.push(Node::Sep);
             sub.push(item("switch_project", l10n::t("tray.switch_project"), None));
-            sub.push(item("open_folder", l10n::t("tray.open_folder"), None));
+            sub.push(item("new_project", l10n::t("tray.new_project"), None));
             let name = current.unwrap_or_else(|| l10n::t("tray.project.inbox"));
             rows.push(Node::Item { id: "project_head".into(), text: l10n::t("tray.project.header"), enabled: false, key: None });
             rows.push(Node::Sub { id: "sub:project".into(), text: name, kids: sub });
@@ -839,6 +823,7 @@ fn default_row(rows: &[Node]) -> Option<usize> {
     rows.iter().position(|n| matches!(n, Node::Item { id, .. } if id == "stop" || id == "get_model"))
 }
 
+#[allow(dead_code)]
 fn dictation_on() -> bool {
     crate::settings::read_config().pointer("/record/dictation/enabled").and_then(Value::as_bool) != Some(false)
 }
@@ -856,6 +841,7 @@ fn open_at(app: &AppHandle, nav: Value) {
 fn chose(app: &AppHandle, id: &str) {
     match id {
         "quit" => app.exit(0),
+        "sign_in" => show_main(app),
         "open" => {
             let s = app.state::<AppState>().index().summary().unwrap_or_else(|_| json!({}));
             let items = crate::capabilities::on_now(crate::capabilities::Capability::Recording);
@@ -892,7 +878,8 @@ fn chose(app: &AppHandle, id: &str) {
             crate::dictation::commands::model_download_cancel();
         }
         "switch_project" => crate::dispatch(app, "project"),
-        "open_folder" => island::open_folder(app, true),
+        "new_project" => open_at(app, json!({"action": "new_project"})),
+        "open_folder" => open_at(app, json!({"action": "new_project"})),
         "videoonly" | "restart" => {
             let cap = &app.state::<AppState>().capture;
             let r = if id == "restart" { cap.restart() } else { cap.control(Control::VideoOnly) };

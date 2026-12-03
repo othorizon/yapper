@@ -4,8 +4,8 @@ import EN from './locales/en.json';
 import ZH from './locales/zh-Hans.json';
 
 describe('Welcome', () => {
-  it('has dictation steps only where dictation runs', () => {
-    expect(stepsFor(true)).toEqual(['welcome', 'dictation', 'models', 'try']);
+  it('has dictation steps only where dictation runs (skips local model download in Team Cloud)', () => {
+    expect(stepsFor(true)).toEqual(['welcome', 'dictation', 'try']);
     expect(stepsFor(false)).toEqual(['welcome', 'try']);
   });
 

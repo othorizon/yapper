@@ -59,7 +59,7 @@ export function MovePopover({ projects, here, subject, anchor, onPick, onOpenFol
   const shown = useMemo(() => {
     const c = pickChoices(projects, q, t('project.inbox'));
     // Open Folder… ends the list as in the context menu's Move to Project ▸ (main-window.md §6.4)
-    return c.length ? [...c, { id: 'open', name: t('project.open_folder'), key: '', kind: 'open' as const }] : [{ id: 'none', name: t('project.no_match'), key: '', kind: 'none' as const }, { id: 'open', name: t('project.open_folder'), key: '', kind: 'open' as const }];
+    return c.length ? [...c, { id: 'open', name: t('main.new_project.button'), key: '', kind: 'open' as const }] : [{ id: 'none', name: t('project.no_match'), key: '', kind: 'none' as const }, { id: 'open', name: t('main.new_project.button'), key: '', kind: 'open' as const }];
   }, [projects, q]);
   const first = shown.findIndex((e) => (e.kind === 'project' || e.kind === 'inbox') && e.id !== here);
   const [ix, setIx] = useState(first);

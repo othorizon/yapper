@@ -11,9 +11,10 @@
 // and moving back to the user folder (location.rs).
 import { useCallback, useEffect, useState } from 'react';
 import { Icon, type IconName } from '@blurt/icons';
-import { api, onStorageMove, type AppStatus, type AsrModel, type DictationModels, type LocationCheck, type MoveProgress, type Settings, type StorageLocation, type StorageScan } from '../api';
-import { i18n } from '../i18n';
+import { api, onStorageMove, type AppStatus, type LocationCheck, type MoveProgress, type Settings, type StorageLocation, type StorageScan } from '../api';
+import { i18n, plural, t } from '../i18n';
 import { Group, Line, Page, Popup, Row, S, Switch } from '../settings/kit';
+import { teamApi, type TeamSessionStatus, type TeamSyncSnapshot } from '../team';
 import { revealLabel } from '../reveal';
 
 /** "412 MB", "1.6 GB" — one formatter for every row (the Mac's ByteCountFormatter, file style). */
@@ -179,17 +180,49 @@ export function LocationGroup({ onToast }: { onToast: (m: string) => void }) {
   );
 }
 
-export function StoragePane({ status, s, save, onToast }: { status: AppStatus; s: Settings; save: (patch: Record<string, unknown>) => Promise<void>; onToast: (m: string) => void }) {
+export function StoragePane({
+  status,
+  s,
+  save,
+  onToast,
+  teamSession,
+  teamSync,
+}: {
+  status: AppStatus;
+  s: Settings;
+  save: (patch: Record<string, unknown>) => Promise<void>;
+  onToast: (m: string) => void;
+  teamSession?: TeamSessionStatus | null;
+  teamSync?: TeamSyncSnapshot;
+}) {
   const [scan, setScan] = useState<StorageScan | null>(null);
-  const [asr, setAsr] = useState<AsrModel[] | null>(null);
-  const [dict, setDict] = useState<DictationModels | null>(null);
+  const [ossStatus, setOssStatus] = useState<Record<string, unknown> | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [ask, setAsk] = useState<number | null>(null);
   const load = useCallback(() => api.storageScan().then(setScan, (e) => onToast(String(e))), [onToast]);
+  const loadOss = useCallback(() => teamApi.ossStatus().then(setOssStatus, () => {}), []);
   useEffect(() => {
     load();
-    api.asrModels().then((r) => setAsr(r.models ?? []), () => setAsr([]));
-    api.dictationModels().then(setDict, () => {});
-  }, [load]);
+    loadOss();
+  }, [load, loadOss]);
+
+  async function runCloudSync() {
+    if (syncing) return;
+    setSyncing(true);
+    setSyncError(null);
+    try {
+      await Promise.all([teamApi.syncNow(), teamApi.ossSyncNow(false).catch(() => ({}))]);
+      await loadOss();
+      onToast(t('team.storage.synced'));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setSyncError(msg);
+      onToast(msg);
+    } finally {
+      setSyncing(false);
+    }
+  }
   const cfg = s.config ?? {};
   const reveal = (p: string) => api.reveal(p).catch((e) => onToast(String(e)));
   const trash = async (paths: string[], name: string) => {
@@ -217,18 +250,18 @@ export function StoragePane({ status, s, save, onToast }: { status: AppStatus; s
 
   const recBytes = bytesOf(scan?.folders ?? []);
   const sessions = (scan?.folders ?? []).reduce((a, f) => a + f.sessions, 0);
-  // models: the scripts say which folder is which model and what uses it
-  const named = (p: string, folder: string) => {
-    const norm = (x: string) => x.replace(/\\/g, '/').toLowerCase();
-    const a = asr?.find((m) => typeof m.path === 'string' && norm(String(m.path)) === norm(p));
-    const d = dict?.models.find((m) => m.id === folder || norm(p).endsWith(`/${m.id}`));
-    return { name: (a?.name as string | undefined) ?? d?.name ?? (folder === 'silero_vad.onnx' ? null : S('settings.storage.model.unknown')), purposes: (a?.purposes as string[] | undefined) ?? [], dictation: !!d && dict?.selected === d.id };
-  };
-  const models = (scan?.models ?? []).filter((m) => m.folder !== 'silero_vad.onnx').sort((a, b) => b.bytes - a.bytes);
   const files = scan?.files ?? [];
   const caches = files.filter((f) => f.key === 'index' || f.key === 'build');
   const others = files.filter((f) => f.key !== 'index' && f.key !== 'build');
-  const total = recBytes + bytesOf(scan?.models ?? []) + bytesOf(files);
+  const total = recBytes + bytesOf(files);
+  const ossFiles = typeof ossStatus?.synced_files === 'number' ? ossStatus.synced_files : 0;
+  const syncedFilesCount = Math.max(ossFiles, teamSync?.uploadedFileCount ?? 0);
+  const cloudConnected = !!teamSession?.signed_in;
+  const cloudDetail = syncError
+    ? syncError
+    : cloudConnected
+      ? plural('settings.storage.cloud.connected', syncedFilesCount)
+      : t('settings.storage.cloud.disconnected');
 
   return (
     <Page id="storage" lead={scan ? (
@@ -237,6 +270,23 @@ export function StoragePane({ status, s, save, onToast }: { status: AppStatus; s
         {typeof scan.available === 'number' && <span className="st-dim st-num">{S('settings.storage.available', size(scan.available))}</span>}
       </span>
     ) : S('settings.storage.counting')}>
+      <Group id="storage.cloud" title={t('team.account.storage')} footer={t('team.archival.notice')}>
+        <Row
+          id="storage.cloud"
+          icon="cloud"
+          title={t('team.account.storage')}
+          detail={cloudDetail}
+          warn={!!syncError || !cloudConnected}
+        >
+          <button
+            disabled={syncing || !cloudConnected}
+            onClick={() => void runCloudSync()}
+            data-testid="storage-cloud-sync-now"
+          >
+            {syncing ? t('team.storage.syncing') : t('team.storage.sync_now')}
+          </button>
+        </Row>
+      </Group>
       <LocationGroup onToast={onToast} />
       <Group id="storage.recordings" accessory={scan ? <span className="st-size">{size(recBytes)}</span> : undefined}>
         {scan && (
@@ -264,19 +314,6 @@ export function StoragePane({ status, s, save, onToast }: { status: AppStatus; s
               choices={[[0, S('settings.storage.videos.never')], ...CHOICES.map((d) => [d, S('settings.storage.videos.after', d)] as [number, string])]} onChange={setAuto} />
           )}
         </Row>
-      </Group>
-
-      <Group id="storage.models" footer={S('settings.storage.model.footer')} accessory={scan ? <span className="st-size">{size(bytesOf(scan.models))}</span> : undefined}>
-        {scan && !models.length && <StorageRow icon="cpu" title={S('settings.storage.model.none')} bytes={0} />}
-        {models.map((m) => {
-          const n = named(m.path, m.folder);
-          const jobs = [...n.purposes.filter((p) => p !== 'live').map((p) => S(`speech.purpose.${p}`)), ...(n.dictation ? [S('speech.purpose.dictation')] : [])];
-          const line = jobs.length ? S('settings.storage.model.used_for', i18n().formatList(jobs.map((j) => j.toLocaleLowerCase(i18n().locale)))) : asr ? S('settings.storage.model.not_used') : undefined;
-          return (
-            <StorageRow key={m.path} icon="waveform" title={n.name ?? m.folder} bytes={m.bytes} detail={line} tip={m.path}
-              actions={[{ label: revealLabel(), run: () => reveal(m.path) }, ...(!jobs.length && asr && n.name === S('settings.storage.model.unknown') ? [{ label: S('settings.privacy.move_trash'), run: () => trash([m.path], n.name ?? m.folder), sep: true }] : [])]} />
-          );
-        })}
       </Group>
 
       <Group id="storage.files" accessory={scan ? <span className="st-size">{size(bytesOf(files))}</span> : undefined}>

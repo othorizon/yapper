@@ -23,6 +23,10 @@ export function TeamLoginGate({
   const [devName, setDevName] = useState('');
 
   useEffect(() => {
+    if (initialUrl && !serverUrl) setServerUrl(initialUrl);
+  }, [initialUrl, serverUrl]);
+
+  useEffect(() => {
     const clean = serverUrl.trim();
     if (!clean.startsWith('http://') && !clean.startsWith('https://')) return;
     let alive = true;
@@ -45,10 +49,16 @@ export function TeamLoginGate({
       const st = await teamApi.loginOIDC(serverUrl.trim());
       onSignedIn(st);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!/cancel/i.test(msg)) setError(msg);
     } finally {
       setBusy(false);
     }
+  }
+
+  async function cancelOIDC() {
+    await teamApi.cancelLogin().catch(() => {});
+    setBusy(false);
   }
 
   async function signInDev(e: React.FormEvent) {
@@ -66,7 +76,7 @@ export function TeamLoginGate({
   }
 
   return (
-    <div className="team-login-gate">
+    <div className="team-login-gate" data-testid="team-login-gate">
       <div className="team-login-card">
         <div className="team-login-brand">
           <img src="/yapper-logo.png" alt="Yapper" width={48} height={48} style={{ borderRadius: 12 }} />
@@ -86,14 +96,32 @@ export function TeamLoginGate({
             onChange={(e) => setServerUrl(e.target.value)}
             placeholder="https://yapper.company.com"
             disabled={busy}
+            data-testid="team-server-url"
           />
         </label>
 
         {error && <div className="team-error">{error}</div>}
 
-        <button className="team-btn-primary" disabled={busy || !serverUrl.trim()} onClick={() => void signInOIDC()}>
-          {busy ? t('team.login.waiting') : t('team.login.oidc_button')}
-        </button>
+        <div className="team-login-actions">
+          <button
+            className="team-btn-primary"
+            disabled={busy || !serverUrl.trim()}
+            onClick={() => void signInOIDC()}
+            data-testid="team-oidc-login"
+          >
+            {busy ? t('team.login.waiting') : t('team.login.oidc_button')}
+          </button>
+          {busy && (
+            <button
+              className="team-btn-secondary"
+              type="button"
+              onClick={() => void cancelOIDC()}
+              data-testid="team-oidc-cancel"
+            >
+              {t('common.cancel')}
+            </button>
+          )}
+        </div>
 
         {providers?.dev_local_auth && (
           <form className="team-dev-form" onSubmit={(e) => void signInDev(e)}>

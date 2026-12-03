@@ -913,7 +913,7 @@ impl Engine {
                         self.last_key = k.code;
                         self.key_after_copy = true;
                     }
-                    if !self.prefs.enabled {
+                    if !self.prefs.enabled || !crate::team_auth::is_signed_in() {
                         continue;
                     }
                     // Ctrl+Esc / Shift+Esc chosen as the cancel key: a plain Esc is any other key to the trigger
@@ -936,8 +936,12 @@ impl Engine {
                     self.missed();
                 }
                 Ok(Msg::Forwarded(code, down)) => {
-                    if down == self.key_down || !self.prefs.enabled || !self.trigger.key.codes().contains(&code) {
-                        continue; // the hook had it (or not the dictation key)
+                    if down == self.key_down
+                        || !self.prefs.enabled
+                        || !crate::team_auth::is_signed_in()
+                        || !self.trigger.key.codes().contains(&code)
+                    {
+                        continue; // the hook had it (or not the dictation key / signed out)
                     }
                     self.key_down = down;
                     crate::onboarding::dictation_key(&self.app, down);

@@ -23,7 +23,7 @@ export interface PaneInfo {
   icon: IconName;
   group: 'features' | 'app' | 'mac';
 }
-export type PaneId = 'general' | 'dictation' | 'cards' | 'screentext' | 'recording' | 'speech' | 'shortcuts' | 'phone' | 'projects' | 'agents' | 'privacy' | 'storage';
+export type PaneId = 'account' | 'general' | 'dictation' | 'cards' | 'screentext' | 'recording' | 'speech' | 'shortcuts' | 'phone' | 'projects' | 'agents' | 'privacy' | 'storage';
 
 export interface Entry {
   id: string;
@@ -54,6 +54,7 @@ export const PANES: PaneInfo[] = [
   // the Mac's iPhone pane ("remote"): the feature's options (PhonePane.tsx); its name is the feature's, feature.phone, as the
   // page's, Home's row and the sidebar's: renaming the feature is that one string
   { id: 'phone', title: 'feature.phone', icon: 'devices', group: 'features' },
+  { id: 'account', title: 'settings.kit.account', icon: 'cloud', group: 'app' },
   { id: 'general', title: 'settings.kit.general', icon: 'settings', group: 'app' },
   { id: 'speech', title: 'settings.kit.speech', icon: 'cube', group: 'app' },
   { id: 'shortcuts', title: 'settings.kit.shortcuts', icon: 'keyboard', group: 'app' },
@@ -88,6 +89,10 @@ export function redirect(link: string): string {
 }
 
 export const SECTIONS: Record<string, Key> = {
+  'account.profile': 'settings.account.section.profile',
+  'account.usage': 'settings.account.section.usage',
+  'account.mcp': 'settings.account.section.mcp',
+  'storage.cloud': 'settings.storage.cloud',
   // General: the five capabilities' switches, then the app's own choices
   'general.features': 'settings.general.features',
   'general.app': 'settings.general.app',
@@ -249,11 +254,15 @@ export const ENTRIES: Entry[] = (() => {
     // Privacy
     whole('privacy.permissions'),
     row('privacy.mic', 'privacy.permissions', 'settings.perm.microphone', { detail: 'win.privacy.mic.detail' }),
+    // Account
+    row('account.user', 'account.profile', 'settings.account.user', { detail: 'settings.account.user.detail' }),
+    row('account.quota', 'account.usage', 'settings.account.quota', { detail: 'settings.account.quota.detail' }),
+    row('account.mcp', 'account.mcp', 'settings.account.section.mcp', { detail: 'settings.account.mcp.detail' }),
     // Storage
+    row('storage.cloud', 'storage.cloud', 'settings.storage.cloud', { detail: 'settings.storage.cloud.detail' }),
     row('storage.location', 'storage.location', 'win.storage.location', { detail: 'win.storage.location.detail' }),
     whole('storage.recordings'),
     row('storage.auto_delete', 'storage.recordings', 'settings.storage.videos.auto', { detail: 'settings.storage.videos.footer' }),
-    whole('storage.models', 'settings.storage.model.footer'),
     whole('storage.files'),
   );
   return e;

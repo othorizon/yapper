@@ -14,7 +14,7 @@ import { applyPlatform, applyTheme, menuCase, targetOf, type Action, type State 
 import { KindIcon, StatusRing } from '@blurt/ui/react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { api, builds, inTauri, invoke, listen, type AppStatus, type AttachResult, type HotkeyRow, type ItemRow, type Job, type Onboarding, type ProjectList, type ProjectRow, type Summary } from './api';
-import { codeUrl, hostFor, type HostCallbacks } from './host';
+import { hostFor, type HostCallbacks } from './host';
 import type { ReviewHandle } from './review';
 import { errText, i18n, plural, setLang, t } from './i18n';
 import { isImeKey } from './ime';
@@ -77,8 +77,10 @@ import { CardsPage } from './components/CardsPage';
 import { PhonePage } from './components/PhonePage';
 import { ScreenTextPage } from './components/ScreenTextPage';
 import { TeamLoginGate } from './components/TeamLoginGate';
-import { TeamWorkspacePanel } from './components/TeamWorkspace';
-import { teamApi, type TeamSessionStatus } from './team';
+import { NewCloudProjectSheet } from './components/NewCloudProjectSheet';
+import { ShareSheet } from './components/ShareSheet';
+import { DeleteProjectDialog } from './components/DeleteProjectDialog';
+import { EMPTY_SYNC_SNAPSHOT, teamApi, type TeamSessionStatus, type TeamSyncSnapshot } from './team';
 import { useOff } from './components/useCapabilities';
 import { useRemoteStatus } from './settings/phone';
 import { phoneNeedsAttention, placeShown } from './capabilities';
@@ -111,7 +113,7 @@ const loadSaved = (): Saved => {
   }
 };
 
-type Screen = { kind: 'main' } | { kind: 'settings' } | { kind: 'team' };
+type Screen = { kind: 'main' } | { kind: 'settings' };
 type Detail = { kind: 'session'; dir: string; project: string | null } | { kind: 'job'; id: string } | { kind: 'recording'; dir: string } | null;
 interface Toast {
   msg: string;
@@ -129,7 +131,7 @@ function startPlace(sv: string | null | undefined): { place?: Place; screen?: Sc
   if (sv.startsWith('review:')) return { session: sv.slice(7) };
   if (sv.startsWith('project:')) return { place: sv as Place };
   if (sv === 'settings') return { screen: { kind: 'settings' } };
-  if (['home', 'cards', 'screen_text', 'phone', 'inbox', 'all', 'dictation', 'progress', 'unassigned'].includes(sv)) return { place: sv as Place };
+  if (['home', 'cards', 'screen_text', 'phone', 'inbox', 'all', 'shared', 'dictation', 'progress', 'unassigned'].includes(sv)) return { place: sv as Place };
   if (sv === 'items') return { place: 'all' };
   return {};
 }
@@ -214,9 +216,34 @@ export default function App() {
   };
   const [welcome, setWelcome] = useState<{ onb: Onboarding; firstRun: boolean } | null>(null);
   const [teamSession, setTeamSession] = useState<TeamSessionStatus | null>(null);
+  const [teamSync, setTeamSync] = useState<TeamSyncSnapshot>(EMPTY_SYNC_SNAPSHOT);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [shareTarget, setShareTarget] = useState<{ kind: 'project' | 'item'; id: string; title: string } | null>(null);
+  const [deleteProjectTarget, setDeleteProjectTarget] = useState<ProjectRow | null>(null);
   useEffect(() => {
     void teamApi.status().then(setTeamSession, () => setTeamSession({ signed_in: false, server_url: '', bootstrap: null }));
+    const offAuth = teamApi.onAuthChanged((st) => {
+      setTeamSession(st);
+      if (!st.signed_in) {
+        setScreen({ kind: 'main' });
+        setTeamSync(EMPTY_SYNC_SNAPSHOT);
+      }
+    });
+    const offSync = teamApi.onSyncChanged((snap) => {
+      setTeamSync(snap);
+      refresh();
+    });
+    return () => {
+      offAuth();
+      offSync();
+    };
   }, []);
+  useEffect(() => {
+    if (teamSession?.signed_in) {
+      void teamApi.syncSnapshot().then(setTeamSync, () => {});
+      refresh();
+    }
+  }, [teamSession?.signed_in]);
   const [toast, setToastState] = useState<Toast | null>(null);
   const [kindCounts, setKindCounts] = useState<Record<string, number>>({});
   const [scrollTo, setScrollTo] = useState<{ uid: string; n: number } | null>(null);
@@ -321,11 +348,14 @@ export default function App() {
       listen<{ ev: string; code?: string }>('capture://status', (p) => {
         if (p.ev === 'error' && p.code) showToast(t(`error.${p.code}`) === `error.${p.code}` ? t('error.unknown') : t(`error.${p.code}`));
       }),
-      listen<{ view?: string; item?: string; session?: string; job?: string | null; project?: string }>('nav', (p) => {
+      listen<{ view?: string; item?: string; session?: string; job?: string | null; project?: string; action?: string }>('nav', (p) => {
         if (p.view !== 'welcome') setWelcome(null); // the tray, a toast or a link asked for a place: the setup assistant would hide it (#93)
-        if (p.view === 'inbox' || p.view === 'dictation' || p.view === 'home' || p.view === 'cards' || p.view === 'screen_text' || p.view === 'phone') live.current.go(p.view);
+        if (p.action === 'new_project') {
+          setScreen({ kind: 'main' });
+          setNewProjectOpen(true);
+        } else if (p.view === 'inbox' || p.view === 'dictation' || p.view === 'home' || p.view === 'cards' || p.view === 'screen_text' || p.view === 'phone' || p.view === 'shared') live.current.go(p.view);
         else if (p.view === 'settings') setScreen({ kind: 'settings' }); // the tray's Settings… (the pane: SettingsView)
-        else if (p.view === 'welcome') api.onboarding().then((o) => setWelcome({ onb: o, firstRun: o.needed }), () => {}); // blurt://onboarding
+        else if (p.view === 'welcome') api.onboarding().then((o) => setWelcome({ onb: o, firstRun: o.needed }), () => {}); // yapper://onboarding
         else if (p.job) live.current.openJob(p.job);
         else if (p.project) live.current.go(p.project === 'inbox' ? 'unassigned' : `project:${p.project}`);
         else if (p.session) {
@@ -400,11 +430,13 @@ export default function App() {
     };
   }, [query, tick, isPage(place)]);
 
+  const sharedSet = useMemo(() => new Set(teamSync.sharedWithMeUIDs), [teamSync.sharedWithMeUIDs]);
   const how = groupingOf(place, searching);
   const grouped = useMemo(() => {
-    const rows = place === 'unassigned' && !searching ? bySuggestion(raw, registered) : raw;
+    const filteredRaw = place === 'shared' ? raw.filter((r) => sharedSet.has(r.uid)) : raw;
+    const rows = place === 'unassigned' && !searching ? bySuggestion(filteredRaw, registered) : filteredRaw;
     return group(rows, how, registered.map((p) => p.id));
-  }, [raw, how, registered, place, searching]);
+  }, [raw, how, registered, place, searching, sharedSet]);
   const rows = grouped.rows;
   const order = useMemo(() => rows.map((r) => r.uid), [rows]);
   const selectedRows = useMemo(() => rows.filter((r) => selected.has(r.uid)), [rows, selected]);
@@ -681,19 +713,22 @@ export default function App() {
     switch (b.why) {
       case 'discarded': return t('main.handoff.discarded');
       case 'finished': return t('main.handoff.reopen_first', { a: t(`state.${b.state}`) });
+      case 'syncing': return t('main.handoff.syncing');
+      case 'sync_failed': return b.error ? t('main.handoff.sync_failed_detail', { a: b.error }) : t('main.handoff.sync_failed');
     }
   };
-  /** Hand off to the user's own agent (K6): the hand-off note is written, the items are marked handed off, and the
-      instruction (or, `full`, the whole text) is on the clipboard to paste into Claude Code, Codex or any agent.
-      Items that can't go say why at once, with the way out. */
+  /** Hand off to the user's own agent (Cloud Handoff): enforces Sync Copy Gate, copies cloud-only
+      instruction/full text with OSS presigned URLs (zero local paths), and refreshes state. */
   async function handOff(uids: string[], full = false): Promise<void> {
     const all = itemsOf(uids);
     if (!all.length) return;
-    const b = handOffBlock(all);
+    const b = handOffBlock(all, teamSync.items);
     if (b) {
-      const way: Toast['action'] =
+      const way: Toast['action'] | undefined =
         b.why === 'discarded' ? { label: menuCase(t('action.restore')), run: () => apply('restore', all) }
-          : { label: menuCase(t('action.reopen')), run: () => apply('reopen', all) };
+          : b.why === 'finished' ? { label: menuCase(t('action.reopen')), run: () => apply('reopen', all) }
+            : b.why === 'sync_failed' ? { label: t('main.banner.retry_sync'), run: () => void teamApi.syncRetryAll() }
+              : undefined;
       return showToast(blockText(b), { action: way, mark: 'warn' });
     }
     const its = all.filter((i) => i.state !== 'discarded');
@@ -1019,29 +1054,22 @@ export default function App() {
       showToast(`${t('main.project.save_failed')} — ${errText(e)}`);
     }
   }
-  const saveProject = (id: string, patch: Record<string, unknown>) => api.setProject(id, patch).then(refresh, (e) => showToast(`${t('main.project.save_failed')} — ${errText(e)}`));
-  const openFolder = () => api.openFolder().catch(fail);
-  /** Folders dropped on the sidebar (folder_drop.rs; the Mac's openFolders): each becomes a project, the last one
-      opens, and a new one says so with the key its items get and Rename right there. */
-  const openFolders = async (paths: string[]) => {
-    const known = new Set(registered.map((p) => p.id));
-    let last: ProjectRow | null = null;
-    for (const path of paths) {
-      try {
-        last = (await api.addProject(path)).project;
-      } catch (e) {
-        showToast(`${t('main.open.failed', { a: path.split(/[\\/]/).pop() ?? path })} — ${errText(e)}`);
-      }
+  const saveProject = (id: string, patch: Record<string, unknown>) => {
+    const p = registered.find((x) => x.id === id);
+    if (p?.cloud && (typeof patch.name === 'string' || typeof patch.description === 'string')) {
+      return teamApi
+        .updateCloudProject(
+          id,
+          typeof patch.name === 'string' ? patch.name : undefined,
+          typeof patch.description === 'string' ? patch.description : undefined,
+        )
+        .then(refresh, (e) => showToast(`${t('main.project.save_failed')} — ${errText(e)}`));
     }
-    if (!last) return;
-    const p = last;
-    refresh();
-    go(`project:${p.id}`);
-    if (!known.has(p.id)) {
-      showToast(t('main.open.added', { a: p.name, b: p.key }), { mark: 'ok', action: { label: t('main.open.rename'), run: () => setRenamingProject(p.id) } });
-      setFreshProject(p.id);
-      setTimeout(() => setFreshProject((f) => (f === p.id ? null : f)), 1400);
-    }
+    return api.setProject(id, patch).then(refresh, (e) => showToast(`${t('main.project.save_failed')} — ${errText(e)}`));
+  };
+  const openFolder = () => setNewProjectOpen(true);
+  const openFolders = async (_paths: string[]) => {
+    showToast(t('main.drop.folders'), { mark: 'warn' });
   };
   /** Locate… (the Mac's MissingFolder.ask): another project's folder, or one with no Blurt store, is refused, saying
       whose folder it is not — before, any pick was taken silently (a stray project, the missing one still missing). */
@@ -1057,7 +1085,6 @@ export default function App() {
 
   // ---------------------------------------------------------------- menus (one builder each, as on the Mac)
   const mac = status?.platform === 'mac';
-  const editorName = ({ vscode: 'VS Code', cursor: 'Cursor', zed: 'Zed' } as Record<string, string>)[editor] ?? 'VS Code';
   const stateTarget = (a: Action, items: ItemRow[]): State => (a === 'restore' ? 'new' : targetOf(a, validFor(a, items)[0] ?? items[0]) ?? 'todo');
   const stateEntry = (a: Action, items: ItemRow[]): MenuEntry => {
     const n = validFor(a, items).length;
@@ -1090,37 +1117,51 @@ export default function App() {
       }),
       { kind: 'separator' },
       { label: t('project.inbox'), icon: <UnassignedGlyph size={14} />, keys: here.size === 1 && here.has('inbox') ? t('main.move.current') : undefined, disabled: !items.some((i) => i.project_id !== 'inbox'), run: () => moveItems(items.map((i) => i.uid), 'inbox') },
-      { label: t('project.open_folder'), icon: <Icon name="folder-plus" size={14} />, run: openFolder },
+      { label: t('main.new_project.button'), icon: <Icon name="plus" size={14} />, run: openFolder },
     ]);
   };
   const copyMenu = (items: ItemRow[]): MenuEntry[] => [
-    { label: t('main.cmd.copy_full'), disabled: !!handOffBlock(items), run: () => void handOff(items.map((i) => i.uid), true) },
-    { label: t('main.menu.copy_link'), run: () => copyLines(items.map((i) => `blurt://item/${i.uid}`), t('mw.copied.link')) },
-    { label: t('action.copy_path'), keys: 'Ctrl+Alt+C', run: () => copyLines(items.map(pathOf), t('mw.copied.path')) },
+    { label: t('main.cmd.copy_full'), keys: mac ? '⇧⌘C' : 'Ctrl+Shift+C', disabled: !!handOffBlock(items, teamSync.items), run: () => void handOff(items.map((i) => i.uid), true) },
+    { label: t('main.menu.copy_link'), run: () => copyLines(items.map((i) => `yapper://item/${i.uid}`), t('mw.copied.link')) },
   ];
   /** Hand Off (the context menu's first group): the instruction for the user's own agent, copied. */
   const handOffEntries = (items: ItemRow[]): MenuEntry[] => {
-    const b = handOffBlock(items);
+    const b = handOffBlock(items, teamSync.items);
     return [
       { label: items.length > 1 ? plural('main.menu.hand_off_n', items.length) : t('main.menu.hand_off'), icon: <StatusRing state="handed_off" size={13} />, keys: mac ? '⌘↩' : 'Ctrl+Enter', disabled: !!b, tip: b ? blockText(b) : t('main.palette.hint.copy_instruction'), run: () => void handOff(items.map((i) => i.uid)) },
     ];
   };
-  /** The item actions between the state rows and Discard: change it, take it out of Blurt, look at its files. */
+  /** The item actions between the state rows and Discard: change it, share it, retry sync, copy. */
   const itemActions = (items: ItemRow[], inSelection = false): MenuEntry[] => {
     const one = items.length === 1;
+    const oneRec = one ? teamSync.items[items[0].uid] : undefined;
+    const anyRetryable = items.some((i) => {
+      const s = teamSync.items[i.uid]?.syncStatus;
+      return s === 'failed' || s === 'syncing';
+    });
+    const allEditable = items.every((i) => teamSync.items[i.uid]?.canEdit !== false);
     return tidy([
-      !inSelection && { label: t('main.menu.move_to'), icon: <Icon name="move" size={14} />, submenu: moveMenu(items) },
-      { label: t('main.menu.kind'), icon: <Icon name="tag" size={14} />, submenu: kindMenu(items) },
-      one && { label: t('main.menu.rename'), icon: <Icon name="pencil" size={14} />, keys: 'E', run: () => setRenaming(items[0].uid) },
-      { label: t('main.menu.enrich'), icon: <Icon name="text-plus" size={14} />, disabled: !items.some((i) => i.state !== 'discarded'), run: () => enrich(items) },
+      !inSelection && allEditable && { label: t('main.menu.move_to'), icon: <Icon name="move" size={14} />, submenu: moveMenu(items) },
+      allEditable && { label: t('main.menu.kind'), icon: <Icon name="tag" size={14} />, submenu: kindMenu(items) },
+      one && allEditable && { label: t('main.menu.rename'), icon: <Icon name="pencil" size={14} />, keys: 'E', run: () => setRenaming(items[0].uid) },
+      one && oneRec?.canManageShares && {
+        label: t('main.menu.share'),
+        icon: <Icon name="cloud" size={14} />,
+        run: () => setShareTarget({ kind: 'item', id: items[0].uid, title: items[0].title || items[0].item_id }),
+      },
+      {
+        label: t('main.menu.retry_sync'),
+        icon: <Icon name="refresh" size={14} />,
+        disabled: !anyRetryable,
+        run: () => {
+          for (const it of items) void teamApi.syncRetry(it.uid);
+        },
+      },
       { kind: 'separator' },
       { label: t('menu.copy'), icon: <Icon name="copy" size={14} />, submenu: copyMenu(items) },
       { label: t('main.menu.export_bundle'), icon: <Icon name="archive" size={14} />, disabled: bundling, run: () => exportBundle(items) },
       { kind: 'separator' },
-      // a picture opens for one item; several selected, it would only open the first one's
       items.filter((i) => i.primary_frame).length <= 1 && { label: t('mw.open_picture'), icon: <Icon name="eye" size={14} />, keys: t('main.keys.space'), disabled: !items.some((i) => i.primary_frame), run: () => openPicture(items) },
-      { label: revealLabel(), icon: <Icon name="reveal" size={14} />, keys: 'Ctrl+Shift+R', run: () => revealItems(items) },
-      one && { label: t('main.menu.open_in', { a: editorName }), icon: <Icon name="code" size={14} />, run: () => api.openUrl(codeUrl('', items[0].path, editor)).catch(fail) },
       one && !!items[0].session_dir && { label: t('main.menu.review_batch'), icon: <Icon name="film" size={14} />, run: () => setDetail({ kind: 'session', dir: items[0].session_dir!, project: items[0].project_id }) },
     ]);
   };
@@ -1158,19 +1199,15 @@ export default function App() {
   };
   const projectMenu = (p: ProjectRow): MenuEntry[] => {
     const cur = current === p.id;
+    const isOwner = !p.permission || p.permission === 'owner';
     return tidy([
-      !p.exists && { label: t('main.missing.locate'), icon: <MissingFolderGlyph size={14} />, run: () => locate(p) },
-      !p.exists && { kind: 'separator' },
       { label: cur ? t('main.project.use_none') : t('main.project.use'), icon: <ScopeGlyph size={13} />, tip: t('main.project.use.tip'), run: () => useProject(cur ? null : p.id) },
       { label: p.pinned ? t('main.project.unpin') : t('main.project.pin'), icon: <PinGlyph size={13} off={p.pinned} />, run: () => saveProject(p.id, { pinned: !p.pinned }) },
-      { label: t('main.project.rename'), icon: <Icon name="pencil" size={14} />, keys: 'F2', run: () => setRenamingProject(p.id) },
-      { label: t('main.project.settings'), icon: <Icon name="sliders" size={14} />, keys: 'Ctrl+I', run: () => setSettingsFor(p) },
-      { kind: 'separator' },
-      { label: revealLabel(), icon: <Icon name="reveal" size={14} />, run: () => api.reveal(p.path).catch(fail) },
-      { label: t('main.menu.open_in', { a: editorName }), icon: <Icon name="code" size={14} />, run: () => api.openUrl(`${editor === 'zed' ? 'zed' : editor === 'cursor' ? 'cursor' : 'vscode'}://file/${p.path.replace(/\\/g, '/').replace(/^\/+/, '')}`).catch(fail) },
-      { label: t('action.copy_path'), icon: <Icon name="copy" size={14} />, run: () => copyLines([p.path], t('mw.copied.path')) },
-      { kind: 'separator' },
-      { label: t('main.project.remove'), icon: <Icon name="minus-circle" size={14} />, run: () => removeProject(p.id) },
+      isOwner && { label: t('main.menu.share'), icon: <Icon name="cloud" size={14} />, run: () => setShareTarget({ kind: 'project', id: p.id, title: p.name }) },
+      isOwner && { label: t('main.project.rename'), icon: <Icon name="pencil" size={14} />, keys: 'F2', run: () => setRenamingProject(p.id) },
+      isOwner && { label: t('main.project.settings'), icon: <Icon name="sliders" size={14} />, keys: 'Ctrl+I', run: () => setSettingsFor(p) },
+      isOwner && { kind: 'separator' },
+      isOwner && { label: t('main.project.delete'), icon: <Icon name="trash" size={14} />, danger: true, run: () => setDeleteProjectTarget(p) },
     ]);
   };
   const sortName = (k: SortKey) => (k === 'updated' ? t('main.sort.updated') : t(`main.col.${k}`));
@@ -1224,9 +1261,9 @@ export default function App() {
   const moreMenu = (): MenuEntry[] => tidy([
     // items and projects are Recording & Items': with it off, none of these
     recordingOn && { label: t('main.new_item.menu'), icon: <Icon name="plus" size={14} />, keys: 'Ctrl+N', disabled: isPage(place), run: () => setNewItem(true) },
-    recordingOn && { label: t('project.open_folder'), icon: <Icon name="folder-plus" size={14} />, keys: 'Ctrl+O', run: openFolder },
-    recordingOn && registered.length > 0 && { label: t('menu.open_recent'), icon: <Icon name="folder" size={14} />, submenu: registered.slice(0, 10).map((p): MenuEntry => ({ label: p.name, icon: <ProjectGlyph id={p.id} size={14} />, tip: p.path, run: () => go(`project:${p.id}`) })) },
-    recordingOn && { label: t('menu.rescan'), icon: <Icon name="refresh" size={14} />, run: () => api.rescan().catch(fail) },
+    recordingOn && { label: t('main.new_project.button'), icon: <Icon name="folder-plus" size={14} />, keys: 'Ctrl+Shift+N', run: openFolder },
+    recordingOn && registered.length > 0 && { label: t('menu.open_recent'), icon: <Icon name="folder" size={14} />, submenu: registered.slice(0, 10).map((p): MenuEntry => ({ label: p.name, icon: <ProjectGlyph id={p.id} size={14} />, run: () => go(`project:${p.id}`) })) },
+    recordingOn && { label: t('team.storage.sync_now'), icon: <Icon name="refresh" size={14} />, run: () => void teamApi.syncNow().then(() => showToast(t('team.storage.synced'), { mark: 'ok' }), fail) },
     { kind: 'separator' },
     // the Mac's View menu words: what the item does now, not "Show or Hide"
     { label: t(sideOff ? 'menu.show_sidebar' : 'menu.hide_sidebar'), icon: <SidebarGlyph size={14} />, keys: 'Ctrl+Shift+S', run: toggleSide },
@@ -1243,7 +1280,7 @@ export default function App() {
   const plan = (() => {
     const items = selectedRows;
     if (items.length < 2) return null;
-    const b = handOffBlock(items);
+    const b = handOffBlock(items, teamSync.items);
     const n = items.length;
     const acts: PlanAction[] = [
       { id: 'hand_off', title: t('main.selection.hand_off'), tip: b ? blockText(b) : plural('main.selection.hand_off.tip', n), enabled: !b },
@@ -1275,7 +1312,7 @@ export default function App() {
 
   // ---------------------------------------------------------------- the heading
   const scopeTitle = place === 'inbox' ? t('main.place.inbox') : place === 'progress' ? t('main.place.progress') : place === 'unassigned' ? t('project.inbox')
-    : place === 'all' ? t('main.place.all') : place === 'dictation' ? t('dictation.history.sidebar') : place === 'home' ? t('home.title')
+    : place === 'shared' ? t('main.place.shared') : place === 'all' ? t('main.place.all') : place === 'dictation' ? t('dictation.history.sidebar') : place === 'home' ? t('home.title')
       : place === 'cards' ? t('cards.title') : place === 'screen_text' ? t('feature.screen_text') : place === 'phone' ? t('feature.phone') : shownProject?.name ?? t('main.place.project');
   const headTitle = searching ? t('main.search.title', { a: text.trim() }) : scopeTitle;
   const counts = (() => {
@@ -1340,6 +1377,7 @@ export default function App() {
         </EmptyState>
       );
     if (place === 'unassigned') return <EmptyState title={t('main.empty.all_filed')} body={t('main.empty.all_filed.detail')} testId="empty-unassigned" />;
+    if (place === 'shared') return <EmptyState title={t('main.empty.shared')} body={t('main.empty.shared.detail')} testId="empty-shared" />;
     if (shownProject && !shownProject.exists)
       return (
         <EmptyState tone="trouble" icon={<MissingFolderGlyph size={34} />} title={t('main.missing.title_named', { a: shownProject.name })} body={t(current === shownProject.id ? 'main.missing.detail_current' : 'main.missing.detail_named')} path={shownProject.path} testId="empty-missing">
@@ -1370,7 +1408,7 @@ export default function App() {
       <EmptyState title={t('main.empty.first')} body={t(none ? 'main.empty.first.detail' : 'main.empty.project.detail')} testId="empty-first">
         {none ? (
           <>
-            <button className="primary" onClick={openFolder}>{t('project.open_folder')}</button>
+            <button className="primary" onClick={openFolder}>{t('main.new_project.button')}</button>
             <button onClick={record}>{t('main.action.record')}</button>
           </>
         ) : (
@@ -1455,9 +1493,14 @@ export default function App() {
   const shownRecJob = shownRec && (shownRec.state.kind === 'organising' || shownRec.state.kind === 'failed') ? shownRec.state.job : null;
   const shownJob = detail?.kind === 'job' ? jobs.find((j) => j.id === detail.id) ?? null : shownRecJob;
   /** the line above the item on show (the Mac's ItemBanner) */
-  const banner = current1 ? bannerPlan(current1, jobs) : null;
+  const banner = current1 ? bannerPlan(current1, jobs, teamSync.items[current1.uid]) : null;
   const bannerText = (() => {
     if (!banner) return '';
+    if (banner.kind === 'sync_failed') {
+      const err = banner.text.args[0];
+      return err ? t('main.banner.sync_failed_detail', { a: err }) : t('main.banner.sync_failed');
+    }
+    if (banner.kind === 'syncing') return t('main.banner.syncing');
     if (banner.kind === 'organizing') {
       const j = jobs.find((x) => x.id === banner.job);
       const step = j?.steps.find((x) => x.state === 'running') ?? j?.steps.find((x) => x.state === 'pending');
@@ -1471,6 +1514,10 @@ export default function App() {
   })();
   function bannerAction(a: string) {
     if (!current1 || !banner) return;
+    if (a === 'retry_sync') {
+      void teamApi.syncRetry(current1.uid);
+      return;
+    }
     const job = banner.job;
     if (a === 'progress' && job) {
       const j = jobs.find((x) => x.id === job);
@@ -1537,7 +1584,7 @@ export default function App() {
   const platform = status?.platform ?? 'win';
 
   // ---------------------------------------------------------------- keyboard (handleKeyEquivalent + ItemTableView.keyDown)
-  const overlay = palette || keysOpen || newItem || !!settingsFor || !!movePop || menu.isOpen;
+  const overlay = palette || keysOpen || newItem || newProjectOpen || !!shareTarget || !!deleteProjectTarget || !!settingsFor || !!movePop || menu.isOpen;
   const onKey = (e: KeyboardEvent) => {
     if (e.defaultPrevented || isImeKey(e) || welcome) return;
     const ctrl = e.ctrlKey || e.metaKey;
@@ -1553,6 +1600,7 @@ export default function App() {
       const n = /^[1-9]$/.test(key) ? Number(key) : 0;
       if (key === 'k') return stop(() => setPalette((p) => !p));
       if (key === 'f') return stop(focusSearch);
+      if (key === 'n' && e.shiftKey && recordingOn) return stop(openFolder);
       if (key === 'o' && recordingOn) return stop(openFolder);
       if (key === 'n' && recordingOn && !isPage(place)) return stop(() => setNewItem(true));
       if (key === ',') return stop(() => setScreen({ kind: 'settings' }));
@@ -1581,7 +1629,8 @@ export default function App() {
     if (overlay || field || inDetail || renaming || (menu.isOpen && stateMenu) || screen.kind !== 'main' || isPage(place)) return;
     const sel = selectedRows;
     // Hand Off: Ctrl+Enter, and Ctrl+Shift+C (Copy Instruction's key before it was the one hand-off)
-    if ((ctrl && e.key === 'Enter') || (ctrl && e.shiftKey && key === 'c')) return stop(() => sel.length && void handOff(sel.map((i) => i.uid)));
+    if (ctrl && e.key === 'Enter') return stop(() => sel.length && void handOff(sel.map((i) => i.uid), false));
+    if (ctrl && e.shiftKey && key === 'c') return stop(() => sel.length && void handOff(sel.map((i) => i.uid), true));
     if (ctrl && e.altKey && key === 'c') return stop(() => copyLines(sel.map(pathOf), t('mw.copied.path')));
     if (ctrl && !e.shiftKey && !e.altKey && key === 'c' && sel.length && !window.getSelection()?.toString()) return stop(() => copyLines(sel.map(pathOf), t('mw.copied.path')));
     if (ctrl && key === 'a') return stop(() => setSelected(new Set(order)));
@@ -1721,7 +1770,7 @@ export default function App() {
             { id: 'go:unassigned', title: t('project.inbox'), icon: <Icon name="tray-2" size={15} />, keys: 'Ctrl+3', section: 'go', run: () => go('unassigned') },
             { id: 'go:all', title: t('main.place.all'), icon: ic('list-box'), keys: 'Ctrl+4', section: 'go', pinned: true, run: () => go('all') },
             { id: 'new_item', title: t('main.new_item.menu'), icon: ic('plus'), keys: 'Ctrl+N', run: () => setNewItem(true) },
-            { id: 'open_folder', title: t('project.open_folder'), icon: ic('folder-plus'), keys: 'Ctrl+O', run: openFolder },
+            { id: 'new_project', title: t('main.new_project.button'), icon: ic('folder-plus'), keys: 'Ctrl+Shift+N', run: openFolder },
             ...(kindsOn ? [{ id: 'clear_filters', title: t('main.empty.clear_filters'), icon: <FilterGlyph size={15} />, run: () => setFilter(NO_FILTER) }] : []),
             { id: 'rescan', title: t('menu.rescan'), icon: ic('refresh'), run: () => api.rescan().catch(fail) },
           ] as PaletteEntry[])
@@ -1828,15 +1877,6 @@ export default function App() {
             )}
           </>
         )}
-        <button
-          className={`mw-tool ${screen.kind === 'team' ? 'on' : ''}`}
-          onClick={() => setScreen(screen.kind === 'team' ? { kind: 'main' } : { kind: 'team' })}
-          aria-label={t('team.toolbar.title')}
-          title={t('team.toolbar.title')}
-          data-testid="team-cloud"
-        >
-          <Icon name="cloud" size={16} />
-        </button>
         <button className="mw-tool" onClick={(e) => menu.open(moreMenu(), { x: 0, y: 0, anchor: e.currentTarget }, t('mw.more'))} aria-label={t('mw.more')} title={t('mw.more')} aria-haspopup="menu" data-testid="more">
           <Icon name="more" size={16} />
         </button>
@@ -1865,6 +1905,7 @@ export default function App() {
               off={off}
               screenText={!!status && builds(status).screenText}
               cards={cardsWaiting}
+              sharedCount={teamSync.sharedWithMeUIDs.length}
               phoneAlert={!!remote && phoneNeedsAttention(remote)}
               onProjectMenu={(p, at) => menu.open(projectMenu(p), at, p.name)}
               renaming={renamingProject}
@@ -1879,22 +1920,24 @@ export default function App() {
         )}
       </div>
 
-      {screen.kind === 'team' && teamSession?.bootstrap && (
-        <main className="mw-wide content">
-          <TeamWorkspacePanel
-            bootstrap={teamSession.bootstrap}
-            onSignOut={() => {
-              setScreen({ kind: 'main' });
-              setTeamSession({ signed_in: false, server_url: teamSession.server_url, bootstrap: null });
-            }}
-            onToast={(m) => showToast(m)}
-          />
-        </main>
-      )}
       {screen.kind === 'settings' && status && (
         <main className="mw-wide content">
           <section className="pad st-host">
-            <SettingsView status={status} onToast={(m) => showToast(m)} onBack={() => setScreen({ kind: 'main' })} onGo={(p) => (setScreen({ kind: 'main' }), go(p))} onWelcome={() => api.onboarding().then((o) => setWelcome({ onb: o, firstRun: false }), fail)} onLang={(l) => (l === 'auto' ? api.status().then((s) => relang(s.lang)) : relang(l))} />
+            <SettingsView
+              status={status}
+              teamSession={teamSession}
+              teamSync={teamSync}
+              onTeamSignedOut={() => {
+                setScreen({ kind: 'main' });
+                setTeamSession({ signed_in: false, server_url: teamSession?.server_url ?? '', bootstrap: null });
+              }}
+              onTeamBootstrap={(boot) => setTeamSession((s) => (s ? { ...s, bootstrap: boot } : s))}
+              onToast={(m) => showToast(m)}
+              onBack={() => setScreen({ kind: 'main' })}
+              onGo={(p) => (setScreen({ kind: 'main' }), go(p))}
+              onWelcome={() => api.onboarding().then((o) => setWelcome({ onb: o, firstRun: false }), fail)}
+              onLang={(l) => (l === 'auto' ? api.status().then((s) => relang(s.lang)) : relang(l))}
+            />
           </section>
         </main>
       )}
@@ -2033,6 +2076,7 @@ export default function App() {
               mac={mac}
               scrollTo={scrollTo}
               nativeDrag={nativeDrag}
+              syncMap={teamSync.items}
               dropUid={drop?.zone.kind === 'item' ? drop.zone.uid : null}
               onNativeDrag={(uids) => {
                 dragging.current = uids;
@@ -2152,6 +2196,42 @@ export default function App() {
           />
         );
       })()}
+      {newProjectOpen && (
+        <NewCloudProjectSheet
+          onClose={() => setNewProjectOpen(false)}
+          onCreated={(p) => {
+            setNewProjectOpen(false);
+            refresh();
+            go(`project:${p.id}`);
+            setFreshProject(p.id);
+            setTimeout(() => setFreshProject((f) => (f === p.id ? null : f)), 1400);
+          }}
+        />
+      )}
+      {shareTarget && (
+        <ShareSheet
+          kind={shareTarget.kind}
+          id={shareTarget.id}
+          title={shareTarget.title}
+          currentUserId={teamSession?.bootstrap?.user.id}
+          onClose={() => setShareTarget(null)}
+          onChanged={() => void teamApi.syncNow().catch(() => {})}
+        />
+      )}
+      {deleteProjectTarget && (
+        <DeleteProjectDialog
+          projectName={deleteProjectTarget.name}
+          onCancel={() => setDeleteProjectTarget(null)}
+          onConfirm={async () => {
+            const p = deleteProjectTarget;
+            await teamApi.deleteCloudProject(p.id);
+            setDeleteProjectTarget(null);
+            if (place === `project:${p.id}`) go('unassigned');
+            refresh();
+            showToast(t('main.project.deleted', { a: p.name }), { mark: 'ok' });
+          }}
+        />
+      )}
       {settingsFor && <ProjectSettingsSheet project={settingsFor} onClose={() => setSettingsFor(null)} onSave={(patch) => saveProject(settingsFor.id, patch)} />}
       {keysOpen && <Shortcuts onClose={() => setKeysOpen(false)} />}
       <AgentSetupAsk />

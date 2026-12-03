@@ -29,9 +29,9 @@ import { mb, ModelProgress, roomLine, useDictationModels } from './ModelDownload
 
 export type StepId = 'welcome' | 'dictation' | 'models' | 'try';
 
-/** The steps this PC gets: dictation's three only where dictation runs (Windows). */
+/** Pure Team Cloud onboarding: skips local model download (3 steps on Windows: features → dictation/mic → try it). */
 export function stepsFor(dictation: boolean): StepId[] {
-  return dictation ? ['welcome', 'dictation', 'models', 'try'] : ['welcome', 'try'];
+  return dictation ? ['welcome', 'dictation', 'try'] : ['welcome', 'try'];
 }
 
 /** The last step's one line (the Mac's BlurtCore WelcomeLine): where Blurt stays and the keys to try first — only

@@ -8,6 +8,7 @@
 //! web/apps/overlays (the island, picker and note bubble).
 
 pub mod agents;
+pub mod app_log;
 pub mod capabilities;
 pub mod capture;
 pub mod control;
@@ -37,6 +38,7 @@ pub mod skill;
 pub mod team_auth;
 pub mod team_cloud;
 pub mod team_oss;
+pub mod team_sync;
 pub mod tray;
 pub mod viewer; // one computer driving another: the list, pairing, a window per computer (crates/blurt-remote viewer.rs)
 pub mod viewer_keys;
@@ -97,6 +99,10 @@ pub fn retitle(app: &AppHandle) {
 
 /// One place for what a hotkey / tray item / deep link does.
 pub fn dispatch(app: &AppHandle, action: &str) {
+    if !team_auth::is_signed_in() {
+        show_main(app);
+        return;
+    }
     let st = app.state::<AppState>();
     let recording = st.capture.recording();
     // an action of a capability that is off does nothing, whoever asks: a key, the tray, a deep link, a paired phone
@@ -170,10 +176,10 @@ pub fn on_recording(app: &AppHandle, on: bool) {
     tray::refresh(app);
 }
 
-/// blurt://item/<uid> · blurt://session/<abs path, url-encoded> · blurt://job/<id> · blurt://record · blurt://open …
+/// yapper://item/<uid> · yapper://session/<abs path, url-encoded> · yapper://job/<id> · yapper://record · yapper://open …
 pub fn handle_url(app: &AppHandle, raw: &str) {
     let Ok(url) = tauri::Url::parse(raw) else { return };
-    if url.scheme() != "blurt" {
+    if !matches!(url.scheme(), "yapper" | "yapper-app" | "blurt") {
         return;
     }
     let host = url.host_str().unwrap_or("").to_string();
@@ -402,30 +408,61 @@ fn items_poll(state: tauri::State<'_, AppState>, scope: Value, etag: String) -> 
 }
 
 #[tauri::command(async)]
-fn items_ops(state: tauri::State<'_, AppState>, scope: Value, ops: Value, confirm: Option<bool>) -> R<Value> {
-    items::ops(&state.runner(), &state.docs, &scope, &ops, confirm.unwrap_or(false))
+fn items_ops(app: AppHandle, state: tauri::State<'_, AppState>, scope: Value, ops: Value, confirm: Option<bool>) -> R<Value> {
+    let r = items::ops(&state.runner(), &state.docs, &scope, &ops, confirm.unwrap_or(false))?;
+    let mut uids: Vec<String> = ops
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|op| op.get("id").or_else(|| op.get("uid")).and_then(Value::as_str).map(String::from))
+        .collect();
+    if let Some(arr) = r.pointer("/doc/items").and_then(Value::as_array) {
+        for it in arr {
+            if let Some(u) = it.get("uid").and_then(Value::as_str) {
+                if ops.as_array().is_some_and(|a| a.iter().any(|o| o.get("op").and_then(Value::as_str) == Some("add"))) {
+                    uids.push(u.to_string());
+                }
+            }
+        }
+    }
+    uids.sort();
+    uids.dedup();
+    if !uids.is_empty() {
+        team_sync::enqueue_sync(&app, &uids);
+    }
+    Ok(r)
 }
 
 #[tauri::command(async)]
-fn items_state(state: tauri::State<'_, AppState>, uids: Vec<String>, action: String, note: Option<String>) -> R<Value> {
-    items::state(&state.runner(), &uids, &action, note.as_deref())
+fn items_state(app: AppHandle, state: tauri::State<'_, AppState>, uids: Vec<String>, action: String, note: Option<String>) -> R<Value> {
+    let r = items::state(&state.runner(), &uids, &action, note.as_deref())?;
+    team_sync::enqueue_sync(&app, &uids);
+    Ok(r)
 }
 
 #[tauri::command(async)]
-fn items_move(state: tauri::State<'_, AppState>, uids: Vec<String>, project: String) -> R<Value> {
-    items::move_items(&state.runner(), &uids, &project)
+fn items_move(app: AppHandle, state: tauri::State<'_, AppState>, uids: Vec<String>, project: String) -> R<Value> {
+    let r = items::move_items(&state.runner(), &uids, &project)?;
+    team_sync::enqueue_sync(&app, &uids);
+    Ok(r)
 }
 
 // The main window's other writes (docs/design/windows-parity/main-window.md): Ctrl+Z after a state change, New Item,
 // Export Hand-off Bundle…, Remove from Blurt and its undo.
 #[tauri::command(async)]
-fn items_undo_state(state: tauri::State<'_, AppState>, uids: Vec<String>, to: String) -> R<Value> {
-    items::undo_state(&state.runner(), &uids, &to)
+fn items_undo_state(app: AppHandle, state: tauri::State<'_, AppState>, uids: Vec<String>, to: String) -> R<Value> {
+    let r = items::undo_state(&state.runner(), &uids, &to)?;
+    team_sync::enqueue_sync(&app, &uids);
+    Ok(r)
 }
 
 #[tauri::command(async)]
-fn items_add(state: tauri::State<'_, AppState>, project: String, item: Value) -> R<Value> {
-    items::add(&state.runner(), &project, &item)
+fn items_add(app: AppHandle, state: tauri::State<'_, AppState>, project: String, item: Value) -> R<Value> {
+    let r = items::add(&state.runner(), &project, &item)?;
+    if let Some(uid) = r["uid"].as_str().filter(|s| !s.is_empty()) {
+        team_sync::enqueue_sync(&app, &[uid.to_string()]);
+    }
+    Ok(r)
 }
 
 // Drops on the main window (docs/design/drag-drop.md §4): files and text on an item, hanging cards from the island.
@@ -433,8 +470,10 @@ fn items_add(state: tauri::State<'_, AppState>, project: String, item: Value) ->
 /// Something dropped on an item: pictures as frames, other files referenced (or copied, from a temporary place),
 /// text after the details; `restore` (the "before" an earlier call returned): the Undo.
 #[tauri::command(async)]
-fn items_attach(state: tauri::State<'_, AppState>, uid: String, frames: Vec<String>, files: Vec<String>, text: Option<String>, restore: Option<Value>) -> R<Value> {
-    items::attach(&state.runner(), &uid, &frames, &files, text.as_deref(), restore.as_ref())
+fn items_attach(app: AppHandle, state: tauri::State<'_, AppState>, uid: String, frames: Vec<String>, files: Vec<String>, text: Option<String>, restore: Option<Value>) -> R<Value> {
+    let r = items::attach(&state.runner(), &uid, &frames, &files, text.as_deref(), restore.as_ref())?;
+    team_sync::enqueue_sync(&app, &[uid]);
+    Ok(r)
 }
 
 /// Dropped files' paths the page found itself (Linux: a file manager's text/uri-list): which are folders (projects,
@@ -550,6 +589,7 @@ fn items_add_files(app: AppHandle, state: tauri::State<'_, AppState>, uid: Strin
         return Ok(None);
     }
     let r = items::attach(&state.runner(), &uid, &frames, &files, None, None)?;
+    team_sync::enqueue_sync(&app, &[uid]);
     Ok(Some(r))
 }
 
@@ -604,7 +644,9 @@ fn cards_file(app: AppHandle, cards: Vec<Value>, project: String) {
 /// Hanging cards dropped on an item: added to it, then taken. Ok(items.py's {before, added}) for the Undo.
 #[tauri::command(async)]
 fn cards_attach(app: AppHandle, state: tauri::State<'_, AppState>, cards: Vec<Value>, uid: String) -> R<Value> {
-    island::cards_into_item(&app, &state.runner(), &cards, &uid)
+    let r = island::cards_into_item(&app, &state.runner(), &cards, &uid)?;
+    team_sync::enqueue_sync(&app, &[uid]);
+    Ok(r)
 }
 
 /// Undo of `cards_attach`: the cards hang again.
@@ -723,31 +765,126 @@ fn agents_detect(state: tauri::State<'_, AppState>, login: Option<bool>, ids: Op
     agents::detect_fresh(&state.runner(), login.unwrap_or(true), ids.as_deref(), fresh.unwrap_or(false))
 }
 
-/// An agent can organise recordings in the background now (agents::ready: the full detect, cached).
+/// An agent can organise recordings in the background now (Team Cloud always organizes on server; local fallback uses agents::ready).
 #[tauri::command(async)]
 fn agents_ready(state: tauri::State<'_, AppState>) -> R<bool> {
+    if team_auth::is_signed_in() && !team_auth::gate_bypassed() {
+        return Ok(true);
+    }
     agents::ready(&state.runner())
 }
 
-/// K6: hand these items to the user's own agent — the sheet is written, the items are marked handed off, and the
-/// instruction (or the full text) is on the clipboard. → {id, path, text}
-#[tauri::command(async)]
-fn handoff_create(app: AppHandle, state: tauri::State<'_, AppState>, uids: Vec<String>, full: Option<bool>) -> R<Value> {
-    let r = agents::handoff(&state.runner(), &uids, full.unwrap_or(false))?;
+/// K6 / Team Cloud Handoff: hand synced items to any local or remote agent with cloud-only OSS presigned URLs.
+/// Enforces the Sync Copy Gate before invoking `POST /api/v1/handoff` so local paths never leak into agent prompts.
+#[tauri::command]
+async fn handoff_create(app: AppHandle, state: tauri::State<'_, AppState>, uids: Vec<String>, full: Option<bool>) -> R<Value> {
+    let want_full = full.unwrap_or(false);
+    if team_auth::is_signed_in() && !team_auth::gate_bypassed() {
+        for uid in &uids {
+            match team_sync::sync_state(uid) {
+                team_sync::SyncState::Synced => {}
+                team_sync::SyncState::Failed(err) => {
+                    return Err(format!("sync_failed: {err}"));
+                }
+                team_sync::SyncState::Syncing => {
+                    return Err("sync_pending: Items are still syncing to the cloud.".into());
+                }
+            }
+        }
+        let lang = if l10n::lang().starts_with("zh") { "zh" } else { "en" };
+        let res = team_cloud::create_handoff(&uids, lang, true, None)
+            .await
+            .map_err(|e| e.message)?;
+        let text = if want_full {
+            res["full"].as_str().or_else(|| res["instruction"].as_str()).unwrap_or("")
+        } else {
+            res["instruction"].as_str().or_else(|| res["full"].as_str()).unwrap_or("")
+        };
+        if !text.is_empty() {
+            app.clipboard().write_text(text.to_string()).map_err(|e| e.to_string())?;
+        }
+        team_sync::pull_now(&app, false);
+        return Ok(json!({
+            "id": res["handoff_id"].as_str().or_else(|| res["id"].as_str()).unwrap_or(""),
+            "url": res["url"].as_str().unwrap_or(""),
+            "text": text,
+            "instruction": res["instruction"].as_str().unwrap_or(""),
+            "full": res["full"].as_str().unwrap_or(""),
+            "count": uids.len(),
+            "cloud": true,
+        }));
+    }
+    let runner = state.runner();
+    let r = tokio::task::spawn_blocking(move || agents::handoff(&runner, &uids, want_full))
+        .await
+        .map_err(|e| e.to_string())??;
     if let Some(t) = r["text"].as_str() {
         app.clipboard().write_text(t.to_string()).map_err(|e| e.to_string())?;
     }
     Ok(r)
 }
 
-/// K7: file these captures of a shots batch into a project (None = the AI sorts them), then sort them.
+/// K7 / Team Cloud Organize: file captures into a chosen project immediately (`captures.py file`),
+/// or organize hanging cards via Team Server (`POST /api/v1/organize/jobs`) when signed in.
 #[tauri::command(async)]
 fn process_captures(app: AppHandle, session: String, captures: Option<Vec<u64>>, project: Option<String>) -> R<String> {
     // captures filed into a chosen project become its items at once (`captures.py file`, the Mac's Snapper.file): no
-    // agent, no tokens; only "let the AI sort them" (no project) or a whole recording goes to the organising agent
+    // agent, no tokens; only "let the AI sort them" (no project) or a whole recording goes to Cloud Organize
     if let (Some(p), Some(ns)) = (project.as_deref(), captures.as_ref().filter(|c| !c.is_empty())) {
         capture::file_now(&app, std::path::Path::new(&session), ns.clone(), p, Some("user"));
         return Ok(String::new());
+    }
+    if team_auth::is_signed_in() && !team_auth::gate_bypassed() {
+        let session_path = std::path::PathBuf::from(&session);
+        let wanted: Option<std::collections::HashSet<u64>> = captures.as_ref().map(|v| v.iter().copied().collect());
+        let cards: Vec<Value> = capture::card_lines(&session_path)
+            .into_iter()
+            .filter(|l| wanted.as_ref().is_none_or(|w| w.contains(&u64::from(l.card.n))))
+            .map(|l| {
+                let v = l.to_json();
+                let dir = &session_path;
+                let pick = |key: &str| {
+                    v.get(key)
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| {
+                            let p = std::path::Path::new(s);
+                            if p.is_absolute() {
+                                s.to_string()
+                            } else {
+                                dir.join(s).to_string_lossy().into_owned()
+                            }
+                        })
+                };
+                json!({
+                    "type": if v["kind"].as_str() == Some("voice") { "voice" } else { "shot" },
+                    "text": v["note"].as_str().or_else(|| v["text"].as_str()).unwrap_or(""),
+                    "said": v["said"].as_str().unwrap_or(""),
+                    "kind": v["item_kind"].as_str().unwrap_or(""),
+                    "marked": pick("marked"),
+                    "image": pick("image").or_else(|| pick("file")),
+                    "voice": pick("audio").or_else(|| pick("voice")),
+                })
+            })
+            .collect();
+        if !cards.is_empty() {
+            let h = app.clone();
+            let proj = project.clone();
+            let lang = if l10n::lang().starts_with("zh") { "zh" } else { "en" }.to_string();
+            tauri::async_runtime::spawn(async move {
+                match team_sync::organize_cards_cloud(&h, cards, proj.as_deref(), &lang).await {
+                    Ok(_) => {
+                        island::refresh_cards(&h);
+                        let _ = h.emit("index://changed", json!({}));
+                    }
+                    Err(e) => {
+                        app_log::error("cloud-organize", &format!("organize cards failed: {e}"));
+                    }
+                }
+            });
+            island::refresh_cards(&app);
+            return Ok(String::new());
+        }
     }
     let by = project.as_ref().map(|_| "user");
     let r = agents::process(&app, std::path::Path::new(&session), captures, project, by, None);
@@ -1051,9 +1188,9 @@ pub fn run() {
     linux_working_dir();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            // the deep-link feature forwards blurt:// URLs in argv to on_open_url, and handle_url shows the window for
+            // the deep-link feature forwards yapper:// URLs in argv to on_open_url, and handle_url shows the window for
             // the links that need it — a record / snap link asks on the island and keeps the window out of the way
-            if !argv.iter().any(|a| a.starts_with("blurt:")) {
+            if !argv.iter().any(|a| a.starts_with("yapper:") || a.starts_with("yapper-app:") || a.starts_with("blurt:")) {
                 show_main(app);
             }
         }))
@@ -1104,6 +1241,13 @@ pub fn run() {
             mainwin::restore(&handle); // the main window's last frame (mainwin.rs)
             folder_drop::install(&handle); // folders dropped from Explorer onto the sidebar (folder_drop.rs)
             location::start(&handle); // the asset scope where the data is; an earlier move's old folders deleted
+            // Ensure cloud mirror & cached media previews are readable via the asset protocol on Windows.
+            let cloud_dir = paths::blurt_home().join("cloud");
+            let _ = std::fs::create_dir_all(cloud_dir.join("media"));
+            let _ = std::fs::create_dir_all(cloud_dir.join("projects"));
+            let _ = handle.asset_protocol_scope().allow_directory(&cloud_dir, true);
+            team_auth::start(&handle);
+            team_sync::start(&handle);
             // the first run opens on the setup assistant: the window is its size from the start, not after a jump
             if onboarding::needed() {
                 mainwin::welcome_frame(&handle, true);
@@ -1164,6 +1308,10 @@ pub fn run() {
             // a shortcut field that lost the keyboard stops recording: Blurt's hotkeys come back
             if matches!(ev, WindowEvent::Focused(false)) && w.label() == "main" && hotkeys::suspended(w.app_handle()) {
                 hotkeys::suspend(w.app_handle(), false);
+            }
+            if matches!(ev, WindowEvent::Focused(true)) && w.label() == "main" {
+                team_auth::on_window_focus(w.app_handle());
+                team_sync::pull_if_stale(w.app_handle(), 5);
             }
             if matches!(ev, WindowEvent::ThemeChanged(_)) {
                 tray::retint(w.app_handle());
@@ -1377,12 +1525,21 @@ pub fn run() {
             team_auth::team_bootstrap,
             team_auth::team_login_dev,
             team_auth::team_login_oidc,
+            team_auth::team_login_cancel,
             team_auth::team_logout,
             team_oss::team_oss_status,
             team_oss::team_oss_sync_now,
+            team_sync::team_sync_snapshot,
+            team_sync::team_sync_now,
+            team_sync::team_sync_retry,
+            team_sync::team_sync_retry_all,
+            team_sync::team_sync_create_project,
+            team_sync::team_sync_update_project,
+            team_sync::team_sync_delete_project,
             team_cloud::team_members_list,
             team_cloud::team_projects_list,
             team_cloud::team_projects_create,
+            team_cloud::team_projects_update,
             team_cloud::team_projects_delete,
             team_cloud::team_project_shares_list,
             team_cloud::team_project_shares_set,

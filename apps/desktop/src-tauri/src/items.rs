@@ -128,15 +128,30 @@ pub fn scope_args(scope: &Value) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+fn strip_sync_etag(etag: &str) -> &str {
+    etag.split_once("|sync:").map(|(base, _)| base).unwrap_or(etag)
+}
+
+fn with_sync_etag(base: &str, uids: &[String]) -> String {
+    let tok = crate::team_sync::sync_status_token(uids);
+    if tok.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}|sync:{tok}")
+    }
+}
+
 /// → {doc, etag}
 pub fn doc(runner: &Runner, cache: &DocCache, scope: &Value) -> Result<Value, String> {
     let generation = GENERATION.load(Ordering::SeqCst);
     let mut args = vec!["doc".to_string()];
     args.extend(scope_args(scope)?);
     let r = runner.run("items.py", &args, None, Duration::from_secs(30)).map_err(String::from)?;
-    let etag = r.get("etag").and_then(Value::as_str).unwrap_or("").to_string();
+    let base_etag = r.get("etag").and_then(Value::as_str).unwrap_or("").to_string();
+    let mut doc = r.get("doc").cloned().unwrap_or(Value::Null);
+    let uids = crate::team_sync::annotate_doc(&mut doc);
+    let etag = with_sync_etag(&base_etag, &uids);
     cache.remember(scope, &etag, generation);
-    let doc = r.get("doc").cloned().unwrap_or(Value::Null);
     cache.note_files(scope, &doc);
     Ok(json!({"doc": doc, "etag": etag}))
 }
@@ -147,19 +162,31 @@ pub fn poll(runner: &Runner, cache: &DocCache, scope: &Value, etag: &str) -> Res
         return Ok(json!({"etag": etag}));
     }
     let generation = GENERATION.load(Ordering::SeqCst);
+    let raw_etag = strip_sync_etag(etag);
     let mut args = vec!["poll".to_string()];
     args.extend(scope_args(scope)?);
-    args.extend(["--etag".to_string(), etag.to_string()]);
+    args.extend(["--etag".to_string(), raw_etag.to_string()]);
     let r = runner.run("items.py", &args, None, Duration::from_secs(30)).map_err(String::from)?;
-    let now = r.get("etag").and_then(Value::as_str).unwrap_or(etag).to_string();
-    cache.remember(scope, &now, generation);
-    Ok(match r.get("doc") {
-        Some(d) if !d.is_null() => {
-            cache.note_files(scope, d);
-            json!({"doc": d, "etag": now})
+    let base_now = r.get("etag").and_then(Value::as_str).unwrap_or(raw_etag).to_string();
+    if let Some(d) = r.get("doc").filter(|d| !d.is_null()) {
+        let mut doc = d.clone();
+        let uids = crate::team_sync::annotate_doc(&mut doc);
+        let now = with_sync_etag(&base_now, &uids);
+        cache.remember(scope, &now, generation);
+        cache.note_files(scope, &doc);
+        return Ok(json!({"doc": doc, "etag": now}));
+    }
+    // Disk doc unchanged, but sync state or ACL may have changed (GENERATION bumped by team_sync):
+    // fetch fresh doc so ReviewPane updates `_sync` / `_readonly` immediately.
+    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+        let fresh = doc(runner, cache, scope)?;
+        let fresh_etag = fresh.get("etag").and_then(Value::as_str).unwrap_or("");
+        if fresh_etag != etag {
+            return Ok(fresh);
         }
-        _ => json!({"etag": now}),
-    })
+    }
+    cache.remember(scope, etag, generation);
+    Ok(json!({"etag": etag}))
 }
 
 /// → {ok, etag, doc}; ops as `items.py user-ops` takes them (set / remove / add / state, ids are uids).
@@ -171,13 +198,17 @@ pub fn ops(runner: &Runner, cache: &DocCache, scope: &Value, ops: &Value, confir
     if confirm {
         args.push("--confirm".into());
     }
-    let r = runner.run("items.py", &args, Some(body.as_bytes()), Duration::from_secs(30)).map_err(String::from)?;
+    let mut r = runner.run("items.py", &args, Some(body.as_bytes()), Duration::from_secs(30)).map_err(String::from)?;
     bump(); // our own write: every other scope may show these items too
-    if let Some(e) = r.get("etag").and_then(Value::as_str) {
-        cache.remember(scope, e, GENERATION.load(Ordering::SeqCst));
-    }
-    if let Some(d) = r.get("doc").filter(|d| !d.is_null()) {
+    let base_etag = r.get("etag").and_then(Value::as_str).unwrap_or("").to_string();
+    if let Some(d) = r.get_mut("doc").filter(|d| !d.is_null()) {
+        let uids = crate::team_sync::annotate_doc(d);
+        let full_etag = with_sync_etag(&base_etag, &uids);
+        cache.remember(scope, &full_etag, GENERATION.load(Ordering::SeqCst));
         cache.note_files(scope, d);
+        r["etag"] = json!(full_etag);
+    } else if !base_etag.is_empty() {
+        cache.remember(scope, &base_etag, GENERATION.load(Ordering::SeqCst));
     }
     Ok(r)
 }

@@ -111,9 +111,16 @@ pub fn list(index: &Index) -> Value {
         .map(|p| {
             let mut row = p.clone();
             let path = path_of(p).unwrap_or_default();
-            row["exists"] = json!(path.is_dir());
+            let is_cloud = p.get("cloud").and_then(Value::as_bool).unwrap_or(false);
+            row["exists"] = json!(is_cloud || path.is_dir());
             row["store"] = json!(scripts::s(&paths::store_of(&path)));
-            row["kind"] = json!(if path.join(".git").exists() { "repo" } else { "folder" });
+            row["kind"] = json!(if is_cloud {
+                "cloud"
+            } else if path.join(".git").exists() {
+                "repo"
+            } else {
+                "folder"
+            });
             with_counts(row)
         })
         .collect();

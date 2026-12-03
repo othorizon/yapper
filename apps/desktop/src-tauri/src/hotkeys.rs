@@ -414,7 +414,7 @@ fn apply_here(app: &AppHandle, recording: Option<bool>) -> Vec<Value> {
     for s in held {
         let _ = gs.unregister(s);
     }
-    let suspended = h.suspended.load(Ordering::SeqCst);
+    let suspended = h.suspended.load(Ordering::SeqCst) || !crate::team_auth::is_signed_in();
     let wayland = is_wayland();
     if wayland && h.mode.lock().unwrap().is_empty() {
         *h.mode.lock().unwrap() = "portal-pending".into();

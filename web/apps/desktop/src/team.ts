@@ -1,7 +1,7 @@
-// Typed bridge to Tauri `team_*` commands (team_auth.rs, team_cloud.rs, team_oss.rs).
+// Typed bridge to Tauri `team_*` commands (team_auth.rs, team_cloud.rs, team_oss.rs, team_sync.rs).
 // Outside Tauri (vite dev / unit tests), provides clean in-memory mock responses.
 
-import { inTauri, invoke } from './api';
+import { inTauri, invoke, listen } from './api';
 
 export interface TeamModelOption {
   id: string;
@@ -117,6 +117,49 @@ export interface TeamMCPToken {
   created_at: string;
 }
 
+export interface TeamSyncItemRecord {
+  uid: string;
+  syncStatus: 'syncing' | 'synced' | 'failed';
+  syncError?: string | null;
+  cloudVersion?: number | null;
+  ownerID: string;
+  ownerName: string;
+  permission: 'owner' | 'write' | 'read';
+  visibility: 'private' | 'shared';
+  itemCode: string;
+  dirty: boolean;
+  sharedWithMe: boolean;
+  sharedByMe: boolean;
+  canEdit: boolean;
+  canManageShares: boolean;
+}
+
+export interface TeamSyncSnapshot {
+  pulling: boolean;
+  lastPullError?: string | null;
+  activeCount: number;
+  failedCount: number;
+  syncedCount: number;
+  uploadedFileCount: number;
+  sharedWithMeUIDs: string[];
+  items: Record<string, TeamSyncItemRecord>;
+  projects: Record<string, TeamProject>;
+  members: TeamMember[];
+}
+
+export const EMPTY_SYNC_SNAPSHOT: TeamSyncSnapshot = {
+  pulling: false,
+  lastPullError: null,
+  activeCount: 0,
+  failedCount: 0,
+  syncedCount: 0,
+  uploadedFileCount: 0,
+  sharedWithMeUIDs: [],
+  items: {},
+  projects: {},
+  members: [],
+};
+
 const MOCK_BOOT: TeamBootstrap = {
   user: {
     id: '00000000-0000-0000-0000-000000000001',
@@ -172,6 +215,10 @@ export const teamApi = {
     if (!inTauri) return { signed_in: true, server_url: serverUrl, bootstrap: MOCK_BOOT };
     return invoke<TeamSessionStatus>('team_login_oidc', { serverUrl });
   },
+  cancelLogin: async (): Promise<void> => {
+    if (!inTauri) return;
+    await invoke('team_login_cancel');
+  },
   loginDev: async (serverUrl: string, email: string, displayName?: string): Promise<TeamSessionStatus> => {
     if (!inTauri) return { signed_in: true, server_url: serverUrl, bootstrap: MOCK_BOOT };
     return invoke<TeamSessionStatus>('team_login_dev', { serverUrl, email, displayName });
@@ -184,6 +231,35 @@ export const teamApi = {
     if (!inTauri) return MOCK_BOOT;
     return invoke<TeamBootstrap>('team_bootstrap');
   },
+  syncSnapshot: async (): Promise<TeamSyncSnapshot> => {
+    if (!inTauri) return EMPTY_SYNC_SNAPSHOT;
+    return invoke<TeamSyncSnapshot>('team_sync_snapshot');
+  },
+  syncNow: async (): Promise<TeamSyncSnapshot> => {
+    if (!inTauri) return EMPTY_SYNC_SNAPSHOT;
+    return invoke<TeamSyncSnapshot>('team_sync_now');
+  },
+  syncRetry: async (uid: string): Promise<TeamSyncSnapshot> => {
+    if (!inTauri) return EMPTY_SYNC_SNAPSHOT;
+    return invoke<TeamSyncSnapshot>('team_sync_retry', { uid });
+  },
+  syncRetryAll: async (): Promise<TeamSyncSnapshot> => {
+    if (!inTauri) return EMPTY_SYNC_SNAPSHOT;
+    return invoke<TeamSyncSnapshot>('team_sync_retry_all');
+  },
+  createCloudProject: async (name: string, key?: string, description?: string): Promise<TeamProject> => {
+    const r = await invoke<{ project: TeamProject }>('team_sync_create_project', { name, key, description });
+    return r.project;
+  },
+  updateCloudProject: async (id: string, name?: string, description?: string): Promise<TeamProject> => {
+    const r = await invoke<{ project: TeamProject }>('team_sync_update_project', { id, name, description });
+    return r.project;
+  },
+  deleteCloudProject: async (id: string): Promise<void> => {
+    await invoke('team_sync_delete_project', { id });
+  },
+  onAuthChanged: (cb: (s: TeamSessionStatus) => void): (() => void) => listen<TeamSessionStatus>('team://auth-changed', cb),
+  onSyncChanged: (cb: (s: TeamSyncSnapshot) => void): (() => void) => listen<TeamSyncSnapshot>('team://sync-changed', cb),
   ossSyncNow: async (full = false): Promise<Record<string, unknown>> => {
     if (!inTauri) return { ok: true, uploaded: 0, skipped: 0, mode: 'team-presigned' };
     return invoke<Record<string, unknown>>('team_oss_sync_now', { full });
@@ -207,6 +283,7 @@ export const teamApi = {
     return r.project;
   },
   projectShares: async (id: string): Promise<TeamShare[]> => {
+    if (!inTauri) return [];
     const r = await invoke<{ shares: TeamShare[] }>('team_project_shares_list', { id });
     return r.shares ?? [];
   },
@@ -231,6 +308,7 @@ export const teamApi = {
     return r.item;
   },
   itemShares: async (id: string): Promise<TeamShare[]> => {
+    if (!inTauri) return [];
     const r = await invoke<{ shares: TeamShare[] }>('team_item_shares_list', { id });
     return r.shares ?? [];
   },

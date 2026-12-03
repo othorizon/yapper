@@ -44,6 +44,7 @@ export function Sidebar({
   off,
   screenText = false,
   cards = 0,
+  sharedCount = 0,
   phoneAlert,
 }: {
   place: Place;
@@ -53,6 +54,8 @@ export function Sidebar({
   screenText?: boolean;
   /** cards at the top of the screen (the Cards row's count) */
   cards?: number;
+  /** count of cloud items shared with the current user */
+  sharedCount?: number;
   /** a paired phone can't do anything here (the Phone row's mark) */
   phoneAlert?: boolean;
   /** focusList false: the click keeps the focus on the row (App.go) */
@@ -87,28 +90,8 @@ export function Sidebar({
   // folders dragged in from Explorer (the Mac's sidebar takes file URLs): the whole sidebar lights up, and on the drop
   // their File objects go to the app (folder_drop.rs reads the paths; a page can't). A drag of Blurt's own rows or
   // cards (files with a type) isn't a folder drag.
-  const [folderOver, setFolderOver] = useState(false);
   const folderDrag = (e: React.DragEvent) =>
     !dragging?.current && !e.dataTransfer.types.includes(DRAG_TYPE) && [...e.dataTransfer.items].some((i) => i.kind === 'file' && i.type === '');
-  const folderDrop = {
-    onDragOver: (e: React.DragEvent) => {
-      if (!folderDrag(e)) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'link';
-      setFolderOver(true);
-    },
-    onDragLeave: (e: React.DragEvent) => {
-      if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) setFolderOver(false);
-    },
-    onDrop: (e: React.DragEvent) => {
-      setFolderOver(false);
-      if (!folderDrag(e)) return;
-      e.preventDefault();
-      // the folders open as projects; files dropped with them go to the row they were let go on (App.sidebarDrop)
-      const row = (e.target as HTMLElement).closest<HTMLElement>('[data-drop-to]')?.dataset.dropTo ?? null;
-      if (!onDropAt?.(e, row, 'drop')) webview()?.postMessageWithAdditionalObjects?.('blurt-drop-folders', e.dataTransfer.files);
-    },
-  };
   const drop = (target: string) => ({
     'data-drop-to': target,
     onDragOver: (e: React.DragEvent) => {
@@ -147,6 +130,8 @@ export function Sidebar({
   const s = summary;
   const progress = s ? s.progress ?? s.active + s.to_verify : 0;
   const recording = !off.has('recording');
+  const ownProjects = projects.filter((p) => !p.permission || p.permission === 'owner');
+  const sharedProjects = projects.filter((p) => p.permission && p.permission !== 'owner');
   const row = (p: Place, label: string, icon: React.ReactNode, n: number, opts: { mint?: boolean; ax?: string; testId: string; dropTo?: string; alert?: boolean } = { testId: '' }) => (
     <a
       key={p}
@@ -164,8 +149,74 @@ export function Sidebar({
       {!opts.alert && <Count n={n} mint={opts.mint} />}
     </a>
   );
+  const renderProjectRow = (p: ProjectRow) => {
+    const pl: Place = `project:${p.id}`;
+    const cur = current === p.id;
+    const isOwner = !p.permission || p.permission === 'owner';
+    const tip = [p.key ? t('main.sidebar.project_tip', { a: p.name, b: p.key }) : p.name, cur ? t('main.project.current_mark') : ''].filter(Boolean).join('\n');
+    return (
+      <a
+        key={p.id}
+        role="option"
+        aria-selected={place === pl}
+        aria-label={[p.name, cur ? t('main.project.current_mark') : '', p.inbox ? i18n().formatNumber(p.inbox) : ''].filter(Boolean).join(', ')}
+        className={`mw-side-row ${place === pl ? 'sel' : ''} ${over === p.id ? 'drop' : ''} ${p.exists || p.cloud ? '' : 'dim'} ${fresh === p.id ? 'fresh' : ''}`}
+        data-tip={tip}
+        tabIndex={0}
+        onClick={() => onGo(pl, { focusList: false })}
+        onDoubleClick={() => isOwner && place === pl && onRename(p.id)}
+        onKeyDown={(e) => {
+          if (e.key === 'F2' && isOwner) {
+            e.preventDefault();
+            onRename(p.id);
+          }
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          onProjectMenu(p, { x: e.clientX, y: Math.max(e.clientY, box.bottom + 2) });
+        }}
+        data-testid={`nav-project-${p.id}`}
+        {...drop(p.id)}
+        draggable={!!onReorder && isOwner && renaming !== p.id}
+        onDragStart={(e) => {
+          e.dataTransfer.setData(PROJECT_DRAG, p.id);
+          e.dataTransfer.effectAllowed = 'move';
+          setMoving(p.id);
+        }}
+        onDragEnd={() => (setMoving(null), setLands(null))}
+        onDragOverCapture={(e) => {
+          if (!moving || !e.dataTransfer.types.includes(PROJECT_DRAG)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          setLands({ id: p.id, after: e.clientY > box.top + box.height / 2 });
+        }}
+        onDropCapture={(e) => {
+          const id = e.dataTransfer.getData(PROJECT_DRAG);
+          if (!id) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          onReorder?.(id, p.id, e.clientY > box.top + box.height / 2);
+          setMoving(null);
+          setLands(null);
+        }}
+        style={lands?.id === p.id && moving !== p.id ? { boxShadow: `inset 0 ${lands.after ? -2 : 2}px 0 var(--brand-ink)` } : undefined}
+      >
+        <span className="mw-side-ic">{p.exists || p.cloud ? <ProjectGlyph id={p.id} size={16} /> : <MissingFolderGlyph size={16} />}</span>
+        {renaming === p.id ? (
+          <RenameField name={p.name} onDone={(n) => onRenameDone(p.id, n)} />
+        ) : (
+          <MidName name={p.name} />
+        )}
+        {cur && renaming !== p.id && <ScopeGlyph size={11} className="mw-side-cur" />}
+        {renaming !== p.id && <Count n={p.inbox} />}
+      </a>
+    );
+  };
   return (
-    <nav className={`mw-sidebar ${folderOver ? 'folder-drop' : ''}`} aria-label={t('main.sidebar.label')} {...folderDrop}>
+    <nav className="mw-sidebar" aria-label={t('main.sidebar.label')}>
       <div className="mw-side-list" role="listbox" aria-label={t('main.sidebar.label')}>
         {row('home', t('home.title'), <Icon name="home" size={16} />, 0, { testId: 'nav-home' })}
         {!off.has('dictation') && row('dictation', t('dictation.history.sidebar'), <Icon name="character-cursor" size={16} />, 0, { ax: t('main.sidebar.dictation.ax'), testId: 'nav-dictation' })}
@@ -176,85 +227,17 @@ export function Sidebar({
         {recording && row('inbox', t('main.place.inbox'), <Icon name="inbox" size={16} />, s?.inbox ?? 0, { mint: true, ax: t('main.sidebar.inbox.ax'), testId: 'nav-inbox' })}
         {recording && row('progress', t('main.place.progress'), <ProgressGlyph size={15} />, progress, { ax: t('main.sidebar.progress.ax'), testId: 'nav-progress' })}
         {recording && row('unassigned', t('project.inbox'), <UnassignedGlyph size={16} />, s?.unassigned ?? 0, { ax: t('main.sidebar.unassigned.ax'), testId: 'nav-unassigned', dropTo: 'inbox' })}
+        {recording && row('shared', t('main.place.shared'), <Icon name="cloud" size={16} />, sharedCount, { testId: 'nav-shared' })}
         {recording && row('all', t('main.place.all'), <Icon name="list-box" size={16} />, s?.items ?? 0, { testId: 'nav-all' })}
-        {recording && projects.length > 0 && <div className="mw-side-head">{t('main.sidebar.projects')}</div>}
-        {(recording ? projects : []).map((p) => {
-          const pl: Place = `project:${p.id}`;
-          const cur = current === p.id;
-          const tip = [p.key ? t('main.sidebar.project_tip', { a: p.name, b: p.key }) : p.name, cur ? t('main.project.current_mark') : ''].filter(Boolean).join('\n');
-          return (
-            <a
-              key={p.id}
-              role="option"
-              aria-selected={place === pl}
-              aria-label={[p.name, p.path, !p.exists ? t('main.sidebar.missing') : '', cur ? t('main.project.current_mark') : '', p.inbox ? i18n().formatNumber(p.inbox) : ''].filter(Boolean).join(', ')}
-              className={`mw-side-row ${place === pl ? 'sel' : ''} ${over === p.id ? 'drop' : ''} ${p.exists ? '' : 'dim'} ${fresh === p.id ? 'fresh' : ''}`}
-              data-tip={tip}
-              tabIndex={0}
-              onClick={() => onGo(pl, { focusList: false })}
-              onDoubleClick={() => place === pl && onRename(p.id)}
-              onKeyDown={(e) => {
-                if (e.key === 'F2') {
-                  e.preventDefault();
-                  onRename(p.id);
-                }
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                onProjectMenu(p, { x: e.clientX, y: Math.max(e.clientY, box.bottom + 2) });
-              }}
-              data-testid={`nav-project-${p.id}`}
-              {...drop(p.id)}
-              draggable={!!onReorder && renaming !== p.id}
-              onDragStart={(e) => {
-                e.dataTransfer.setData(PROJECT_DRAG, p.id);
-                e.dataTransfer.effectAllowed = 'move';
-                setMoving(p.id);
-              }}
-              onDragEnd={() => (setMoving(null), setLands(null))}
-              onDragOverCapture={(e) => {
-                if (!moving || !e.dataTransfer.types.includes(PROJECT_DRAG)) return;
-                e.preventDefault();
-                e.stopPropagation();
-                const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                setLands({ id: p.id, after: e.clientY > box.top + box.height / 2 });
-              }}
-              onDropCapture={(e) => {
-                const id = e.dataTransfer.getData(PROJECT_DRAG);
-                if (!id) return;
-                e.preventDefault();
-                e.stopPropagation();
-                const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                onReorder?.(id, p.id, e.clientY > box.top + box.height / 2);
-                setMoving(null);
-                setLands(null);
-              }}
-              style={lands?.id === p.id && moving !== p.id ? { boxShadow: `inset 0 ${lands.after ? -2 : 2}px 0 var(--brand-ink)` } : undefined}
-            >
-              <span className="mw-side-ic">{p.exists ? <ProjectGlyph id={p.id} size={16} /> : <MissingFolderGlyph size={16} />}</span>
-              {renaming === p.id ? (
-                <RenameField name={p.name} onDone={(n) => onRenameDone(p.id, n)} />
-              ) : (
-                <MidName name={p.name} />
-              )}
-              {cur && renaming !== p.id && <ScopeGlyph size={11} className="mw-side-cur" />}
-              {renaming !== p.id && <Count n={p.inbox} />}
-            </a>
-          );
-        })}
-        {/* a folder dragged in from Explorer: where it will land, said in words (the drag badge is the OS's) */}
-        {folderOver && (
-          <div className="mw-side-row mw-side-drop-row" aria-hidden="true">
-            <span className="mw-side-ic"><Icon name="folder-plus" size={16} /></span>
-            <span className="mw-side-name">{t('main.sidebar.drop_hint')}</span>
-          </div>
-        )}
+        {recording && ownProjects.length > 0 && <div className="mw-side-head">{t('main.sidebar.projects')}</div>}
+        {(recording ? ownProjects : []).map(renderProjectRow)}
+        {recording && sharedProjects.length > 0 && <div className="mw-side-head">{t('main.sidebar.shared_projects')}</div>}
+        {(recording ? sharedProjects : []).map(renderProjectRow)}
       </div>
       <div className="mw-side-foot">
-        {recording && <button className="mw-side-open" onClick={onOpenFolder} data-tip={t(webview()?.postMessageWithAdditionalObjects ? 'main.sidebar.open_folder.tip_drop' : 'main.sidebar.open_folder.tip', { a: 'Ctrl+O' })} data-testid="open-folder">
+        {recording && <button className="mw-side-open" onClick={onOpenFolder} data-tip={t('main.sidebar.new_project.tip')} data-testid="new-project">
           <Icon name="plus" size={12} />
-          {t('project.open_folder')}
+          {t('main.new_project.button')}
         </button>}
         <span className="grow" />
         <button className="mw-side-gear" onClick={onSettings} aria-label={t('mw.settings')} data-tip={`${t("mw.settings")} (Ctrl+,)`} data-testid="nav-settings">

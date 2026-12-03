@@ -8,6 +8,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import type { Action, State } from '@blurt/ui';
 import { KindIcon, StatusRing } from '@blurt/ui/react';
 import type { ItemRow } from '../api';
+import type { TeamSyncItemRecord } from '../team';
 import { i18n, plural, t } from '../i18n';
 import { CLOSED, listDate, type Grouping, type Section } from '../places';
 
@@ -65,6 +66,8 @@ export interface ListRowsProps {
   onNativeDrag?: (uids: string[]) => void;
   /** the row a drop would add to (drag-drop.md §4): lit while something is dragged over it */
   dropUid?: string | null;
+  /** Team Cloud sync state map keyed by item uid */
+  syncMap?: Record<string, TeamSyncItemRecord>;
 }
 
 /** Row metrics (ItemCells.swift's Look): a row is 32 px; a run's header 34 px above its first row (28 above the list's
@@ -144,6 +147,8 @@ export const ItemList = memo(function ItemList(p: ListRowsProps) {
         const hit = p.searching ? hitOf(r) : null;
         const full = lang.formatDate(r.updated * 1000, { dateStyle: 'medium', timeStyle: 'short' });
         const sug = p.suggestRows && r.project_id === 'inbox' && r.state !== 'discarded' && r.suggested_project && p.canSuggest(r.suggested_project) ? r.suggested_project : null;
+        const syncRec = p.syncMap?.[r.uid];
+        const syncStatus = syncRec?.syncStatus;
         return (
           <div key={r.uid} className="mw-row-wrap">
             {sec && (
@@ -221,6 +226,16 @@ export const ItemList = memo(function ItemList(p: ListRowsProps) {
                 )}
               </span>
               <span className="mw-c-ring" onMouseDown={(e) => e.stopPropagation()}>
+                {syncStatus === 'syncing' && (
+                  <span className="mw-sync-pill syncing" data-testid="row-sync-syncing" title={t('team.storage.syncing')}>
+                    {t('team.storage.syncing')}
+                  </span>
+                )}
+                {syncStatus === 'failed' && (
+                  <span className="mw-sync-pill failed" data-testid="row-sync-failed" title={syncRec?.syncError || t('main.sync.failed')}>
+                    {t('main.sync.failed')}
+                  </span>
+                )}
                 {/* the ring opens the window's state menu (App's stateMenuFor, the Mac's StateMenu) */}
                 <button
                   type="button"

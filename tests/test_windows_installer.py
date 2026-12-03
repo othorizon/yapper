@@ -40,7 +40,7 @@ def test_the_welcome_page_gets_the_version_the_installer_is_built_with():
     assert first and first.group(1) == json.loads(text)["version"], "the first version in the file is not the app's"
     for other in SRC_TAURI.glob("tauri.*.conf.json"):     # a platform config lays its values over the base one
         assert "version" not in json.loads(other.read_text(encoding="utf-8")), other.name
-    for title in ("Install Blurt ${BLURT_VERSION}", "安装 Blurt ${BLURT_VERSION}"):
+    for title in ("Install Yapper ${BLURT_VERSION}", "安装 Yapper ${BLURT_VERSION}"):
         assert title in code, title
 
 

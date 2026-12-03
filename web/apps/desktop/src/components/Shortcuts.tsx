@@ -41,7 +41,7 @@ export function shortcutSections(): [string, Row[]][] {
     [t('main.keys.section.general'), [
       { label: t('main.keys.dictation'), keys: [['Ctrl+Alt+D']] },
       { label: t('main.new_item.title'), keys: [['Ctrl+N']] },
-      { label: t('main.keys.open_folder'), keys: [['Ctrl+O']] },
+      { label: t('main.keys.new_project'), keys: [['Ctrl+Shift+N']] },
       { label: t('main.keys.project_settings'), keys: [['Ctrl+I']] },
       { label: t('main.keys.sidebar'), keys: [['Ctrl+Shift+S']] },
       { label: t('main.keys.detail'), keys: [['Ctrl+Alt+I']] },

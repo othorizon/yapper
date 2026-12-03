@@ -4,9 +4,9 @@
 import { ACTIONS, canDo, TRANSITIONS, type Action, type State } from '@blurt/ui';
 import type { ItemQuery, ItemRow, Job, ProjectRow } from './api';
 
-/** home · dictation · cards · screen_text · phone (pages of their own) · inbox · progress · unassigned · all ·
+/** home · dictation · cards · screen_text · phone (pages of their own) · inbox · progress · unassigned · shared · all ·
  *  project:<id> (the Mac's Scope keys; capabilities.md) */
-export type Place = 'home' | 'dictation' | 'cards' | 'screen_text' | 'phone' | 'inbox' | 'progress' | 'unassigned' | 'all' | `project:${string}`;
+export type Place = 'home' | 'dictation' | 'cards' | 'screen_text' | 'phone' | 'inbox' | 'progress' | 'unassigned' | 'shared' | 'all' | `project:${string}`;
 
 /** A page that takes the list and the detail columns (the Mac's FullPage): Home, Dictation, Cards, Text & Translation,
  *  Phone. */
@@ -36,7 +36,7 @@ export type Grouping = 'none' | 'project' | 'state';
 /** The Inbox groups by project; In Progress, All Items and a project by state; a search is one ranked list. */
 export function grouping(p: Place, searching: boolean): Grouping {
   if (searching) return 'none';
-  if (p === 'inbox') return 'project';
+  if (p === 'inbox' || p === 'shared') return 'project';
   if (p === 'progress' || p === 'all' || isProject(p)) return 'state';
   return 'none';
 }
@@ -182,15 +182,31 @@ export function actionKey(a: Action, mac: boolean): string {
 
 // ---------------------------------------------------------------- hand-off check (HandOffCheck)
 
-export type HandOffBlock = { why: 'discarded' } | { why: 'finished'; state: State };
+export type HandOffBlock =
+  | { why: 'discarded' }
+  | { why: 'finished'; state: State }
+  | { why: 'syncing' }
+  | { why: 'sync_failed'; error?: string };
 
-/** nil = they can go: the hand-off note leaves out discarded items, and a finished one is reopened first. */
-export function handOffBlock(items: ItemRow[]): HandOffBlock | null {
+/** nil = they can go: the hand-off note leaves out discarded items, finished items are reopened first,
+ *  and in Team Cloud mode every item must finish syncing before copy/handoff (Sync Copy Gate). */
+export function handOffBlock(
+  items: ItemRow[],
+  syncMap?: Record<string, { syncStatus: 'syncing' | 'synced' | 'failed'; syncError?: string | null }>,
+): HandOffBlock | null {
   if (!items.length) return null;
   const live = items.filter((i) => i.state !== 'discarded');
   if (!live.length) return { why: 'discarded' };
   const f = live.find((i) => CLOSED.includes(i.state) || i.state === 'to_verify');
   if (f) return { why: 'finished', state: f.state };
+  if (syncMap) {
+    for (const it of live) {
+      const rec = syncMap[it.uid];
+      if (!rec) continue;
+      if (rec.syncStatus === 'failed') return { why: 'sync_failed', error: rec.syncError ?? undefined };
+      if (rec.syncStatus === 'syncing') return { why: 'syncing' };
+    }
+  }
   return null;
 }
 
@@ -220,10 +236,10 @@ export function needsYouParts(fresh: number, verify: number, t: (k: string, p?: 
     - its batch still being organised: Show Progress.
     To verify, new, closed and discarded items have no banner: the page's own work card asks. */
 export interface BannerPlan {
-  kind: 'external' | 'organizing';
-  tone: 'brand' | 'neutral';
-  /** the icon: the item's state ring, or the organising spinner */
-  icon: 'ring' | 'spinner';
+  kind: 'external' | 'organizing' | 'sync_failed' | 'syncing';
+  tone: 'brand' | 'neutral' | 'warn';
+  /** the icon: the item's state ring, warning triangle, or the organising spinner */
+  icon: 'ring' | 'spinner' | 'warn';
   /** the sentence: a catalog key and its {a} {b} arguments (the Mac's %@ in order) */
   text: { key: string; args: string[] };
   /** inline buttons, in the Mac's order; `primary` is the brand one; and the ⋯ menu's */
@@ -234,7 +250,35 @@ export interface BannerPlan {
   job: string | null;
 }
 
-export function bannerPlan(r: ItemRow, jobs: Job[]): BannerPlan | null {
+export function bannerPlan(
+  r: ItemRow,
+  jobs: Job[],
+  syncRec?: { syncStatus: 'syncing' | 'synced' | 'failed'; syncError?: string | null } | null,
+): BannerPlan | null {
+  if (syncRec?.syncStatus === 'failed') {
+    return {
+      kind: 'sync_failed',
+      tone: 'warn',
+      icon: 'warn',
+      text: { key: 'main.banner.sync_failed', args: [syncRec.syncError || ''] },
+      actions: ['retry_sync'],
+      primary: 'retry_sync',
+      more: [],
+      job: null,
+    };
+  }
+  if (syncRec?.syncStatus === 'syncing') {
+    return {
+      kind: 'syncing',
+      tone: 'neutral',
+      icon: 'spinner',
+      text: { key: 'main.banner.syncing', args: [] },
+      actions: [],
+      primary: '',
+      more: [],
+      job: null,
+    };
+  }
   if (r.state === 'discarded' || r.state === 'to_verify') return null;
   const active = r.state === 'handed_off' || r.state === 'in_progress';
   if (active && r.work_to === 'external') {
