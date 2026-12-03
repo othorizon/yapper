@@ -1,6 +1,6 @@
 // Settings → Account (App group): signed-in team account, usage quota, and MCP access tokens
 // (ports macOS Settings/AccountPane.swift).
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { i18n, t } from '../i18n';
 import { Group, Line, Page, Row } from '../settings/kit';
@@ -46,17 +46,22 @@ export function AccountPane({
     }
   }, []);
 
+  const onBootstrapRef = useRef(onBootstrap);
+  const onToastRef = useRef(onToast);
+  onBootstrapRef.current = onBootstrap;
+  onToastRef.current = onToast;
+
   const refreshQuota = useCallback(async () => {
     setRefreshing(true);
     try {
       const b = await teamApi.bootstrap();
-      onBootstrap(b);
+      onBootstrapRef.current(b);
     } catch (e) {
-      onToast(e instanceof Error ? e.message : String(e));
+      onToastRef.current(e instanceof Error ? e.message : String(e));
     } finally {
       setRefreshing(false);
     }
-  }, [onBootstrap, onToast]);
+  }, []);
 
   useEffect(() => {
     void refreshQuota();

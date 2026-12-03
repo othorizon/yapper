@@ -810,25 +810,44 @@ async fn upload_local_attachments(item: &Value) -> Result<Vec<Value>, String> {
         Ok(())
     }
 
+    let resolve_path = |raw: &str| -> PathBuf {
+        let p = PathBuf::from(raw);
+        if p.is_absolute() {
+            return p;
+        }
+        if let Some(store) = item.get("store").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            return PathBuf::from(store).join(&p);
+        }
+        if let Some(item_path) = item.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            if let Some(store_root) = Path::new(item_path).parent().and_then(|d| d.parent()) {
+                return store_root.join(&p);
+            }
+        }
+        p
+    };
+
     if let Some(frames) = item.get("frames").and_then(Value::as_array) {
         for f in frames {
             let Some(p) = f.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
                 continue;
             };
+            let abs = resolve_path(p);
             let cap = f.get("caption").and_then(Value::as_str);
             let t = f.get("t").and_then(Value::as_f64);
-            upload_one(Path::new(p), "screenshot", "frame", cap, t, &mut seen_file_ids, &mut result).await?;
+            upload_one(&abs, "screenshot", "frame", cap, t, &mut seen_file_ids, &mut result).await?;
         }
     }
     if let Some(voice) = item.pointer("/source/voice").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        upload_one(Path::new(voice), "voice_memo", "voice", None, None, &mut seen_file_ids, &mut result).await?;
+        let abs = resolve_path(voice);
+        upload_one(&abs, "voice_memo", "voice", None, None, &mut seen_file_ids, &mut result).await?;
     }
     if let Some(atts) = item.get("attachments").and_then(Value::as_array) {
         for a in atts {
             let Some(p) = a.as_str().filter(|s| !s.is_empty()) else {
                 continue;
             };
-            let path = Path::new(p);
+            let abs = resolve_path(p);
+            let path = abs.as_path();
             let ext = path
                 .extension()
                 .and_then(|s| s.to_str())
@@ -1062,13 +1081,17 @@ async fn pull_projects_inner(app: &AppHandle) -> Result<(), String> {
         guard.projects_by_id = by_id;
     }
 
-    let stdin_bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+    let stdin_bytes = serde_json::to_vec(&json!({
+        "projects": payload,
+        "prune": true,
+    }))
+    .map_err(|e| e.to_string())?;
     let runner = app.state::<AppState>().runner();
     tokio::task::spawn_blocking(move || {
         runner
             .run(
                 "projects.py",
-                &["sync-cloud".into(), "--stdin".into(), "--prune".into()],
+                &["sync-cloud".into(), "--stdin".into()],
                 Some(&stdin_bytes),
                 Duration::from_secs(30),
             )

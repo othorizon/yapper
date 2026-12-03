@@ -36,7 +36,15 @@ type R<T> = Result<T, String>;
 
 /// The variables a previous Blurt exported (comma-separated): not the user's.
 const MARK: &str = "BLURT_LOCATION_ENV";
-pub const VARS: [&str; 5] = ["BLURT_HOME", "BLURT_WORKSPACE", "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "HF_HOME"];
+pub const VARS: [&str; 7] = [
+    "YAPPER_HOME",
+    "YAPPER_WORKSPACE",
+    "BLURT_HOME",
+    "BLURT_WORKSPACE",
+    "UV_CACHE_DIR",
+    "UV_PYTHON_INSTALL_DIR",
+    "HF_HOME",
+];
 /// Room left over on the new drive beyond what is copied.
 const MARGIN: u64 = 200_000_000;
 
@@ -51,14 +59,14 @@ pub struct Pointer {
 }
 
 impl Pointer {
-    /// A folder the user chose: X\.blurt and X.
+    /// A folder the user chose: X\.yapper and X.
     pub fn for_folder(folder: &Path) -> Pointer {
-        Pointer { home: folder.join(".blurt"), workspace: folder.to_path_buf(), own_caches: true, cleanup: vec![] }
+        Pointer { home: folder.join(".yapper"), workspace: folder.to_path_buf(), own_caches: true, cleanup: vec![] }
     }
 
     /// The default location, as a pointer (only written while it still has old folders to clean up).
     pub fn default_for(profile: &Path) -> Pointer {
-        Pointer { home: profile.join(".blurt"), workspace: profile.join("Blurt"), own_caches: false, cleanup: vec![] }
+        Pointer { home: profile.join(".yapper"), workspace: profile.join("Yapper"), own_caches: false, cleanup: vec![] }
     }
 
     pub fn is_default(&self, profile: &Path) -> bool {
@@ -89,12 +97,15 @@ impl Pointer {
     }
 }
 
-/// `<config dir>/Blurt/location.json`; `BLURT_LOCATION_FILE` instead (tests).
+/// `<config dir>/Yapper/location.json`; `YAPPER_LOCATION_FILE` / `BLURT_LOCATION_FILE` instead (tests).
 pub fn pointer_file() -> Option<PathBuf> {
-    if let Some(f) = std::env::var_os("BLURT_LOCATION_FILE").filter(|f| !f.is_empty()) {
+    if let Some(f) = std::env::var_os("YAPPER_LOCATION_FILE")
+        .or_else(|| std::env::var_os("BLURT_LOCATION_FILE"))
+        .filter(|f| !f.is_empty())
+    {
         return Some(PathBuf::from(f));
     }
-    dirs::config_dir().map(|d| d.join("Blurt").join("location.json"))
+    dirs::config_dir().map(|d| d.join("Yapper").join("location.json"))
 }
 
 pub fn read_pointer(file: &Path) -> Option<Pointer> {
@@ -128,9 +139,19 @@ pub fn legacy(home_env: Option<&Path>, profile: &Path) -> Option<Pointer> {
 pub fn exports(ptr: Option<&Pointer>, profile: &Path, user: &[&str]) -> Vec<(&'static str, PathBuf)> {
     let d = Pointer::default_for(profile);
     let p = ptr.unwrap_or(&d);
-    let mut v = vec![("BLURT_HOME", p.home.clone()), ("BLURT_WORKSPACE", p.workspace.clone())];
+    let home_overridden = user.contains(&"YAPPER_HOME") || user.contains(&"BLURT_HOME");
+    let ws_overridden = user.contains(&"YAPPER_WORKSPACE") || user.contains(&"BLURT_WORKSPACE");
+    let mut v = Vec::new();
+    if !home_overridden {
+        v.push(("YAPPER_HOME", p.home.clone()));
+        v.push(("BLURT_HOME", p.home.clone()));
+    }
+    if !ws_overridden {
+        v.push(("YAPPER_WORKSPACE", p.workspace.clone()));
+        v.push(("BLURT_WORKSPACE", p.workspace.clone()));
+    }
     // caches in the data folder only for a folder the user chose, and only when home is the pointer's
-    if p.own_caches && ptr.is_some() && !user.contains(&"BLURT_HOME") {
+    if p.own_caches && ptr.is_some() && !home_overridden {
         v.push(("UV_CACHE_DIR", p.home.join("cache").join("uv")));
         v.push(("UV_PYTHON_INSTALL_DIR", p.home.join("python")));
         v.push(("HF_HOME", p.home.join("cache").join("huggingface")));
@@ -216,7 +237,7 @@ pub fn remove_old(p: &Path, keep: &[PathBuf]) -> bool {
         return true; // never ours to delete: drop it from the list
     }
     let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if matches!(name.as_str(), ".blurt" | "inbox" | "recordings") && p.is_dir() {
+    if matches!(name.as_str(), ".yapper" | ".blurt" | "inbox" | "recordings") && p.is_dir() {
         let _ = std::fs::remove_dir_all(p);
         return !p.exists();
     }
@@ -229,12 +250,15 @@ pub fn remove_old(p: &Path, keep: &[PathBuf]) -> bool {
 
 // ------------------------------------------------------------------ the move, pure parts
 
-/// What the user picked → the data folder: itself when it is named Blurt, else a Blurt folder in it (D:\ → D:\Blurt).
+/// What the user picked → the data folder: itself when it is named Yapper/Blurt, else a Yapper folder in it (D:\ → D:\Yapper).
 pub fn target_folder(picked: &Path) -> PathBuf {
-    if picked.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("blurt")) {
+    if picked.file_name().is_some_and(|n| {
+        let s = n.to_string_lossy();
+        s.eq_ignore_ascii_case("yapper") || s.eq_ignore_ascii_case("blurt")
+    }) {
         picked.to_path_buf()
     } else {
-        picked.join("Blurt")
+        picked.join("Yapper")
     }
 }
 
@@ -493,9 +517,20 @@ pub fn storage_location() -> Value {
     let profile = paths::home();
     let r = resolved();
     let p = r.and_then(|r| r.pointer.clone()).filter(|p| !p.is_default(&profile));
-    let fixed = r.and_then(|r| r.user.iter().find(|k| **k == "BLURT_HOME" || **k == "BLURT_WORKSPACE").copied());
+    let fixed = r.and_then(|r| {
+        r.user
+            .iter()
+            .find(|k| matches!(**k, "YAPPER_HOME" | "YAPPER_WORKSPACE" | "BLURT_HOME" | "BLURT_WORKSPACE"))
+            .copied()
+    });
     // the folder that holds both (a chosen X; HOME for the legacy pointer)
-    let folder = p.as_ref().filter(|_| fixed.is_none()).map(|p| if p.home == p.workspace.join(".blurt") { p.workspace.clone() } else { p.home.parent().map_or(p.home.clone(), Path::to_path_buf) });
+    let folder = p.as_ref().filter(|_| fixed.is_none()).map(|p| {
+        if p.home == p.workspace.join(".yapper") || p.home == p.workspace.join(".blurt") {
+            p.workspace.clone()
+        } else {
+            p.home.parent().map_or(p.home.clone(), Path::to_path_buf)
+        }
+    });
     json!({
         "home": scripts::s(&paths::blurt_home()),
         "workspace": scripts::s(&paths::default_workspace()),
@@ -530,7 +565,11 @@ fn check(app: &AppHandle, folder: Option<&str>) -> Value {
         }
         v
     };
-    if let Some(k) = resolved().and_then(|r| r.user.iter().find(|k| **k == "BLURT_HOME" || **k == "BLURT_WORKSPACE")) {
+    if let Some(k) = resolved().and_then(|r| {
+        r.user
+            .iter()
+            .find(|k| matches!(**k, "YAPPER_HOME" | "YAPPER_WORKSPACE" | "BLURT_HOME" | "BLURT_WORKSPACE"))
+    }) {
         return fail("env", json!({"var": k}));
     }
     if MOVING.load(Ordering::SeqCst) {
@@ -706,8 +745,8 @@ mod tests {
     #[test]
     fn pointer_round_trip() {
         let r = root();
-        let p = Pointer { cleanup: vec![r.join("old").join(".blurt")], ..Pointer::for_folder(&r.join("d").join("Blurt")) };
-        assert_eq!(p.home, r.join("d").join("Blurt").join(".blurt"));
+        let p = Pointer { cleanup: vec![r.join("old").join(".yapper")], ..Pointer::for_folder(&r.join("d").join("Yapper")) };
+        assert_eq!(p.home, r.join("d").join("Yapper").join(".yapper"));
         assert_eq!(Pointer::parse(&p.to_json()), Some(p.clone()));
         // relative or missing paths are no pointer; own_caches defaults on
         let abs = |x: &str| scripts::s(&r.join(x));
@@ -715,7 +754,7 @@ mod tests {
         assert_eq!(Pointer::parse(&json!({"workspace": abs("w")})), None);
         assert!(Pointer::parse(&json!({"home": abs("h"), "workspace": abs("w")})).unwrap().own_caches);
         let d = tempfile::tempdir().unwrap();
-        let f = d.path().join("Blurt/location.json");
+        let f = d.path().join("Yapper/location.json");
         write_pointer(&f, Some(&p)).unwrap();
         assert_eq!(read_pointer(&f), Some(p));
         write_pointer(&f, None).unwrap();
@@ -728,14 +767,24 @@ mod tests {
         let prof = root().join("u").join("me");
         let ex = |p: Option<&Pointer>, user: &[&str]| exports(p, &prof, user);
         // default: the two folders, uv and Hugging Face keep their own
-        assert_eq!(ex(None, &[]), vec![("BLURT_HOME", prof.join(".blurt")), ("BLURT_WORKSPACE", prof.join("Blurt"))]);
-        let e = root().join("e").join("Blurt");
+        assert_eq!(
+            ex(None, &[]),
+            vec![
+                ("YAPPER_HOME", prof.join(".yapper")),
+                ("BLURT_HOME", prof.join(".yapper")),
+                ("YAPPER_WORKSPACE", prof.join("Yapper")),
+                ("BLURT_WORKSPACE", prof.join("Yapper")),
+            ]
+        );
+        let e = root().join("e").join("Yapper");
         let p = Pointer::for_folder(&e);
-        let h = e.join(".blurt");
+        let h = e.join(".yapper");
         assert_eq!(
             ex(Some(&p), &[]),
             vec![
+                ("YAPPER_HOME", h.clone()),
                 ("BLURT_HOME", h.clone()),
+                ("YAPPER_WORKSPACE", e.clone()),
                 ("BLURT_WORKSPACE", e.clone()),
                 ("UV_CACHE_DIR", h.join("cache").join("uv")),
                 ("UV_PYTHON_INSTALL_DIR", h.join("python")),
@@ -743,11 +792,14 @@ mod tests {
             ]
         );
         // the user's own variables win; their BLURT_HOME keeps the caches where they are
-        assert_eq!(ex(Some(&p), &["BLURT_HOME", "HF_HOME"]), vec![("BLURT_WORKSPACE", e.clone())]);
-        assert_eq!(ex(Some(&p), &["UV_CACHE_DIR"]).len(), 4);
+        assert_eq!(
+            ex(Some(&p), &["BLURT_HOME", "HF_HOME"]),
+            vec![("YAPPER_WORKSPACE", e.clone()), ("BLURT_WORKSPACE", e.clone())]
+        );
+        assert_eq!(ex(Some(&p), &["UV_CACHE_DIR"]).len(), 6);
         // the legacy pointer: HOME's folders, the usual caches
         let l = Pointer { own_caches: false, ..p };
-        assert_eq!(ex(Some(&l), &[]).len(), 2);
+        assert_eq!(ex(Some(&l), &[]).len(), 4);
     }
 
     #[test]
@@ -788,20 +840,21 @@ mod tests {
 
     #[test]
     fn target_and_refusals() {
-        assert_eq!(target_folder(Path::new("/mnt/e")), PathBuf::from("/mnt/e/Blurt"));
+        assert_eq!(target_folder(Path::new("/mnt/e")), PathBuf::from("/mnt/e/Yapper"));
+        assert_eq!(target_folder(Path::new("/mnt/e/yapper")), PathBuf::from("/mnt/e/yapper"));
         assert_eq!(target_folder(Path::new("/mnt/e/blurt")), PathBuf::from("/mnt/e/blurt"));
         let d = tempfile::tempdir().unwrap();
-        let (home, ws) = (d.path().join("me/.blurt"), d.path().join("me/Blurt"));
+        let (home, ws) = (d.path().join("me/.yapper"), d.path().join("me/Yapper"));
         let to = |f: &str| Pointer::for_folder(&target_folder(&d.path().join(f)));
         assert_eq!(refusal(&home, &ws, &Pointer::default_for(&d.path().join("me"))), Some("same"));
-        assert_eq!(refusal(&home, &ws, &to("me/.blurt/x")), Some("inside_current"));
-        assert_eq!(refusal(&home, &ws, &to("me/Blurt/inbox")), Some("inside_current"));
+        assert_eq!(refusal(&home, &ws, &to("me/.yapper/x")), Some("inside_current"));
+        assert_eq!(refusal(&home, &ws, &to("me/Yapper/inbox")), Some("inside_current"));
         assert_eq!(refusal(&home, &ws, &to("e")), None);
         // a custom place back to the default
-        let (h2, w2) = (d.path().join("e/Blurt/.blurt"), d.path().join("e/Blurt"));
+        let (h2, w2) = (d.path().join("e/Yapper/.yapper"), d.path().join("e/Yapper"));
         assert_eq!(refusal(&h2, &w2, &Pointer::default_for(&d.path().join("me"))), None);
         assert_eq!(refusal(&h2, &w2, &to("e")), Some("same"));
-        std::fs::create_dir_all(d.path().join("f/Blurt/inbox/items")).unwrap();
+        std::fs::create_dir_all(d.path().join("f/Yapper/inbox/items")).unwrap();
         assert_eq!(refusal(&home, &ws, &to("f")), Some("has_data"));
     }
 

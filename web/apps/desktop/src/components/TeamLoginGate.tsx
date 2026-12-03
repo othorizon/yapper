@@ -104,7 +104,7 @@ export function TeamLoginGate({
 
         <div className="team-login-actions">
           <button
-            className="team-btn-primary"
+            className="primary team-btn-primary"
             disabled={busy || !serverUrl.trim()}
             onClick={() => void signInOIDC()}
             data-testid="team-oidc-login"
