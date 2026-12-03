@@ -27,7 +27,7 @@
 "settings.general.login" = "登录时打开 Yapper";
 "settings.general.none" = "未归类，之后再选项目";
 "settings.general.open_unassigned" = "在访达中显示未归类";
-"settings.general.projects.hint" = "每个项目对应一个文件夹，事项保存在该文件夹中。";
+"settings.general.projects.hint" = "项目和事项同步到团队云存储，可共享给团队成员。";
 "settings.general.recording" = "录屏";
 "settings.general.remove.help" = "从 Yapper 移除（文件夹和事项保留）";
 "settings.general.system_audio" = "录制系统声音";
@@ -485,7 +485,7 @@
 "settings.projects.key_help" = "这个项目的事项编号以 %@ 开头。";
 "settings.projects.missing" = "找不到文件夹";
 "settings.projects.in" = "位于 %@";
-"settings.projects.empty" = "暂无项目。添加文件夹后，截图和语音备注可归入其中。";
+"settings.projects.empty" = "暂无项目。新建项目后，录屏、截图和语音备注可归入其中。";
 "settings.projects.more" = "更多";
 "settings.kw.projects.capture_into" = "项目, 文件夹, 归到哪里, 未归类, 当前项目, 截图, 语音备注";
 "settings.kw.projects.list" = "文件夹, 仓库, 添加项目, 移除项目, 未归类, 编号";
@@ -522,7 +522,7 @@
 "settings.storage.model.vad_use" = "用于本机模型";
 "settings.projects.capture_heading" = "截图和语音备注";
 "settings.projects.capture_row" = "新截图和语音备注归入";
-"settings.projects.list_heading" = "项目文件夹";
+"settings.projects.list_heading" = "项目";
 
 /* 截图取字（⌥C）的二次识别（ScreenTextRefine） */
 "settings.general.screen_text" = "精确识别";
@@ -755,3 +755,30 @@
 "settings.privacy.cloud_paused" = "云同步已关闭。先前上传的文件可能仍在云端。";
 "settings.privacy.agent_receives" = "交给 Agent 的内容会发送给该 Agent。";
 "settings.storage.cloud.probe_kept" = "可读写此 Bucket。测试文件无法删除。";
+
+/* 账号设置页 */
+"settings.kit.account" = "账号";
+"settings.kw.pane.account" = "账号, 团队, 退出登录, 额度, 用量, MCP, 令牌, 服务器";
+"settings.account.manage" = "管理账号…";
+"settings.account.section.profile" = "账号信息";
+"settings.account.section.usage" = "用量与额度";
+"settings.account.section.mcp" = "MCP 访问";
+"settings.account.user" = "当前账号";
+"settings.account.user.detail" = "当前登录的成员与服务器。";
+"settings.account.user.loading" = "正在加载账号信息…";
+"settings.account.quota" = "当前用量";
+"settings.account.quota.detail" = "团队模型与语音识别额度。";
+"settings.account.quota.tokens" = "模型 Token：%1$@ / %2$@";
+"settings.account.quota.asr" = "语音识别：%1$@ / %2$@ 秒";
+"settings.account.refresh" = "刷新";
+"settings.account.mcp.endpoint" = "服务地址";
+"settings.account.mcp.detail" = "创建令牌后，本机或远端 Agent 可通过 MCP 访问团队事项。";
+"settings.account.mcp.new_token_notice" = "请立即复制此令牌，离开此页后不再显示。";
+"settings.account.mcp.loading" = "正在加载令牌…";
+"settings.account.mcp.empty" = "尚未创建 MCP 令牌。";
+"settings.account.mcp.created" = "创建于 %@";
+"settings.account.mcp.last_used" = "上次使用：%@";
+"settings.account.mcp.revoke" = "删除";
+"settings.kw.account.user" = "账号, 退出登录, 服务器, 邮箱";
+"settings.kw.account.quota" = "额度, 用量, Token, 语音, 限额";
+"settings.kw.account.mcp" = "MCP, 令牌, 密钥, Agent, 远端, 服务地址, 删除, 移除";

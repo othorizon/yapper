@@ -378,6 +378,14 @@ export class ReviewStore {
     const h = this.canHandoff ? this.host.handoff : undefined;
     const live = items.filter((i) => this.stateOf(i) !== "discarded");
     if (!h || !live.length) return;
+    if (live.some((i) => i._sync === "failed")) {
+      this.showToast(this.t("handoff.sync_failed"), false, "x");
+      return;
+    }
+    if (live.some((i) => i._sync === "syncing")) {
+      this.showToast(this.t("handoff.syncing"), false, "x");
+      return;
+    }
     try {
       const r = await h(live.map((i) => i.uid || i.id), what);
       this.showToast(this.t(what === "full" ? "handoff.copied.full" : "handoff.copied.instruction", { id: r.id }), false, "copy");

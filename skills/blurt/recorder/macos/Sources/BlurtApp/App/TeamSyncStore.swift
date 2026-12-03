@@ -1,0 +1,800 @@
+import Foundation
+import Combine
+import BlurtCore
+
+/// Coordinates bidirectional Team Cloud sync between local cache (`index.db` / `projects.json`)
+/// and the Yapper Team Server (Cloud Projects, Cloud Items, OSS presigned attachments, and 2-level ACL).
+///
+/// Local captures and edits land immediately on disk for instant responsiveness, show a `.syncing` badge
+/// (which gates Copy Instruction / Copy Full Text until cloud upload completes), and converge to `.synced`
+/// once attachments are committed to OSS and the item is persisted in PostgreSQL.
+@MainActor
+final class TeamSyncStore: ObservableObject {
+    static let shared = TeamSyncStore()
+    nonisolated static let changed = Notification.Name("dev.easyagentteam.yapper.teamSync.changed")
+
+    struct ItemRecord: Codable, Equatable, Sendable {
+        var uid: String
+        var syncStatus: String // "syncing" | "synced" | "failed"
+        var syncError: String?
+        var cloudVersion: Int?
+        var ownerID: String
+        var ownerName: String
+        var permission: TeamPermission
+        var visibility: String
+        var itemCode: String
+        var remoteAttachments: [TeamAttachment]
+        var updatedAt: String
+        var dirty: Bool
+    }
+
+    private struct PersistedLedger: Codable {
+        var userID: String
+        var items: [String: ItemRecord]
+        var uploadedFiles: [String: String] // sha256 -> file_id
+    }
+
+    @Published private(set) var pulling = false
+    @Published private(set) var lastPullError: String?
+    @Published private(set) var members: [TeamMember] = []
+    @Published private(set) var projectsByID: [String: TeamProject] = [:]
+    @Published private(set) var records: [String: ItemRecord] = [:]
+
+    private var uploadedFiles: [String: String] = [:] // sha256 -> file_id
+    private var inFlightPushes: Set<String> = []
+    private var pendingRepush: Set<String> = []
+    private var lastPullAt: Date = .distantPast
+    private var pollTimer: Timer?
+    private var pullTask: Task<Void, Never>?
+    private var observers: [NSObjectProtocol] = []
+    private var started = false
+    private var loadedUserID: String = ""
+
+    private var ledgerURL: URL { BlurtPaths.home.appendingPathComponent("team-sync.json") }
+    private var mediaCacheDir: URL { BlurtPaths.home.appendingPathComponent("cloud/media") }
+
+    private init() {
+        loadLedger()
+    }
+
+    var currentUserID: String { TeamAuthStore.shared.bootstrap?.user.id ?? loadedUserID }
+    var isSignedIn: Bool { TeamAuthStore.currentCredentials() != nil }
+
+    // MARK: Lifecycle
+
+    func start() {
+        guard !started else { return }
+        started = true
+        observers.append(NotificationCenter.default.addObserver(forName: TeamAuthStore.changed, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleAuthChanged() }
+        })
+        NetworkWatch.shared.onBackOnline { [weak self] in
+            Task { @MainActor in
+                guard let self, self.isSignedIn else { return }
+                self.retryAllFailed()
+                self.pullNow()
+            }
+        }
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isSignedIn else { return }
+                self.retryAllFailed()
+                self.pullNow()
+            }
+        }
+        handleAuthChanged()
+    }
+
+    private func handleAuthChanged() {
+        guard let boot = TeamAuthStore.shared.bootstrap, TeamAuthStore.currentCredentials() != nil else {
+            pullTask?.cancel()
+            pullTask = nil
+            pulling = false
+            return
+        }
+        if loadedUserID != boot.user.id {
+            loadedUserID = boot.user.id
+            loadLedger()
+        }
+        pullNow(sweepLocal: true)
+    }
+
+    // MARK: Query Helpers for UI
+
+    func syncState(for uid: String) -> TeamSyncState {
+        guard isSignedIn else { return .synced }
+        if inFlightPushes.contains(uid) { return .syncing }
+        guard let rec = records[uid] else {
+            // Local item not yet tracked in ledger — treat as syncing until pushed
+            return .syncing
+        }
+        if rec.dirty || rec.syncStatus == "syncing" { return .syncing }
+        if rec.syncStatus == "failed" { return .failed(rec.syncError ?? T("main.error.generic")) }
+        if rec.cloudVersion != nil { return .synced }
+        return .syncing
+    }
+
+    func isSynced(_ uid: String) -> Bool {
+        syncState(for: uid).isSynced
+    }
+
+    func permission(for uid: String) -> TeamPermission {
+        records[uid]?.permission ?? .owner
+    }
+
+    func canEdit(item uid: String) -> Bool {
+        permission(for: uid).canEdit
+    }
+
+    func canManageShares(item uid: String) -> Bool {
+        guard let rec = records[uid] else { return false }
+        return rec.permission.canManageShares && rec.cloudVersion != nil
+    }
+
+    func isSharedWithMe(item uid: String) -> Bool {
+        guard let rec = records[uid], !rec.ownerID.isEmpty, !currentUserID.isEmpty else { return false }
+        return rec.ownerID != currentUserID
+    }
+
+    func isSharedByMe(item uid: String) -> Bool {
+        guard let rec = records[uid], !rec.ownerID.isEmpty else { return false }
+        return (currentUserID.isEmpty || rec.ownerID == currentUserID) && rec.visibility == "shared"
+    }
+
+    func ownerName(for uid: String) -> String? {
+        guard let name = records[uid]?.ownerName, !name.isEmpty else { return nil }
+        return name
+    }
+
+    var sharedWithMeUIDs: Set<String> {
+        let me = currentUserID
+        guard !me.isEmpty else { return [] }
+        return Set(records.values.filter { !$0.ownerID.isEmpty && $0.ownerID != me }.map(\.uid))
+    }
+
+    func projectMeta(_ id: String) -> TeamProject? { projectsByID[id] }
+
+    func canEdit(project id: String) -> Bool {
+        if id == "inbox" { return true }
+        return projectsByID[id]?.permission.canEdit ?? (ProjectStore.shared.project(id: id)?.canEdit ?? true)
+    }
+
+    func canManageShares(project id: String) -> Bool {
+        guard id != "inbox" else { return false }
+        return projectsByID[id]?.permission.canManageShares ?? (ProjectStore.shared.project(id: id)?.isOwner ?? false)
+    }
+
+    func isSharedWithMe(project id: String) -> Bool {
+        guard id != "inbox" else { return false }
+        if let p = projectsByID[id] { return p.permission != .owner }
+        return ProjectStore.shared.project(id: id)?.isSharedWithMe ?? false
+    }
+
+    func isSharedByMe(project id: String) -> Bool {
+        guard let p = projectsByID[id] else { return false }
+        return p.permission == .owner && p.visibility == "shared"
+    }
+
+    var activeSyncCount: Int {
+        records.values.filter { $0.dirty || $0.syncStatus == "syncing" }.count
+    }
+
+    var failedSyncCount: Int {
+        records.values.filter { $0.syncStatus == "failed" }.count
+    }
+
+    var syncedCount: Int {
+        records.values.filter { !$0.dirty && $0.syncStatus == "synced" && $0.cloudVersion != nil }.count
+    }
+
+    /// Compact state fingerprint used to bust WebHost `poll` etags when cloud sync / ACL state changes without disk edits.
+    func syncStatusToken(for uids: [String]) -> String {
+        guard isSignedIn else { return "" }
+        let parts = uids.sorted().map { uid -> String in
+            let s: String
+            switch syncState(for: uid) {
+            case .syncing: s = "s"
+            case .failed: s = "f"
+            case .synced: s = "ok"
+            }
+            let ro = canEdit(item: uid) ? "w" : "r"
+            return "\(uid):\(s):\(ro)"
+        }
+        return parts.joined(separator: ",")
+    }
+
+    // MARK: Push Queue (Local -> Cloud)
+
+    func enqueueUpload(uid: String) {
+        enqueueSync(uids: [uid])
+    }
+
+    func enqueueSync(uids: [String]) {
+        guard isSignedIn else { return }
+        var changedAny = false
+        for raw in uids {
+            let uid = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !uid.isEmpty else { continue }
+            if let existing = records[uid], !existing.permission.canEdit {
+                continue
+            }
+            var rec = records[uid] ?? ItemRecord(
+                uid: uid,
+                syncStatus: "syncing",
+                syncError: nil,
+                cloudVersion: nil,
+                ownerID: currentUserID,
+                ownerName: TeamAuthStore.shared.bootstrap?.user.displayName ?? "",
+                permission: .owner,
+                visibility: "private",
+                itemCode: "",
+                remoteAttachments: [],
+                updatedAt: "",
+                dirty: true
+            )
+            rec.syncStatus = "syncing"
+            rec.syncError = nil
+            rec.dirty = true
+            records[uid] = rec
+            changedAny = true
+            if inFlightPushes.contains(uid) {
+                pendingRepush.insert(uid)
+            } else {
+                inFlightPushes.insert(uid)
+                Task { await self.runPush(uid: uid) }
+            }
+        }
+        if changedAny {
+            saveLedger()
+            notifyChanged()
+        }
+    }
+
+    func retry(uid: String) {
+        enqueueSync(uids: [uid])
+    }
+
+    func retryAllFailed() {
+        let failed = records.values.filter { $0.syncStatus == "failed" }.map(\.uid)
+        if !failed.isEmpty { enqueueSync(uids: failed) }
+    }
+
+    /// Scans local `index.db` for any non-legacy local items that have never been synced to cloud and enqueues them.
+    func enqueueUnsyncedLocalItems() {
+        guard isSignedIn, let reader = try? IndexReader(url: BlurtPaths.indexDB) else { return }
+        guard let uids = try? reader.uids(ItemQuery(limit: 0)) else { return }
+        var toPush: [String] = []
+        for uid in uids {
+            if let rec = records[uid] {
+                if rec.dirty || rec.syncStatus == "failed" || rec.cloudVersion == nil {
+                    toPush.append(uid)
+                }
+            } else if uid.count == 26 && !uid.hasPrefix("L") {
+                toPush.append(uid)
+            }
+        }
+        if !toPush.isEmpty {
+            enqueueSync(uids: toPush)
+        }
+    }
+
+    private func runPush(uid: String) async {
+        defer {
+            inFlightPushes.remove(uid)
+            if pendingRepush.remove(uid) != nil {
+                inFlightPushes.insert(uid)
+                Task { await self.runPush(uid: uid) }
+            }
+        }
+        do {
+            let localObj = try await fetchLocalItemJSON(uid: uid)
+            guard let item = localObj["item"] as? [String: Any] else {
+                // Item no longer exists locally — drop pending entry
+                records.removeValue(forKey: uid)
+                saveLedger()
+                notifyChanged()
+                return
+            }
+
+            let attachments = try await uploadLocalAttachments(for: item)
+            let projectIDRaw = item["project"] as? String ?? "inbox"
+            let projectID: String? = (projectIDRaw == "inbox" || projectIDRaw.isEmpty || projectsByID[projectIDRaw] == nil) ? nil : projectIDRaw
+            let title = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectiveTitle = (title?.isEmpty == false ? title! : (item["id"] as? String ?? uid))
+            let kind = item["kind"] as? String ?? "note"
+            let state = item["state"] as? String ?? "new"
+            let quote = item["quote"] as? String ?? ""
+            let severity = item["severity"] as? String ?? ""
+            let workMeta = item["work"] as? [String: Any]
+            let (bodyMD, sourceMeta) = buildCloudContent(from: item)
+
+            let existing = records[uid]
+            let syncedItem: TeamItem
+            if let ver = existing?.cloudVersion {
+                do {
+                    syncedItem = try await TeamAPI.updateItem(
+                        itemID: uid,
+                        expectedVersion: ver,
+                        projectID: projectID ?? "inbox",
+                        kind: kind,
+                        state: state,
+                        title: effectiveTitle,
+                        bodyMD: bodyMD,
+                        quote: quote,
+                        severity: severity,
+                        attachments: attachments,
+                        workMeta: workMeta,
+                        sourceMeta: sourceMeta
+                    )
+                } catch let apiErr as TeamAPIError where apiErr.status == 404 {
+                    syncedItem = try await TeamAPI.createItem(
+                        id: uid,
+                        projectID: projectID,
+                        title: effectiveTitle,
+                        kind: kind,
+                        state: state,
+                        bodyMD: bodyMD,
+                        quote: quote,
+                        severity: severity,
+                        attachments: attachments,
+                        sourceMeta: sourceMeta
+                    )
+                } catch let apiErr as TeamAPIError where apiErr.status == 409 {
+                    let latest = try await TeamAPI.getItem(itemID: uid)
+                    syncedItem = try await TeamAPI.updateItem(
+                        itemID: uid,
+                        expectedVersion: latest.version,
+                        projectID: projectID ?? "inbox",
+                        kind: kind,
+                        state: state,
+                        title: effectiveTitle,
+                        bodyMD: bodyMD,
+                        quote: quote,
+                        severity: severity,
+                        attachments: attachments,
+                        workMeta: workMeta,
+                        sourceMeta: sourceMeta
+                    )
+                }
+            } else {
+                syncedItem = try await TeamAPI.createItem(
+                    id: uid,
+                    projectID: projectID,
+                    title: effectiveTitle,
+                    kind: kind,
+                    state: state,
+                    bodyMD: bodyMD,
+                    quote: quote,
+                    severity: severity,
+                    attachments: attachments,
+                    sourceMeta: sourceMeta
+                )
+            }
+
+            let stillPending = pendingRepush.contains(uid)
+            records[uid] = ItemRecord(
+                uid: uid,
+                syncStatus: stillPending ? "syncing" : "synced",
+                syncError: nil,
+                cloudVersion: syncedItem.version,
+                ownerID: syncedItem.ownerID,
+                ownerName: syncedItem.ownerName ?? "",
+                permission: syncedItem.permission,
+                visibility: syncedItem.visibility,
+                itemCode: syncedItem.itemCode,
+                remoteAttachments: syncedItem.attachments ?? [],
+                updatedAt: syncedItem.updatedAt ?? "",
+                dirty: stillPending
+            )
+            saveLedger()
+            notifyChanged()
+        } catch {
+            NSLog("yapper team sync push %@ failed: %@", uid, error.localizedDescription)
+            var rec = records[uid] ?? ItemRecord(
+                uid: uid,
+                syncStatus: "failed",
+                syncError: error.localizedDescription,
+                cloudVersion: nil,
+                ownerID: currentUserID,
+                ownerName: TeamAuthStore.shared.bootstrap?.user.displayName ?? "",
+                permission: .owner,
+                visibility: "private",
+                itemCode: "",
+                remoteAttachments: [],
+                updatedAt: "",
+                dirty: true
+            )
+            rec.syncStatus = "failed"
+            rec.syncError = error.localizedDescription
+            rec.dirty = true
+            records[uid] = rec
+            saveLedger()
+            notifyChanged()
+        }
+    }
+
+    private func fetchLocalItemJSON(uid: String) async throws -> [String: Any] {
+        switch await Scripts.awaiting({ Scripts.call("items.py", ["get", uid], timeout: 30, done: $0) }) {
+        case .success(let obj): return obj
+        case .failure(let f) where f.code == "not_found" || f.code == "merged": return [:]
+        case .failure(let f): throw f
+        }
+    }
+
+    private func uploadLocalAttachments(for item: [String: Any]) async throws -> [TeamAttachment] {
+        var result: [TeamAttachment] = []
+        var seenFileIDs = Set<String>()
+
+        func uploadOne(_ url: URL, category: String, kind: String, caption: String? = nil, timeSec: Double? = nil) async throws {
+            guard FileManager.default.fileExists(atPath: url.path) else { return }
+            let sha = try TeamAPI.sha256Hex(of: url)
+            let fid: String
+            if let cached = uploadedFiles[sha], !cached.isEmpty {
+                fid = cached
+            } else {
+                let uploaded = try await TeamAPI.uploadFileDirect(url: url, category: category)
+                uploadedFiles[sha] = uploaded.fileID
+                fid = uploaded.fileID
+            }
+            guard !seenFileIDs.contains(fid) else { return }
+            seenFileIDs.insert(fid)
+            result.append(TeamAttachment(fileID: fid, kind: kind, filename: url.lastPathComponent, caption: caption, timeSec: timeSec))
+        }
+
+        if let frames = item["frames"] as? [[String: Any]] {
+            for f in frames {
+                guard let path = f["path"] as? String, !path.isEmpty else { continue }
+                let u = URL(fileURLWithPath: path)
+                let cap = f["caption"] as? String
+                let t = (f["t"] as? NSNumber)?.doubleValue
+                try await uploadOne(u, category: "screenshot", kind: "frame", caption: cap, timeSec: t)
+            }
+        }
+        if let src = item["source"] as? [String: Any], let voicePath = src["voice"] as? String, !voicePath.isEmpty {
+            let u = URL(fileURLWithPath: voicePath)
+            try await uploadOne(u, category: "voice_memo", kind: "voice")
+        }
+        if let atts = item["attachments"] as? [String] {
+            for p in atts where !p.isEmpty {
+                let u = URL(fileURLWithPath: p)
+                let ext = u.pathExtension.lowercased()
+                let cat = ["wav", "m4a", "mp3", "ogg", "opus"].contains(ext) ? "voice_memo"
+                    : ["png", "jpg", "jpeg", "webp", "heic"].contains(ext) ? "screenshot"
+                    : ["mp4", "mov", "webm", "mkv"].contains(ext) ? "recording" : "item_media"
+                let k = cat == "voice_memo" ? "voice" : "file"
+                try await uploadOne(u, category: cat, kind: k)
+            }
+        }
+        return result
+    }
+
+    private func buildCloudContent(from item: [String: Any]) -> (bodyMD: String, sourceMeta: [String: Any]) {
+        let fieldKeys = ["summary", "why", "inspired_by", "actual", "expected", "steps", "details",
+                         "done_when", "next_steps", "open_questions", "answer", "code_refs", "module"]
+        var fields: [String: Any] = [:]
+        var bodyParts: [String] = []
+        for k in fieldKeys {
+            guard let v = item[k] else { continue }
+            if let s = v as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                fields[k] = s
+                bodyParts.append(s)
+            } else if let arr = v as? [Any], !arr.isEmpty {
+                fields[k] = arr
+                bodyParts.append(arr.map { "- \($0)" }.joined(separator: "\n"))
+            }
+        }
+        var meta: [String: Any] = [:]
+        if let src = item["source"] as? [String: Any], let st = src["type"] as? String {
+            meta["source_type"] = st
+        }
+        if !fields.isEmpty { meta["fields"] = fields }
+        return (bodyParts.joined(separator: "\n\n"), meta)
+    }
+
+    // MARK: Pull Engine (Cloud -> Local Mirror)
+
+    func pullNow(sweepLocal: Bool = false) {
+        guard isSignedIn else { return }
+        if pullTask != nil { return }
+        pulling = true
+        pullTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.pulling = false
+                self.pullTask = nil
+            }
+            do {
+                try await self.pullProjectsInternal()
+                try await self.pullItemsInternal()
+                if self.members.isEmpty {
+                    self.members = (try? await TeamAPI.listMembers()) ?? []
+                }
+                self.lastPullError = nil
+                self.lastPullAt = Date()
+                if sweepLocal {
+                    self.enqueueUnsyncedLocalItems()
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                NSLog("yapper team sync pull failed: %@", error.localizedDescription)
+                self.lastPullError = error.localizedDescription
+            }
+            self.notifyChanged()
+        }
+    }
+
+    func pullIfStale(minInterval: TimeInterval = 5) {
+        guard isSignedIn, Date().timeIntervalSince(lastPullAt) >= minInterval else { return }
+        pullNow()
+    }
+
+    func pullAndWait() async {
+        guard isSignedIn else { return }
+        if let existing = pullTask {
+            await existing.value
+            return
+        }
+        pullNow()
+        if let task = pullTask {
+            await task.value
+        }
+    }
+
+    func refreshMembers() async {
+        guard isSignedIn else { return }
+        if let m = try? await TeamAPI.listMembers() {
+            members = m
+        }
+    }
+
+    func pullProjectsNow() async throws {
+        try await pullProjectsInternal()
+        notifyChanged()
+    }
+
+    private func pullProjectsInternal() async throws {
+        let remote = try await TeamAPI.listProjects()
+        var byID: [String: TeamProject] = [:]
+        var payload: [[String: Any]] = []
+        for p in remote {
+            byID[p.id] = p
+            payload.append([
+                "id": p.id,
+                "name": p.name,
+                "key": p.key,
+                "description": p.description,
+                "permission": p.permission.rawValue,
+                "visibility": p.visibility,
+                "owner_id": p.ownerID,
+                "owner_name": p.ownerName ?? "",
+            ])
+        }
+        projectsByID = byID
+        try await ProjectStore.shared.syncCloud(payload, prune: true)
+    }
+
+    private func pullItemsInternal() async throws {
+        let remoteItems = try await TeamAPI.listItems(scope: "all", includeDiscarded: true, limit: 500)
+        let remoteIDs = Set(remoteItems.map(\.id))
+
+        var mirrorPayload: [[String: Any]] = []
+        var updatedRecords = records
+
+        for it in remoteItems {
+            // Do not overwrite locally dirty or actively uploading items
+            if inFlightPushes.contains(it.id) || records[it.id]?.dirty == true {
+                continue
+            }
+
+            let prev = records[it.id]
+            let needsMirror = prev == nil
+                || prev?.cloudVersion != it.version
+                || prev?.visibility != it.visibility
+                || prev?.permission != it.permission
+                || prev?.syncStatus != "synced"
+                || !localItemExists(uid: it.id)
+
+            if needsMirror {
+                let localFrames = await downloadFramePreviews(for: it)
+                var obj: [String: Any] = [
+                    "uid": it.id,
+                    "item_code": it.itemCode,
+                    "project_id": it.projectID ?? "inbox",
+                    "kind": it.kind,
+                    "state": it.state,
+                    "title": it.title,
+                    "body_md": it.bodyMD,
+                    "quote": it.quote,
+                    "severity": it.severity,
+                    "owner_id": it.ownerID,
+                    "owner_name": it.ownerName ?? "",
+                    "permission": it.permission.rawValue,
+                    "visibility": it.visibility,
+                    "version": it.version,
+                    "created_at": it.createdAt ?? "",
+                    "updated_at": it.updatedAt ?? "",
+                ]
+                if let wm = it.workMeta { obj["work_meta"] = wm.mapValues(\.anyValue) }
+                if let sm = it.sourceMeta { obj["source_meta"] = sm.mapValues(\.anyValue) }
+                if !localFrames.isEmpty { obj["local_frames"] = localFrames }
+                mirrorPayload.append(obj)
+            }
+
+            updatedRecords[it.id] = ItemRecord(
+                uid: it.id,
+                syncStatus: "synced",
+                syncError: nil,
+                cloudVersion: it.version,
+                ownerID: it.ownerID,
+                ownerName: it.ownerName ?? "",
+                permission: it.permission,
+                visibility: it.visibility,
+                itemCode: it.itemCode,
+                remoteAttachments: it.attachments ?? [],
+                updatedAt: it.updatedAt ?? "",
+                dirty: false
+            )
+        }
+
+        // Prune previously-synced items that were deleted or unshared on the server
+        var pruneUIDs: [String] = []
+        for (uid, rec) in records {
+            if rec.cloudVersion != nil && !rec.dirty && !inFlightPushes.contains(uid) && !remoteIDs.contains(uid) {
+                pruneUIDs.append(uid)
+                updatedRecords.removeValue(forKey: uid)
+            }
+        }
+
+        if !mirrorPayload.isEmpty || !pruneUIDs.isEmpty {
+            let stdinData = try JSONSerialization.data(withJSONObject: [
+                "items": mirrorPayload,
+                "prune_uids": pruneUIDs,
+            ])
+            _ = await Scripts.awaiting {
+                Scripts.call("items.py", ["cloud-mirror", "--stdin"], stdin: stdinData, timeout: 60, done: $0)
+            }
+        }
+
+        records = updatedRecords
+        saveLedger()
+    }
+
+    private func localItemExists(uid: String) -> Bool {
+        guard let reader = try? IndexReader(url: BlurtPaths.indexDB) else { return false }
+        return ((try? reader.item(uid: uid)) ?? nil) != nil
+    }
+
+    private func downloadFramePreviews(for item: TeamItem) async -> [[String: Any]] {
+        guard let atts = item.attachments, !atts.isEmpty else { return [] }
+        var out: [[String: Any]] = []
+        for att in atts {
+            let ext = URL(fileURLWithPath: att.filename ?? "").pathExtension.lowercased()
+            let isImage = att.kind == "frame" || ["png", "jpg", "jpeg", "webp", "heic"].contains(ext)
+            guard isImage, !att.fileID.isEmpty else { continue }
+            let suffix = ext.isEmpty ? "png" : ext
+            let dest = mediaCacheDir.appendingPathComponent("\(att.fileID).\(suffix)")
+            if !FileManager.default.fileExists(atPath: dest.path) {
+                _ = try? await TeamAPI.downloadFile(fileID: att.fileID, to: dest)
+            }
+            if FileManager.default.fileExists(atPath: dest.path) {
+                var frame: [String: Any] = ["path": dest.path]
+                if let cap = att.caption, !cap.isEmpty { frame["caption"] = cap }
+                if let t = att.timeSec, t > 0 { frame["t"] = t }
+                out.append(frame)
+            }
+        }
+        return out
+    }
+
+    // MARK: Cloud Project CRUD
+
+    func createProject(name: String, key: String = "", description: String = "") async throws -> TeamProject {
+        let p = try await TeamAPI.createProject(name: name, key: key, description: description)
+        try await pullProjectsNow()
+        return p
+    }
+
+    func renameProject(id: String, to name: String) async throws {
+        _ = try await TeamAPI.updateProject(projectID: id, name: name)
+        try await pullProjectsNow()
+    }
+
+    func updateProject(id: String, name: String?, description: String?) async throws {
+        _ = try await TeamAPI.updateProject(projectID: id, name: name, description: description)
+        try await pullProjectsNow()
+    }
+
+    func deleteProject(id: String) async throws {
+        try await TeamAPI.deleteProject(projectID: id)
+        try await pullProjectsNow()
+    }
+
+    // MARK: Cloud Organize (Cards & Recordings -> Cloud Items)
+
+    func organizeCards(shots: [Shot], projectID: String?) async throws -> [String] {
+        var cardsPayload: [[String: Any]] = []
+        for s in shots {
+            var card: [String: Any] = [
+                "type": s.kind == .voice ? "voice" : "shot",
+                "text": s.text ?? "",
+                "said": s.said ?? "",
+                "kind": s.itemKind?.rawValue ?? "",
+            ]
+            if let t = s.t { card["t"] = t }
+            if let marked = s.markedURL, FileManager.default.fileExists(atPath: marked.path) {
+                let up = try await TeamAPI.uploadFileDirect(url: marked, category: "screenshot")
+                card["marked_file_id"] = up.fileID
+                card["file_id"] = up.fileID
+            } else if let best = s.bestURL, FileManager.default.fileExists(atPath: best.path) {
+                let up = try await TeamAPI.uploadFileDirect(url: best, category: "screenshot")
+                card["file_id"] = up.fileID
+            } else if let wav = s.voiceURL, FileManager.default.fileExists(atPath: wav.path) {
+                let up = try await TeamAPI.uploadFileDirect(url: wav, category: "voice_memo")
+                card["file_id"] = up.fileID
+            }
+            cardsPayload.append(card)
+        }
+        var payload: [String: Any] = [
+            "job_type": "cards",
+            "language": Loc.isChinese ? "zh" : "en",
+            "cards": cardsPayload,
+        ]
+        if let pid = projectID, !pid.isEmpty, pid != "inbox" { payload["project_id"] = pid }
+        let sub = try await TeamAPI.submitOrganizeJob(payload: payload)
+        guard let jobObj = sub["job"] as? [String: Any], let jobID = jobObj["id"] as? String else {
+            throw TeamAPIError.http(status: 500, code: "organize_failed", message: "Missing organize job id")
+        }
+        return try await pollOrganizeJob(jobID: jobID)
+    }
+
+    private func pollOrganizeJob(jobID: String) async throws -> [String] {
+        for _ in 0..<90 {
+            try await Task.sleep(nanoseconds: 1_500_000_000)
+            let res = try await TeamAPI.getOrganizeJob(jobID: jobID)
+            guard let job = res["job"] as? [String: Any], let st = job["status"] as? String else { continue }
+            if st == "done" {
+                await pullAndWait()
+                return job["result_item_ids"] as? [String] ?? []
+            }
+            if st == "failed" {
+                let msg = job["error_message"] as? String ?? "Cloud organize failed"
+                throw TeamAPIError.http(status: 500, code: "organize_failed", message: msg)
+            }
+        }
+        throw TeamAPIError.http(status: 504, code: "timeout", message: "Cloud organize timed out")
+    }
+
+    // MARK: Persistence
+
+    private func loadLedger() {
+        guard let data = try? Data(contentsOf: ledgerURL),
+              let ledger = try? JSONDecoder().decode(PersistedLedger.self, from: data) else {
+            records = [:]
+            uploadedFiles = [:]
+            return
+        }
+        if !loadedUserID.isEmpty && !ledger.userID.isEmpty && ledger.userID != loadedUserID {
+            records = [:]
+            uploadedFiles = [:]
+            return
+        }
+        if loadedUserID.isEmpty { loadedUserID = ledger.userID }
+        records = ledger.items
+        uploadedFiles = ledger.uploadedFiles
+    }
+
+    private func saveLedger() {
+        let ledger = PersistedLedger(userID: currentUserID, items: records, uploadedFiles: uploadedFiles)
+        guard let data = try? JSONEncoder().encode(ledger) else { return }
+        try? FileManager.default.createDirectory(at: ledgerURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let tmp = ledgerURL.appendingPathExtension("tmp")
+        if (try? data.write(to: tmp, options: .atomic)) != nil {
+            _ = try? FileManager.default.replaceItemAt(ledgerURL, withItemAt: tmp)
+        }
+    }
+
+    private func notifyChanged() {
+        NotificationCenter.default.post(name: Self.changed, object: nil)
+    }
+}

@@ -62,7 +62,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         let p: FullPage
         switch s {
         case .home: p = HomePage()
-        case .team: p = TeamFullPage()
         case .cards: p = CardsPage()
         case .phone: p = PhonePage()
         case .screenText: p = ScreenTextPage()
@@ -227,6 +226,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         NotificationCenter.default.addObserver(forName: TeamAuthStore.changed, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.syncAuthGate() }
         }
+        NotificationCenter.default.addObserver(forName: TeamSyncStore.changed, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            if self.list.renaming == nil, !self.model.scope.isPage, self.list.table.numberOfRows > 0 {
+                let visible = self.list.table.rows(in: self.list.table.visibleRect)
+                if visible.length > 0, let titleCol = self.list.table.tableColumns.firstIndex(where: { $0.identifier.rawValue == "title" }) {
+                    let rows = IndexSet(integersIn: visible.location..<(visible.location + visible.length))
+                    self.list.table.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(integer: titleCol))
+                }
+            }
+            if self.shownJob == nil, self.list.selectedIDs.count > 1, self.detail.showsSelection {
+                self.showSelectionSummary()
+            }
+        }
         syncAuthGate()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -342,12 +354,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if model.scope == .dictation { dictation.didShow() }
         shownFullPage?.didShow()
         if window?.firstResponder == nil || window?.firstResponder === window { focusList() }
-    }
-
-    func showTeam() {
-        show()
-        guard TeamAuthStore.currentCredentials() != nil else { return }
-        go(.team)
     }
 
     /// The Dictation page (⌥⌘D, the menu-bar menu, the palette, Settings → Dictation).
@@ -496,9 +502,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     func dropTarget() -> String {
         switch model.scope {
-        case .project(let id): return id
-        case .inbox, .unassigned: return "inbox"
-        default: return ProjectStore.shared.currentID ?? "inbox"
+        case .project(let id):
+            if ProjectStore.shared.project(id: id)?.canEdit == true { return id }
+            return "inbox"
+        case .inbox, .unassigned, .shared: return "inbox"
+        default:
+            if let cur = ProjectStore.shared.current, cur.canEdit { return cur.id }
+            return "inbox"
         }
     }
 
@@ -513,6 +523,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     /// Another app's drop on an item: added to it, no dialog; "Added to “X” · 2 pictures · Undo" (⌘Z too).
     func add(_ d: DropIn, to it: ItemRow) {
+        guard editable(it) else { return NSSound.beep() }
         var args = ["attach", it.fileURL.path]
         for u in d.images { args += ["--frame", u.path] }
         for u in d.files { args += [FilePlace.isTemporary(u) ? "--keep" : "--file", u.path] }
@@ -523,6 +534,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// Hanging cards dropped on an item: each one's picture (a file card: its file) and the notes, in the cards'
     /// order; the cards are used (Recently Taken), and Undo puts them back with the item as it was.
     func add(cards: [Shot], to it: ItemRow) {
+        guard editable(it) else { return NSSound.beep() }
         var args = ["attach", it.fileURL.path]
         var notes: [String] = []
         for s in cards {
@@ -572,6 +584,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         let host = NSHostingController(rootView: NewItemSheet(target: target, targetName: name, prefill: prefill) { [weak self] uid in
             if let s = sheet { w.endSheet(s) }
             guard let self, let uid else { return }
+            MainActor.assumeIsolated { TeamSyncStore.shared.enqueueUpload(uid: uid) }
             self.model.reload()
             self.reveal(uid: uid)
         })
@@ -812,30 +825,41 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// Reopen / Restore for closed ones); everything else in ⋯ — the same entries the state menu and the Item menu
     /// have. Hand Off is the primary when it can go; otherwise the way out of what blocks it (Restore), with the reason
     /// on one line under the buttons.
+    func editable(_ it: ItemRow) -> Bool {
+        !it.readOnly && MainActor.assumeIsolated { TeamSyncStore.shared.canEdit(item: it.uid) }
+    }
+
+    /// Items that can be handed off / copied to an agent (includes read-only shared cloud items once synced).
+    func copyable(_ it: ItemRow) -> Bool {
+        !it.discarded && !it.legacy && !it.unreadable
+    }
+
     func selectionPlan(_ items: [ItemRow]) -> SelectionPlan {
         var p = SelectionPlan()
-        let writable = Scripts.canWrite && items.contains { !$0.readOnly }
+        let writableItems = items.filter { editable($0) }
+        let writable = Scripts.canWrite && !writableItems.isEmpty
+        let hasCopyable = items.contains { copyable($0) }
         let why = handOffBlocker(items)
         let n = items.count
         let handOff = SelectionPlan.Action(
             id: "hand_off", title: T("main.selection.hand_off"),
             tip: why ?? TP("main.selection.hand_off.tip", n),
-            enabled: why == nil && writable)
+            enabled: why == nil && hasCopyable)
         let move = SelectionPlan.Action(id: "move", title: T("main.selection.move"), tip: TP("main.selection.move.tip", n),
                                         enabled: writable)
-        let states = writable ? StateMenu.actions(for: items, canHandOff: false) : []
-        let way = why != nil && states.contains("restore") && items.allSatisfy(\.discarded) ? "restore" : nil
+        let states = writable ? StateMenu.actions(for: writableItems, canHandOff: false) : []
+        let way = why != nil && states.contains("restore") && writableItems.allSatisfy(\.discarded) ? "restore" : nil
         let state = way ?? states.first { $0 != "discard" }
         p.actions = [handOff, move]
         if let a = state {
-            let valid = StateMenu.valid(a, items).count
+            let valid = StateMenu.valid(a, writableItems).count
             let title = StateMenu.title(a) + (valid < n ? " (\(Loc.number(valid)))" : "")
             let (k, mods) = StateMenu.key(a)
             let key = k.isEmpty ? "" : " (\(mods.contains(.command) ? "⌘" : "")\(k == "\u{8}" ? "⌫" : k.uppercased()))"
-            p.actions.append(.init(id: a, title: title, tip: StateMenu.hint(a, items) + key))
+            p.actions.append(.init(id: a, title: title, tip: StateMenu.hint(a, writableItems) + key))
         }
         p.primary = handOff.enabled ? "hand_off" : way
-        if let w = why, writable { p.blocked = w }       // under the buttons: why Hand Off is off
+        if let w = why, hasCopyable || writable { p.blocked = w }       // under the buttons: why Hand Off is off
         // the primary leads the row
         if let pr = p.primary, let i = p.actions.firstIndex(where: { $0.id == pr }) { p.actions.insert(p.actions.remove(at: i), at: 0) }
         p.more = selectionMoreMenu(items, inline: Set(p.actions.map(\.id)), states: states)
@@ -934,10 +958,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         guard !items.isEmpty else { NSSound.beep(); return }
         if let why = handOffBlocker(items) {
             NSSound.beep()
-            // the way out: open the file that can't be read, or Restore what was discarded
+            let failedUIDs = MainActor.assumeIsolated {
+                items.filter { if case .failed = TeamSyncStore.shared.syncState(for: $0.uid) { return true }; return false }.map(\.uid)
+            }
+            // the way out: retry failed cloud sync, open the file that can't be read, or Restore what was discarded
             let f = items.first(where: \.unreadable)?.fileURL
-            let way: (String, () -> Void)? = f.map { u in (T("main.unreadable.open"), { NSWorkspace.shared.open(u) }) }
-                ?? (StateMenu.valid("restore", items).isEmpty ? nil : (StateMenu.title("restore"), { [weak self] in self?.apply("restore", to: items) }))
+            let way: (String, () -> Void)? = (!failedUIDs.isEmpty ? (T("action.retry"), { MainActor.assumeIsolated { TeamSyncStore.shared.enqueueSync(uids: failedUIDs) } }) : nil)
+                ?? f.map { u in (T("main.unreadable.open"), { NSWorkspace.shared.open(u) }) }
+                ?? (StateMenu.valid("restore", items.filter { editable($0) }).isEmpty ? nil : (StateMenu.title("restore"), { [weak self] in self?.apply("restore", to: items) }))
             emit(["event": "handoff_blocked", "why": why])
             if let island = AppEnvironment.island {
                 island.toast(why, actionTitle: way?.0, action: way?.1)
@@ -952,21 +980,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func renameSelection() {
         // in place, in the row (micro 1): no sheet; Return / Tab / a click away commits, Esc reverts
         let sel = list.selectedItems
-        guard sel.count == 1, let it = sel.first, !it.readOnly, Scripts.canWrite else { NSSound.beep(); return }
+        guard sel.count == 1, let it = sel.first, editable(it), Scripts.canWrite else { NSSound.beep(); return }
         window?.makeFirstResponder(list.table)
         if !list.beginRename(commit: { [weak self] it, t in self?.edit([it], ["title": t]) }) { NSSound.beep() }
     }
 
-    func setKind(_ kind: String) { edit(list.selectedItems.filter { $0.kind != kind }, ["kind": kind]) }
+    func setKind(_ kind: String) { edit(list.selectedItems.filter { $0.kind != kind && editable($0) }, ["kind": kind]) }
 
     // MARK: state (K3)
 
     /// An action on the items it is valid for (the others are left alone). Hand off copies the instruction for your
     /// own agent; the rest go to items.py state.
     func apply(_ action: String, to items: [ItemRow]) {
-        let ok = StateMenu.valid(action, items)
+        if action == "hand_off" {
+            let ok = items.filter { copyable($0) }
+            guard !ok.isEmpty else { NSSound.beep(); return }
+            return handOff(uids: ok.map(\.uid), what: "instruction") { _ in }
+        }
+        let ok = StateMenu.valid(action, items.filter { editable($0) })
         guard !ok.isEmpty else { NSSound.beep(); return }
-        if action == "hand_off" { return handOff(uids: ok.map(\.uid), what: "instruction") { _ in } }
         guard Scripts.canWrite else { return alert(T("main.error.cant_edit"), T("main.error.no_scripts")) }
         // shown at once (the row takes its new state, or leaves a place that no longer lists it); the index agrees a
         // moment later, or puts it back if the write failed
@@ -1069,7 +1101,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// A list key (A, D, R, W, X / ⌫) on the selection: each item gets what the key means from its own state — R sends
     /// back what is waiting to be verified and reopens what is done in the same press.
     func act(key: String) {
-        let byAction = Dictionary(grouping: list.selectedItems.filter { !$0.readOnly }) { Lifecycle.action(forKey: key, state: $0.state) ?? "" }
+        let byAction = Dictionary(grouping: list.selectedItems.filter { editable($0) }) { Lifecycle.action(forKey: key, state: $0.state) ?? "" }
         let runs = byAction.filter { !$0.key.isEmpty }
         guard !runs.isEmpty else {
             NSSound.beep()
@@ -1081,7 +1113,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     /// The state menu of the selection, under a row's ring (S, or a click on the ring).
     func showStateMenu(row: Int?, from view: NSView?) {
-        let items = list.selectedItems
+        let items = list.selectedItems.filter { editable($0) }
         guard !items.isEmpty, Scripts.canWrite else { NSSound.beep(); return }
         let m = StateMenu.menu(for: items, canHandOff: true, selector: #selector(mState(_:)), target: self)
         guard !m.items.isEmpty else { NSSound.beep(); return }
@@ -1101,7 +1133,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     /// User edits = items.py user-ops by uid, per project (the same ops the review component sends).
     func edit(_ items: [ItemRow], _ set: [String: Any]) {
-        let items = items.filter { !$0.readOnly }
+        let items = items.filter { editable($0) }
         guard !items.isEmpty else { return }
         guard Scripts.canWrite else { return alert(T("main.error.cant_edit"), T("main.error.no_scripts")) }
         // ⌘Z: each item's old title / kind back (registered now, so inside an undo it becomes the redo)
@@ -1127,6 +1159,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// from there by the model's reload (WebHostController.refresh(item:)).
     func wrote(_ items: [ItemRow]) {
         Scripts.indexUpdate(items.map(\.fileURL))
+        let uids = items.map(\.uid).filter { !$0.isEmpty }
+        if !uids.isEmpty {
+            MainActor.assumeIsolated { TeamSyncStore.shared.enqueueSync(uids: uids) }
+        }
         detail.pollNow()
     }
 
@@ -1152,7 +1188,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case 2: clearFilters()
         case 3: record()
         case 4: snap()
-        case 5: openFolder()
+        case 5: newProject()
         case 6: if case .project(let p) = model.scope { useProject(p) }
         case 7: if case .project(let p) = model.scope { locateFolder(p) }
         case 8: list.elsewhereUID.map(reveal(uid:))
@@ -1189,52 +1225,50 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     func showShortcuts() { ShortcutsSheet.show(on: window) }
 
-    // MARK: projects
+    // MARK: projects & sharing
 
-    @objc func openFolder() { pickFolder(then: nil) }
+    @objc func newProject() { showNewProject(then: nil) }
 
-    /// `then` (the Move popover's Open Folder…): one folder, and what to do with its project once it is open.
-    func pickFolder(then: ((Project) -> Void)?) {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = then == nil
-        panel.canCreateDirectories = true
-        panel.prompt = T("main.open.prompt")
-        panel.message = T("main.open.message")
-        let done: (NSApplication.ModalResponse) -> Void = { [weak self] r in
-            guard r == .OK else { return }
-            self?.openFolders(panel.urls, then: then)
-        }
-        if let w = window, w.isVisible { panel.beginSheetModal(for: w, completionHandler: done) } else { activateApp(); done(panel.runModal()) }
+    /// Presents NewProjectSheet to create a Cloud Project (replaces local Open Folder…).
+    func showNewProject(then: ((Project) -> Void)? = nil) {
+        show()
+        guard let w = window, w.attachedSheet == nil else { return }
+        var sheet: NSWindow?
+        let host = NSHostingController(rootView: NewProjectSheet { [weak self] created in
+            if let s = sheet { w.endSheet(s) }
+            guard let self, let p = created else { return }
+            self.model.reloadSidebar()
+            if let then { then(p) } else { self.reveal(project: p.id) }
+            AppEnvironment.island?.toast(T("main.open.added", p.name, p.key), key: "project-added", icon: .check,
+                                         seconds: 6, actionTitle: nil, action: nil)
+        })
+        let s = NSWindow(contentViewController: host)
+        s.title = T("main.new_project.title")
+        s.setAccessibilityLabel(s.title)
+        sheet = s
+        w.beginSheet(s)
     }
 
-    /// Registers the folders as projects (projects.py add) and shows the last one (or hands it to `then`).
-    func openFolders(_ urls: [URL]) { openFolders(urls, then: nil) }
+    func shareItem(_ uid: String, title: String) {
+        presentShareSheet(.item(id: uid, title: title))
+    }
 
-    func openFolders(_ urls: [URL], then: ((Project) -> Void)?) {
-        Task { @MainActor in
-            var last: Project?
-            let known = Set(ProjectStore.shared.projects.map(\.id))
-            for u in urls {
-                do { last = try await ProjectStore.shared.open(folder: u) }
-                catch { alert(T("main.open.failed", u.lastPathComponent), peopleText(error, context: "open folder")) }
-            }
-            if let p = last {
-                model.reloadSidebar()
-                if let then = then { then(p) } else { reveal(project: p.id) }
-                // a new project says so, with the key its items get, and Rename right there (the sidebar keeps its
-                // order: it is the one selected)
-                if !known.contains(p.id) {
-                    AppEnvironment.island?.toast(T("main.open.added", p.name, p.key), key: "project-added", icon: .check,
-                                                 seconds: 6, actionTitle: T("main.open.rename")) { [weak self] in
-                        guard let self = self else { return }
-                        self.reveal(project: p.id)
-                        _ = self.sidebar.renameSelected()
-                    }
-                }
-            }
-        }
+    func shareProject(_ id: String, title: String) {
+        presentShareSheet(.project(id: id, title: title))
+    }
+
+    private func presentShareSheet(_ target: TeamShareTarget) {
+        show()
+        guard let w = window, w.attachedSheet == nil else { return }
+        var sheet: NSWindow?
+        let host = NSHostingController(rootView: TeamShareSheet(target: target) {
+            if let s = sheet { w.endSheet(s) }
+        })
+        let s = NSWindow(contentViewController: host)
+        s.title = T("team.share.title")
+        s.setAccessibilityLabel(s.title)
+        sheet = s
+        w.beginSheet(s)
     }
 
     /// Items to a project (or "inbox" = Unassigned), as the user's choice (items.py move --by user) — from the toolbar,
@@ -1242,7 +1276,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// item back to the project it came from, with its old id. The step is on the stack at once; the move runs in
     /// writes, after anything still being written.
     func move(uids: [String], to project: String) {
-        guard model.items(uids: uids).contains(where: { $0.projectID != project && !$0.readOnly }) else { return }
+        guard project == "inbox" || ProjectStore.shared.project(id: project)?.canEdit == true else { NSSound.beep(); return }
+        guard model.items(uids: uids).contains(where: { $0.projectID != project && editable($0) }) else { return }
         move(uids: uids, to: project, toast: true)
     }
 
@@ -1252,7 +1287,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         register(moveUndoName(project), step) { c, s in c.undoMove(uids: uids, to: project, s) }
         writes.run { [weak self] in
             guard let self = self else { return }
-            let items = self.model.items(uids: uids).filter { $0.projectID != project && !$0.readOnly }
+            let items = self.model.items(uids: uids).filter { $0.projectID != project && self.editable($0) }
             guard !items.isEmpty else { return self.drop(step) }
             step.value = items.map { (uid: $0.uid, project: $0.projectID) }
             switch await Scripts.awaiting({ Scripts.move(items.map(\.uid), to: project, done: $0) }) {
@@ -1305,11 +1340,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     func projectSettings(_ id: String) {
-        guard let p = ProjectStore.shared.project(id: id), !p.isInbox, let w = window else { return }
+        guard let p = ProjectStore.shared.project(id: id), !p.isInbox, p.isOwner, let w = window else { return }
         ProjectSettingsSheet.show(p, on: w) { [weak self] patch in
             self?.writes.run { [weak self] in
-                do { try await ProjectStore.shared.update(id, patch) }
-                catch { self?.alert(T("main.project.save_failed"), Self.projectFailure(error)) }
+                do {
+                    if p.isCloud {
+                        try await TeamSyncStore.shared.updateProject(
+                            id: id,
+                            name: patch["name"] as? String,
+                            description: patch["description"] as? String
+                        )
+                    } else {
+                        try await ProjectStore.shared.update(id, patch)
+                    }
+                }
+                catch { self?.alert(T("main.project.save_failed"), p.isCloud ? error.localizedDescription : Self.projectFailure(error)) }
             }
         }
     }
@@ -1319,11 +1364,33 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         (error as? ProjectError).map { Scripts.Failure(code: $0.code, message: "\($0)").localized } ?? T("main.error.generic")
     }
 
-    /// Remove from Blurt: at once, no question (micro 9) — the folder and its items stay where they are, and Undo
-    /// (⌘Z, the toast) puts the project back exactly as it was (projects.py restore: name, key, settings, its place in
-    /// the list, current or not). On the stack at once; the write runs in writes.
+    /// Delete a Cloud Project (after confirmation) or remove a legacy local project with Undo.
     func removeProject(_ id: String) {
-        guard ProjectStore.shared.project(id: id) != nil else { return }
+        guard let p = ProjectStore.shared.project(id: id), p.isOwner else { return }
+        if p.isCloud {
+            let a = NSAlert()
+            a.alertStyle = .warning
+            a.messageText = T("main.project.delete_confirm.title", p.name)
+            a.informativeText = T("main.project.delete_confirm.message")
+            a.addButton(withTitle: T("main.project.delete_confirm.action"))
+            a.addButton(withTitle: T("action.cancel"))
+            let confirm: (NSApplication.ModalResponse) -> Void = { [weak self] r in
+                guard r == .alertFirstButtonReturn, let self else { return }
+                self.writes.run { [weak self] in
+                    guard let self else { return }
+                    do {
+                        try await TeamSyncStore.shared.deleteProject(id: id)
+                        self.model.filters.forget(Scope.project(id).key)
+                        if self.model.scope == .project(id) { self.go(.inbox) }
+                        appDelegate?.toast(T("main.project.deleted", p.name))
+                    } catch {
+                        self.alert(T("main.project.save_failed"), error.localizedDescription)
+                    }
+                }
+            }
+            if let w = window, w.isVisible { a.beginSheetModal(for: w, completionHandler: confirm) } else { confirm(a.runModal()) }
+            return
+        }
         let name = T("main.project.remove.undo_name")
         let step = UndoStep<[String: Any]>()
         register(name, step) { c, s in c.restoreProject(id, s, name: name) }
@@ -1362,7 +1429,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     /// A project's name typed in place in the sidebar; ⌘Z puts the old one back.
     func renameProject(_ id: String, to name: String) {
-        guard let old = ProjectStore.shared.project(id: id)?.name, old != name else { return }
+        guard let p = ProjectStore.shared.project(id: id), p.isOwner, p.name != name else { return }
         renameProject(id, resolve: { name })
     }
 
@@ -1372,12 +1439,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         register(T("main.project.rename.undo_name"), step) { c, s in c.renameProject(id, resolve: { s.value }) }
         writes.run { [weak self] in
             guard let self = self else { return }
-            guard let name = resolve(), let old = ProjectStore.shared.project(id: id)?.name, old != name else { return self.drop(step) }
-            step.value = old
-            do { try await ProjectStore.shared.update(id, ["name": name]) }
-            catch {
+            guard let name = resolve(), let p = ProjectStore.shared.project(id: id), p.isOwner, p.name != name else { return self.drop(step) }
+            step.value = p.name
+            do {
+                if p.isCloud {
+                    try await TeamSyncStore.shared.renameProject(id: id, to: name)
+                } else {
+                    try await ProjectStore.shared.update(id, ["name": name])
+                }
+            } catch {
                 self.drop(step)
-                self.alert(T("main.project.save_failed"), Self.projectFailure(error))
+                self.alert(T("main.project.save_failed"), p.isCloud ? error.localizedDescription : Self.projectFailure(error))
             }
         }
     }
@@ -1421,7 +1493,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         guard let p = shownProject else { return }
         useProject(ProjectStore.shared.currentID == p ? nil : p)
     }
-    @objc func mRevealShownProject() { shownProject.flatMap { model.project(id: $0) }.map { NSWorkspace.shared.activateFileViewerSelecting([$0.path]) } }
+    @objc func mShareShownProject() {
+        guard let id = shownProject, let p = model.project(id: id), p.isOwner else { return }
+        shareProject(id, title: p.name)
+    }
     @objc func mRemoveShownProject() { shownProject.map(removeProject) }
     /// Pin to Top / Unpin (the sidebar's project menu): ⌘Z puts it back.
     @objc func mPinProject(_ i: NSMenuItem) {
@@ -1459,25 +1534,35 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     // MARK: handing off (K6: to your own agent)
 
-    /// Why these items can't be handed off — a file that doesn't parse, or everything selected discarded; nil = they
-    /// can go. The menus show it as the item's tooltip, ⌘Return as a toast.
+    /// Why these items can't be handed off — a file that doesn't parse, everything discarded, or still syncing to Team Cloud;
+    /// nil = they can go. The menus show it as the item's tooltip, ⌘Return as a toast.
     func handOffBlocker(_ items: [ItemRow]) -> String? {
         let check = items.filter { !$0.legacy }
         if check.contains(where: \.unreadable) { return T("main.unreadable.fix_first") }
         if !check.isEmpty, check.allSatisfy(\.discarded) { return T("main.dispatch.discarded") }
+        if TeamAuthStore.currentCredentials() != nil {
+            let live = check.filter { !$0.discarded }
+            let states = MainActor.assumeIsolated { live.map { TeamSyncStore.shared.syncState(for: $0.uid) } }
+            if states.contains(where: { if case .failed = $0 { return true }; return false }) {
+                return T("team.handoff.blocked.failed")
+            }
+            if states.contains(where: { $0 == .syncing }) {
+                return T("team.handoff.blocked.syncing")
+            }
+        }
         return nil
     }
 
-    /// Copy instruction / full text for your own agent app (K6). The sheet is written and the items marked handed off
-    /// when you copy — that click is the hand-off.
-    ///
-    /// It runs with the window's other writes (after an A or D pressed just before it), one at a time — a second ⌘↩
-    /// while one is being written is ignored, never a second note — and it is a step of its own on the undo stack: ⌘Z
-    /// puts the items back where they were (not past the hand-off to an older step), and leaves alone any item the
-    /// agent has reported on since.
+    /// Copy instruction / full text for your own agent app (K6). In Team Cloud mode, requires items to be synced to
+    /// cloud first and generates cloud presigned URLs via POST /api/v1/handoff (including for read-only shared items).
     func handOff(uids: [String], what: String, reply: @escaping ([String: Any]?) -> Void) {
-        let items = model.items(uids: uids).filter { !$0.discarded && !$0.readOnly }
+        let items = model.items(uids: uids).filter { copyable($0) }
         guard !items.isEmpty, !handingOff else { NSSound.beep(); return reply(nil) }
+        if let why = handOffBlocker(items) {
+            NSSound.beep()
+            appDelegate?.toast(why)
+            return reply(nil)
+        }
         handingOff = true
         let step = UndoStep<[(String, String)]>()
         register(StateMenu.title("hand_off"), step) { c, s in
@@ -1488,9 +1573,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         writes.run { [weak self] in
             guard let self = self else { return }
             defer { self.handingOff = false }
-            let now = self.model.items(uids: items.map(\.uid)).filter { !$0.discarded && !$0.readOnly }
-            // what handoff.py --mark moves: new, to do (and handed off again, which stays as it is)
-            let moving = now.filter { ["new", "todo"].contains($0.state) }
+            let now = self.model.items(uids: items.map(\.uid)).filter { self.copyable($0) }
+            guard !now.isEmpty else { self.drop(step); return reply(nil) }
+            // what handoff --mark moves: writable new / to do items (read-only shared items stay untouched)
+            let moving = now.filter { self.editable($0) && ["new", "todo"].contains($0.state) }
             var result = await Scripts.awaiting { Scripts.handoff(now.map(\.uid), done: $0) }
             // The Mac can sleep between the script's reply and this main-actor clipboard write.
             if case .success(let data) = result, Self.handoffExpired(data) {
@@ -1509,7 +1595,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 pb.clearContents()
                 pb.setString(text, forType: .string)
                 appDelegate?.toast(T(what == "full" ? "main.handoff.copied_full" : "main.handoff.copied"), icon: .check)
-                self.wrote(now)
+                if TeamAuthStore.currentCredentials() != nil {
+                    await MainActor.run { TeamSyncStore.shared.pullNow() }
+                } else {
+                    self.wrote(now)
+                }
                 reply(["id": o["id"] ?? "", "path": o["path"] ?? "", "text": text])
             case .failure(let f):
                 self.drop(step)
@@ -1614,8 +1704,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         handOffActions(into: m, items: items)
         // what you can do from the items' state (K3), one line a row: no header and no hints (the rings say what each
         // leads to; the hint is the tooltip, and the ring's own menu, S, shows it in full). Discard waits for the end.
-        let states = Scripts.canWrite ? StateMenu.actions(for: items, canHandOff: false) : []
-        func state(_ a: String) -> NSMenuItem { StateMenu.item(a, items: items, selector: #selector(mState(_:)), target: self, hints: false) }
+        let editableItems = items.filter { editable($0) }
+        let states = Scripts.canWrite && !editableItems.isEmpty ? StateMenu.actions(for: editableItems, canHandOff: false) : []
+        func state(_ a: String) -> NSMenuItem { StateMenu.item(a, items: editableItems, selector: #selector(mState(_:)), target: self, hints: false) }
         let lead = states.filter { $0 != "discard" }
         if !lead.isEmpty {
             m.addItem(.separator())
@@ -1648,6 +1739,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func itemActions(into m: NSMenu, items: [ItemRow]?, inSelection: Bool = false) {
         let one = items.map { $0.count == 1 } ?? true
         let bar = items == nil
+        let hasFailed = items.map { list in
+            MainActor.assumeIsolated { list.contains { if case .failed = TeamSyncStore.shared.syncState(for: $0.uid) { return true }; return false } }
+        } ?? false
+        if bar || one { _ = add(m, T("team.share.menu"), #selector(mShareItem), "person.badge.plus") }
+        if bar || hasFailed { _ = add(m, T("team.sync.retry"), #selector(mRetrySync), "arrow.clockwise.icloud") }
         if !inSelection { m.addItem(submenu(T("main.menu.move_to"), "folder", moveMenu())) }
         m.addItem(submenu(T("main.menu.kind"), "tag", kindMenu(items ?? [])))
         if bar || one { _ = add(m, T("main.menu.rename"), #selector(mRename), "pencil", key: "e", mods: []) }
@@ -1657,21 +1753,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         _ = add(m, T("main.menu.export_bundle"), #selector(mExportBundle), "archivebox")
         m.addItem(.separator())
         _ = add(m, T("main.menu.quick_look"), #selector(mQuickLook), "eye", key: "y")
-        _ = add(m, T("action.reveal_in_finder"), #selector(mReveal), "arrow.up.forward.app", key: "r", mods: [.command, .shift])
-        if one, let e = Editor.preferred { _ = add(m, T("main.menu.open_in", e.name), #selector(mOpenInEditor), "chevron.left.forwardslash.chevron.right") }
+        if TeamAuthStore.currentCredentials() == nil {
+            _ = add(m, T("action.reveal_in_finder"), #selector(mReveal), "arrow.up.forward.app", key: "r", mods: [.command, .shift])
+            if one, let e = Editor.preferred { _ = add(m, T("main.menu.open_in", e.name), #selector(mOpenInEditor), "chevron.left.forwardslash.chevron.right") }
+        }
         if bar || (one && items?.first?.sessionURL != nil) {
             _ = add(m, T("main.menu.review_batch"), #selector(mReviewBatch), "rectangle.stack")
         }
     }
 
-    /// Copy ▸: the item's whole hand-off note (⇧⌘C), its link and its file's path (⌥⌘C). The instruction for your
-    /// own agent is Copy Instruction for Agent (⌘↩), one row above — one command, not a second name for it here.
-    /// Words only — the parent row carries the copy glyph.
     func copyMenu() -> NSMenu {
         let m = NSMenu()
         _ = add(m, T("main.cmd.copy_full"), #selector(mCopyFull), key: "c", mods: [.command, .shift])
         _ = add(m, T("main.menu.copy_link"), #selector(mCopyLink))
-        _ = add(m, T("action.copy_path"), #selector(mCopyPath), key: "c", mods: [.command, .option])
+        if TeamAuthStore.currentCredentials() == nil {
+            _ = add(m, T("action.copy_path"), #selector(mCopyPath), key: "c", mods: [.command, .option])
+        }
         return m
     }
 
@@ -1709,7 +1806,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     /// `anchor`: hang the popover from that view (the selection summary's button) instead of the selected rows.
     func pickProject(from anchor: NSView?) {
-        let items = list.selectedItems.filter { !$0.readOnly }
+        let items = list.selectedItems.filter { editable($0) }
         guard !items.isEmpty, Scripts.canWrite else { NSSound.beep(); return }
         let here = Set(items.map(\.projectID))
         let uids = items.map(\.uid)
@@ -1718,7 +1815,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             : TP("main.move.placeholder.many", items.count)
         let p = ProjectPopover(checked: here.count == 1 ? here.first : nil, subject: subject,
                                choose: { [weak self] pid in self?.move(uids: uids, to: pid) },
-                               openFolder: { [weak self] in self?.pickFolder { self?.move(uids: uids, to: $0.id) } })
+                               newProject: { [weak self] in self?.showNewProject { self?.move(uids: uids, to: $0.id) } })
         movePopover = p
         if let v = anchor {         // the selection summary's Move to Project… button: the popover hangs from it
             p.show(relativeTo: v.bounds, of: v)
@@ -1743,16 +1840,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func moveMenu() -> NSMenu {
         let m = NSMenu()
         let here = Set(list.selectedItems.map(\.projectID))
-        for p in ProjectStore.shared.projects {         // the one order: pinned, then the most recently used
+        let writableProjects = ProjectStore.shared.projects.filter(\.canEdit)
+        for p in writableProjects {         // the one order: pinned, then the most recently used
             let i = add(m, ProjectLook.menuTitle(p.name), #selector(mMove(_:)), "folder", obj: p.id)
             i.toolTip = ProjectLook.menuTip(p)
             i.state = here == [p.id] ? .on : .off
         }
-        if !ProjectStore.shared.projects.isEmpty { m.addItem(.separator()) }
+        if !writableProjects.isEmpty { m.addItem(.separator()) }
         let u = add(m, T("project.inbox"), #selector(mMove(_:)), "tray.2", obj: "inbox")
         u.state = here == ["inbox"] ? .on : .off
         m.addItem(.separator())
-        _ = add(m, T("project.open_folder"), #selector(openFolder), "folder.badge.plus")
+        _ = add(m, T("project.new_project"), #selector(newProject), "folder.badge.plus")
         return m
     }
 
@@ -1767,33 +1865,42 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     func sidebarMenu(_ s: Scope) -> NSMenu? {
-        guard case .project(let id) = s, let p = model.project(id: id) else { return nil }
+        guard case .project(let id) = s, let p = model.project(id: id), p.registered else { return nil }
         let m = NSMenu()
-        if !p.registered {
-            _ = add(m, T("main.project.open_as"), #selector(mOpenUnregistered(_:)), "folder.badge.plus", obj: p.path)
-            return m
+        if p.canEdit {
+            let cur = ProjectStore.shared.currentID == id
+            let use = add(m, cur ? T("main.project.use_none") : T("main.project.use"), #selector(mUseProject(_:)), "scope", obj: cur ? nil : id)
+            use.toolTip = T("main.project.use.tip")
         }
-        if !FileManager.default.fileExists(atPath: p.path.path) {
-            _ = add(m, T("main.missing.locate"), #selector(mLocate(_:)), "questionmark.folder", obj: id)
+        if !p.isSharedWithMe {
+            _ = add(m, p.pinned ? T("main.project.unpin") : T("main.project.pin"), #selector(mPinProject(_:)), p.pinned ? "pin.slash" : "pin", obj: id)
+        }
+        if p.isOwner {
+            if p.isCloud {
+                _ = add(m, T("team.share.menu"), #selector(mShareProject(_:)), "person.badge.plus", obj: id)
+            }
+            _ = add(m, T("main.project.rename"), #selector(mRenameProject(_:)), "pencil", obj: id)
+            _ = add(m, T("main.project.settings"), #selector(mProjectSettings(_:)), "slider.horizontal.3", obj: id)
             m.addItem(.separator())
+            _ = add(m, p.isCloud ? T("main.project.delete") : T("main.project.remove"), #selector(mRemoveProject(_:)), "trash", obj: id)
         }
-        let cur = ProjectStore.shared.currentID == id
-        let use = add(m, cur ? T("main.project.use_none") : T("main.project.use"), #selector(mUseProject(_:)), "scope", obj: cur ? nil : id)
-        use.toolTip = T("main.project.use.tip")
-        // the projects' one order is pinned, then the most recently used: pinning is how one stays on top
-        _ = add(m, p.pinned ? T("main.project.unpin") : T("main.project.pin"), #selector(mPinProject(_:)), p.pinned ? "pin.slash" : "pin", obj: id)
-        _ = add(m, T("main.project.rename"), #selector(mRenameProject(_:)), "pencil", obj: id)
-        _ = add(m, T("main.project.settings"), #selector(mProjectSettings(_:)), "slider.horizontal.3", obj: id)
-        m.addItem(.separator())
-        _ = add(m, T("action.reveal_in_finder"), #selector(mRevealURL(_:)), "arrow.up.forward.app", obj: p.path)
-        if let e = Editor.preferred { _ = add(m, T("main.menu.open_in", e.name), #selector(mOpenURLInEditor(_:)), "chevron.left.forwardslash.chevron.right", obj: p.path) }
-        _ = add(m, T("action.copy_path"), #selector(mCopyURL(_:)), "doc.on.doc", obj: p.path)
-        m.addItem(.separator())
-        _ = add(m, T("main.project.remove"), #selector(mRemoveProject(_:)), "minus.circle", obj: id)
-        return m
+        return m.items.isEmpty ? nil : m
     }
 
     @objc func mHandOff() { handOffSelection() }
+    @objc func mShareItem() {
+        guard let it = list.selectedItems.first, list.selectedItems.count == 1 else { return }
+        shareItem(it.uid, title: it.title.isEmpty ? it.itemID : it.title)
+    }
+    @objc func mShareProject(_ i: NSMenuItem) {
+        guard let id = i.representedObject as? String, let p = model.project(id: id), p.isOwner else { return }
+        shareProject(id, title: p.name)
+    }
+    @objc func mRetrySync() {
+        let uids = list.selectedItems.map(\.uid)
+        guard !uids.isEmpty else { return }
+        MainActor.assumeIsolated { TeamSyncStore.shared.enqueueSync(uids: uids) }
+    }
     @objc func mMove(_ i: NSMenuItem) { (i.representedObject as? String).map { move(uids: list.selectedItems.map(\.uid), to: $0) } }
     @objc func mSetKind(_ i: NSMenuItem) { (i.representedObject as? String).map(setKind) }
     @objc func mRename() { renameSelection() }
@@ -1824,7 +1931,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         NSPasteboard.general.setString(u.path, forType: .string)
     }
     @objc func mOpenURLInEditor(_ i: NSMenuItem) { (i.representedObject as? URL).map { Editor.open(folder: $0) } }
-    @objc func mOpenUnregistered(_ i: NSMenuItem) { (i.representedObject as? URL).map { openFolders([$0]) } }
     @objc func mUseProject(_ i: NSMenuItem) { useProject(i.representedObject as? String) }
     @objc func mProjectSettings(_ i: NSMenuItem) { (i.representedObject as? String).map(projectSettings) }
     @objc func mLocate(_ i: NSMenuItem) { (i.representedObject as? String).map(locateFolder) }
@@ -1856,40 +1962,48 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             // disabled with the reason as its tooltip, never an alert after the click (micro 23)
             let why = handOffBlocker(items)
             item.toolTip = why
-            return Scripts.canWrite && why == nil && items.contains { !$0.discarded && !$0.readOnly }
+            return why == nil && items.contains { copyable($0) }
         case #selector(mCopyInstruction), #selector(mCopyFull):
             let why = handOffBlocker(items)
             item.toolTip = why
-            return Scripts.canWrite && why == nil && items.contains { !$0.discarded && !$0.readOnly }
+            return why == nil && items.contains { copyable($0) }
+        case #selector(mShareItem):
+            guard items.count == 1, let it = items.first, !it.discarded else { return false }
+            return MainActor.assumeIsolated { TeamSyncStore.shared.canManageShares(item: it.uid) }
+        case #selector(mRetrySync):
+            return MainActor.assumeIsolated {
+                items.contains { if case .failed = TeamSyncStore.shared.syncState(for: $0.uid) { return true }; return false }
+            }
         case #selector(mExportBundle):
-            return Scripts.canWrite && !bundling && items.contains { !$0.readOnly }
+            return Scripts.canWrite && !bundling && items.contains { !($0.legacy || $0.unreadable) }
         case #selector(mState(_:)):
-            guard Scripts.canWrite, let a = item.representedObject as? String else { return false }
+            let editableItems = items.filter { editable($0) }
+            guard Scripts.canWrite, !editableItems.isEmpty, let a = item.representedObject as? String else { return false }
             if a == "back" {
                 // the menu bar's one "back" entry says what R does for the selection
-                let back = items.filter { !$0.readOnly }.compactMap { Lifecycle.backAction($0.state) }
+                let back = editableItems.compactMap { Lifecycle.backAction($0.state) }
                 item.title = StateMenu.title(Set(back).count == 1 ? back[0] : "send_back")
                 return !back.isEmpty
             }
-            return !StateMenu.valid(a, items).isEmpty
+            return !StateMenu.valid(a, editableItems).isEmpty
         case #selector(mStateMenu):
-            return Scripts.canWrite && !StateMenu.actions(for: items, canHandOff: true).isEmpty
+            let editableItems = items.filter { editable($0) }
+            return Scripts.canWrite && !StateMenu.actions(for: editableItems, canHandOff: true).isEmpty
         case #selector(mMove(_:)):
             guard let p = item.representedObject as? String else { return false }
-            return Scripts.canWrite && items.contains { $0.projectID != p && !$0.readOnly }
+            let targetWritable = p == "inbox" || ProjectStore.shared.project(id: p)?.canEdit == true
+            return Scripts.canWrite && targetWritable && items.contains { $0.projectID != p && editable($0) }
         case #selector(mRename):
             // one title at a time: with several rows selected Rename is off and E beeps
-            return Scripts.canWrite && items.count == 1 && !items[0].readOnly
+            return Scripts.canWrite && items.count == 1 && editable(items[0])
         case #selector(mSetKind(_:)):
             if inMenuBar(item), let k = item.representedObject as? String { item.state = !items.isEmpty && items.allSatisfy { $0.kind == k } ? .on : .off }
-            return Scripts.canWrite && items.contains { !$0.readOnly }
-        case #selector(mRenameShownProject), #selector(mShownProjectSettings), #selector(mRevealShownProject):
-            return shownProject != nil
+            return Scripts.canWrite && items.contains { editable($0) }
+        case #selector(mRenameShownProject), #selector(mShownProjectSettings), #selector(mShareShownProject), #selector(mRemoveShownProject):
+            return shownProject.flatMap { model.project(id: $0) }?.isOwner == true
         case #selector(mUseShownProject):
             item.title = shownProject != nil && ProjectStore.shared.currentID == shownProject ? T("main.project.use_none") : T("main.project.use")
-            return shownProject != nil
-        case #selector(mRemoveShownProject):
-            return shownProject != nil
+            return shownProject.flatMap { model.project(id: $0) }?.canEdit == true
         case #selector(mSort(_:)):
             item.state = item.representedObject as? String == model.sort ? .on : .off
             return !model.scope.isPage
@@ -1899,7 +2013,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(mClearFilters):
             return model.filtered
         case #selector(mEnrich):
-            return Scripts.canWrite && items.contains { !$0.readOnly && !$0.discarded }
+            return Scripts.canWrite && items.contains { editable($0) && !$0.discarded }
         case #selector(mReviewBatch):
             return items.count == 1 && items[0].sessionURL != nil
         case #selector(mReveal), #selector(mCopyPath), #selector(mCopyLink), #selector(mQuickLook), #selector(mOpenInEditor):
@@ -1985,7 +2099,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             // the items' places and the projects exist with Recording on (Capabilities.swift)
             if Capability.recording.isOn {
                 switch ch {
-                case "o": openFolder(); return true
                 case "1": go(.inbox); return true
                 case "2": go(.inProgress); return true
                 case "3": go(.unassigned); return true
@@ -2000,9 +2113,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             }
             if e.keyCode == 36 || e.keyCode == 76, window?.firstResponder === list.table { handOffSelection(); return true }
         }
-        if mods == [.command, .shift], ch == "r" { mReveal(); return true }
+        if mods == [.command, .shift], ch == "n", Capability.recording.isOn { newProject(); return true }
+        if mods == [.command, .shift], ch == "r", TeamAuthStore.currentCredentials() == nil { mReveal(); return true }
         if mods == [.command, .shift], ch == "c", window?.firstResponder === list.table { mCopyFull(); return true }
-        if mods == [.command, .option], ch == "c" { copyPaths(); return true }
+        if mods == [.command, .option], ch == "c", TeamAuthStore.currentCredentials() == nil { copyPaths(); return true }
         return false
     }
 
@@ -2294,7 +2408,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     func windowDidResize(_ notification: Notification) { scheduleSave() }
     func windowDidMove(_ notification: Notification) { scheduleSave() }
-    func windowDidBecomeKey(_ notification: Notification) { NSApp.mainMenu = MainMenu.build() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        NSApp.mainMenu = MainMenu.build()
+        MainActor.assumeIsolated { TeamSyncStore.shared.pullIfStale() }
+    }
 
     func windowWillClose(_ notification: Notification) {
         saveState(open: false)

@@ -69,7 +69,7 @@ final class SettingsCatalogTests: XCTestCase {
         XCTAssertEqual(SettingsCatalog.groups.map(\.id), ["features", "app", "mac"])
         func panes(_ g: String) -> [String] { SettingsCatalog.panes.filter { $0.group == g }.map(\.id) }
         XCTAssertEqual(panes("features"), ["dictation", "cards", "screentext", "recording", "projects", "remote"])
-        XCTAssertEqual(panes("app"), ["general", "speech", "shortcuts", "agents"])
+        XCTAssertEqual(panes("app"), ["general", "account", "speech", "shortcuts", "agents"])
         XCTAssertEqual(panes("mac"), ["privacy", "storage"])
         // every pane under Features is a capability's and goes with it; the others are always there
         for p in SettingsCatalog.panes {

@@ -1457,7 +1457,7 @@ final class Island: NSObject, IslandHosting {
         switch target {
         case .project(let id)? where Capability.projectsShown: into = id
         case .inbox? where Capability.projectsShown: into = "inbox"
-        case .locate?, .openFolder?, .more?: return false
+        case .locate?, .newProject?, .more?: return false
         default: into = nil                                   // .hang, or the notch itself
         }
         emit(["event": "drop_external", "target": "\(String(describing: target))"])

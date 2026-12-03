@@ -48,6 +48,7 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 	assetPipe := assets.NewPipeline(pool, ossStore, cfg.OSSPrefix, cfg.AssetWorkers, logger)
 	proxySvc := proxy.NewService(pool, userSvc, assetPipe)
 	collabSvc := collab.NewService(pool)
+	collabSvc.SetStorage(storeSvc)
 	storeSvc.SetSharedFileChecker(collabSvc.CanUserAccessSharedFile)
 	orgSvc := organize.NewService(pool, proxySvc, collabSvc, storeSvc, cfg.OrganizeWorkers, logger)
 	mcpSrv := mcp.NewServer(collabSvc, storeSvc)

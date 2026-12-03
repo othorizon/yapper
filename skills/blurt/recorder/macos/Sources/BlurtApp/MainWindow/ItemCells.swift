@@ -281,6 +281,8 @@ final class TitleCell: NSTableCellView, InlineEditable {
     private var editorToHint: NSLayoutConstraint!, editorToFrame: NSLayoutConstraint!
     /// Unassigned rows with a suggested project: "Looks like X · Move" after the title (ProjectPicking.swift)
     let suggest = SuggestChip()
+    /// Cloud sync status ("Syncing…", "Sync failed") or shared-with-me mark at the trailing edge of the title cell.
+    let syncBadge = NSTextField(labelWithString: "")
     private var unread = false
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -292,10 +294,16 @@ final class TitleCell: NSTableCellView, InlineEditable {
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         suggest.translatesAutoresizingMaskIntoConstraints = false
         suggest.isHidden = true
+        syncBadge.translatesAutoresizingMaskIntoConstraints = false
+        syncBadge.isHidden = true
+        syncBadge.font = Look.subFont
+        syncBadge.lineBreakMode = .byClipping
+        syncBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        syncBadge.setContentHuggingPriority(.required, for: .horizontal)
         hint.font = Look.subFont
         hint.lineBreakMode = .byClipping
         hint.setContentCompressionResistancePriority(.required, for: .horizontal)
-        for v in [title, suggest, editFrame, editor, hint] as [NSView] {
+        for v in [title, syncBadge, suggest, editFrame, editor, hint] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -303,12 +311,17 @@ final class TitleCell: NSTableCellView, InlineEditable {
         textField = title
         // beside a shown chip the title stops before it; alone, it may run to the cell's end
         titleToChip = title.trailingAnchor.constraint(lessThanOrEqualTo: suggest.leadingAnchor, constant: -8)
+        titleToSync = title.trailingAnchor.constraint(lessThanOrEqualTo: syncBadge.leadingAnchor, constant: -6)
+        syncToTrail = syncBadge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4)
+        syncToChip = syncBadge.trailingAnchor.constraint(equalTo: suggest.leadingAnchor, constant: -8)
         editorToHint = editor.trailingAnchor.constraint(equalTo: hint.leadingAnchor, constant: -10)
         editorToFrame = editor.trailingAnchor.constraint(equalTo: editFrame.trailingAnchor, constant: -TitleRenameFrame.pad)
         NSLayoutConstraint.activate([
             title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             title.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4),
             rowMiddle(title, in: self),
+            rowMiddle(syncBadge, in: self),
+            syncToTrail,
             suggest.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
             rowMiddle(suggest, in: self),
             // the field: a borderless field on the label's own frame sets its glyphs exactly where the label drew them
@@ -338,7 +351,70 @@ final class TitleCell: NSTableCellView, InlineEditable {
         needsLayout = true
     }
     private var hasSuggestion = false
+    private var hasSyncBadge = false
     private var titleToChip: NSLayoutConstraint!
+    private var titleToSync: NSLayoutConstraint!
+    private var syncToTrail: NSLayoutConstraint!
+    private var syncToChip: NSLayoutConstraint!
+
+    /// Show cloud sync state (`.syncing`, `.failed`) or shared-with-me attribution at the row's trailing edge.
+    func setCloudStatus(_ sync: TeamSyncState, sharedWithMe: Bool, ownerName: String?) {
+        let s = NSMutableAttributedString()
+        var tip: String?
+        switch sync {
+        case .syncing:
+            if let img = NSImage(systemSymbolName: "icloud.and.arrow.up", accessibilityDescription: T("team.sync.syncing"))?
+                .withSymbolConfiguration(.init(pointSize: 10.5, weight: .regular).applying(.init(paletteColors: [.secondaryLabelColor]))) {
+                let a = NSTextAttachment()
+                a.image = img
+                a.bounds = NSRect(x: 0, y: -1.5, width: img.size.width, height: img.size.height)
+                s.append(NSAttributedString(attachment: a))
+                s.append(NSAttributedString(string: " "))
+            }
+            s.append(NSAttributedString(string: T("team.sync.syncing"), attributes: [.font: Look.subFont, .foregroundColor: NSColor.secondaryLabelColor]))
+            tip = T("team.sync.syncing.tip")
+        case .failed(let msg):
+            if let img = NSImage(systemSymbolName: "exclamationmark.icloud", accessibilityDescription: T("team.sync.failed"))?
+                .withSymbolConfiguration(.init(pointSize: 10.5, weight: .medium).applying(.init(paletteColors: [BrandColor.attnInk]))) {
+                let a = NSTextAttachment()
+                a.image = img
+                a.bounds = NSRect(x: 0, y: -1.5, width: img.size.width, height: img.size.height)
+                s.append(NSAttributedString(attachment: a))
+                s.append(NSAttributedString(string: " "))
+            }
+            s.append(NSAttributedString(string: T("team.sync.failed"), attributes: [.font: Look.subFont, .foregroundColor: BrandColor.attnInk]))
+            tip = msg.isEmpty ? T("team.sync.failed") : msg
+        case .synced:
+            if sharedWithMe {
+                if let img = NSImage(systemSymbolName: "person.2", accessibilityDescription: T("main.place.shared"))?
+                    .withSymbolConfiguration(.init(pointSize: 10.5, weight: .regular).applying(.init(paletteColors: [.tertiaryLabelColor]))) {
+                    let a = NSTextAttachment()
+                    a.image = img
+                    a.bounds = NSRect(x: 0, y: -1.5, width: img.size.width, height: img.size.height)
+                    s.append(NSAttributedString(attachment: a))
+                }
+                if let owner = ownerName, !owner.isEmpty {
+                    tip = T("team.shared_by", owner)
+                } else {
+                    tip = T("main.place.shared")
+                }
+            }
+        }
+        hasSyncBadge = s.length > 0
+        syncBadge.attributedStringValue = s
+        syncBadge.toolTip = tip
+        syncBadge.isHidden = !hasSyncBadge
+        updateTrailingConstraints()
+    }
+
+    private func updateTrailingConstraints() {
+        let chipShown = !suggest.isHidden
+        let syncShown = !syncBadge.isHidden
+        titleToChip.isActive = chipShown && !syncShown
+        titleToSync.isActive = syncShown
+        syncToChip.isActive = syncShown && chipShown
+        syncToTrail.isActive = !syncToChip.isActive
+    }
 
     /// The title keeps up to 45 % of the row (at least 160 pt, never more than it needs): the chip gets what is left
     /// and shortens to fit ("Looks like X · Move" → "X · Move" → "Move"), so a narrow window never cuts the title to
@@ -354,7 +430,7 @@ final class TitleCell: NSTableCellView, InlineEditable {
             let move = ceil(suggest.title(form: 2).size().width) + 6
             suggest.isHidden = w - move < min(want, 140)
         }
-        titleToChip.isActive = !suggest.isHidden
+        updateTrailingConstraints()
         super.layout()
     }
 
@@ -390,6 +466,7 @@ final class TitleCell: NSTableCellView, InlineEditable {
 
     private var shown: NSAttributedString?
     private var suggestWasHidden = true
+    private var syncWasHidden = true
     /// The title becomes a field in place (InlineRename drives it, the whole title selected): same font and weight, same
     /// x and baseline, inside one rounded edge (TitleRenameFrame) that stops short of the id. The row keeps its wash.
     func beginEditing(_ text: String, delegate: NSTextFieldDelegate) {
@@ -399,7 +476,10 @@ final class TitleCell: NSTableCellView, InlineEditable {
         editor.delegate = delegate
         editor.setAccessibilityLabel(T("main.rename.title"))
         suggestWasHidden = suggest.isHidden
+        syncWasHidden = syncBadge.isHidden
         suggest.isHidden = true
+        syncBadge.isHidden = true
+        updateTrailingConstraints()
         title.isHidden = true
         editFrame.invalid = false
         editFrame.isHidden = false
@@ -446,6 +526,8 @@ final class TitleCell: NSTableCellView, InlineEditable {
         shown = nil
         title.isHidden = false
         suggest.isHidden = suggestWasHidden
+        syncBadge.isHidden = syncWasHidden
+        updateTrailingConstraints()
         for v in [editFrame, editor, hint] as [NSView] { v.isHidden = true }
         editFrame.invalid = false
     }

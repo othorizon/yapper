@@ -204,6 +204,8 @@ def present(item: dict, path: Path, s: Store | None = None, names: dict | None =
     out["path"], out["store"], out["project"] = str(path), str(s.root), pid
     meta = (names or {}).get(pid) or _project_names().get(pid) or {"id": pid, "name": pid, "key": s.key}
     out["_project"] = {"id": meta["id"], "name": meta["name"], "key": meta["key"]}
+    if item.get("cloud_permission") == "read":
+        out["_readonly"] = True
     return out
 
 
@@ -1426,6 +1428,9 @@ def apply_user_ops(scope: dict, ops: list[dict], confirm: bool = False, now: flo
             path = find(op["id"])
             if path is None:
                 continue  # unknown ids are ignored, as on the page
+            hdr = st.read_header(path) or {}
+            if hdr.get("cloud_permission") == "read":
+                fail("shared item is read-only", "forbidden")
             if kind == "set":
                 sets = dict(op.get("set") or {})
                 proj = sets.pop("project", None)
@@ -1777,6 +1782,8 @@ def build_parser() -> Parser:
     s.add_argument("ref")
     s = sub.add_parser("ensure-uids")
     s.add_argument("session")
+    s = sub.add_parser("cloud-mirror")
+    s.add_argument("--stdin", action="store_true")
     return p
 
 
@@ -1900,7 +1907,183 @@ def run(a) -> dict:
                 "uid": h.get("uid"), "id": h.get("id")}
     if a.cmd == "ensure-uids":
         return ensure_uids(_session_arg(a.session))
+    if a.cmd == "cloud-mirror":
+        raw = sys.stdin.buffer.read().decode("utf-8-sig") if a.stdin else "{}"
+        try:
+            payload = json.loads(raw or "{}")
+        except ValueError as e:
+            fail(f"cloud-mirror stdin: {e}")
+        return cloud_mirror(payload if isinstance(payload, dict) else {})
     fail(f"unknown command {a.cmd}")
+
+
+def _safe_item_filename(item_id: str, uid: str) -> str:
+    clean = re.sub(r"[^A-Za-z0-9._-]", "-", (item_id or uid).strip())
+    if not clean:
+        clean = uid
+    return f"{clean}.md"
+
+
+def cloud_mirror(payload: dict) -> dict:
+    """Idempotently mirror remote Team Cloud items into local cache stores and update index.db."""
+    import projects  # noqa: PLC0415
+
+    incoming = payload.get("items") or []
+    prune_uids = payload.get("prune_uids") or []
+    mirrored = 0
+    pruned = 0
+    paths_out: dict[str, str] = {}
+
+    known_projects = {e["id"] for e in projects.entries()}
+
+    for raw in incoming:
+        if not isinstance(raw, dict):
+            continue
+        uid = str(raw.get("uid") or raw.get("id") or "").strip()
+        if not uid:
+            continue
+        pid = str(raw.get("project_id") or "").strip()
+        if not pid or pid == "inbox" or pid not in known_projects:
+            pid = st.INBOX
+        target = store_for_project(pid)
+        target.ensure()
+
+        existing_path = find_path(uid)
+        existing_item = None
+        if existing_path and existing_path.is_file():
+            try:
+                existing_item = load(existing_path)
+            except Exception:  # noqa: BLE001
+                existing_item = None
+
+        src_meta = raw.get("source_meta") if isinstance(raw.get("source_meta"), dict) else {}
+        fields = src_meta.get("fields") if isinstance(src_meta.get("fields"), dict) else {}
+        work_meta = raw.get("work_meta") if isinstance(raw.get("work_meta"), dict) else {}
+
+        item_code = str(raw.get("item_code") or "").strip()
+        if existing_item and existing_item.get("project") == pid and existing_item.get("id"):
+            local_id = str(existing_item["id"])
+        else:
+            local_id = item_code or (existing_item.get("id") if existing_item else "") or target.next_id()
+
+        item: dict = {
+            "id": local_id,
+            "uid": uid,
+            "kind": str(raw.get("kind") or "note"),
+            "title": str(raw.get("title") or local_id),
+            "state": str(raw.get("state") or "new"),
+            "project": target.project_id,
+            "project_by": "user",
+            "created": str(raw.get("created_at") or (existing_item or {}).get("created") or now_iso()),
+            "updated": str(raw.get("updated_at") or now_iso()),
+            "cloud_permission": str(raw.get("permission") or "owner"),
+            "cloud_visibility": str(raw.get("visibility") or "private"),
+            "cloud_version": int(raw.get("version") or 1),
+        }
+        if raw.get("owner_name"):
+            item["cloud_owner"] = str(raw["owner_name"])
+        if raw.get("owner_id"):
+            item["cloud_owner_id"] = str(raw["owner_id"])
+        if item_code:
+            item["cloud_code"] = item_code
+
+        quote = str(raw.get("quote") or "").strip()
+        if quote:
+            item["quote"] = quote
+        severity = str(raw.get("severity") or "").strip()
+        if severity:
+            item["severity"] = severity
+
+        src_type = str(src_meta.get("source_type") or ((existing_item or {}).get("source") or {}).get("type") or "import")
+        source = dict((existing_item or {}).get("source") or {})
+        source["type"] = src_type
+        if raw.get("owner_name"):
+            source["by"] = str(raw["owner_name"])
+        item["source"] = source
+
+        if work_meta:
+            item["work"] = work_meta
+        elif existing_item and existing_item.get("work"):
+            item["work"] = existing_item["work"]
+
+        for key in ("summary", "why", "inspired_by", "actual", "expected", "steps", "details",
+                    "done_when", "next_steps", "open_questions", "answer", "code_refs", "module"):
+            if key in fields and fields[key] not in (None, "", []):
+                item[key] = fields[key]
+        body_md = str(raw.get("body_md") or "").strip()
+        if body_md and not item.get("details") and not item.get("summary"):
+            item["details"] = body_md
+
+        # Preserve or attach downloaded frames inside store/assets/<uid>/
+        local_frames = raw.get("local_frames")
+        if isinstance(local_frames, list) and local_frames:
+            copied_frames = []
+            adir = _asset_dir(target.root, uid)
+            adir.mkdir(parents=True, exist_ok=True)
+            for idx, lf in enumerate(local_frames, 1):
+                if not isinstance(lf, dict) or not lf.get("path"):
+                    continue
+                fp = Path(str(lf["path"]))
+                if not fp.is_file():
+                    continue
+                try:
+                    rel = os.path.relpath(real(fp), real(target.root)).replace(os.sep, "/")
+                    if rel.startswith(".."):
+                        raise ValueError("outside store")
+                except ValueError:
+                    dst = adir / f"cloud-{idx:02d}{fp.suffix or '.png'}"
+                    if not dst.exists() or dst.stat().st_size != fp.stat().st_size:
+                        shutil.copy2(fp, dst)
+                    rel = os.path.relpath(real(dst), real(target.root)).replace(os.sep, "/")
+                frame_entry: dict = {"path": rel}
+                if lf.get("caption"):
+                    frame_entry["caption"] = str(lf["caption"])
+                if lf.get("t"):
+                    frame_entry["t"] = lf["t"]
+                copied_frames.append(frame_entry)
+            if copied_frames:
+                item["frames"] = copied_frames
+        elif existing_item and existing_item.get("frames"):
+            # Keep existing local frames when mirroring metadata updates
+            if existing_path and st.store_of_item(existing_path).root == target.root:
+                item["frames"] = existing_item["frames"]
+
+        local_atts = raw.get("local_attachments")
+        if isinstance(local_atts, list) and local_atts:
+            item["attachments"] = [str(x) for x in local_atts if isinstance(x, str) and x]
+        elif existing_item and existing_item.get("attachments"):
+            item["attachments"] = existing_item["attachments"]
+
+        with target.lock():
+            if existing_path and st.store_of_item(existing_path).root == target.root:
+                dest_path = existing_path
+            else:
+                dest_path = target.items_dir / _safe_item_filename(local_id, uid)
+                if dest_path.exists():
+                    hdr = st.read_header(dest_path) or {}
+                    if hdr.get("uid") != uid:
+                        dest_path = target.items_dir / f"{uid}.md"
+                if existing_path and existing_path != dest_path and existing_path.exists():
+                    existing_path.unlink(missing_ok=True)
+                    TOUCHED.append(real(existing_path))
+            st.write_item(dest_path, item)
+            TOUCHED.append(real(dest_path))
+            paths_out[uid] = str(dest_path)
+            mirrored += 1
+
+    for raw_uid in prune_uids:
+        uid = str(raw_uid or "").strip()
+        if not uid:
+            continue
+        p = find_path(uid)
+        if p and p.is_file():
+            s = st.store_of_item(p)
+            with s.lock():
+                p.unlink(missing_ok=True)
+                TOUCHED.append(real(p))
+                pruned += 1
+
+    return {"ok": True, "mirrored": mirrored, "pruned": pruned, "paths": paths_out}
 
 
 def patch_batch(session: Path, sets: dict, unsets: list[str]) -> dict:

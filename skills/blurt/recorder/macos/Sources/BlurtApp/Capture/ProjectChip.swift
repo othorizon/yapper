@@ -199,13 +199,14 @@ final class ProjectPickView: NSView, NSTextFieldDelegate {
 
     func reload() {
         let q = filter.stringValue
-        rows = ProjectPick.choices(ProjectStore.shared.projects, query: q, unassigned: Loc.t("project.inbox"),
+        rows = ProjectPick.choices(ProjectStore.shared.projects.filter(\.canEdit), query: q, unassigned: Loc.t("project.inbox"),
                                    limit: Self.maxProjects).map(\.project)
         selected = min(selected, max(0, rows.count - 1))
         if !q.isEmpty { selected = 0 }
         rowViews.forEach { $0.removeFromSuperview() }
+        let isUnassigned = current == nil || current == "inbox"
         rowViews = rows.enumerated().map { i, p in
-            let r = PickRow(project: p, checked: p?.id == current && current != nil || (p == nil && current == nil), query: q)
+            let r = PickRow(project: p, checked: (p?.id == current && !isUnassigned) || (p == nil && isUnassigned), query: q)
             r.lineAbove = p == nil && i > 0
             r.onClick = { [weak self] in self?.pick(i) }
             r.onHover = { [weak self] in self?.select(i) }

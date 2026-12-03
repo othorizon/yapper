@@ -32,6 +32,8 @@ func (s *Service) RegisterRoutes(r chi.Router) {
 	r.Get("/api/v1/items/{id}/shares", s.handleListItemShares)
 	r.Put("/api/v1/items/{id}/shares", s.handleUpsertItemShare)
 	r.Delete("/api/v1/items/{id}/shares/{targetUserID}", s.handleRemoveItemShare)
+
+	r.Post("/api/v1/handoff", s.handleCreateHandoff)
 }
 
 func (s *Service) handleListProjects(w http.ResponseWriter, r *http.Request) {
@@ -139,13 +141,15 @@ func (s *Service) handleListItems(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
+	incDiscarded := strings.EqualFold(qs.Get("include_discarded"), "true") || qs.Get("include_discarded") == "1"
 	q := ListItemsQuery{
-		Scope:     qs.Get("scope"),
-		ProjectID: qs.Get("project_id"),
-		States:    splitQueryMulti(qs["state"]),
-		Kinds:     splitQueryMulti(qs["kind"]),
-		Query:     qs.Get("query"),
-		Limit:     limit,
+		Scope:            qs.Get("scope"),
+		ProjectID:        qs.Get("project_id"),
+		States:           splitQueryMulti(qs["state"]),
+		Kinds:            splitQueryMulti(qs["kind"]),
+		Query:            qs.Get("query"),
+		IncludeDiscarded: incDiscarded,
+		Limit:            limit,
 	}
 	items, err := s.ListItems(r.Context(), u.UserID, q)
 	if err != nil {
@@ -294,6 +298,21 @@ func (s *Service) handleRemoveItemShare(w http.ResponseWriter, r *http.Request) 
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Service) handleCreateHandoff(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.FromContext(r.Context())
+	var in HandoffInput
+	if err := httpx.DecodeJSON(r, &in, 64<<10); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	res, err := s.CreateHandoff(r.Context(), u.UserID, in)
+	if err != nil {
+		writeCollabErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
 func writeCollabErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
@@ -302,6 +321,8 @@ func writeCollabErr(w http.ResponseWriter, err error) {
 		httpx.WriteError(w, http.StatusForbidden, "forbidden", err.Error())
 	case errors.Is(err, ErrVersionConflict):
 		httpx.WriteError(w, http.StatusConflict, "version_conflict", err.Error())
+	case errors.Is(err, ErrAttachmentsNotReady):
+		httpx.WriteError(w, http.StatusConflict, "attachments_not_ready", err.Error())
 	case errors.Is(err, ErrInvalidInput):
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
 	default:

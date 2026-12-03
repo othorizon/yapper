@@ -228,7 +228,13 @@ class TeamClient:
     def create_project(self, name: str, key: str = "", description: str = "") -> dict:
         return self.request_json("POST", "/api/v1/projects", {"name": name, "key": key, "description": description})
 
-    def list_items(self, scope: str = "all", project_id: str = "", query: str = "") -> dict:
+    def update_project(self, project_id: str, payload: dict) -> dict:
+        return self.request_json("PATCH", f"/api/v1/projects/{urllib.parse.quote(project_id, safe='')}", payload)
+
+    def delete_project(self, project_id: str) -> dict:
+        return self.request_json("DELETE", f"/api/v1/projects/{urllib.parse.quote(project_id, safe='')}")
+
+    def list_items(self, scope: str = "all", project_id: str = "", query: str = "", include_discarded: bool = False) -> dict:
         params = {}
         if scope:
             params["scope"] = scope
@@ -236,14 +242,29 @@ class TeamClient:
             params["project_id"] = project_id
         if query:
             params["query"] = query
+        if include_discarded:
+            params["include_discarded"] = "true"
         qs = ("?" + urllib.parse.urlencode(params)) if params else ""
         return self.request_json("GET", f"/api/v1/items{qs}")
+
+    def get_item(self, item_id: str) -> dict:
+        return self.request_json("GET", f"/api/v1/items/{urllib.parse.quote(item_id, safe='')}")
 
     def create_item(self, payload: dict) -> dict:
         return self.request_json("POST", "/api/v1/items", payload)
 
     def update_item(self, item_id: str, payload: dict) -> dict:
         return self.request_json("PATCH", f"/api/v1/items/{urllib.parse.quote(item_id, safe='')}", payload)
+
+    def delete_item(self, item_id: str) -> dict:
+        return self.request_json("DELETE", f"/api/v1/items/{urllib.parse.quote(item_id, safe='')}")
+
+    def create_handoff(self, item_ids: list[str], lang: str = "en", mark: bool = False,
+                       ttl_minutes: int | None = None) -> dict:
+        payload: dict = {"item_ids": list(item_ids), "lang": lang, "mark": bool(mark)}
+        if ttl_minutes is not None and int(ttl_minutes) > 0:
+            payload["ttl_minutes"] = int(ttl_minutes)
+        return self.request_json("POST", "/api/v1/handoff", payload)
 
     def submit_organize_job(self, payload: dict) -> dict:
         return self.request_json("POST", "/api/v1/organize/jobs", payload)

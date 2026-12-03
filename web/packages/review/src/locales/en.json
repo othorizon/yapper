@@ -157,6 +157,8 @@
   "handoff.copied.instruction": "Instruction copied · {id}",
   "handoff.copied.full": "Full text copied · {id}",
   "handoff.missing_files": "Some files are missing from both this device and cloud storage.",
+  "handoff.syncing": "Syncing to the cloud. You can copy once it finishes.",
+  "handoff.sync_failed": "Cloud sync failed. Sync again before copying.",
   "handoff.failed": "Couldn’t copy the instruction",
   "project.label": "Project",
   "project.move_to_project": "Move to Project…",

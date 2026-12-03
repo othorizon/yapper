@@ -275,7 +275,9 @@ final class Snapper {
             let p = self.target
             let b = self.openBatch(for: p)
             let n = b.reserve()
-            let shot = b.add(n: n, image: img, scale: scale, region: region, t: nil, project: p.isInbox ? nil : p.id)
+            let defaultProject: String? = (!p.isInbox && p.canEdit) ? p.id
+                : ((Capability.projectsShown && TeamAuthStore.currentCredentials() != nil) ? "inbox" : nil)
+            let shot = b.add(n: n, image: img, scale: scale, region: region, t: nil, project: defaultProject)
             emit(["event": "snap", "n": n, "file": shot.file ?? "", "session": b.dir.path, "project": shot.project ?? NSNull(),
                   "in_place": withNote])
             // the current project's folder is gone: said once the snap is a card (the island can't show it under an
@@ -818,7 +820,11 @@ final class Snapper {
                         return self.keepAsCards(shots, missing: p, via: "captures_py")
                     }
                     guard let first = made.first else { return }
-                    self.announceFiled(project: project, id: first["id"] as? String, uids: made.compactMap { $0["uid"] as? String })
+                    let madeUIDs = made.compactMap { $0["uid"] as? String }
+                    if !madeUIDs.isEmpty {
+                        TeamSyncStore.shared.enqueueSync(uids: madeUIDs)
+                    }
+                    self.announceFiled(project: project, id: first["id"] as? String, uids: madeUIDs)
                 }
             }
         }
@@ -885,6 +891,9 @@ final class Snapper {
             return MissingFolder.warn(p)
         }
         NoteBubble.shared.commit()
+        if TeamAuthStore.currentCredentials() != nil {
+            return organizeInCloud(all, project: project)
+        }
         // the cards come off the notch only once an agent can take them: none usable → they stay, and the island says why
         agentReady { [weak self] ok in
             guard let self = self else { return }
@@ -925,6 +934,46 @@ final class Snapper {
         if env["BLURT_TEST_PROCESS"] != nil { return then(true) }
         let hub = AgentHub.shared
         hub.check(hub.order()) { st in then(st.contains { $0.state.usable }) }
+    }
+
+    /// Team Cloud organize: uploads card media to OSS, submits server-side organize job, and pulls created items.
+    private func organizeInCloud(_ all: [Shot], project: String?) {
+        guard !all.isEmpty else { return }
+        for s in all {
+            s.batch?.assign(s, project: project ?? "inbox", by: project == nil ? "ai" : "user")
+        }
+        hanging.pullInAll(all)
+        var running = Island.Toast(text: T("team.organize.running"), actionTitle: nil, action: nil)
+        running.key = "cloud-organize"
+        running.seconds = 180
+        island.toast(running)
+        words(for: all) {
+            Task { @MainActor in
+                do {
+                    let createdIDs = try await TeamSyncStore.shared.organizeCards(shots: all, projectID: project)
+                    var done = Island.Toast(
+                        text: createdIDs.isEmpty ? T("notify.done.none") : TP("main.organize.created", createdIDs.count),
+                        actionTitle: createdIDs.first != nil ? T("action.view") : nil,
+                        action: createdIDs.first.map { uid in { MainWindowController.shared.reveal(uid: uid) } }
+                    )
+                    done.key = "cloud-organize"
+                    done.icon = createdIDs.isEmpty ? nil : .check
+                    done.seconds = 6
+                    island.toast(done)
+                } catch {
+                    for s in all where !s.deleted {
+                        s.batch?.release(s)
+                        if hanging.screenRect(of: s) == nil { hanging.catchCapture(s, from: island.frameOnScreen) }
+                    }
+                    hanging.refresh()
+                    var fail = Island.Toast(text: T("team.organize.failed"), actionTitle: nil, action: nil)
+                    fail.key = "cloud-organize"
+                    fail.icon = .warning
+                    fail.seconds = 8
+                    island.toast(fail)
+                }
+            }
+        }
     }
 
     private func giveToAI(_ all: [Shot], project: String?) {

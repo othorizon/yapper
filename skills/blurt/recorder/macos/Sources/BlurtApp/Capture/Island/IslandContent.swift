@@ -532,7 +532,7 @@ final class IslandContent: NSView {
 
     /// `locate`: a project whose folder is gone — choosing it asks where the folder is now (never files into it: that
     /// recreated the old folder with a fresh store, and its ids clashed with the moved project's).
-    enum Target: Equatable { case project(String), inbox, organize, none, openFolder, more, locate(String), hang }
+    enum Target: Equatable { case project(String), inbox, organize, none, newProject, more, locate(String), hang }
 
     private var rows: [IslandRow] = []
     private var selected: Int?
@@ -1063,7 +1063,10 @@ final class IslandContent: NSView {
         structuredChip = st
         let dest: String
         if let m = ProjectStore.shared.missingCurrent { dest = Loc.t("capture.project.missing_card", table: "Capture", m.name) }
-        else if let p = ProjectStore.shared.current { dest = Loc.t("capture.voice.goes_to", table: "Capture", p.name) } else {
+        else if let p = ProjectStore.shared.current, p.canEdit { dest = Loc.t("capture.voice.goes_to", table: "Capture", p.name) }
+        else if TeamAuthStore.currentCredentials() != nil {
+            dest = Loc.t("capture.voice.goes_to", table: "Capture", Loc.t("project.inbox"))
+        } else {
             dest = Loc.t("capture.voice.goes_card", table: "Capture")
         }
         let hx = st.frame.maxX + 10
@@ -1138,8 +1141,9 @@ final class IslandContent: NSView {
         guard takes.projects else { return y + 8 }
         // what is checked: the current project (nil = none), or where the thing being re-filed went
         let checkedID: String? = pick.map { $0.current } ?? (store.currentID ?? "inbox")
-        // the rows every project picker shows (ProjectPick.choices): recent projects, then Unassigned last
-        let choices = ProjectPick.choices(store.projects, query: query, unassigned: Loc.t("project.inbox"))
+        // the rows every project picker shows (ProjectPick.choices): recent writable projects, then Unassigned last
+        let writableProjects = store.projects.filter(\.canEdit)
+        let choices = ProjectPick.choices(writableProjects, query: query, unassigned: Loc.t("project.inbox"))
         let none = d == .switcher && choices.last == .unassigned
         let matches = choices.compactMap(\.project)
         let shown = query.isEmpty && !showAll ? Array(matches.prefix(8)) : matches
@@ -1165,7 +1169,7 @@ final class IslandContent: NSView {
         if query.isEmpty && !showAll && matches.count > 8 {
             add(IslandRow(icon: IslandContent.lineIcon(.more), title: Loc.t("capture.drawer.more", table: "Capture"), height: 36), .more)
         }
-        if store.projects.isEmpty {
+        if writableProjects.isEmpty {
             let l = label(Loc.t("capture.drawer.no_projects", table: "Capture"), size: 12, color: ink3)
             place(l, x: IslandLayout.textColumn - 2, y: y + 6, w: w - IslandLayout.textColumn - 16)
             y += 30
@@ -1191,9 +1195,9 @@ final class IslandContent: NSView {
                 add(r, .none)
             }
             if pick == nil {
-                let r = IslandRow(icon: IslandContent.lineIcon(.folderPlus), title: Loc.t("capture.drawer.add_project", table: "Capture"), height: 36)
-                r.accessory = "\u{2318}O"
-                add(r, .openFolder)
+                let r = IslandRow(icon: IslandContent.lineIcon(.folderPlus), title: T("project.new_project"), height: 36)
+                r.accessory = "\u{21E7}\u{2318}N"
+                add(r, .newProject)
             }
         } else {
             let un = IslandRow(icon: noProject, title: Loc.t("project.inbox"), height: 36)
@@ -1250,7 +1254,7 @@ final class IslandContent: NSView {
     private func choose(_ t: Target) {
         switch t {
         case .more: showAll = true; rebuild(); island?.wake()
-        case .openFolder: island?.closeSwitcher(); IslandContent.openFolder()
+        case .newProject: island?.closeSwitcher(); IslandContent.newProject()
         case .none, .project:
             let id: String? = { if case .project(let i) = t { return i }; return nil }()
             if let p = island?.pick {
@@ -1279,21 +1283,11 @@ final class IslandContent: NSView {
         }
     }
 
-    static func openFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.prompt = Loc.t("capture.drawer.open_prompt", table: "Capture")
-        panel.message = Loc.t("capture.drawer.open_message", table: "Capture")
-        activateApp()
-        guard panel.runModal() == .OK, let u = panel.url else { return }
-        Task {
-            do {
-                let p = try await ProjectStore.shared.open(folder: u)
-                try await ProjectStore.shared.use(p.id)
+    static func newProject() {
+        MainWindowController.shared.showNewProject { p in
+            Task {
+                try? await ProjectStore.shared.use(p.id)
                 await MainActor.run { Island.shared.projectChanged() }
-            } catch {
-                await MainActor.run { Island.shared.toast(Loc.t("capture.drawer.open_failed", table: "Capture"), actionTitle: nil, action: nil) }
             }
         }
     }
@@ -1309,7 +1303,7 @@ final class IslandContent: NSView {
             return true
         default: break
         }
-        if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "o", island?.pick == nil { choose(.openFolder); return true }
+        if e.modifierFlags.contains([.command, .shift]), e.charactersIgnoringModifiers?.lowercased() == "n", island?.pick == nil { choose(.newProject); return true }
         if let c = e.characters, !c.isEmpty, !e.modifierFlags.contains(.command), !e.modifierFlags.contains(.control),
            c.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) {
             query += c

@@ -420,6 +420,75 @@ func TestEndToEndTeamServer(t *testing.T) {
 		t.Fatalf("expected 403 on read-only edit, got %d", resp.StatusCode)
 	}
 
+	// Bob CAN hand off a read-only shared item and gets presigned attachment & note URLs without mutating state
+	resp, bobHandoff := doJSON("POST", "/api/v1/handoff", bobJWT, map[string]any{
+		"item_ids": []string{itemID},
+		"lang":     "zh",
+		"mark":     true,
+	}, nil)
+	if resp.StatusCode != 200 || bobHandoff["ok"] != true {
+		t.Fatalf("bob read-only handoff failed: %d %v", resp.StatusCode, bobHandoff)
+	}
+	if !strings.Contains(bobHandoff["url"].(string), "https://mock-oss.local/get/") {
+		t.Fatalf("expected presigned OSS note URL, got %v", bobHandoff["url"])
+	}
+	if !strings.Contains(bobHandoff["full"].(string), "https://mock-oss.local/get/") {
+		t.Fatalf("expected presigned attachment URL in full text, got %v", bobHandoff["full"])
+	}
+	_, itemAfterBobHandoff := doJSON("GET", "/api/v1/items/"+itemID, adminJWT, nil, nil)
+	if itemAfterBobHandoff["item"].(map[string]any)["state"] != "new" {
+		t.Fatalf("read-only handoff must not mutate state, got %v", itemAfterBobHandoff["item"])
+	}
+
+	// Pending attachment blocks handoff with 409 attachments_not_ready
+	resp, pendingPre := doJSON("POST", "/api/v1/storage/presign-upload", adminJWT, map[string]any{
+		"category": "screenshot", "filename": "pending.png", "content_type": "image/png", "size_bytes": 512,
+	}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("pending presign failed: %d", resp.StatusCode)
+	}
+	pendingFID := pendingPre["file_id"].(string)
+	clientULID := "01JC0000000000000123456789"
+	resp, clientItemResp := doJSON("POST", "/api/v1/items", adminJWT, map[string]any{
+		"id":          clientULID,
+		"title":       "Client ULID item",
+		"kind":        "note",
+		"attachments": []map[string]any{{"file_id": pendingFID, "kind": "frame", "filename": "pending.png"}},
+	}, nil)
+	if resp.StatusCode != 201 || clientItemResp["item"].(map[string]any)["id"] != clientULID {
+		t.Fatalf("client ULID create failed: %d %v", resp.StatusCode, clientItemResp)
+	}
+	// Idempotent duplicate POST with same ULID returns existing item
+	resp, dupItemResp := doJSON("POST", "/api/v1/items", adminJWT, map[string]any{
+		"id":    clientULID,
+		"title": "Client ULID item",
+	}, nil)
+	if resp.StatusCode != 201 || dupItemResp["item"].(map[string]any)["id"] != clientULID {
+		t.Fatalf("idempotent ULID create failed: %d %v", resp.StatusCode, dupItemResp)
+	}
+	resp, notReady := doJSON("POST", "/api/v1/handoff", adminJWT, map[string]any{"item_ids": []string{clientULID}, "lang": "en"}, nil)
+	if resp.StatusCode != 409 || notReady["code"] != "attachments_not_ready" {
+		t.Fatalf("expected 409 attachments_not_ready, got %d %v", resp.StatusCode, notReady)
+	}
+	// Commit pending file -> owner handoff succeeds and marks state=handed_off
+	_, _ = ossMock.PutObject(ctx, pendingPre["object_key"].(string), "image/png", []byte("png"))
+	resp, _ = doJSON("POST", "/api/v1/storage/commit", adminJWT, map[string]any{"file_id": pendingFID, "etag": "e2", "size_bytes": 512}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("commit pending failed: %d", resp.StatusCode)
+	}
+	resp, ownerHandoff := doJSON("POST", "/api/v1/handoff", adminJWT, map[string]any{
+		"item_ids": []string{clientULID},
+		"lang":     "en",
+		"mark":     true,
+	}, nil)
+	if resp.StatusCode != 200 || ownerHandoff["ok"] != true {
+		t.Fatalf("owner handoff failed: %d %v", resp.StatusCode, ownerHandoff)
+	}
+	_, clientAfterHandoff := doJSON("GET", "/api/v1/items/"+clientULID, adminJWT, nil, nil)
+	if clientAfterHandoff["item"].(map[string]any)["state"] != "handed_off" {
+		t.Fatalf("expected owner handoff to mark handed_off, got %v", clientAfterHandoff["item"])
+	}
+
 	// Upgrade project share to write -> Bob can edit via 2-level ACL (max of item=read, project=write -> write)
 	resp, _ = doJSON("PUT", "/api/v1/projects/"+projID+"/shares", adminJWT, map[string]any{"target_user_id": bobID, "permission": "write"}, nil)
 	if resp.StatusCode != 200 {

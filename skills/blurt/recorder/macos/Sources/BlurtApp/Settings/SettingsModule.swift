@@ -17,7 +17,10 @@ enum SettingsModule {
         FixWatcher.shared.onChange = { _ in
             Spotlight.shared.refreshSoon()
             Retention.sweep()
-            Task { @MainActor in OSSStore.shared.scheduleSync() }
+            Task { @MainActor in
+                OSSStore.shared.scheduleSync()
+                TeamSyncStore.shared.enqueueUnsyncedLocalItems()
+            }
         }
         FixWatcher.shared.start()
         Retention.sweep()

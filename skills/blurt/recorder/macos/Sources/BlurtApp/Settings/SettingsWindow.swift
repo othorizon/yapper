@@ -27,7 +27,7 @@ import BlurtCore
 enum SettingsPane: String, CaseIterable {
     // the sidebar's order (SettingsCatalog.panes): the capabilities' panes, the app's, this Mac's
     case dictation, cards, screenText = "screentext", recording, projects, remote
-    case general, speech, shortcuts, agents
+    case general, account, speech, shortcuts, agents
     case privacy, storage
 
     var info: SettingsPaneInfo? { SettingsCatalog.pane(rawValue) }
@@ -42,6 +42,7 @@ enum SettingsPane: String, CaseIterable {
         let view: AnyView
         switch self {
         case .general: view = AnyView(GeneralPane())
+        case .account: view = AnyView(AccountPane())
         case .cards: view = AnyView(CardsPane())
         case .recording: view = AnyView(RecordingPane())
         case .shortcuts: view = AnyView(ShortcutsPane())

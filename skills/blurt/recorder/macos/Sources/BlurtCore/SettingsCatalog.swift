@@ -101,6 +101,7 @@ public enum SettingsCatalog {
         // phones, and the computers this Mac drives or that drive it (docs/design/remote-desktop-viewer.md)
         pane("remote", "feature.phone", "Home", "laptopcomputer.and.iphone", "features"),
         pane("general", "settings.kit.general", "Settings", "gearshape", "app"),
+        pane("account", "settings.kit.account", "Settings", "person.crop.circle", "app"),
         // sidebar glyphs with an empty inside and few details at 13 pt (dogfood 2026-11-21: cpu, keyboard and
         // internaldrive read as fine grilles beside the outlines): a model is a cube, a shortcut ⌘, storage a drive
         pane("speech", "settings.kit.speech", "Settings", "cube", "app"),
@@ -257,6 +258,10 @@ public enum SettingsCatalog {
         sec("remote.options", "settings.remote.section.options"),
         sec("remote.relay", "settings.remote.section.relay"),
 
+        sec("account.profile", "settings.account.section.profile"),
+        sec("account.usage", "settings.account.section.usage"),
+        sec("account.mcp", "settings.account.section.mcp"),
+
         sec("speech.team", "speech.section.team", "Speech"),
         sec("speech.jobs", "speech.section.jobs", "Speech"),
         sec("speech.languages", "speech.section.languages", "Speech"),
@@ -404,6 +409,11 @@ public enum SettingsCatalog {
             row("remote.go_between", "remote.relay", "settings.remote.go_between", detail: S("settings.remote.go_between.detail")),
             // its footnote's Copy Instructions is found by this row's keywords (cloudflare, set up a relay…)
             row("remote.relay.address", "remote.relay", "settings.remote.relay.own", detail: S("settings.remote.relay.address.detail")),
+
+            // Account (Team Cloud: signed-in identity, quota, and MCP tokens)
+            row("account.user", "account.profile", "settings.account.user", detail: S("settings.account.user.detail")),
+            row("account.quota", "account.usage", "settings.account.quota", detail: S("settings.account.quota.detail")),
+            whole("account.mcp", detail: S("settings.account.mcp.detail")),
 
             // Speech (Team Cloud Edition: managed team account, read-only model defaults, and spoken languages)
         ]

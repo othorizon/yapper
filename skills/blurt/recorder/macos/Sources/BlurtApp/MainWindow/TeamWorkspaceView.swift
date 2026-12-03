@@ -11,19 +11,7 @@ struct TeamLoginGateHost: View {
     }
 }
 
-/// Sidebar full page hosting the Team Workspace view inside MainWindowController.
-final class TeamFullPage: FullPage {
-    let viewController: NSViewController
-
-    @MainActor
-    init() {
-        let vc = NSHostingController(rootView: TeamWorkspaceView())
-        vc.sizingOptions = []
-        self.viewController = vc
-    }
-}
-
-/// Pure Team Cloud sign-in sheet (EAT Portal OIDC + optional dev login).
+/// Pure Team Cloud sign-in sheet (EAT Portal OIDC).
 struct TeamLoginView: View {
     @ObservedObject var auth = TeamAuthStore.shared
     @State private var serverInput: String = TeamAuthStore.shared.serverURL
@@ -114,216 +102,334 @@ struct TeamLoginView: View {
     }
 }
 
-/// Native macOS SwiftUI workspace for Cloud Projects, Collaborative Items (2-level ACL), Quotas, and MCP Tokens.
-struct TeamWorkspaceView: View {
-    @ObservedObject var auth = TeamAuthStore.shared
-    @ObservedObject var oss = OSSStore.shared
+/// Target of TeamShareSheet: either a Cloud Project or a Cloud Item.
+enum TeamShareTarget: Identifiable, Equatable {
+    case item(id: String, title: String)
+    case project(id: String, title: String)
 
-    @State private var scope = "all"
-    @State private var projects: [TeamProject] = []
-    @State private var selectedProjectID: String = ""
-    @State private var items: [TeamItem] = []
-    @State private var members: [TeamMember] = []
-    @State private var newItemTitle = ""
-    @State private var newProjectName = ""
-    @State private var sharingItem: TeamItem?
-    @State private var mcpTokens: [TeamMCPToken] = []
-    @State private var freshMCPToken: String?
-
-    var body: some View {
-        if let boot = auth.bootstrap {
-            VStack(spacing: 12) {
-                HStack {
-                    Text(boot.user.displayName.isEmpty ? boot.user.email : boot.user.displayName)
-                        .font(.headline)
-                    Spacer()
-                    Picker("", selection: $scope) {
-                        Text(T("team.scope.all")).tag("all")
-                        Text(T("team.scope.mine")).tag("mine")
-                        Text(T("team.scope.shared")).tag("shared")
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 240)
-                    Button(T("team.storage.sync_now")) { oss.syncNow() }
-                        .disabled(oss.syncing)
-                    Button(T("team.account.sign_out")) {
-                        Task { await auth.signOut() }
-                    }
-                }
-                .padding(.horizontal)
-
-                HStack(alignment: .top, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(T("team.projects.title")).font(.subheadline.bold())
-                        List(selection: $selectedProjectID) {
-                            Text(T("team.projects.all")).tag("")
-                            Text(T("team.projects.inbox")).tag("inbox")
-                            ForEach(projects) { p in
-                                HStack {
-                                    Text("\(p.key) \(p.name)")
-                                    Spacer()
-                                    if p.permission != .owner {
-                                        Text(p.permission == .write ? T("team.perm.write") : T("team.perm.read"))
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }.tag(p.id)
-                            }
-                        }
-                        HStack {
-                            TextField(T("team.projects.new_placeholder"), text: $newProjectName)
-                            Button(T("team.action.add")) {
-                                let name = newProjectName.trimmingCharacters(in: .whitespaces)
-                                guard !name.isEmpty else { return }
-                                newProjectName = ""
-                                Task {
-                                    _ = try? await TeamAPI.createProject(name: name)
-                                    await reload()
-                                }
-                            }
-                        }
-                    }
-                    .frame(width: 240)
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            TextField(T("team.items.new_placeholder"), text: $newItemTitle)
-                            Button(T("team.action.create")) {
-                                let title = newItemTitle.trimmingCharacters(in: .whitespaces)
-                                guard !title.isEmpty else { return }
-                                newItemTitle = ""
-                                Task {
-                                    _ = try? await TeamAPI.createItem(
-                                        projectID: selectedProjectID.isEmpty ? nil : selectedProjectID,
-                                        title: title
-                                    )
-                                    await reload()
-                                }
-                            }
-                        }
-                        List(items) { it in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(it.itemCode) \(it.title)").font(.body)
-                                    Text("\(it.state) · \(it.permission.rawValue)")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if it.permission.canEdit && it.state != "done" {
-                                    Button(T("team.items.mark_done")) {
-                                        Task {
-                                            _ = try? await TeamAPI.updateItemState(itemID: it.id, state: "done", expectedVersion: it.version)
-                                            await reload()
-                                        }
-                                    }
-                                }
-                                if it.permission.canManageShares {
-                                    Button(T("team.share.button")) { sharingItem = it }
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal)
-
-                Divider()
-                HStack(spacing: 16) {
-                    Text("Tokens: \(boot.quota.tokenUsed) / \(boot.quota.tokenLimit)").font(.caption)
-                    Text("ASR: \(boot.quota.asrSecondsUsed)s / \(boot.quota.asrSecondsLimit)s").font(.caption)
-                    Text("ASR: \(boot.models.defaults.asr) · Text: \(boot.models.defaults.polish) · Vision: \(boot.models.defaults.vision)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button(T("team.mcp.create")) {
-                        Task {
-                            if let res = try? await TeamAPI.createMCPToken(name: "macOS Agent") {
-                                freshMCPToken = res.plain
-                                mcpTokens = (try? await TeamAPI.listMCPTokens().tokens) ?? mcpTokens
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal)
-
-                if let tok = freshMCPToken {
-                    Text(tok).font(.caption.monospaced()).textSelection(.enabled).padding(.horizontal)
-                }
-            }
-            .padding(.vertical, 12)
-            .task(id: scope + "|" + selectedProjectID) { await reload() }
-            .sheet(item: $sharingItem) { it in
-                TeamShareSheet(item: it, members: members.filter { $0.id != boot.user.id })
-            }
-        } else {
-            TeamLoginView()
+    var id: String {
+        switch self {
+        case .item(let id, _): return "item:\(id)"
+        case .project(let id, _): return "project:\(id)"
         }
     }
 
-    private func reload() async {
-        projects = (try? await TeamAPI.listProjects()) ?? []
-        items = (try? await TeamAPI.listItems(scope: scope, projectID: selectedProjectID.isEmpty ? nil : selectedProjectID)) ?? []
-        members = (try? await TeamAPI.listMembers()) ?? []
+    var title: String {
+        switch self {
+        case .item(_, let title), .project(_, let title): return title
+        }
     }
 }
 
+/// Share management sheet for a Cloud Project or Cloud Item (2-level ACL: read / write).
 struct TeamShareSheet: View {
-    let item: TeamItem
-    let members: [TeamMember]
+    let target: TeamShareTarget
+    var onClose: (() -> Void)? = nil
+
     @Environment(\.dismiss) private var dismiss
+    @State private var members: [TeamMember] = []
     @State private var shares: [TeamShare] = []
     @State private var selectedMemberID = ""
     @State private var permission: TeamPermission = .read
+    @State private var loading = true
+    @State private var saving = false
+    @State private var errorText: String?
+
+    private var availableMembers: [TeamMember] {
+        let me = TeamAuthStore.shared.bootstrap?.user.id ?? ""
+        return members.filter { $0.id != me }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("\(T("team.share.title")): \(item.title)").font(.headline)
-            HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(T("team.share.title")).font(.system(size: 16, weight: .semibold))
+                Text(target.title)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            HStack(spacing: 8) {
                 Picker("", selection: $selectedMemberID) {
                     Text(T("team.share.pick_member")).tag("")
-                    ForEach(members) { m in
+                    ForEach(availableMembers) { m in
                         Text(m.displayName.isEmpty ? m.email : m.displayName).tag(m.id)
                     }
                 }
+                .labelsHidden()
+                .disabled(saving || loading)
+
                 Picker("", selection: $permission) {
                     Text(T("team.perm.read")).tag(TeamPermission.read)
                     Text(T("team.perm.write")).tag(TeamPermission.write)
                 }
-                .frame(width: 110)
+                .labelsHidden()
+                .frame(width: 108)
+                .disabled(saving || loading)
+
                 Button(T("team.action.add")) {
-                    guard !selectedMemberID.isEmpty else { return }
-                    Task {
-                        if let next = try? await TeamAPI.setItemShare(itemID: item.id, targetUserID: selectedMemberID, permission: permission) {
-                            shares = next
-                        }
-                        selectedMemberID = ""
-                    }
+                    addShare()
                 }
+                .disabled(selectedMemberID.isEmpty || saving || loading)
             }
-            List(shares) { s in
-                HStack {
-                    Text(s.displayName.isEmpty ? s.email : s.displayName)
-                    Spacer()
-                    Text(s.permission == .write ? T("team.perm.write") : T("team.perm.read"))
+
+            Group {
+                if loading {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(T("team.share.loading")).font(.callout).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if shares.isEmpty {
+                    Text(T("team.share.empty"))
+                        .font(.callout)
                         .foregroundStyle(.secondary)
-                    Button(T("team.share.remove")) {
-                        Task {
-                            try? await TeamAPI.removeItemShare(itemID: item.id, targetUserID: s.targetUserID)
-                            shares = (try? await TeamAPI.listItemShares(itemID: item.id)) ?? []
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List(shares) { s in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(s.displayName.isEmpty ? s.email : s.displayName)
+                                    .font(.system(size: 13))
+                                if !s.displayName.isEmpty && !s.email.isEmpty {
+                                    Text(s.email).font(.system(size: 11)).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Text(s.permission == .write ? T("team.perm.write") : T("team.perm.read"))
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                            Button(T("team.share.remove")) {
+                                removeShare(userID: s.targetUserID)
+                            }
+                            .controlSize(.small)
+                            .disabled(saving)
                         }
                     }
+                    .listStyle(.inset)
                 }
             }
-            .frame(height: 160)
+            .frame(height: 170)
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.08)))
+
+            if let err = errorText, !err.isEmpty {
+                Text(err)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.brandErr)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             HStack {
                 Spacer()
-                Button(T("team.action.close")) { dismiss() }
+                Button(T("team.action.close")) {
+                    if let onClose { onClose() } else { dismiss() }
+                }
+                .keyboardShortcut(.cancelAction)
             }
         }
         .padding(20)
-        .frame(width: 420)
-        .task {
-            shares = (try? await TeamAPI.listItemShares(itemID: item.id)) ?? []
+        .frame(width: 440)
+        .task { await loadInitial() }
+    }
+
+    private func loadInitial() async {
+        loading = true
+        errorText = nil
+        defer { loading = false }
+        do {
+            async let loadedShares: [TeamShare] = {
+                switch target {
+                case .item(let id, _): return try await TeamAPI.listItemShares(itemID: id)
+                case .project(let id, _): return try await TeamAPI.listProjectShares(projectID: id)
+                }
+            }()
+            var knownMembers = TeamSyncStore.shared.members
+            if knownMembers.isEmpty {
+                knownMembers = (try? await TeamAPI.listMembers()) ?? []
+            }
+            members = knownMembers
+            shares = try await loadedShares
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    private func addShare() {
+        let uid = selectedMemberID
+        guard !uid.isEmpty, !saving else { return }
+        saving = true
+        errorText = nil
+        Task {
+            defer { saving = false }
+            do {
+                switch target {
+                case .item(let id, _):
+                    shares = try await TeamAPI.setItemShare(itemID: id, targetUserID: uid, permission: permission)
+                case .project(let id, _):
+                    shares = try await TeamAPI.setProjectShare(projectID: id, targetUserID: uid, permission: permission)
+                }
+                selectedMemberID = ""
+                TeamSyncStore.shared.pullNow()
+            } catch {
+                errorText = error.localizedDescription
+            }
+        }
+    }
+
+    private func removeShare(userID: String) {
+        guard !saving else { return }
+        saving = true
+        errorText = nil
+        Task {
+            defer { saving = false }
+            do {
+                switch target {
+                case .item(let id, _):
+                    try await TeamAPI.removeItemShare(itemID: id, targetUserID: userID)
+                    shares = try await TeamAPI.listItemShares(itemID: id)
+                case .project(let id, _):
+                    try await TeamAPI.removeProjectShare(projectID: id, targetUserID: userID)
+                    shares = try await TeamAPI.listProjectShares(projectID: id)
+                }
+                TeamSyncStore.shared.pullNow()
+            } catch {
+                errorText = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// Sheet for creating a new Cloud Project in Team Cloud mode (replaces local Open Folder…).
+struct NewProjectSheet: View {
+    var close: (Project?) -> Void
+
+    @State private var name = ""
+    @State private var key = ""
+    @State private var descriptionText = ""
+    @State private var creating = false
+    @State private var errorText: String?
+    @FocusState private var nameFocused: Bool
+
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var normalizedKey: String {
+        key.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    }
+    private var keyValid: Bool {
+        let k = normalizedKey
+        if k.isEmpty { return true }
+        guard k.count >= 2, k.count <= 5, k != "IN", let first = k.first, first.isASCII, first.isLetter else {
+            return false
+        }
+        return k.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(T("main.new_project.title"))
+                .font(.system(size: 17, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            Text(T("main.new_project.subtitle"))
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .padding(.top, 4)
+
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(T("main.project.name")).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                    TextField(T("team.projects.new_placeholder"), text: $name)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($nameFocused)
+                        .onSubmit(create)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(T("main.project.key")).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                        Text(T("main.new_project.key_hint")).font(.system(size: 11)).foregroundStyle(.tertiary)
+                    }
+                    TextField(T("main.new_project.key_placeholder"), text: $key)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 13).monospaced())
+                        .frame(width: 140)
+                        .onChange(of: key) { val in
+                            let clean = val.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+                            let capped = String(clean.prefix(5))
+                            if capped != val { key = capped }
+                        }
+                    if !keyValid {
+                        Text(normalizedKey == "IN" ? T("main.project.key.taken") : T("main.project.key.invalid"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.brandErr)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(T("main.project.description")).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                    ZStack(alignment: .topLeading) {
+                        TextEditor(text: $descriptionText)
+                            .font(.system(size: 13))
+                            .scrollContentBackground(.hidden)
+                            .padding(4)
+                        if descriptionText.isEmpty {
+                            Text(T("main.project.description.placeholder"))
+                                .font(.system(size: 13))
+                                .foregroundStyle(.tertiary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .frame(height: 76)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.12)))
+                }
+            }
+            .padding(.top, 14)
+
+            HStack(spacing: 10) {
+                if let err = errorText, !err.isEmpty {
+                    Text(err).font(.system(size: 12)).foregroundStyle(Color.brandErr).lineLimit(2)
+                }
+                if creating { BrandSpinnerView(size: 12) }
+                Spacer()
+                Button(T("action.cancel")) { close(nil) }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(creating)
+                Button(T("main.new_project.create"), action: create)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(trimmedName.isEmpty || !keyValid || creating)
+            }
+            .padding(.top, 16)
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 20)
+        .padding(.bottom, 18)
+        .frame(width: 440)
+        .onAppear { nameFocused = true }
+    }
+
+    private func create() {
+        let projectName = trimmedName
+        guard !projectName.isEmpty, keyValid, !creating else { return }
+        creating = true
+        errorText = nil
+        let projectKey = normalizedKey
+        let desc = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            do {
+                let created = try await TeamSyncStore.shared.createProject(
+                    name: projectName,
+                    key: projectKey,
+                    description: desc
+                )
+                creating = false
+                close(ProjectStore.shared.project(id: created.id))
+            } catch {
+                creating = false
+                errorText = error.localizedDescription
+            }
         }
     }
 }

@@ -519,8 +519,8 @@ struct SpeechPane: View {
         SettingsGroup("speech.team") {
             SettingRow("speech.account", detail: accountDetail, icon: "person.crop.circle") {
                 HStack(spacing: 8) {
-                    Button(T("team.workspace.open")) {
-                        MainWindowController.shared.showTeam()
+                    Button(T("settings.account.manage")) {
+                        AppEnvironment.settings?.show(pane: "account")
                     }
                     .buttonStyle(SettingsOutlinedButtonStyle())
                     Button(T("team.account.sign_out")) {

@@ -49,7 +49,7 @@
 "capture.drawer.inbox_sub" = "稍后再选择项目";
 "capture.drawer.missing_toast" = "找不到「%@」的文件夹 · 卡片已保留";
 "capture.drawer.more" = "更多…";
-"capture.drawer.no_projects" = "还没有项目 · 打开一个文件夹作为项目";
+"capture.drawer.no_projects" = "还没有项目 · 新建一个项目";
 "capture.drawer.none_sub" = "录屏放进未归类，截图作为卡片留在刘海下方";
 "capture.drawer.open_failed" = "无法将此文件夹作为项目打开";
 "capture.drawer.open_message" = "选择文件夹，事项会保存在其中。";

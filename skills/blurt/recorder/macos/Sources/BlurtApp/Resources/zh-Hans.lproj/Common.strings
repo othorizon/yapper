@@ -54,6 +54,7 @@
 "project.find" = "查找项目";
 "project.no_match" = "没有匹配的项目";
 "project.open_folder" = "打开文件夹…";
+"project.new_project" = "新建项目…";
 
 /* 交给外部 agent */
 "handoff.copy_instruction" = "复制指令";
@@ -100,6 +101,9 @@
 "action.open" = "打开";
 "action.reveal_in_finder" = "在访达中显示";
 "action.copy_path" = "复制路径";
+"action.copy" = "复制";
+"action.copied" = "已复制";
+"action.view" = "查看";
 
 "team.slogan" = "You yap. We type.";
 "team.toolbar.title" = "团队空间";
@@ -135,3 +139,22 @@
 "team.login.timeout" = "登录已超时，请重试。";
 "team.login.sign_in_required" = "请先登录团队账号。";
 "team.workspace.open" = "打开团队空间";
+"team.share.menu" = "共享…";
+"team.share.loading" = "正在加载…";
+"team.share.empty" = "还没有共享给其他人。";
+"team.shared_by" = "来自 %@";
+"team.shared_by_perm" = "来自 %1$@ · %2$@";
+"team.visibility.shared" = "已共享";
+"team.sync.syncing" = "同步中…";
+"team.sync.syncing.tip" = "正在上传到云端。";
+"team.sync.failed" = "同步失败";
+"team.sync.retry" = "重新同步";
+"team.handoff.blocked.syncing" = "正在同步到云端，完成后可复制。";
+"team.handoff.blocked.failed" = "云端同步失败，请重新同步后再复制。";
+"team.banner.syncing" = "正在同步到云端，完成后可复制指令给 Agent。";
+"team.banner.sync_failed" = "云端同步失败。";
+"team.banner.sync_failed_detail" = "云端同步失败：%@";
+"team.banner.readonly" = "共享给你 · 仅可查看";
+"team.banner.readonly_by" = "来自 %@ · 仅可查看";
+"team.organize.running" = "正在整理…";
+"team.organize.failed" = "整理失败，请重试。";

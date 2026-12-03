@@ -139,7 +139,7 @@
 "main.empty.discarded.detail" = "用 ⌫ 丢弃的事项会保留在这里，可随时恢复。";
 "main.empty.filters_on" = "已开启筛选：%@。";
 "main.empty.first" = "还没有事项";
-"main.empty.first.detail" = "打开项目文件夹，然后录屏或截图，即可添加事项。";
+"main.empty.first.detail" = "新建项目，然后录屏、截图或添加语音备注，即可创建事项。";
 "main.empty.inbox_zero" = "没有待处理的事项";
 "main.empty.inbox_zero.detail" = "新事项和 Agent 完成的事项会显示在这里。";
 "main.empty.no_index" = "尚未加载事项";
@@ -334,6 +334,7 @@
 "main.place.all" = "全部事项";
 "main.place.inbox" = "待处理";
 "main.place.progress" = "进行中";
+"main.place.shared" = "共享给我";
 "main.place.project" = "项目";
 "main.place.session" = "录屏";
 
@@ -750,7 +751,7 @@
 "main.drop.add_to" = "加到「%@」";
 "main.drop.file_to" = "归入「%@」";
 "main.drop.read_only" = "只读事项，不能添加 · 拖到上方新建";
-"main.drop.folders" = "若要打开文件夹，请将其拖到侧栏。";
+"main.drop.folders" = "无法添加文件夹。请拖入图片或文件。";
 "main.drop.folders_skipped" = "%@ · 已跳过文件夹";
 "main.drop.added" = "已加到「%@」 · %@";
 "main.drop.added_undo" = "加到「%@」";
@@ -790,3 +791,20 @@
 "main.error.oss_archive_changed" = "云端副本已更改或不存在。本机文件已保留，请重新同步。";
 "main.error.oss_missing_files" = "部分文件在本机和云端都找不到。";
 "main.error.oss_paused" = "云存储设置已更改。请重试。";
+
+"main.sidebar.shared_projects" = "共享项目";
+"main.sidebar.new_project.tip" = "新建项目（⇧⌘N）";
+"main.empty.shared" = "还没有共享给你的事项";
+"main.empty.shared.detail" = "团队成员共享给你的事项会显示在这里。";
+"main.empty.shared_project.detail" = "此共享项目中的事项会显示在这里。";
+"main.keys.new_project" = "新建项目";
+"main.new_project.title" = "新建项目";
+"main.new_project.subtitle" = "项目中的事项会同步到团队云存储，也可以共享给成员。";
+"main.new_project.key_hint" = "可选 · 用在事项编号里";
+"main.new_project.key_placeholder" = "自动生成";
+"main.new_project.create" = "创建";
+"main.project.delete" = "删除项目…";
+"main.project.delete_confirm.title" = "删除项目「%@」？";
+"main.project.delete_confirm.message" = "项目中的事项会移到未归类，项目共享也会随之停止。此操作无法撤销。";
+"main.project.delete_confirm.action" = "删除项目";
+"main.project.deleted" = "已删除「%@」";

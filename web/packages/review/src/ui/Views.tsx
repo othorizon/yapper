@@ -167,11 +167,18 @@ function SelectionBar() {
         </button>
       )}
       {s.canMove && <MovePicker items={items} id="selMove" />}
-      {s.canHandoff && live.length > 0 && (
-        <button className="btn sm" id="selCopy" title={s.t("handoff.copy_instruction.hint")} onClick={() => void s.handoff(live, "instruction")}>
-          <Icon name="copy" size={14} /> {s.label("handoff.copy_instruction")}
-        </button>
-      )}
+      {s.canHandoff && live.length > 0 && (() => {
+        const failed = live.some((i) => i._sync === "failed");
+        const syncing = live.some((i) => i._sync === "syncing");
+        const blocked = failed || syncing;
+        return (
+          <button className="btn sm" id="selCopy" disabled={blocked}
+            title={failed ? s.t("handoff.sync_failed") : syncing ? s.t("handoff.syncing") : s.t("handoff.copy_instruction.hint")}
+            onClick={() => !blocked && void s.handoff(live, "instruction")}>
+            <Icon name="copy" size={14} /> {s.label("handoff.copy_instruction")}
+          </button>
+        );
+      })()}
       <span className="sp" />
       <button className="btn sm ghost" onClick={s.selectAll}>
         {s.t("select.all")}

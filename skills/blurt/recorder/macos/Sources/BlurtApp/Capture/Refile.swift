@@ -158,6 +158,9 @@ enum Refile {
             case .success(let o):
                 let moved = (o["moved"] as? [[String: Any]] ?? []).compactMap { $0["uid"] as? String }
                 let kept = (o["kept"] as? [Any])?.count ?? 0
+                if !moved.isEmpty {
+                    MainActor.assumeIsolated { TeamSyncStore.shared.enqueueSync(uids: moved) }
+                }
                 emit(["event": "refile_moved", "to": to, "moved": moved.count, "kept": kept])
                 then(moved)
             case .failure(let f):

@@ -99,6 +99,8 @@ export interface Item {
   _user?: Record<string, number>;
   /** the host shows this item but won't write it (ReviewStore.readOnly) */
   _readonly?: boolean;
+  /** Team Cloud sync status injected by the desktop host */
+  _sync?: "syncing" | "failed" | "synced";
   [k: string]: unknown;
 }
 export interface ProjectRef {

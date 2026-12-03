@@ -25,7 +25,7 @@ final class ProjectPopover: NSViewController, NSTextFieldDelegate, NSTableViewDa
     private let checked: String?
     private let subject: String
     private let choose: (String) -> Void
-    private let openFolder: (() -> Void)?
+    private let newProject: (() -> Void)?
     private var shown: [Entry] = []
     private var query = ""
     private let field = NSTextField()
@@ -35,14 +35,14 @@ final class ProjectPopover: NSViewController, NSTextFieldDelegate, NSTableViewDa
     private var listHeight: NSLayoutConstraint!
 
     /// `checked`: where the items are now (all of them), "inbox" for Unassigned. `subject`: what moves, for the field
-    /// ("Move BA-1 to…", "Move 3 items to…"). `choose` gets a project id or "inbox"; `openFolder` (no project matches):
-    /// opens a folder as a project and moves the items there.
-    init(checked: String?, subject: String, choose: @escaping (String) -> Void, openFolder: (() -> Void)? = nil) {
-        projects = ProjectStore.shared.projects
+    /// ("Move BA-1 to…", "Move 3 items to…"). `choose` gets a project id or "inbox"; `newProject` (no project matches):
+    /// creates a cloud project and moves the items there.
+    init(checked: String?, subject: String, choose: @escaping (String) -> Void, newProject: (() -> Void)? = nil) {
+        projects = ProjectStore.shared.projects.filter(\.canEdit)
         self.checked = checked
         self.subject = subject
         self.choose = choose
-        self.openFolder = openFolder
+        self.newProject = newProject
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -162,10 +162,10 @@ final class ProjectPopover: NSViewController, NSTextFieldDelegate, NSTableViewDa
             c.project.map { Entry(id: $0.id, name: $0.name, key: $0.key, kind: .project) }
                 ?? Entry(id: "inbox", name: T("project.inbox"), key: "", kind: .inbox)
         }
-        // no project matches: one line saying so, and the way to add the one that's missing
+        // no project matches: one line saying so, and the way to create one
         if shown.isEmpty {
             shown = [Entry(id: "none", name: T("project.no_match"), key: "", kind: .none)]
-            if openFolder != nil { shown.append(Entry(id: "open", name: T("project.open_folder"), key: "", kind: .open)) }
+            if newProject != nil { shown.append(Entry(id: "open", name: T("project.new_project"), key: "", kind: .open)) }
         }
         table.reloadData()
         // as tall as its rows: no empty band under a single result
@@ -226,7 +226,7 @@ final class ProjectPopover: NSViewController, NSTextFieldDelegate, NSTableViewDa
         let e = shown[row]
         popover?.close()
         emit(["event": "move_popover_pick", "project": e.id])
-        if e.kind == .open { openFolder?() } else { choose(e.id) }
+        if e.kind == .open { newProject?() } else { choose(e.id) }
     }
 
     // MARK: rows

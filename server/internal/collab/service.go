@@ -14,15 +14,18 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/blurt/team-server/internal/httpx"
+	"github.com/blurt/team-server/internal/storage"
 )
 
 var (
-	ErrNotFound        = errors.New("resource not found")
-	ErrForbidden       = errors.New("permission denied")
-	ErrVersionConflict = errors.New("item version conflict")
-	ErrInvalidInput    = errors.New("invalid input")
+	ErrNotFound            = errors.New("resource not found")
+	ErrForbidden           = errors.New("permission denied")
+	ErrVersionConflict     = errors.New("item version conflict")
+	ErrInvalidInput        = errors.New("invalid input")
+	ErrAttachmentsNotReady = errors.New("item attachments are not yet synced to cloud")
 
-	keyRe = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,5}$`)
+	keyRe  = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,4}$`)
+	ulidRe = regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{26}$`)
 )
 
 // ValidK3States lists Blurt's canonical K3 item states.
@@ -99,12 +102,18 @@ type Item struct {
 
 // Service manages cloud projects, items, and two-level ACL sharing.
 type Service struct {
-	pool *pgxpool.Pool
+	pool    *pgxpool.Pool
+	storage *storage.Service
 }
 
 // NewService constructs a collaboration service.
 func NewService(pool *pgxpool.Pool) *Service {
 	return &Service{pool: pool}
+}
+
+// SetStorage attaches the storage service for cloud hand-off note publishing and presigned attachment links.
+func (s *Service) SetStorage(st *storage.Service) {
+	s.storage = st
 }
 
 // CreateProjectInput creates a private cloud project.
@@ -124,8 +133,8 @@ func (s *Service) CreateProject(ctx context.Context, userID uuid.UUID, in Create
 	if key == "" {
 		key = deriveProjectKey(name)
 	}
-	if !keyRe.MatchString(key) {
-		return nil, fmt.Errorf("%w: project key must match [A-Z][A-Z0-9]{1,5}", ErrInvalidInput)
+	if !keyRe.MatchString(key) || key == "IN" {
+		return nil, fmt.Errorf("%w: project key must match [A-Z][A-Z0-9]{1,4} and not be IN", ErrInvalidInput)
 	}
 	id := httpx.NewULID()
 	var p Project
@@ -208,7 +217,7 @@ func (s *Service) UpdateProject(ctx context.Context, userID uuid.UUID, projectID
 	return &p, nil
 }
 
-// DeleteProject soft-deletes a project (owner only).
+// DeleteProject soft-deletes a project (owner only), moving its items to Unassigned (project_id = NULL) and ending project shares.
 func (s *Service) DeleteProject(ctx context.Context, userID uuid.UUID, projectID string) error {
 	acc, err := s.ResolveProjectAccess(ctx, userID, projectID)
 	if err != nil {
@@ -217,8 +226,22 @@ func (s *Service) DeleteProject(ctx context.Context, userID uuid.UUID, projectID
 	if !acc.IsOwner() {
 		return ErrForbidden
 	}
-	_, err = s.pool.Exec(ctx, `UPDATE projects SET deleted_at = now(), updated_at = now() WHERE id = $1`, projectID)
-	return err
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `UPDATE items SET project_id = NULL, updated_at = now() WHERE project_id = $1 AND deleted_at IS NULL`, projectID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM project_shares WHERE project_id = $1`, projectID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE projects SET visibility = 'private', deleted_at = now(), updated_at = now() WHERE id = $1`, projectID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // UpsertProjectShare grants or updates a member's read/write share on a project (owner only).
@@ -314,6 +337,7 @@ func (s *Service) ListProjectShares(ctx context.Context, userID uuid.UUID, proje
 
 // CreateItemInput creates a private item (in inbox or in a project where user has write/owner access).
 type CreateItemInput struct {
+	ID          string          `json:"id,omitempty"`
 	ProjectID   *string         `json:"project_id,omitempty"`
 	Kind        string          `json:"kind,omitempty"`
 	State       string          `json:"state,omitempty"`
@@ -331,6 +355,27 @@ func (s *Service) CreateItem(ctx context.Context, userID uuid.UUID, in CreateIte
 	if title == "" {
 		return nil, fmt.Errorf("%w: title is required", ErrInvalidInput)
 	}
+	id := strings.ToUpper(strings.TrimSpace(in.ID))
+	if id != "" {
+		if !ulidRe.MatchString(id) {
+			return nil, fmt.Errorf("%w: invalid item id format", ErrInvalidInput)
+		}
+		var existingOwner uuid.UUID
+		var deletedAt *time.Time
+		err := s.pool.QueryRow(ctx, `SELECT owner_id, deleted_at FROM items WHERE id = $1`, id).Scan(&existingOwner, &deletedAt)
+		if err == nil {
+			if existingOwner == userID && deletedAt == nil {
+				return s.GetItem(ctx, userID, id)
+			}
+			return nil, ErrForbidden
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+	} else {
+		id = httpx.NewULID()
+	}
+
 	var projID *string
 	itemPrefix := "IN"
 	if in.ProjectID != nil && strings.TrimSpace(*in.ProjectID) != "" && *in.ProjectID != "inbox" {
@@ -358,7 +403,6 @@ func (s *Service) CreateItem(ctx context.Context, userID uuid.UUID, in CreateIte
 		return nil, fmt.Errorf("%w: invalid state %q", ErrInvalidInput, state)
 	}
 
-	id := httpx.NewULID()
 	itemCode := fmt.Sprintf("%s-%s", itemPrefix, id[len(id)-5:])
 	attBytes, _ := json.Marshal(nonNilAttachments(in.Attachments))
 	srcBytes, _ := json.Marshal(nonNilMap(in.SourceMeta))
@@ -375,12 +419,13 @@ func (s *Service) CreateItem(ctx context.Context, userID uuid.UUID, in CreateIte
 
 // ListItemsQuery filters visible items for a user.
 type ListItemsQuery struct {
-	Scope     string   // "mine" | "shared" | "all"
-	ProjectID string   // "" | "inbox" | "<ulid>"
-	States    []string // optional state filter
-	Kinds     []string // optional kind filter
-	Query     string   // optional text search
-	Limit     int
+	Scope            string   // "mine" | "shared" | "all"
+	ProjectID        string   // "" | "inbox" | "<ulid>"
+	States           []string // optional state filter
+	Kinds            []string // optional kind filter
+	Query            string   // optional text search
+	IncludeDiscarded bool     // when true and States is empty, include discarded items
+	Limit            int
 }
 
 // ListItems lists all items visible to userID across personal and shared projects/items.
@@ -409,7 +454,7 @@ func (s *Service) ListItems(ctx context.Context, userID uuid.UUID, q ListItemsQu
 	if len(q.States) > 0 {
 		args = append(args, q.States)
 		conds = append(conds, fmt.Sprintf(`i.state = ANY($%d)`, len(args)))
-	} else {
+	} else if !q.IncludeDiscarded {
 		conds = append(conds, `i.state <> 'discarded'`)
 	}
 	if len(q.Kinds) > 0 {
@@ -494,6 +539,7 @@ type UpdateItemInput struct {
 	Severity        *string          `json:"severity,omitempty"`
 	Attachments     *[]AttachmentRef `json:"attachments,omitempty"`
 	WorkMeta        map[string]any   `json:"work_meta,omitempty"`
+	SourceMeta      map[string]any   `json:"source_meta,omitempty"`
 }
 
 // UpdateItem edits an item (requires write or owner access; moving project requires owner).
@@ -572,16 +618,24 @@ func (s *Service) UpdateItem(ctx context.Context, userID uuid.UUID, itemID strin
 	for k, v := range in.WorkMeta {
 		workMeta[k] = v
 	}
+	sourceMeta := cur.SourceMeta
+	if sourceMeta == nil {
+		sourceMeta = map[string]any{}
+	}
+	for k, v := range in.SourceMeta {
+		sourceMeta[k] = v
+	}
 
 	attBytes, _ := json.Marshal(nonNilAttachments(atts))
 	workBytes, _ := json.Marshal(workMeta)
+	srcBytes, _ := json.Marshal(sourceMeta)
 
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE items
 		SET project_id = $2, kind = $3, state = $4, title = $5, body_md = $6, quote = $7,
-		    severity = $8, attachments = $9, work_meta = $10, version = version + 1, updated_at = now()
-		WHERE id = $1 AND version = $11 AND deleted_at IS NULL
-	`, itemID, projID, kind, state, title, bodyMD, quote, severity, attBytes, workBytes, cur.Version)
+		    severity = $8, attachments = $9, work_meta = $10, source_meta = $11, version = version + 1, updated_at = now()
+		WHERE id = $1 AND version = $12 AND deleted_at IS NULL
+	`, itemID, projID, kind, state, title, bodyMD, quote, severity, attBytes, workBytes, srcBytes, cur.Version)
 	if err != nil {
 		return nil, err
 	}
@@ -736,10 +790,11 @@ func deriveProjectKey(name string) string {
 			}
 		}
 	}
-	if b.Len() < 2 {
+	out := b.String()
+	if len(out) < 2 || out == "IN" {
 		return "PRJ"
 	}
-	return b.String()
+	return out
 }
 
 func nonNilAttachments(a []AttachmentRef) []AttachmentRef {

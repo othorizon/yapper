@@ -287,11 +287,24 @@ func (s *Service) CommitUpload(ctx context.Context, userID uuid.UUID, req Commit
 	return &rec, nil
 }
 
+// DefaultPresignTTL returns the server's default presign duration.
+func (s *Service) DefaultPresignTTL() time.Duration {
+	return s.presignTTL
+}
+
 // PresignDownload checks file ownership or shared project/item ACL and issues a short-lived GET URL.
 func (s *Service) PresignDownload(ctx context.Context, userID uuid.UUID, fileID string) (string, *FileRecord, error) {
+	return s.PresignDownloadWithTTL(ctx, userID, fileID, s.presignTTL)
+}
+
+// PresignDownloadWithTTL checks file ownership or shared project/item ACL and issues a GET URL with a bounded TTL.
+func (s *Service) PresignDownloadWithTTL(ctx context.Context, userID uuid.UUID, fileID string, ttl time.Duration) (string, *FileRecord, error) {
 	rec, err := s.GetFileByID(ctx, fileID)
 	if err != nil {
 		return "", nil, err
+	}
+	if rec.Status != "committed" {
+		return "", nil, ErrFilePending
 	}
 	if rec.UserID != userID {
 		allowed := false
@@ -308,11 +321,45 @@ func (s *Service) PresignDownload(ctx context.Context, userID uuid.UUID, fileID 
 	if s.oss == nil || !s.oss.Configured() {
 		return "", nil, errors.New("OSS storage is not configured on server")
 	}
-	u, err := s.oss.PresignGet(rec.ObjectKey, s.presignTTL)
+	if ttl <= 0 {
+		ttl = s.presignTTL
+	}
+	if ttl < time.Minute {
+		ttl = time.Minute
+	}
+	if ttl > 7*24*time.Hour {
+		ttl = 7 * 24 * time.Hour
+	}
+	u, err := s.oss.PresignGet(rec.ObjectKey, ttl)
 	if err != nil {
 		return "", nil, err
 	}
 	return u, rec, nil
+}
+
+// PutEphemeralShare uploads a generated hand-off Markdown note under the caller's OSS prefix and returns a presigned GET URL.
+func (s *Service) PutEphemeralShare(ctx context.Context, userID uuid.UUID, handoffID string, data []byte, ttl time.Duration) (string, string, error) {
+	if s.oss == nil || !s.oss.Configured() {
+		return "", "", errors.New("OSS storage is not configured on server")
+	}
+	if ttl <= 0 {
+		ttl = s.presignTTL
+	}
+	if ttl < time.Minute {
+		ttl = time.Minute
+	}
+	if ttl > 7*24*time.Hour {
+		ttl = 7 * 24 * time.Hour
+	}
+	key := s.BuildUserObjectKey(userID, "handoff", handoffID+".md", handoffID, time.Now().UTC())
+	if _, err := s.oss.PutObject(ctx, key, "text/markdown; charset=utf-8", data); err != nil {
+		return "", "", fmt.Errorf("upload handoff note: %w", err)
+	}
+	u, err := s.oss.PresignGet(key, ttl)
+	if err != nil {
+		return "", "", fmt.Errorf("presign handoff note: %w", err)
+	}
+	return u, key, nil
 }
 
 // GetFileByID fetches one committed/pending file record.
@@ -402,4 +449,5 @@ func sanitizeExt(ext string) string {
 var (
 	ErrFileNotFound  = errors.New("file not found")
 	ErrFileForbidden = errors.New("no permission to access this file")
+	ErrFilePending   = errors.New("file upload is not committed yet")
 )

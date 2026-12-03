@@ -102,7 +102,7 @@ def note_of(line: dict) -> str:
     return typed or said
 
 
-def fields_for(n: int, line: dict, lang: str) -> dict:
+def fields_for(n: int, line: dict, lang: str, session: Path | None = None) -> dict:
     """The items.py `add` fields for one capture."""
     voice = line.get("type") == "voice"
     # v1.0.23: cards dropped on the island — a text card (a voice card with no recording), a file card ("ref": a file
@@ -119,8 +119,15 @@ def fields_for(n: int, line: dict, lang: str) -> dict:
         title = f"{LABELS[lang]['voice' if voice else 'shot']} {time.strftime('%H:%M', time.localtime(wall))}"
     kind = "text" if text_card else "file" if ref else "voice" if voice else "snap"
     # the type the user gave the snap in its note bubble wins; undecided, the keyword guess (AI fill-in can do better)
+    source: dict = {"type": kind, "shot": n}
+    if session is not None and isinstance(line.get("voice"), str) and line.get("voice"):
+        vpath = Path(line["voice"])
+        if not vpath.is_absolute():
+            vpath = session / vpath
+        if vpath.is_file():
+            source["voice"] = str(vpath)
     f: dict = {"id": f"C-{n:03d}", "kind": items.chosen_kind(line) or guess_kind(note), "title": title,
-               "source": {"type": kind, "shot": n}, "enrich": "pending"}
+               "source": source, "enrich": "pending"}
     if note:
         f["quote"] = note
     if ref:
@@ -155,7 +162,7 @@ def file_captures(session: Path, ns: list[int], project: str | None = None, lang
                 skipped.append({"n": n, "reason": "filed"})
                 continue
             pid = project or (line.get("project") if isinstance(line.get("project"), str) else None)
-            f = fields_for(n, line, lang)
+            f = fields_for(n, line, lang, session=session)
             r = items.add(session, pid, f, None)
             made.append({"n": n, "uid": r["uid"], "id": r["id"], "title": f["title"], "kind": f["kind"],
                          "project": pid, "path": r["path"]})

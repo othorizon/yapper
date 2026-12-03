@@ -549,10 +549,12 @@ final class VoiceInput {
               "wall": Date().timeIntervalSince1970])
         VoiceInput.say(toast)
         let project = snapper.target
+        let targetProject: String? = (!project.isInbox && project.canEdit) ? project.id
+            : ((Capability.projectsShown && TeamAuthStore.currentCredentials() != nil) ? "inbox" : nil)
         island.voiceChanged()
         let live = liveSession
         if kept {
-            if project.isInbox {
+            if targetProject == nil {
                 // a card: it shows the words heard so far at once, then its own (CardNote.heard) — the panel goes now,
                 // where it is, instead of lingering over the card row; the last piece's words go to the card only
                 st?.onLive = nil
@@ -565,12 +567,12 @@ final class VoiceInput {
                 }
                 if st == nil { LiveTranscript.shared.end(session: live, after: 0.4) }
             }
-            snapper.voiceFinished(batch: b, n: n, duration: dur, project: project.isInbox ? nil : project.id, stream: st,
+            snapper.voiceFinished(batch: b, n: n, duration: dur, project: targetProject, stream: st,
                                   heard: liveText, structured: structure)
         } else if undoable {
             LiveTranscript.shared.end(session: live)
             st?.onText = nil
-            discarded(batch: b, n: n, duration: dur, project: project.isInbox ? nil : project.id, stream: st, wav: v.url,
+            discarded(batch: b, n: n, duration: dur, project: targetProject, stream: st, wav: v.url,
                       unsure: unsure, structured: structure)
         } else {
             st?.cancel()

@@ -36,8 +36,7 @@ final class SidebarNode: NSObject {
 protocol SidebarActions: AnyObject {
     func sidebarSelected(_ s: Scope)
     func sidebarMenu(_ s: Scope) -> NSMenu?
-    func openFolder()
-    func openFolders(_ urls: [URL])
+    func newProject()
     func move(uids: [String], to project: String)
     /// the name typed in place (double-click, Return, Rename)
     func renameProject(_ id: String, to name: String)
@@ -86,8 +85,8 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
     /// names, which can be any length, keep their middle truncation and tooltip.
     static var minimumWidth: CGFloat {
         let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
-        let names = [T("home.title"), T("team.toolbar.title"), T("dictation.history.sidebar"), T("cards.title"), T("feature.screen_text"), T("feature.phone"),
-                     T("main.place.inbox"), T("main.place.progress"), T("project.inbox"), T("main.place.all")]
+        let names = [T("home.title"), T("dictation.history.sidebar"), T("cards.title"), T("feature.screen_text"), T("feature.phone"),
+                     T("main.place.inbox"), T("main.place.progress"), T("project.inbox"), T("main.place.shared"), T("main.place.all")]
         let widest = names.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
         return max(190, ceil(widest) + rowChrome)
     }
@@ -121,16 +120,16 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         outline.onReturn = { [weak self] in self?.renameSelected() ?? false }
         scroll.documentView = outline
 
-        // Notes' "New Folder": a plus and the words, in the rows' own size and ink (secondary), not a faint caption
-        let open = NSButton(title: " " + T("project.open_folder"), image: Look.symbol("plus", "", size: 12, weight: .medium) ?? NSImage(),
-                            target: self, action: #selector(openTapped))
+        // Notes' "New Project": a plus and the words, in the rows' own size and ink (secondary), not a faint caption
+        let open = NSButton(title: " " + T("project.new_project"), image: Look.symbol("plus", "", size: 12, weight: .medium) ?? NSImage(),
+                            target: self, action: #selector(newProjectTapped))
         open.bezelStyle = .recessed
         open.isBordered = false
         open.imagePosition = .imageLeading
         open.contentTintColor = .secondaryLabelColor
         open.font = .systemFont(ofSize: 13)
-        open.toolTip = T("main.sidebar.open_folder.tip")
-        open.setAccessibilityLabel(T("project.open_folder"))   // not the symbol's own name ("New Folder")
+        open.toolTip = T("main.sidebar.new_project.tip")
+        open.setAccessibilityLabel(T("project.new_project"))
         openButton = open
         let root = NSView()
         // a hairline over the footer while rows go on under it: the last row cut by the list's edge read as drawn under
@@ -159,7 +158,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         view.frame = NSRect(x: 0, y: 0, width: 220, height: 600)
     }
 
-    @objc func openTapped() { actions?.openFolder() }
+    @objc func newProjectTapped() { actions?.newProject() }
 
     private var footerRule: NSBox?
     private weak var listScroll: NSScrollView?
@@ -186,7 +185,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
     /// The selected project's name becomes editable in its row. false: not a project that can be renamed here.
     @discardableResult
     func renameSelected() -> Bool {
-        guard renaming == nil, case .project(let id)? = selectedScope, let p = model.project(id: id), p.registered,
+        guard renaming == nil, case .project(let id)? = selectedScope, let p = model.project(id: id), p.registered, p.isOwner,
               let cell = outline.view(atColumn: 0, row: outline.selectedRow, makeIfNecessary: true) as? SourceCell else { return false }
         let e = InlineRename(cell: cell, uid: id, original: p.name, commit: { [weak self] in self?.actions?.renameProject(id, to: $0) }) { [weak self] in
             guard let self = self else { return }
@@ -214,7 +213,6 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         // but the clipboard (Home has its tile).
         var pages = [
             place(T("home.title"), .home, "house", nil),
-            place(T("team.toolbar.title"), .team, "person.2", nil),
         ]
         // what was dictated into other apps (DictationPage.swift); text typed at a cursor, as Settings → Dictation,
         // the menu bar and ⌘K mark it (the mic is a voice note's)
@@ -236,30 +234,41 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
                 n.image = IslandGlyph.place(nil, size: 16)
                 return n
             }(),
+            place(T("main.place.shared"), .shared, "person.2", model.sharedCount > 0 ? model.sharedCount : nil),
             place(T("main.place.all"), .all, "list.bullet.rectangle", c.all),
         ]
         let items = SidebarNode(T("main.sidebar.items"), scope: nil, children: itemPlaces)
-        let projectNodes = model.projects.map { p -> SidebarNode in
-            // a project's count is plain secondary digits: the one mint pill is the Inbox's (what's new for you, §3.3),
-            // so the brand marks on screen stay few. The key ("AW", its ids' prefix) is the row's tooltip, not text.
+        func projectNode(_ p: ProjectEntry) -> SidebarNode {
             let n = SidebarNode(p.name, scope: .project(p.id), symbol: p.exists ? "folder" : "questionmark.folder",
                                 count: p.inbox > 0 ? p.inbox : nil)
             n.alert = false
             n.image = !p.exists ? IslandGlyph.missing.template(size: 16)
                 : ProjectStore.shared.project(id: p.id).flatMap { IslandGlyph.project(ProjectLook.color($0)).image(size: 16, color: .black) }
-            n.tip = p.key.isEmpty ? p.name : T("main.sidebar.project_tip", p.name, p.key)
+            var tipParts: [String] = []
+            tipParts.append(p.key.isEmpty ? p.name : T("main.sidebar.project_tip", p.name, p.key))
+            if p.isSharedWithMe {
+                let perm = p.canEdit ? T("team.perm.write") : T("team.perm.read")
+                tipParts.append(p.ownerName.isEmpty ? perm : T("team.shared_by_perm", p.ownerName, perm))
+            } else if p.visibility == "shared" {
+                tipParts.append(T("team.visibility.shared"))
+            }
+            n.tip = tipParts.joined(separator: "\n")
             n.dimmed = !p.registered || !p.exists
             n.current = ProjectStore.shared.currentID == p.id
-            let path = (p.path.path as NSString).abbreviatingWithTildeInPath
-            n.accessibility = [p.name, path, !p.exists ? T("main.sidebar.missing") : nil, !p.registered ? T("main.sidebar.not_opened") : nil]
+            n.accessibility = [p.name, p.key.isEmpty ? nil : p.key, !p.exists ? T("main.sidebar.missing") : nil,
+                               !p.registered ? T("main.sidebar.not_opened") : nil]
                 .compactMap { $0 }.joined(separator: ", ")
             return n
         }
-        let projects = SidebarNode(T("main.sidebar.projects"), scope: nil, children: projectNodes)
-        projectsGroup = recording && !projectNodes.isEmpty ? projects : nil
+        let ownedNodes = model.projects.filter { !$0.isSharedWithMe }.map(projectNode)
+        let sharedNodes = model.projects.filter { $0.isSharedWithMe }.map(projectNode)
+        let projects = SidebarNode(T("main.sidebar.projects"), scope: nil, children: ownedNodes)
+        projectsGroup = recording && !ownedNodes.isEmpty ? projects : nil
+        let sharedGroup: SidebarNode? = recording && !sharedNodes.isEmpty
+            ? SidebarNode(T("main.sidebar.shared_projects"), scope: nil, children: sharedNodes) : nil
         let selected = selectedScope
         // no bare "Projects" header before the first one; neither group with Recording off
-        roots = pages + (recording ? [items] : []) + (projectsGroup.map { [$0] } ?? [])
+        roots = pages + (recording ? [items] : []) + (projectsGroup.map { [$0] } ?? []) + (sharedGroup.map { [$0] } ?? [])
         openButton?.isHidden = !recording
         reloading = true
         outline.reloadData()
@@ -343,7 +352,8 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
 
     func outlineView(_ o: NSOutlineView, pasteboardWriterForItem item: Any) -> NSPasteboardWriting? {
         // the user's own order: dragged like Finder's Favorites (pinned ones stay above the rest)
-        guard Self.reorderByDrag, let n = item as? SidebarNode, case .project(let id)? = n.scope, model.project(id: id)?.registered == true else { return nil }
+        guard Self.reorderByDrag, let n = item as? SidebarNode, case .project(let id)? = n.scope,
+              let p = model.project(id: id), p.registered, !p.isSharedWithMe else { return nil }
         let pb = NSPasteboardItem()
         pb.setString(id, forType: .blurtProject)
         return pb
@@ -363,7 +373,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             // one's own section: the line snaps to the nearest place it can really go (pinned stay above the rest)
             guard let g = projectsGroup, (item as? SidebarNode) === g, index != NSOutlineViewDropOnItemIndex,
                   let id = pb.pasteboardItems?.first?.string(forType: .blurtProject) else { return [] }
-            let reg = model.projects.filter(\.registered)
+            let reg = model.projects.filter { $0.registered && !$0.isSharedWithMe }
             let ok = ProjectStore.dropRange(reg.map(\.id), pinned: Set(reg.filter(\.pinned).map(\.id)), moving: id)
             let at = min(max(index, ok.lowerBound), ok.upperBound)
             if at != index { o.setDropItem(g, dropChildIndex: at) }
@@ -373,20 +383,16 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         if pb.types?.contains(.blurtItems) == true || pb.types?.contains(capturePasteboardType) == true {
             guard let n = item as? SidebarNode, index == NSOutlineViewDropOnItemIndex, let s = n.scope else { return [] }
             switch s {
-            case .project(let p) where model.project(id: p)?.registered == true: return .move
+            case .project(let p) where model.project(id: p).map({ $0.registered && $0.canEdit }) == true: return .move
             case .unassigned: return .move
             default: return []
             }
-        }
-        if !folders(pb).isEmpty {
-            o.setDropItem(nil, dropChildIndex: NSOutlineViewDropOnItemIndex)     // the whole list highlights
-            return .link
         }
         // v1.0.23: pictures, files, text from another app onto a project (or Unassigned): a new item there
         let d = DropIn.read(pb, decode: false)
         guard !d.isEmpty, let n = item as? SidebarNode, index == NSOutlineViewDropOnItemIndex, let s = n.scope else { return [] }
         switch s {
-        case .project(let p) where model.project(id: p)?.registered == true: return .copy
+        case .project(let p) where model.project(id: p).map({ $0.registered && $0.canEdit }) == true: return .copy
         case .unassigned: return .copy
         default: return []
         }
@@ -395,16 +401,17 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
     func outlineView(_ o: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
         let pb = info.draggingPasteboard
         if let id = pb.pasteboardItems?.first?.string(forType: .blurtProject) {
-            let ids = model.projects.filter(\.registered).map(\.id)
-            let new = ProjectStore.reordered(ids, moving: id, to: index)
-            guard new != ids else { return false }
-            actions?.reorderProjects(new)
+            let owned = model.projects.filter { $0.registered && !$0.isSharedWithMe }.map(\.id)
+            let shared = model.projects.filter { $0.registered && $0.isSharedWithMe }.map(\.id)
+            let newOwned = ProjectStore.reordered(owned, moving: id, to: index)
+            guard newOwned != owned else { return false }
+            actions?.reorderProjects(newOwned + shared)
             return true
         }
         if let items = pb.pasteboardItems?.compactMap({ $0.string(forType: .blurtItems) }), !items.isEmpty {
             guard let s = (item as? SidebarNode)?.scope else { return false }
             switch s {
-            case .project(let p): actions?.move(uids: items, to: p)
+            case .project(let p) where model.project(id: p)?.canEdit == true: actions?.move(uids: items, to: p)
             case .unassigned: actions?.move(uids: items, to: "inbox")
             default: return false
             }
@@ -415,21 +422,16 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             guard let s = (item as? SidebarNode)?.scope else { return false }
             HangingCards.takenInApp = CACurrentMediaTime()
             switch s {
-            case .project(let p): snapper.assign(shots, to: p)
+            case .project(let p) where model.project(id: p)?.canEdit == true: snapper.assign(shots, to: p)
             case .unassigned: snapper.assign(shots, to: "inbox")
             default: return false
             }
             return true
         }
-        let dirs = folders(pb)
-        if !dirs.isEmpty {
-            actions?.openFolders(dirs)
-            return true
-        }
         guard let s = (item as? SidebarNode)?.scope else { return false }
         let project: String
         switch s {
-        case .project(let p): project = p
+        case .project(let p) where model.project(id: p)?.canEdit == true: project = p
         case .unassigned: project = "inbox"
         default: return false
         }
@@ -438,13 +440,6 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             self?.actions?.newItem(from: got, in: project)
         }
         return true
-    }
-
-    func folders(_ pb: NSPasteboard) -> [URL] {
-        ((pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []).filter {
-            var dir: ObjCBool = false
-            return FileManager.default.fileExists(atPath: $0.path, isDirectory: &dir) && dir.boolValue
-        }
     }
 }
 

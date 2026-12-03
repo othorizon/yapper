@@ -122,9 +122,35 @@ enum Scripts {
     }
 
     /// handoff.py create --items … --mark: the hand-off sheet, marked handed_off(external) — called when the user copies.
-    /// When cloud storage (OSS) is enabled, credentials are piped over stdin so handoff.py uploads screenshots,
-    /// attachments and the note and returns a time-limited presigned URL.
+    /// In Team Cloud mode, requests presigned cloud hand-off directly from Team Server (never local file paths).
     @MainActor static func handoff(_ uids: [String], done: @escaping (Result<[String: Any], Failure>) -> Void) {
+        if TeamAuthStore.currentCredentials() != nil {
+            let lang = Loc.isChinese ? "zh" : "en"
+            let ttl = OSSStore.shared.config.linkTTLMinutes
+            Task { @MainActor in
+                do {
+                    let res = try await TeamAPI.createHandoff(itemIDs: uids, lang: lang, mark: true, ttlMinutes: ttl > 0 ? ttl : nil)
+                    var out: [String: Any] = [
+                        "ok": res.ok,
+                        "id": res.id,
+                        "path": res.url,
+                        "url": res.url,
+                        "instruction": res.instruction,
+                        "full": res.full,
+                        "items": res.items,
+                        "ttl_minutes": res.ttlMinutes,
+                        "expires_at": res.expiresAt,
+                    ]
+                    out["cloud"] = true
+                    done(.success(out))
+                } catch let apiErr as TeamAPIError {
+                    done(.failure(Failure(code: apiErr.code, message: apiErr.localizedDescription)))
+                } catch {
+                    done(.failure(Failure(code: "failed", message: error.localizedDescription)))
+                }
+            }
+            return
+        }
         var args = ["create", "--items"] + uids + ["--lang", Loc.isChinese ? "zh" : "en", "--to", "external", "--mark"]
         let ossOn = OSSStore.isEnabledInConfig()
         var stdin: Data?

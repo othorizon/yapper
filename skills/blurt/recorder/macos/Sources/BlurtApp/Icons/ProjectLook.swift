@@ -27,8 +27,20 @@ enum ProjectLook {
         return name.prefix(head).trimmingCharacters(in: .whitespaces) + "…" + name.suffix(tail).trimmingCharacters(in: .whitespaces)
     }
 
-    /// The whole name when the menu shows it cut, then the folder.
-    static func menuTip(_ p: Project) -> String { menuTip(name: p.name, path: p.path) }
+    /// The whole name when the menu shows it cut, then key/sharing status for cloud projects or folder for local ones.
+    static func menuTip(_ p: Project) -> String {
+        if p.isCloud {
+            var parts: [String] = []
+            if menuTitle(p.name) != p.name { parts.append(p.name) }
+            if !p.key.isEmpty { parts.append(p.key) }
+            if p.isSharedWithMe {
+                let perm = p.canEdit ? T("team.perm.write") : T("team.perm.read")
+                parts.append(p.ownerName.isEmpty ? perm : T("team.shared_by_perm", p.ownerName, perm))
+            }
+            return parts.joined(separator: " · ")
+        }
+        return menuTip(name: p.name, path: p.path)
+    }
     static func menuTip(name: String, path: URL) -> String {
         let where_ = (path.path as NSString).abbreviatingWithTildeInPath
         return menuTitle(name) == name ? where_ : name + "\n" + where_

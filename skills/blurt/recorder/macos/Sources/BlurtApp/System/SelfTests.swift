@@ -410,9 +410,9 @@ enum SelfTests {
             out(["inbox": c.model.counts.inbox, "new": c.model.counts.new, "to_verify": c.model.counts.toVerify,
                  "active": c.model.counts.active, "badge": MenuBadge.shared.count, "subtitle": c.window?.subtitle ?? "",
                  "rows": c.model.rowCount, "projects": c.model.projects.map { "\($0.name)=\($0.inbox)" }])
-        case "mainopen":                // mainopen PATH[|PATH…]: what the Open panel's OK / a folder drop does
+        case "mainopen":                // mainopen: open New Project sheet
             MainWindowController.shared.show()
-            MainWindowController.shared.openFolders(arg.split(separator: "|").map { URL(fileURLWithPath: String($0)) })
+            MainWindowController.shared.newProject()
         case "mainjob":                 // mainjob ID: the job's detail
             MainWindowController.shared.selectJob(arg)
             out(["job": arg, "found": JobStore.shared.job(arg) != nil])

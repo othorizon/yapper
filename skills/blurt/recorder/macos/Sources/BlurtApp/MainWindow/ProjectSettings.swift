@@ -47,7 +47,7 @@ final class ProjectSettingsSheet: NSObject, NSTextFieldDelegate, NSTextViewDeleg
     private init(_ p: Project, onSave: @escaping ([String: Any]) -> Void) {
         project = p
         self.onSave = onSave
-        keyLocked = ((try? FileManager.default.contentsOfDirectory(atPath: p.store.appendingPathComponent("items").path)) ?? [])
+        keyLocked = p.isCloud || ((try? FileManager.default.contentsOfDirectory(atPath: p.store.appendingPathComponent("items").path)) ?? [])
             .contains { $0.hasSuffix(".md") && !$0.hasPrefix(".") }
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: M.width, height: 400), styleMask: [.titled, .docModalWindow],
                         backing: .buffered, defer: true)
@@ -149,7 +149,8 @@ final class ProjectSettingsSheet: NSObject, NSTextFieldDelegate, NSTextViewDeleg
         save.textView = desc
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let footer = hstack([folder, spacer, cancel, save], spacing: 8)
+        let footerViews: [NSView] = p.isCloud ? [spacer, cancel, save] : [folder, spacer, cancel, save]
+        let footer = hstack(footerViews, spacing: 8)
         footer.alignment = .centerY
         cancel.widthAnchor.constraint(greaterThanOrEqualToConstant: 76).isActive = true
         save.widthAnchor.constraint(equalTo: cancel.widthAnchor).isActive = true

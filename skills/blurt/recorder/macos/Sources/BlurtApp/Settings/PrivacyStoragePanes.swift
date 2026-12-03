@@ -772,6 +772,7 @@ struct StoragePane: View {
     @StateObject var m = StorageModel()
     @ObservedObject private var oss = OSSStore.shared
     @ObservedObject private var auth = TeamAuthStore.shared
+    @ObservedObject private var teamSync = TeamSyncStore.shared
     /// What the confirmation is about: only turning on automatic deletion asks (it deletes on its own from then on).
     enum Ask: Identifiable {
         case auto(Int)
@@ -818,15 +819,22 @@ struct StoragePane: View {
     }
 
     @ViewBuilder var cloudGroup: some View {
+        let busy = oss.syncing || teamSync.pulling || teamSync.activeSyncCount > 0
+        let hasError = (oss.lastError != nil) || (teamSync.lastPullError != nil) || (teamSync.failedSyncCount > 0)
         SettingsGroup("storage.cloud", content: {
             SettingRow("storage.cloud_sync", detail: cloudDetail, icon: "icloud",
-                       detailColor: oss.lastError != nil ? Color.brandAttnInk : nil) {
-                if oss.syncing {
+                       detailColor: hasError ? Color.brandAttnInk : nil) {
+                if busy {
                     BrandSpinnerView(size: 10)
                 } else {
-                    Button(T("settings.storage.cloud.sync_now")) { oss.syncNow(full: false) }
-                        .buttonStyle(SettingsOutlinedButtonStyle())
-                        .disabled(!oss.isActive)
+                    Button(T("settings.storage.cloud.sync_now")) {
+                        teamSync.retryAllFailed()
+                        teamSync.enqueueUnsyncedLocalItems()
+                        teamSync.pullNow()
+                        oss.syncNow(full: false)
+                    }
+                    .buttonStyle(SettingsOutlinedButtonStyle())
+                    .disabled(!(auth.signedIn || oss.isActive))
                 }
             }
         })
@@ -845,10 +853,17 @@ struct StoragePane: View {
 
     var cloudDetail: String {
         if let err = oss.lastError, !err.isEmpty { return err }
-        if oss.syncing { return T("settings.storage.cloud.syncing") }
+        if let err = teamSync.lastPullError, !err.isEmpty { return err }
+        if teamSync.failedSyncCount > 0 {
+            return TP("settings.storage.cloud.failed_items", teamSync.failedSyncCount)
+        }
+        if oss.syncing || teamSync.pulling || teamSync.activeSyncCount > 0 {
+            return T("settings.storage.cloud.syncing")
+        }
         guard auth.signedIn || oss.isActive else { return T("settings.storage.cloud.sync.detail") }
-        if oss.syncedFiles > 0 {
-            return T("settings.storage.cloud.team_synced", TP("settings.storage.cloud.files_count", oss.syncedFiles))
+        let count = max(teamSync.syncedCount, oss.syncedFiles)
+        if count > 0 {
+            return T("settings.storage.cloud.team_synced", TP("settings.storage.cloud.files_count", count))
         }
         return T("settings.storage.cloud.team_connected")
     }

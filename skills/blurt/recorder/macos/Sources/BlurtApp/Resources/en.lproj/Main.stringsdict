@@ -551,5 +551,21 @@
 			<string>%ld items</string>
 		</dict>
 	</dict>
+	<key>main.organize.created</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>Created %ld item</string>
+			<key>other</key>
+			<string>Created %ld items</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

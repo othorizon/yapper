@@ -684,10 +684,18 @@ def _project_stores() -> list[tuple[str, Path]]:
     reg = load_json(blurt_home() / "projects.json", {})
     if not isinstance(reg, dict):
         return out
+    cloud_root = real(blurt_home() / "cloud")
     for entry in reg.get("projects") or []:
         if not isinstance(entry, dict) or not entry.get("id") or not entry.get("path"):
             continue
+        if entry.get("cloud"):
+            continue
         p = real(entry["path"])
+        try:
+            if p.is_relative_to(cloud_root):
+                continue
+        except AttributeError:
+            pass
         store_dir = p / ".blurt"
         if store_dir.is_dir():
             out.append((str(entry["id"]), store_dir))
@@ -1266,10 +1274,84 @@ def sync_team_files(server_url: str, access_token: str, *, full: bool = False,
     }
 
 
+def cleanup_team_synced(server_url: str, access_token: str, *, days: int | None = None,
+                        dry_run: bool = False, trash: bool = False, user_prefix: str = "") -> dict:
+    """Safely clean up local media older than `days` after confirming committed `file_id` receipts with Team Server."""
+    import team_client  # noqa: PLC0415
+
+    cfg = _team_oss_cfg(server_url, user_prefix=user_prefix)
+    limit_days = clamp_cleanup_days(days if days is not None else cfg.cleanup_days)
+    if limit_days <= 0:
+        return {"ok": True, "deleted": 0, "bytes": 0, "paths": [], "dry_run": dry_run}
+    if trash and not dry_run and sys.platform != "darwin":
+        raise OSSError("oss_trash_unsupported", "System Trash is unavailable")
+    cutoff = time.time() - limit_days * 86400
+    client = team_client.TeamClient(server_url, access_token, timeout=30.0)
+    prefix = source_prefix(cfg)
+    lock = blurt_home() / ".oss-state.lock"
+    with file_lock(lock):
+        paths = list(_load_state(cfg)["files"])
+    deleted_paths: list[str] = []
+    freed_bytes = 0
+    errors: list[tuple[str, str]] = []
+    for receipt_id in paths:
+        p = Path(receipt_id)
+        if not p.is_absolute():
+            continue
+        try:
+            if not _is_cleanup_eligible(p):
+                continue
+            logical = remote_key_for_path(p, prefix)
+            with _path_lock(logical.removeprefix(prefix + "/")):
+                entry = _entry(cfg, receipt_id)
+                fid = str(entry.get("file_id") or "").strip()
+                stat = p.stat()
+                if not fid or stat.st_mtime > cutoff or entry.get("logical") != logical:
+                    continue
+                if (entry.get("mtime_ns") != stat.st_mtime_ns or entry.get("size") != stat.st_size
+                        or entry.get("sha256") != _file_digest(p)):
+                    if not dry_run:
+                        _record(cfg, receipt_id, {**entry, "etag": "", "file_id": ""})
+                    continue
+                try:
+                    client.presign_download(fid)
+                except team_client.TeamError:
+                    _record(cfg, receipt_id, {**entry, "etag": "", "file_id": "", "error": "oss_archive_changed"})
+                    raise OSSError("oss_archive_changed", f"Cloud copy missing: {p}") from None
+                current = p.stat()
+                if not _is_cleanup_eligible(p) or not _same_file_version(stat, current):
+                    continue
+                if not dry_run:
+                    if trash:
+                        _move_to_trash(p)
+                    else:
+                        p.unlink()
+                deleted_paths.append(str(p))
+                freed_bytes += stat.st_size
+        except (OSSError, OSError, subprocess.SubprocessError) as e:
+            errors.append((getattr(e, "code", "oss_cleanup_failed"), str(e)))
+    if not dry_run:
+        with file_lock(lock):
+            state = _load_state(cfg)
+            state.update(last_cleanup=now_iso(), cleanup_error=next((code for code, _ in errors if code != "oss_archive_changed"), None))
+            save_json(_state_file(), state)
+    return {"ok": not errors, "code": errors[0][0] if errors else None, "error": "; ".join(e for _, e in errors[:3]) or None,
+            "deleted": len(deleted_paths), "bytes": freed_bytes, "paths": deleted_paths, "dry_run": dry_run}
+
+
 def status_summary() -> dict:
     cfg = load_oss_config()
-    st = _load_state(cfg if cfg.bucket and cfg.endpoint else None)
-    files_map = {p: e for p, e in st["files"].items() if isinstance(e, dict) and e.get("etag")}
+    if cfg.bucket and cfg.endpoint:
+        st = _load_state(cfg)
+    else:
+        raw_state = load_json(_state_file(), None)
+        if isinstance(raw_state, dict) and isinstance(raw_state.get("target"), dict) and raw_state["target"].get("preset") == "team-presigned":
+            t = raw_state["target"]
+            cfg = _team_oss_cfg(str(t.get("endpoint") or ""), user_prefix=str(t.get("prefix") or ""))
+            st = _load_state(cfg)
+        else:
+            st = _load_state(None)
+    files_map = {p: e for p, e in st["files"].items() if isinstance(e, dict) and (e.get("etag") or e.get("file_id"))}
     total_bytes = sum(int(v.get("size") or 0) for v in files_map.values() if isinstance(v, dict))
     error_code = (st.get("cleanup_error") or st.get("last_error")
                   or next((e["error"] for e in st["files"].values() if e.get("error")), None))
@@ -1340,6 +1422,7 @@ def main(argv: list[str] | None = None) -> None:
 
     s = sub.add_parser("cleanup")
     s.add_argument("--stdin", action="store_true")
+    s.add_argument("--team-stdin", action="store_true")
     s.add_argument("--days", type=int, default=None)
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--trash", action="store_true")
@@ -1362,6 +1445,13 @@ def main(argv: list[str] | None = None) -> None:
             if args.cmd == "sync":
                 only = [Path(x) for x in args.path] if args.path else None
                 res = sync_team_files(server_url, access_token, full=args.full, only_paths=only, user_prefix=user_prefix)
+                _emit(res)
+                if not res.get("ok"):
+                    sys.exit(1)
+                return
+            if args.cmd == "cleanup":
+                res = cleanup_team_synced(server_url, access_token, days=args.days, dry_run=args.dry_run,
+                                          trash=args.trash, user_prefix=user_prefix)
                 _emit(res)
                 if not res.get("ok"):
                     sys.exit(1)

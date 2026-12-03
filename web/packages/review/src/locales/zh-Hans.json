@@ -155,6 +155,8 @@
   "handoff.copied.instruction": "已复制指令 · {id}",
   "handoff.copied.full": "已复制全文 · {id}",
   "handoff.missing_files": "部分文件在本机和云端都找不到。",
+  "handoff.syncing": "正在同步到云端，完成后可复制。",
+  "handoff.sync_failed": "云端同步失败，请重新同步后再复制。",
   "handoff.failed": "无法复制指令",
   "project.label": "项目",
   "project.move_to_project": "移到项目…",

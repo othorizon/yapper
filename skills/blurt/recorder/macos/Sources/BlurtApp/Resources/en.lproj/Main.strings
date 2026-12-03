@@ -139,7 +139,7 @@
 "main.empty.discarded.detail" = "Items you discard with ⌫ stay here, and you can restore them any time.";
 "main.empty.filters_on" = "Filters are on: %@.";
 "main.empty.first" = "No items yet";
-"main.empty.first.detail" = "Open a project folder, then record or take snaps to add items.";
+"main.empty.first.detail" = "Create a project, then record, take a snap or leave a voice note to add items.";
 "main.empty.inbox_zero" = "Nothing needs your attention";
 "main.empty.inbox_zero.detail" = "New items and finished agent work appear here.";
 "main.empty.no_index" = "Items not loaded yet";
@@ -334,6 +334,7 @@
 "main.place.all" = "All Items";
 "main.place.inbox" = "Inbox";
 "main.place.progress" = "In Progress";
+"main.place.shared" = "Shared with Me";
 "main.place.project" = "Project";
 "main.place.session" = "Recording";
 
@@ -749,7 +750,7 @@
 "main.drop.add_to" = "Add to “%@”";
 "main.drop.file_to" = "File to “%@”";
 "main.drop.read_only" = "Read-only item. Drop above the list to make a new one.";
-"main.drop.folders" = "To open a folder as a project, drop it on the sidebar.";
+"main.drop.folders" = "Folders can’t be added. Drop pictures or files instead.";
 "main.drop.folders_skipped" = "%@ · folder skipped";
 "main.drop.added" = "Added to “%@” · %@";
 "main.drop.added_undo" = "Add to “%@”";
@@ -789,3 +790,20 @@
 "main.error.oss_archive_changed" = "A cloud copy changed or is missing. The local file was kept. Sync again.";
 "main.error.oss_missing_files" = "Some files are missing from both this device and cloud storage.";
 "main.error.oss_paused" = "Cloud storage settings changed. Try again.";
+
+"main.sidebar.shared_projects" = "Shared Projects";
+"main.sidebar.new_project.tip" = "Create a project (⇧⌘N)";
+"main.empty.shared" = "No shared items yet";
+"main.empty.shared.detail" = "Items teammates share with you appear here.";
+"main.empty.shared_project.detail" = "Items added to this shared project appear here.";
+"main.keys.new_project" = "New project";
+"main.new_project.title" = "New Project";
+"main.new_project.subtitle" = "Items in this project sync to your team’s cloud storage.";
+"main.new_project.key_hint" = "Optional · used in item IDs";
+"main.new_project.key_placeholder" = "Auto";
+"main.new_project.create" = "Create";
+"main.project.delete" = "Delete Project…";
+"main.project.delete_confirm.title" = "Delete “%@”?";
+"main.project.delete_confirm.message" = "Items in this project will move to Unassigned, and project sharing will end. This can’t be undone.";
+"main.project.delete_confirm.action" = "Delete Project";
+"main.project.deleted" = "Deleted “%@”";

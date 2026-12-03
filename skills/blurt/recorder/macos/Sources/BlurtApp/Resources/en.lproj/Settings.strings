@@ -27,7 +27,7 @@
 "settings.general.login" = "Open Yapper at login";
 "settings.general.none" = "Unassigned — pick a project later";
 "settings.general.open_unassigned" = "Show Unassigned in Finder";
-"settings.general.projects.hint" = "Each project is a folder, and its items are saved in that folder.";
+"settings.general.projects.hint" = "Projects and items sync to your team’s cloud storage and can be shared with teammates.";
 "settings.general.recording" = "Recording";
 "settings.general.remove.help" = "Remove from Yapper (the folder and its items stay)";
 "settings.general.system_audio" = "Record system audio";
@@ -488,7 +488,7 @@
 "settings.projects.key_help" = "Item IDs in this project start with %@.";
 "settings.projects.missing" = "Folder not found";
 "settings.projects.in" = "in %@";
-"settings.projects.empty" = "No projects yet. Add a folder to file snaps and voice notes in it.";
+"settings.projects.empty" = "No projects yet. Create a project to file recordings, snaps and voice notes.";
 "settings.projects.more" = "More";
 "settings.kw.projects.capture_into" = "project, folder, inbox, unassigned, where, destination, current project, snaps, voice notes";
 "settings.kw.projects.list" = "folder, repo, repository, add project, remove project, unassigned, key";
@@ -525,7 +525,7 @@
 "settings.storage.model.vad_use" = "For local models";
 "settings.projects.capture_heading" = "Snaps and voice notes";
 "settings.projects.capture_row" = "Save new snaps and voice notes to";
-"settings.projects.list_heading" = "Project folders";
+"settings.projects.list_heading" = "Projects";
 
 /* Copy text from screen (⌥C): the second reading (ScreenTextRefine) */
 "settings.general.screen_text" = "More accurate recognition";
@@ -758,3 +758,30 @@
 "settings.privacy.cloud_paused" = "Cloud sync is off. Previously uploaded files may still be in cloud storage.";
 "settings.privacy.agent_receives" = "What you hand to an agent is sent to it.";
 "settings.storage.cloud.probe_kept" = "Read and write access verified. The test file could not be deleted.";
+
+/* Account pane */
+"settings.kit.account" = "Account";
+"settings.kw.pane.account" = "account, team, sign out, quota, tokens, usage, MCP, token, server";
+"settings.account.manage" = "Manage Account…";
+"settings.account.section.profile" = "Profile";
+"settings.account.section.usage" = "Usage & Quota";
+"settings.account.section.mcp" = "MCP Access";
+"settings.account.user" = "Signed-in account";
+"settings.account.user.detail" = "Signed-in team member and server.";
+"settings.account.user.loading" = "Loading account details…";
+"settings.account.quota" = "Usage";
+"settings.account.quota.detail" = "Team model and speech quota.";
+"settings.account.quota.tokens" = "Model tokens: %1$@ / %2$@";
+"settings.account.quota.asr" = "Speech: %1$@ / %2$@ sec";
+"settings.account.refresh" = "Refresh";
+"settings.account.mcp.endpoint" = "Endpoint";
+"settings.account.mcp.detail" = "Use a token to connect a local or remote agent to your team’s items over MCP.";
+"settings.account.mcp.new_token_notice" = "Copy this token now. It won’t be shown again.";
+"settings.account.mcp.loading" = "Loading tokens…";
+"settings.account.mcp.empty" = "No MCP tokens yet.";
+"settings.account.mcp.created" = "Created %@";
+"settings.account.mcp.last_used" = "Last used %@";
+"settings.account.mcp.revoke" = "Revoke";
+"settings.kw.account.user" = "account, sign out, logout, server, email";
+"settings.kw.account.quota" = "quota, usage, tokens, speech, ASR, limit";
+"settings.kw.account.mcp" = "MCP, token, key, agent, remote, endpoint, revoke";

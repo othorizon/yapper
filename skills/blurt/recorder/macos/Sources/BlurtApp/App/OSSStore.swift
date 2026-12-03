@@ -235,7 +235,29 @@ final class OSSStore: ObservableObject {
     /// Run `oss_sync.py cleanup --trash` (only removes confirmed-synced local files older than cleanupDays).
     func runCleanup() {
         guard isActive, config.cleanupDays > 0, Scripts.has("oss_sync.py") else { return }
-        guard !cleaning, let stdin = Self.credentialsStdinData() else { return }
+        guard !cleaning else { return }
+        if let team = TeamAuthStore.currentCredentials() {
+            guard let stdin = try? JSONSerialization.data(withJSONObject: [
+                "server_url": team.serverURL,
+                "access_token": team.accessToken,
+                "user_prefix": team.userPrefix,
+            ]) else { return }
+            cleaning = true
+            let current = transfers
+            Scripts.call("oss_sync.py", ["cleanup", "--trash", "--team-stdin"], stdin: stdin, timeout: 120,
+                         cancellation: current, idleTimeout: true) { [weak self] result in
+                guard let self, self.transfers === current else { return }
+                self.cleaning = false
+                switch result {
+                case .success: self.refreshStatus()
+                case .failure(let error):
+                    NSLog("blurt team cloud cleanup: %@", error.message)
+                    self.lastError = error.localized
+                }
+            }
+            return
+        }
+        guard let stdin = Self.credentialsStdinData() else { return }
         cleaning = true
         let current = transfers
         Scripts.call("oss_sync.py", ["cleanup", "--trash", "--stdin"], stdin: stdin, timeout: 120,

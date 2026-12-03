@@ -19,13 +19,11 @@ import AppKit
 import BlurtCore
 
 enum Scope: Hashable {
-    case inbox, inProgress, unassigned, all
+    case inbox, inProgress, unassigned, shared, all
     /// the Dictation page (DictationPage.swift): no item rows
     case dictation
     /// Home (HomePage.swift): what Blurt does, each with its switch and key, and what you made lately
     case home
-    /// Team Workspace (TeamWorkspaceView.swift): team projects, shared items, quotas and MCP tokens
-    case team
     /// the cards under the notch and the used ones (CardsPage.swift)
     case cards
     /// the phones paired with this Mac (PhonePage.swift)
@@ -40,10 +38,10 @@ enum Scope: Hashable {
         case .inbox: return "inbox"
         case .inProgress: return "progress"
         case .unassigned: return "unassigned"
+        case .shared: return "shared"
         case .all: return "all"
         case .dictation: return "dictation"
         case .home: return "home"
-        case .team: return "team"
         case .cards: return "cards"
         case .phone: return "phone"
         case .screenText: return "screen_text"
@@ -57,10 +55,10 @@ enum Scope: Hashable {
         case "inbox": self = .inbox
         case "progress": self = .inProgress
         case "unassigned": self = .unassigned
+        case "shared": self = .shared
         case "all": self = .all
         case "dictation": self = .dictation
         case "home": self = .home
-        case "team": self = .team
         case "cards": self = .cards
         case "phone": self = .phone
         case "screen_text": self = .screenText
@@ -74,13 +72,13 @@ enum Scope: Hashable {
     /// A page of its own in place of the items' list and detail: nothing of the items (rows, filters, the Item menu)
     /// applies there.
     var isPage: Bool {
-        switch self { case .dictation, .home, .team, .cards, .phone, .screenText: return true; default: return false }
+        switch self { case .dictation, .home, .cards, .phone, .screenText: return true; default: return false }
     }
     /// The capability a place belongs to (nil: Home, always there): with it off the place is not in the sidebar, and
     /// a window that remembers being there opens on Home.
     var capability: Capability? {
         switch self {
-        case .home, .team: return nil
+        case .home: return nil
         case .dictation: return .dictation
         case .cards: return .cards
         case .phone: return .phone
@@ -90,12 +88,11 @@ enum Scope: Hashable {
     }
     /// Every place is the one dense list (one row grammar: kind, id, title, state, date) — no column table anywhere.
     var isTable: Bool { false }
-    /// How the place groups its rows (ListSections): the Inbox by project (the one project order, Unassigned last), so a
-    /// row never repeats its project's name; In Progress, All Items and a project by state, what needs you first, so a
-    /// row needs no state mark at rest. Unassigned keeps its suggested-project runs; a session its capture order.
+    /// How the place groups its rows (ListSections): the Inbox and Shared with Me by project (the one project order,
+    /// Unassigned last), so a row never repeats its project's name; In Progress, All Items and a project by state.
     var grouping: Grouping {
         switch self {
-        case .inbox: return .project
+        case .inbox, .shared: return .project
         case .inProgress, .all, .project: return .state
         default: return .none
         }
@@ -121,7 +118,15 @@ enum IndexState: Equatable {
 struct ProjectEntry: Equatable {
     let id: String, name: String, key: String, path: URL
     let registered: Bool, exists: Bool, pinned: Bool
+    var isCloud = false
+    var permission = "owner"
+    var visibility = "private"
+    var ownerName = ""
     var open = 0, inbox = 0
+
+    var canEdit: Bool { !isCloud || permission == "owner" || permission == "write" }
+    var isOwner: Bool { !isCloud || permission == "owner" }
+    var isSharedWithMe: Bool { isCloud && permission != "owner" }
 }
 
 final class MainModel {
@@ -147,6 +152,7 @@ final class MainModel {
 
     private(set) var uids: [String] = []
     private(set) var counts = IndexCounts()
+    private(set) var sharedCount = 0
     private(set) var projects: [ProjectEntry] = []
     private(set) var jobs: [Job] = []            // active ones for this place (and failures waiting), newest first
     /// the recordings this place lists at the top (BlurtCore Recordings.listed): their organising jobs are their rows,
@@ -188,6 +194,7 @@ final class MainModel {
     private let pageSize = 100
     private var version = 0
     private var poll: Timer?
+    private var teamSyncObserver: NSObjectProtocol?
 
     /// Called after every reload (rows may have changed) / when the sidebar's data changed / the jobs changed.
     var onReload: (() -> Void)?
@@ -219,10 +226,10 @@ final class MainModel {
     /// The place has no rows and no search or filter emptied it: the empty state owns the window (no detail, no
     /// filter line, no counts beside the title).
     var placeIsEmpty: Bool { rowCount == 0 && !filtered }
-    /// Whether a project's folder is gone (moved, renamed, an unplugged disk).
+    /// Whether a project's folder is gone (moved, renamed, an unplugged disk). Cloud projects never have missing folders.
     func folderMissing(_ p: String) -> Bool {
         if testMissing == p { return true }
-        guard let e = project(id: p), e.registered else { return false }
+        guard let e = project(id: p), e.registered, !e.isCloud else { return false }
         return !FileManager.default.fileExists(atPath: e.path.path)
     }
 
@@ -241,9 +248,17 @@ final class MainModel {
     init() {
         open()
         poll = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in self?.tick() }
+        teamSyncObserver = NotificationCenter.default.addObserver(forName: TeamSyncStore.changed, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.reloadSidebar()
+            if self.scope == .shared { self.reload() }
+        }
     }
 
-    deinit { poll?.invalidate() }
+    deinit {
+        poll?.invalidate()
+        teamSyncObserver.map(NotificationCenter.default.removeObserver)
+    }
 
     // MARK: index lifecycle
 
@@ -344,7 +359,7 @@ final class MainModel {
         case .unassigned: q.project = "inbox"; q.bySuggestion = true     // each suggested project's items together
         case .project(let p): q.project = p
         case .session(let s): q.session = s; if sort == "updated" && !ascending { q.sort = "t_start" }
-        case .all, .dictation, .home, .team, .cards, .phone, .screenText: break
+        case .shared, .all, .dictation, .home, .cards, .phone, .screenText: break
         }
         return q
     }
@@ -357,11 +372,14 @@ final class MainModel {
     func reloadSidebar() {
         let byID = Dictionary(((try? reader?.projects()) ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         counts = (try? reader?.counts()) ?? IndexCounts()
+        let sharedSet = MainActor.assumeIsolated { TeamSyncStore.shared.sharedWithMeUIDs }
+        sharedCount = sharedSet.isEmpty ? 0 : ((try? reader?.items(uids: Array(sharedSet))) ?? []).filter { !$0.discarded }.count
         // the user's own order (ProjectStore.ordered): pinned, then as they dragged them, a folder opened last; using a
         // project never moves it, so ⌘5–⌘9 keep going to the same five (the capture switcher keeps recency)
         var list = ProjectStore.shared.ordered.map { p -> ProjectEntry in
-            var e = ProjectEntry(id: p.id, name: p.name, key: p.key, path: p.path, registered: true, exists: p.exists && testMissing != p.id,
-                                 pinned: p.pinned)
+            var e = ProjectEntry(id: p.id, name: p.name, key: p.key, path: p.path, registered: true,
+                                 exists: (p.isCloud || p.exists) && testMissing != p.id, pinned: p.pinned,
+                                 isCloud: p.isCloud, permission: p.permission, visibility: p.visibility, ownerName: p.ownerName)
             e.open = byID[p.id]?.openItems ?? 0
             e.inbox = byID[p.id]?.inbox ?? 0
             return e
@@ -383,8 +401,12 @@ final class MainModel {
             }
         }
         // folders the index found that aren't opened as projects (v0.6 workspaces): listed, dimmed, with their items
+        // (skip cloud mirror cache folders: those are managed exclusively by TeamSyncStore / ProjectStore.syncCloud)
+        let cloudPrefix = BlurtPaths.home.appendingPathComponent("cloud").standardizedFileURL.path
         let known = Set(list.map(\.id))
-        for r in byID.values.sorted(by: { $0.name < $1.name }) where testEmpty == nil && !r.isInbox && !known.contains(r.id) && (r.openItems > 0 || r.inbox > 0) {
+        for r in byID.values.sorted(by: { $0.name < $1.name })
+            where testEmpty == nil && !r.isInbox && !known.contains(r.id) && (r.openItems > 0 || r.inbox > 0)
+                  && !URL(fileURLWithPath: r.path).standardizedFileURL.path.hasPrefix(cloudPrefix) {
             var e = ProjectEntry(id: r.id, name: r.name, key: r.key, path: URL(fileURLWithPath: r.path), registered: false,
                                  exists: FileManager.default.fileExists(atPath: r.path), pinned: false)
             e.open = r.openItems
@@ -426,18 +448,22 @@ final class MainModel {
         pages.removeAll()
         overrides.removeAll()
         let emptied = testEmpty.map { !["no_results", "no_match"].contains($0) } ?? false
+        let sharedSet: Set<String>? = scope == .shared ? MainActor.assumeIsolated { TeamSyncStore.shared.sharedWithMeUIDs } : nil
         if scope.isPage || emptied {
             uids = []
             rowKeys = []
         } else if grouping != .none {
-            let rows = (try? reader?.uidGroups(query)) ?? []
+            var rows = (try? reader?.uidGroups(query)) ?? []
+            if let sharedSet { rows = rows.filter { sharedSet.contains($0.uid) } }
             let byProject = grouping == .project
             let g = ListSections.grouped(rows.map { (uid: $0.uid, key: byProject ? $0.project : $0.state) },
                                          rank: byProject ? ListSections.projectRank(projects.map(\.id)) : ListSections.stateRank)
             uids = g.uids
             rowKeys = g.keys
         } else {
-            uids = (try? reader?.uids(query)) ?? []
+            var list = (try? reader?.uids(query)) ?? []
+            if let sharedSet { list = list.filter { sharedSet.contains($0) } }
+            uids = list
             rowKeys = []
         }
         recut()
@@ -447,7 +473,11 @@ final class MainModel {
             kinds = []; state = nil; text = ""
             let q = query
             kinds = k; state = s; text = t
-            placeTotal = (try? r.count(q)) ?? 0
+            if let sharedSet {
+                placeTotal = ((try? r.uids(q)) ?? []).filter { sharedSet.contains($0) }.count
+            } else {
+                placeTotal = (try? r.count(q)) ?? 0
+            }
         } else {
             placeTotal = rowCount
         }
@@ -525,11 +555,16 @@ final class MainModel {
     /// Filter menu's counts.
     func kindCounts() -> [String: Int] {
         guard let r = reader, !scope.isPage else { return [:] }
+        let sharedSet: Set<String>? = scope == .shared ? MainActor.assumeIsolated { TeamSyncStore.shared.sharedWithMeUIDs } : nil
         var out: [String: Int] = [:]
         for k in ["issue", "idea", "note", "task"] {
             var q = query
             q.kinds = [k]
-            out[k] = try? r.count(q)
+            if let sharedSet {
+                out[k] = ((try? r.uids(q)) ?? []).filter { sharedSet.contains($0) }.count
+            } else {
+                out[k] = try? r.count(q)
+            }
         }
         return out
     }
@@ -552,10 +587,10 @@ final class MainModel {
         case .inbox: return T("main.place.inbox")
         case .inProgress: return T("main.place.progress")
         case .unassigned: return T("project.inbox")
+        case .shared: return T("main.place.shared")
         case .all: return T("main.place.all")
         case .dictation: return T("dictation.history.sidebar")
         case .home: return T("home.title")
-        case .team: return T("team.toolbar.title")
         case .cards: return T("cards.title")
         case .phone: return T("feature.phone")
         case .screenText: return T("feature.screen_text")

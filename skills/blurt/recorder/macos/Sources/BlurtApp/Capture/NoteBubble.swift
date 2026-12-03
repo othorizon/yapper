@@ -2245,7 +2245,8 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
             emit(["event": "note_pick_missing", "n": s.n, "project": p.id, "deferred": staged])
             return refreshStatus()
         }
-        if s.project != p?.id { snapper.retarget(s, to: p?.id) }
+        let targetID: String? = p?.id ?? ((Capability.projectsShown && TeamAuthStore.currentCredentials() != nil) ? "inbox" : nil)
+        if s.project != targetID { snapper.retarget(s, to: targetID) }
         closePick()
         refreshStatus()
     }

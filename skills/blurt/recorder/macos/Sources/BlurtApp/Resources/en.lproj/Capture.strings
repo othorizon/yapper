@@ -49,7 +49,7 @@
 "capture.drawer.inbox_sub" = "Pick a project later";
 "capture.drawer.missing_toast" = "“%@” folder not found · Card kept";
 "capture.drawer.more" = "More…";
-"capture.drawer.no_projects" = "No projects yet · Open a folder as a project";
+"capture.drawer.no_projects" = "No projects yet · Create a project";
 "capture.drawer.none_sub" = "Recordings go to Unassigned; snaps stay as cards under the notch";
 "capture.drawer.open_failed" = "Couldn’t open that folder as a project";
 "capture.drawer.open_message" = "Choose a folder. Items are saved in it.";

@@ -289,30 +289,45 @@ final class CommandPalette: NSObject, NSTableViewDataSource, NSTableViewDelegate
         func tip(_ key: String) -> String { T(key, "").trimmingCharacters(in: .whitespaces) }
         var out: [Entry] = []
         if has {
+            let editableItems = items.filter { c.editable($0) }
+            let canCopy = c.handOffBlocker(items) == nil && items.contains { c.copyable($0) }
+            let canShare = items.count == 1 && !items[0].discarded
+                && MainActor.assumeIsolated { TeamSyncStore.shared.canManageShares(item: items[0].uid) }
+            let hasFailedSync = MainActor.assumeIsolated {
+                items.contains { if case .failed = TeamSyncStore.shared.syncState(for: $0.uid) { return true }; return false }
+            }
             out += [
                 // the Handed off ring, as the state actions below show the state each leads to — as a template, in the
                 // same quiet ink as its neighbours (the selection highlight marks the active row). One row for the
                 // one command: Copy Instruction for Agent is ⌘↩, with no second name under ⇧⌘C.
                 Entry(T("main.menu.start_session"), image: Self.template(Look.target("handed_off", size: 14)), keys: "⌘↩", hint: T("main.toolbar.handoff.tip"),
-                      kind: .command, mutates: false, enabled: true, section: .selected, pinned: true) { c.handOffSelection() },
-                e(T("main.cmd.copy_full"), "doc.on.doc", "⇧⌘C", hint: T("main.palette.hint.copy_full"), section: .selected) { c.mCopyFull() },
+                      kind: .command, mutates: false, enabled: canCopy, section: .selected, pinned: true) { c.handOffSelection() },
+                e(T("main.cmd.copy_full"), "doc.on.doc", "⇧⌘C", hint: T("main.palette.hint.copy_full"), section: .selected, enabled: canCopy) { c.mCopyFull() },
+                e(T("team.share.menu"), "person.badge.plus", section: .selected, enabled: canShare) { c.mShareItem() },
+                e(T("team.sync.retry"), "arrow.clockwise.icloud", section: .selected, enabled: hasFailedSync) { c.mRetrySync() },
             ]
             // K3: what the selection can do from its state (hand off is above); the hint goes to the footer
             // the same marks as the ring's menu (the shape of the state each leads to), so ⌘K and the menu read alike
-            out += StateMenu.actions(for: items, canHandOff: false).map { a in
-                Entry(StateMenu.title(a), image: StateMenu.icon(a, items, size: 14), keys: a == "discard" ? "⌫" : Lifecycle.keyLabel(a),
-                      hint: StateMenu.hint(a, items), mutates: true, enabled: Scripts.canWrite, section: .selected, pinned: true) { c.apply(a, to: items) }
+            if !editableItems.isEmpty {
+                out += StateMenu.actions(for: editableItems, canHandOff: false).map { a in
+                    Entry(StateMenu.title(a), image: StateMenu.icon(a, editableItems, size: 14), keys: a == "discard" ? "⌫" : Lifecycle.keyLabel(a),
+                          hint: StateMenu.hint(a, editableItems), mutates: true, enabled: Scripts.canWrite, section: .selected, pinned: true) { c.apply(a, to: editableItems) }
+                }
             }
             out += [
-                e(T("main.palette.move_pick"), "folder", "M", section: .selected, pinned: true, enabled: Scripts.canWrite) {
+                e(T("main.palette.move_pick"), "folder", "M", section: .selected, pinned: true, enabled: Scripts.canWrite && !editableItems.isEmpty) {
                     DispatchQueue.main.async { c.pickProject() }
                 },
                 e(T("main.menu.export_bundle"), "archivebox", section: .selected) { c.mExportBundle() },
                 e(T("main.menu.quick_look"), "eye", T("main.keys.space"), section: .selected) { c.list.toggleQuickLook() },
-                e(T("action.reveal_in_finder"), "arrow.up.forward.app", "⇧⌘R", section: .selected) { c.mReveal() },
-                e(T("action.copy_path"), "link", "⌥⌘C", section: .selected) { c.copyPaths() },
-                e(T("main.menu.rename"), "pencil", "E", section: .selected) { c.renameSelection() },
+                e(T("main.menu.rename"), "pencil", "E", section: .selected, enabled: items.count == 1 && !editableItems.isEmpty) { c.renameSelection() },
             ]
+            if TeamAuthStore.currentCredentials() == nil {
+                out += [
+                    e(T("action.reveal_in_finder"), "arrow.up.forward.app", "⇧⌘R", section: .selected) { c.mReveal() },
+                    e(T("action.copy_path"), "link", "⌥⌘C", section: .selected) { c.copyPaths() },
+                ]
+            }
         }
         // every capability's commands and places while it is on (BlurtCore Capabilities.swift), in the sidebar's order;
         // Settings' panes by name, so "phone" or "shortcuts" typed here goes straight there
@@ -335,8 +350,9 @@ final class CommandPalette: NSObject, NSTableViewDataSource, NSTableViewDelegate
                 e(T("main.place.inbox"), "tray", "⌘1", kind: .place, section: .go, pinned: true) { c.go(.inbox) },
                 e(T("main.place.progress"), "circle.righthalf.filled", "⌘2", kind: .place, section: .go, pinned: true) { c.go(.inProgress) },
                 e(T("project.inbox"), "tray.2", "⌘3", kind: .place, section: .go) { c.go(.unassigned) },
+                e(T("main.place.shared"), "person.2", kind: .place, section: .go) { c.go(.shared) },
                 e(T("main.place.all"), "list.bullet.rectangle", "⌘4", kind: .place, section: .go, pinned: true) { c.go(.all) },
-                e(T("project.open_folder"), "folder.badge.plus", "⌘O") { c.openFolder() },
+                e(T("project.new_project"), "folder.badge.plus", "⇧⌘N") { c.newProject() },
                 e(T("main.palette.switch_project"), "arrow.left.arrow.right", hk(.project)) { AppEnvironment.island?.showSwitcher() },
                 e(T("main.empty.clear_filters"), "line.3.horizontal.decrease.circle", enabled: c.model.filtered) { c.clearFilters() },
                 e(T("menu.rescan"), "arrow.clockwise") { c.model.scan() },
@@ -362,17 +378,20 @@ final class CommandPalette: NSObject, NSTableViewDataSource, NSTableViewDelegate
         }
         if AppEnvironment.settings != nil { out.append(e(T("menu.settings"), "gearshape", "⌘,") { AppEnvironment.settings?.show(pane: nil) }) }
         let current = ProjectStore.shared.currentID
+        let editableSelection = items.contains { c.editable($0) }
         for p in c.model.projects where p.registered && recording {
-            let path = (p.path.path as NSString).abbreviatingWithTildeInPath
-            out.append(e(p.name, "folder", hint: p.id == current ? T("main.project.current_count", path) : T("main.palette.project", path),
-                         kind: .place) { c.reveal(project: p.id) })
-            if has {
+            let subtitle = p.isCloud ? p.key : (p.path.path as NSString).abbreviatingWithTildeInPath
+            let hintText = p.id == current
+                ? (subtitle.isEmpty ? T("main.project.current_mark") : T("main.project.current_count", subtitle))
+                : (subtitle.isEmpty ? "" : T("main.palette.project", subtitle))
+            out.append(e(p.name, "folder", hint: hintText, kind: .place) { c.reveal(project: p.id) })
+            if has && editableSelection && p.canEdit {
                 out.append(e(T("main.palette.move_to", p.name), "folder", section: .selected, mutates: true) {
                     c.move(uids: items.map(\.uid), to: p.id)
                 })
             }
             // where new captures go: the user's pick, never a guess (K2)
-            if p.id != current {
+            if p.id != current && p.canEdit {
                 out.append(e(T("main.palette.use_project", p.name), "scope", hint: T("main.project.use.tip"), mutates: true) { c.useProject(p.id) })
             }
         }

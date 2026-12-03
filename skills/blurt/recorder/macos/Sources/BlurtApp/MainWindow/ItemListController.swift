@@ -1289,9 +1289,9 @@ final class ItemListController: NSViewController, NSTableViewDataSource, NSTable
         DispatchQueue.main.async { [weak self] in self?.view.layoutSubtreeIfNeeded(); self?.alignNotices() }
     }
 
-    /// "Can't find this folder" over a registered project whose folder is gone.
+    /// "Can't find this folder" over a registered local project whose folder is gone (never for cloud projects).
     func reloadMissing() {
-        guard case .project(let p) = model.scope, let e = model.project(id: p) else { missing.isHidden = true; return }
+        guard case .project(let p) = model.scope, let e = model.project(id: p), !e.isCloud else { missing.isHidden = true; return }
         // with no rows the empty state says it (and offers Locate) instead
         missing.isHidden = !e.registered || model.rowCount == 0 || FileManager.default.fileExists(atPath: e.path.path)
     }
@@ -1393,6 +1393,8 @@ final class ItemListController: NSViewController, NSTableViewDataSource, NSTable
                            buttons: model.counts.inbox > 0 ? [(T("main.empty.go_inbox"), 11)] : [], tone: .friendly)
             case .unassigned:
                 empty.show(symbol: nil, mark: true, title: T("main.empty.all_filed"), message: T("main.empty.all_filed.detail"))
+            case .shared:
+                empty.show(symbol: "person.2", title: T("main.empty.shared"), message: T("main.empty.shared.detail"))
             case .project(let p) where model.folderMissing(p):
                 let e = model.project(id: p)
                 empty.show(symbol: "questionmark.folder", title: T("main.missing.title_named", e?.name ?? model.scopeTitle),
@@ -1401,16 +1403,17 @@ final class ItemListController: NSViewController, NSTableViewDataSource, NSTable
                            link: (T("main.missing.remove"), 10), tone: .trouble)
             case .project(let p):
                 let current = ProjectStore.shared.currentID == p
+                let canEdit = model.project(id: p)?.canEdit ?? true
                 empty.show(symbol: nil, mark: true, title: T("main.empty.project"),
-                           message: T(current ? "main.empty.project.detail" : "main.empty.project.detail_other"),
-                           buttons: current ? [(T("main.action.record"), 3), (T("main.action.snap"), 4)]
-                                            : [(T("main.project.use"), 6), (T("main.action.record"), 3)])
+                           message: T(current ? "main.empty.project.detail" : (canEdit ? "main.empty.project.detail_other" : "main.empty.shared_project.detail")),
+                           buttons: !canEdit ? [] : (current ? [(T("main.action.record"), 3), (T("main.action.snap"), 4)]
+                                                             : [(T("main.project.use"), 6), (T("main.action.record"), 3)]))
             default:
-                // nothing captured anywhere yet: open a folder first — or, with projects already open, record
+                // nothing captured anywhere yet: create a project first — or, with projects already present, record
                 let noProjects = model.projects.filter(\.registered).isEmpty
                 empty.show(symbol: nil, mark: true, title: T("main.empty.first"),
                            message: T(noProjects ? "main.empty.first.detail" : "main.empty.project.detail"),
-                           buttons: noProjects ? [(T("project.open_folder"), 5), (T("main.action.record"), 3)]
+                           buttons: noProjects ? [(T("project.new_project"), 5), (T("main.action.record"), 3)]
                                                : [(T("main.action.record"), 3), (T("main.action.snap"), 4)])
             }
         }
@@ -1459,7 +1462,8 @@ final class ItemListController: NSViewController, NSTableViewDataSource, NSTable
                 return c
             }
             c.ring.set(it.state, label: Look.stateLabel(it))
-            c.ring.isEnabled = !it.legacy
+            let editable = !it.legacy && MainActor.assumeIsolated { TeamSyncStore.shared.canEdit(item: it.uid) }
+            c.ring.isEnabled = editable
             // a row shows its state only where the list doesn't already say it: never "new" (the default of a fresh
             // item), nothing in a list grouped by state (its header says it) — pointed at or selected, it shows
             // — except an item whose session ended without reporting back: its ring stays, as in the project list
@@ -1473,11 +1477,17 @@ final class ItemListController: NSViewController, NSTableViewDataSource, NSTable
             // one weight for every title: the groups already set new items apart (Linear's list); closed ones dim
             c.set(title: it.title, unread: false, dimmed: quiet, struck: false, hit: hit,
                   unreadable: it.unreadable)
+            let (syncState, isShared, ownerName) = MainActor.assumeIsolated {
+                (TeamSyncStore.shared.syncState(for: it.uid),
+                 TeamSyncStore.shared.isSharedWithMe(item: it.uid),
+                 TeamSyncStore.shared.ownerName(for: it.uid))
+            }
+            c.setCloudStatus(syncState, sharedWithMe: isShared, ownerName: ownerName)
             c.toolTip = it.unreadable ? T("main.unreadable.fix_first")
                 : [it.quote.isEmpty ? nil : "“\(it.quote)”", it.sessionTitle].compactMap { $0 }.joined(separator: "\n")
             // an Unassigned item the organizing run suggested a project for: one click files it there (⌘Z undoes)
             let sug = it.projectID == "inbox" && !it.discarded && Scripts.canWrite
-                ? it.suggestedProject.flatMap { s in model.project(id: s).flatMap { $0.registered ? $0 : nil } } : nil
+                ? it.suggestedProject.flatMap { s in model.project(id: s).flatMap { $0.registered && $0.canEdit ? $0 : nil } } : nil
             c.setSuggestion(sug?.name, move: sug.map { p in { [weak self] in self?.actions?.move(uids: [it.uid], to: p.id) } })
             return c
         case "meta":
@@ -1498,7 +1508,7 @@ final class ItemListController: NSViewController, NSTableViewDataSource, NSTable
                 return c
             }
             c.set(it.state, label: Look.stateLabel(it))
-            c.button.isEnabled = !it.legacy
+            c.button.isEnabled = !it.legacy && MainActor.assumeIsolated { TeamSyncStore.shared.canEdit(item: it.uid) }
             return c
         case "time":
             let c = make("time") { TimeCell() }

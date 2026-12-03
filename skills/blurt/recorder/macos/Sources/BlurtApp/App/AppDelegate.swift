@@ -314,6 +314,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.teamAuthChanged()
         }
         Task { @MainActor in
+            TeamSyncStore.shared.start()
             await TeamAuthStore.shared.restoreSessionIfPossible()
         }
         // v1.0.5: the default shortcuts lost their ⇧ (⌥A, ⌥C, ⌥V…). Someone who used the ⌥⇧ ones is told once; a new
@@ -600,16 +601,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// blurt:// / blurt-app:// (Info.plist CFBundleURLTypes) via AppEnvironment.openURL; the shell itself understands
-    /// blurt://record and blurt://snap. Folders (dropped on the Dock icon, "Open With") open as projects.
+    /// blurt://record and blurt://snap.
     func application(_ application: NSApplication, open urls: [URL]) {
-        let folders = urls.filter { u in
-            var dir: ObjCBool = false
-            return u.isFileURL && FileManager.default.fileExists(atPath: u.path, isDirectory: &dir) && dir.boolValue
-        }
-        if !folders.isEmpty, resident {
-            AppEnvironment.mainWindow?.show()
-            MainWindowController.shared.openFolders(folders)
-        }
         for u in urls where u.scheme == "yapper" || u.scheme == "yapper-app" {
             if AppEnvironment.openURL?(u) == true { continue }
             switch u.host {
@@ -1173,15 +1166,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let none = add(T("project.inbox"), #selector(mUseProject(_:)), to: pMenu, obj: nil, on: store.currentID == nil)
         none.toolTip = T("app.menu.project.none_tip")
         none.image = IslandGlyph.place(nil, size: 16)    // Unassigned, as the island and the sidebar (the tray is the Inbox)
-        if !store.projects.isEmpty { pMenu.addItem(.separator()) }
-        for p in store.projects.prefix(12) {
+        let writableProjects = store.projects.filter(\.canEdit)
+        if !writableProjects.isEmpty { pMenu.addItem(.separator()) }
+        for p in writableProjects.prefix(12) {
             let i = add(ProjectLook.menuTitle(p.name), #selector(mUseProject(_:)), to: pMenu, obj: p.id, on: store.currentID == p.id)
             i.image = IslandGlyph.place(p, size: 16)
             i.toolTip = ProjectLook.menuTip(p)
         }
         pMenu.addItem(.separator())
         add(Loc.t("capture.menu.switch_project", table: "Capture"), #selector(mSwitchProject), to: pMenu).showHotkey(.project)
-        _ = add(T("project.open_folder"), #selector(mOpenFolder), to: pMenu)
+        _ = add(T("project.new_project"), #selector(mNewProject), to: pMenu)
         App.giveSymbols(pMenu)
         pItem.submenu = pMenu
         menu.addItem(pItem)
@@ -1216,7 +1210,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "mCopyLastDictation": "doc.on.doc", "mPhone": "laptopcomputer.and.iphone",
             "mOpenMain": "macwindow", "mOpenInbox": "tray", "mSettings": "gearshape",
             "mShortcuts": "keyboard", "checkForUpdates:": "arrow.down.circle", "mQuit": "power",
-            "mSwitchProject": "arrow.left.arrow.right", "mOpenFolder": "folder.badge.plus",
+            "mSwitchProject": "arrow.left.arrow.right", "mNewProject": "folder.badge.plus",
         ]
         for it in menu.items where !it.isSeparatorItem && it.image == nil {
             if #available(macOS 14.0, *), it.isSectionHeader { continue }     // a heading sits at the edge, as macOS sets it
@@ -1275,8 +1269,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // a project whose folder is gone asks where it is first (MissingFolder.use)
         MissingFolder.use(it.representedObject as? String, via: "menu") { [weak self] in self?.toast(T("main.error.generic")) }
     }
-    @objc func mOpenFolder() {
-        if let mw = AppEnvironment.mainWindow { mw.show(); MainWindowController.shared.openFolder() }
+    @objc func mNewProject() {
+        if let mw = AppEnvironment.mainWindow { mw.show(); MainWindowController.shared.newProject() }
     }
     @objc func mShortcuts() { if let s = AppEnvironment.settings { s.show(pane: "shortcuts") } else { HotkeySettings.shared.show() } }
     @objc func mQuit() { NSApp.terminate(nil) }

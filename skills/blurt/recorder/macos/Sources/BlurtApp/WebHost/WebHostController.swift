@@ -72,7 +72,7 @@ final class DetailWebView: WKWebView {
 
     private func takes(_ s: NSDraggingInfo) -> ItemRow? {
         let pb = s.draggingPasteboard
-        guard let it = dropItem?(), !it.readOnly else { return nil }
+        guard let it = dropItem?(), !it.readOnly, MainActor.assumeIsolated({ TeamSyncStore.shared.canEdit(item: it.uid) }) else { return nil }
         if !Island.shots(from: pb).isEmpty { return it }
         let d = DropIn.read(pb, decode: false)
         return d.pictureCount > 0 || !d.files.isEmpty ? it : nil
@@ -119,7 +119,9 @@ final class DetailWebView: WKWebView {
     private static let pasteSel = NSSelectorFromString("paste:")
 
     private var pasteItem: ItemRow? {
-        guard let it = dropItem?(), !it.readOnly, DropIn.clipboardHasFiles() else { return nil }
+        guard let it = dropItem?(), !it.readOnly,
+              MainActor.assumeIsolated({ TeamSyncStore.shared.canEdit(item: it.uid) }),
+              DropIn.clipboardHasFiles() else { return nil }
         return it
     }
 
@@ -178,6 +180,9 @@ final class WebHostController: NSViewController, WKScriptMessageHandler, WKNavig
     private(set) var currentItem: ItemRow?
     private(set) var currentJob: Job?
     private var accentObserver: NSObjectProtocol?
+    private var teamSyncObserver: NSObjectProtocol?
+    /// UIDs present in the last loaded doc (used to detect cloud sync / ACL changes on poll).
+    private var lastDocUIDs: [String] = []
     /// The project whose missing folder the placeholder offers to find.
     private var missingProject: String?
 
@@ -257,12 +262,22 @@ final class WebHostController: NSViewController, WKScriptMessageHandler, WKNavig
         accentObserver = NotificationCenter.default.addObserver(forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.web.evaluateJavaScript("window.__blurtSetAccent && window.__blurtSetAccent('\(Self.accentHex())')")
         }
+        teamSyncObserver = NotificationCenter.default.addObserver(forName: TeamSyncStore.changed, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            if let it = self.currentItem, !self.web.isHidden {
+                self.banner.set(it)
+            }
+            if !self.web.isHidden {
+                self.pollNow()
+            }
+        }
         showNothing()
     }
 
     deinit {
         web?.configuration.userContentController.removeScriptMessageHandler(forName: "blurt")
         accentObserver.map(NotificationCenter.default.removeObserver)
+        teamSyncObserver.map(NotificationCenter.default.removeObserver)
     }
 
     /// The page's focus colour: the system's (focus follows the user's accent, §1.4; with Multicolor that is the app's
@@ -493,8 +508,39 @@ final class WebHostController: NSViewController, WKScriptMessageHandler, WKNavig
         case "done", "wontfix": actions?.applyState(a, uids: [it.uid])
         case "take_back": actions?.applyState("take_back", uids: [it.uid])
         case "progress": if let j = banner.processingJob { actions?.revealJob(j) }
+        case "retry_sync": MainActor.assumeIsolated { TeamSyncStore.shared.retry(uid: it.uid) }
         default: break
         }
+    }
+
+    /// Injects Team Cloud `_sync` ("syncing" | "failed" | "synced") and `_readonly` flags onto every item in a review doc.
+    private func annotateDoc(_ rawDoc: Any) -> (Any, [String]) {
+        guard var doc = rawDoc as? [String: Any], var items = doc["items"] as? [[String: Any]] else {
+            return (rawDoc, [])
+        }
+        var uids: [String] = []
+        MainActor.assumeIsolated {
+            let sync = TeamSyncStore.shared
+            for i in items.indices {
+                guard let uid = items[i]["uid"] as? String, !uid.isEmpty else { continue }
+                uids.append(uid)
+                switch sync.syncState(for: uid) {
+                case .syncing: items[i]["_sync"] = "syncing"
+                case .failed: items[i]["_sync"] = "failed"
+                case .synced: items[i]["_sync"] = "synced"
+                }
+                if !sync.canEdit(item: uid) {
+                    items[i]["_readonly"] = true
+                }
+            }
+        }
+        doc["items"] = items
+        return (doc, uids)
+    }
+
+    private func compositeEtag(_ diskEtag: String, uids: [String]) -> String {
+        let token = MainActor.assumeIsolated { TeamSyncStore.shared.syncStatusToken(for: uids) }
+        return token.isEmpty ? diskEtag : "\(diskEtag)|sync:\(token)"
     }
 
     // MARK: JS → native
@@ -544,14 +590,42 @@ final class WebHostController: NSViewController, WKScriptMessageHandler, WKNavig
         switch method {
         case "load", "poll":
             guard let s = scope(p) else { return reply(nil, "no scope") }
-            let args = (method == "load" ? ["doc"] + s.args : ["poll"] + s.args + ["--etag", p["etag"] as? String ?? ""]) + shownItemArgs(s)
-            Scripts.run("items.py", args, timeout: 30) { r in
+            let rawClientEtag = p["etag"] as? String ?? ""
+            let splitEtag = rawClientEtag.components(separatedBy: "|sync:")
+            let diskEtagIn = splitEtag.first ?? ""
+            let syncTokenIn = splitEtag.count > 1 ? splitEtag[1] : ""
+            let args = (method == "load" ? ["doc"] + s.args : ["poll"] + s.args + ["--etag", diskEtagIn]) + shownItemArgs(s)
+            Scripts.run("items.py", args, timeout: 30) { [weak self] r in
+                guard let self else { return }
                 switch r {
                 case .success(let d):
                     guard let o = Scripts.json(d), o["ok"] as? Bool == true else { return reply(nil, "items.py \(method) failed") }
-                    var out: [String: Any] = ["etag": o["etag"] ?? ""]
-                    if let doc = o["doc"] { out["doc"] = doc }
-                    reply(out, nil)
+                    let diskEtag = o["etag"] as? String ?? ""
+                    if let doc = o["doc"] {
+                        let (annotated, uids) = self.annotateDoc(doc)
+                        self.lastDocUIDs = uids
+                        reply(["etag": self.compositeEtag(diskEtag, uids: uids), "doc": annotated], nil)
+                    } else {
+                        let tracked = self.lastDocUIDs.isEmpty ? (self.currentItem.map { [$0.uid] } ?? []) : self.lastDocUIDs
+                        let currentToken = MainActor.assumeIsolated { TeamSyncStore.shared.syncStatusToken(for: tracked) }
+                        if currentToken != syncTokenIn {
+                            // Cloud sync or ACL state changed even though the local file etag did not: push fresh doc.
+                            let docArgs = ["doc"] + s.args + self.shownItemArgs(s)
+                            Scripts.run("items.py", docArgs, timeout: 30) { [weak self] r2 in
+                                guard let self else { return }
+                                if case .success(let d2) = r2, let o2 = Scripts.json(d2), o2["ok"] as? Bool == true, let doc2 = o2["doc"] {
+                                    let (annotated, uids) = self.annotateDoc(doc2)
+                                    self.lastDocUIDs = uids
+                                    let de2 = o2["etag"] as? String ?? diskEtag
+                                    reply(["etag": self.compositeEtag(de2, uids: uids), "doc": annotated], nil)
+                                } else {
+                                    reply(["etag": self.compositeEtag(diskEtag, uids: tracked)], nil)
+                                }
+                            }
+                        } else {
+                            reply(["etag": self.compositeEtag(diskEtag, uids: tracked)], nil)
+                        }
+                    }
                 case .failure(let e): reply(nil, "\(e)")
                 }
             }
@@ -559,8 +633,29 @@ final class WebHostController: NSViewController, WKScriptMessageHandler, WKNavig
             guard let s = scope(p) else { return reply(nil, "no scope") }
             let ops = p["ops"] as? [[String: Any]] ?? []
             Scripts.userOps(s.args + shownItemArgs(s), ops, confirm: p["confirm"] as? Bool ?? false) { [weak self] r in
+                guard let self else { return }
                 switch r {
-                case .success(let o): reply(["ok": true, "etag": o["etag"] ?? "", "doc": o["doc"] ?? NSNull()], nil); self?.actions?.webWrote()
+                case .success(let o):
+                    var affected = Set<String>()
+                    for op in ops {
+                        for key in ["id", "uid", "keep"] {
+                            if let v = op[key] as? String, !v.isEmpty { affected.insert(v) }
+                        }
+                        if let drop = op["drop"] as? [String] { affected.formUnion(drop) }
+                    }
+                    if let cur = self.currentItem?.uid { affected.insert(cur) }
+                    if !affected.isEmpty {
+                        MainActor.assumeIsolated { TeamSyncStore.shared.enqueueSync(uids: Array(affected)) }
+                    }
+                    let diskEtag = o["etag"] as? String ?? ""
+                    if let doc = o["doc"] {
+                        let (annotated, uids) = self.annotateDoc(doc)
+                        self.lastDocUIDs = uids
+                        reply(["ok": true, "etag": self.compositeEtag(diskEtag, uids: uids), "doc": annotated], nil)
+                    } else {
+                        reply(["ok": true, "etag": self.compositeEtag(diskEtag, uids: self.lastDocUIDs), "doc": NSNull()], nil)
+                    }
+                    self.actions?.webWrote()
                 case .failure(let e): reply(nil, "\(e)")
                 }
             }
@@ -573,7 +668,9 @@ final class WebHostController: NSViewController, WKScriptMessageHandler, WKNavig
             if let f = file() ?? attached() { actions?.quickLook(files: [f]) }
             reply(nil, nil)
         case "addFiles":            // "Add image or file…" on the page: the open panel, then as a drop on the item
-            if let it = currentItem, !it.readOnly, (p["uid"] as? String) == it.uid { pickFiles(for: it) }
+            if let it = currentItem, !it.readOnly,
+               MainActor.assumeIsolated({ TeamSyncStore.shared.canEdit(item: it.uid) }),
+               (p["uid"] as? String) == it.uid { pickFiles(for: it) }
             reply(nil, nil)
         case "openCode":
             if let r = p["ref"] as? String { actions?.openCode(r, item: currentItem) }
@@ -815,19 +912,58 @@ final class ItemBanner: NSView {
         var organising = false
         defer { setWorking(organising) }
         guard let it = it, !it.discarded else { return hide() }
+        let (syncState, sharedWithMe, canEdit, ownerName) = MainActor.assumeIsolated {
+            (TeamSyncStore.shared.syncState(for: it.uid),
+             TeamSyncStore.shared.isSharedWithMe(item: it.uid),
+             TeamSyncStore.shared.canEdit(item: it.uid),
+             TeamSyncStore.shared.ownerName(for: it.uid))
+        }
+        switch syncState {
+        case .syncing:
+            tint = .labelColor
+            text.stringValue = T("team.banner.syncing")
+            organising = true
+            isHidden = false
+            height.constant = 44
+            needsDisplay = true
+            setAccessibilityLabel(text.stringValue)
+            return
+        case .failed(let err):
+            tint = BrandColor.attn
+            icon.image = Look.symbol("exclamationmark.icloud", "", size: 15)
+            icon.contentTintColor = BrandColor.attnInk
+            text.stringValue = err.isEmpty ? T("team.banner.sync_failed") : T("team.banner.sync_failed_detail", err)
+            button(T("action.retry"), "retry_sync", primary: true)
+            isHidden = false
+            height.constant = 44
+            needsDisplay = true
+            setAccessibilityLabel(text.stringValue)
+            return
+        case .synced:
+            break
+        }
         let agent = it.workAgent.flatMap { AgentHub.shared.def($0)?.name } ?? it.workAgent
         let active = it.state == "handed_off" || it.state == "in_progress"
         // handed to an agent session of an older version (sessions in Blurt are gone): nothing left to open
         let legacy = active && (it.workTo == "session" || it.workJob != nil)
         switch active ? (legacy ? "legacy" : "external") : it.state {
         case "to_verify":
-            return hide()       // the detail's own work panel asks (Mark as done / Send back), next to the state pill
+            if sharedWithMe && !canEdit {
+                tint = .labelColor
+                icon.image = Look.symbol("person.2", "", size: 14)
+                icon.contentTintColor = .secondaryLabelColor
+                text.stringValue = (ownerName?.isEmpty == false) ? T("team.banner.readonly_by", ownerName!) : T("team.banner.readonly")
+            } else {
+                return hide()       // the detail's own work panel asks (Mark as done / Send back), next to the state pill
+            }
         case "legacy":
             tint = .labelColor
             icon.image = Look.ring(it.state, size: 16)
             text.stringValue = T("main.banner.with_agent", agent ?? T("main.banner.agent"), T("main.banner.ended"))
-            button(StateMenu.title("take_back"), "take_back")
-            button(StateMenu.title("done"), "done", primary: true)
+            if canEdit {
+                button(StateMenu.title("take_back"), "take_back")
+                button(StateMenu.title("done"), "done", primary: true)
+            }
         case "external":
             tint = BrandColor.ink
             icon.image = Look.ring(it.state, size: 16)
@@ -842,8 +978,10 @@ final class ItemBanner: NSView {
             } else {
                 text.stringValue = T("main.banner.external")
             }
-            button(StateMenu.title("take_back"), "take_back")
-            button(StateMenu.title("done"), "done", primary: true)
+            if canEdit {
+                button(StateMenu.title("take_back"), "take_back")
+                button(StateMenu.title("done"), "done", primary: true)
+            }
         default:
             // the batch it came from is still being organised: the item fills in as the agent goes
             if let dir = it.sessionDir, let j = JobStore.shared.active.first(where: { $0.type == .process && $0.session?.path == dir }) {
@@ -854,6 +992,11 @@ final class ItemBanner: NSView {
                 processingJob = j.id
                 organising = true
                 button(T("main.banner.show_progress"), "progress", primary: true)
+            } else if sharedWithMe && !canEdit {
+                tint = .labelColor
+                icon.image = Look.symbol("person.2", "", size: 14)
+                icon.contentTintColor = .secondaryLabelColor
+                text.stringValue = (ownerName?.isEmpty == false) ? T("team.banner.readonly_by", ownerName!) : T("team.banner.readonly")
             } else {
                 return hide()
             }

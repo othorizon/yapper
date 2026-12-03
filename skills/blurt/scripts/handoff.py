@@ -609,6 +609,39 @@ class _Parser(argparse.ArgumentParser):
         fail("bad_args", message)
 
 
+def create_team(refs: list[str], team_in: dict, lang: str | None = None, mark: bool = False) -> dict:
+    """Create a cloud hand-off via Team Server POST /api/v1/handoff (presigned OSS URLs only, zero local paths)."""
+    import team_client  # noqa: PLC0415
+
+    server_url = str(team_in.get("server_url") or os.environ.get("YAPPER_TEAM_SERVER_URL")
+                     or os.environ.get("BLURT_TEAM_SERVER_URL") or "").strip()
+    access_token = str(team_in.get("access_token") or os.environ.get("YAPPER_TEAM_TOKEN")
+                       or os.environ.get("BLURT_TEAM_TOKEN") or "").strip()
+    if not server_url or not access_token:
+        raise CliError("auth", "team_stdin requires server_url and access_token")
+    uids: list[str] = []
+    seen: set[str] = set()
+    for r in refs:
+        uid = r.strip()
+        if not re.fullmatch(r"[0-9A-HJKMNP-TV-Z]{26}", uid):
+            uid = str(item(r)["uid"])
+        if uid not in seen:
+            seen.add(uid)
+            uids.append(uid)
+    if not uids:
+        raise CliError("bad_args", "no items")
+    ttl = team_in.get("ttl_minutes")
+    try:
+        client = team_client.TeamClient(server_url, access_token, timeout=60.0)
+        res = client.create_handoff(uids, lang=ui_lang(lang), mark=mark,
+                                    ttl_minutes=int(ttl) if ttl else None)
+    except team_client.TeamError as e:
+        raise CliError(e.code, str(e)) from None
+    res.setdefault("ok", True)
+    res.setdefault("path", res.get("url") or "")
+    return res
+
+
 def main(argv: list[str] | None = None) -> None:
     p = _Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True, parser_class=_Parser)
@@ -618,11 +651,22 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--to", choices=["external"], default="external", help="(the only one; accepted for old callers)")
     s.add_argument("--mark", action="store_true")
     s.add_argument("--oss-stdin", action="store_true", help="Read OSS credentials JSON from stdin")
+    s.add_argument("--team-stdin", action="store_true", help="Read Team Server credentials JSON from stdin")
     s = sub.add_parser("get")
     s.add_argument("id")
     a = p.parse_args(argv)
     try:
         if a.cmd == "create":
+            if a.team_stdin:
+                raw = sys.stdin.read().strip()
+                team_in = {}
+                if raw:
+                    try:
+                        team_in = json.loads(raw)
+                    except ValueError as e:
+                        fail("bad_args", f"invalid Team stdin JSON: {e}")
+                emit(create_team(a.items, team_in if isinstance(team_in, dict) else {}, a.lang, a.mark))
+                return
             oss_override = None
             if a.oss_stdin:
                 raw = sys.stdin.read().strip()

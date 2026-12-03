@@ -1085,6 +1085,13 @@ button.chip:hover {
   color: var(--mute);
   cursor: pointer;
 }
+.split .btn.split-more.is-disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.split .btn.split-more.is-disabled select {
+  cursor: default;
+}
 .split .split-more select {
   position: absolute;
   inset: 0;

@@ -23,16 +23,33 @@ public struct Project: Equatable, Hashable, Identifiable {
     public let modules: [ProjectModule]
     public let lastUsed: Date?
     public let pinned: Bool
+    public let isCloud: Bool
+    public let permission: String
+    public let visibility: String
+    public let ownerName: String
+
+    public init(id: String, name: String, key: String, slug: String, description: String, path: URL, store: URL,
+                isInbox: Bool, isGitRepo: Bool, modules: [ProjectModule], lastUsed: Date?, pinned: Bool,
+                isCloud: Bool = false, permission: String = "owner", visibility: String = "private", ownerName: String = "") {
+        self.id = id; self.name = name; self.key = key; self.slug = slug; self.description = description
+        self.path = path; self.store = store; self.isInbox = isInbox; self.isGitRepo = isGitRepo
+        self.modules = modules; self.lastUsed = lastUsed; self.pinned = pinned
+        self.isCloud = isCloud; self.permission = permission; self.visibility = visibility; self.ownerName = ownerName
+    }
 
     public static func == (a: Project, b: Project) -> Bool {
         a.id == b.id && a.name == b.name && a.key == b.key && a.slug == b.slug && a.description == b.description && a.path == b.path
             && a.modules == b.modules && a.lastUsed == b.lastUsed
-            && a.pinned == b.pinned
+            && a.pinned == b.pinned && a.isCloud == b.isCloud && a.permission == b.permission && a.visibility == b.visibility
+            && a.ownerName == b.ownerName
     }
     public func hash(into h: inout Hasher) { h.combine(id) }
 
-    /// Whether the folder is still there (a moved or deleted folder stays registered until the user removes it).
-    public var exists: Bool { FileManager.default.fileExists(atPath: path.path) }
+    /// Whether the folder is still there (a cloud project's cache store is always available).
+    public var exists: Bool { isCloud || FileManager.default.fileExists(atPath: path.path) }
+    public var canEdit: Bool { permission != "read" }
+    public var isOwner: Bool { permission == "owner" }
+    public var isSharedWithMe: Bool { isCloud && permission != "owner" }
 }
 
 public enum ProjectError: Error, CustomStringConvertible {
@@ -151,10 +168,13 @@ public final class ProjectStore {
         let modules = (o["modules"] as? [[String: Any]] ?? []).map {
             ProjectModule(name: $0["name"] as? String ?? "", paths: $0["paths"] as? [String] ?? [], description: $0["description"] as? String ?? "")
         }
+        let isCloud = o["cloud"] as? Bool ?? false
         return Project(id: id, name: name, key: o["key"] as? String ?? "P", slug: o["slug"] as? String ?? id,
                        description: o["description"] as? String ?? "", path: url, store: url.appendingPathComponent(".blurt"),
-                       isInbox: false, isGitRepo: gitRoot(of: url) != nil, modules: modules,
-                       lastUsed: date(o["last_used"]) ?? date(o["opened"]), pinned: o["pinned"] as? Bool ?? false)
+                       isInbox: false, isGitRepo: isCloud ? false : gitRoot(of: url) != nil, modules: modules,
+                       lastUsed: date(o["last_used"]) ?? date(o["opened"]), pinned: o["pinned"] as? Bool ?? false,
+                       isCloud: isCloud, permission: o["permission"] as? String ?? "owner",
+                       visibility: o["visibility"] as? String ?? "private", ownerName: o["owner_name"] as? String ?? "")
     }
 
     /// The folder (or an ancestor) that holds .git — a directory, or the file a worktree has.
@@ -261,6 +281,18 @@ public final class ProjectStore {
     public func restore(_ removed: [String: Any]) async throws {
         let d = try JSONSerialization.data(withJSONObject: removed, options: [.sortedKeys])
         try await cli(["restore", "--json", String(decoding: d, as: UTF8.self)])
+    }
+
+    /// Syncs cloud projects from Team Server into projects.json (backed by ~/.yapper/cloud/projects/<id>/).
+    public func syncCloud(_ projectsPayload: [[String: Any]], prune: Bool = true) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["projects": projectsPayload, "prune": prune])
+        let out = try await ScriptRunner.shared.run("projects.py", ["sync-cloud", "--stdin"], stdin: body, timeout: 30)
+        let line = String(decoding: out, as: UTF8.self).split(separator: "\n").last(where: { $0.hasPrefix("{") }).map(String.init) ?? "{}"
+        let j = (try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]) ?? [:]
+        guard j["ok"] as? Bool == true else {
+            throw ProjectError.cli(code: j["code"] as? String ?? "failed", message: j["error"] as? String ?? "projects.py sync-cloud failed")
+        }
+        await MainActor.run { self.changed() }
     }
 
     /// The user's order (the sidebar, dragged): these first, in this order.

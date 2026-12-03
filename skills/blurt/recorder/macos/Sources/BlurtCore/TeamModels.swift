@@ -148,6 +148,84 @@ public struct TeamProject: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+public struct TeamAttachment: Codable, Equatable, Sendable {
+    public let fileID: String
+    public let kind: String?
+    public let filename: String?
+    public let caption: String?
+    public let timeSec: Double?
+
+    public init(fileID: String, kind: String? = nil, filename: String? = nil, caption: String? = nil, timeSec: Double? = nil) {
+        self.fileID = fileID
+        self.kind = kind
+        self.filename = filename
+        self.caption = caption
+        self.timeSec = timeSec
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind, filename, caption
+        case fileID = "file_id"
+        case timeSec = "t"
+    }
+
+    public var jsonObject: [String: Any] {
+        var o: [String: Any] = ["file_id": fileID]
+        if let kind, !kind.isEmpty { o["kind"] = kind }
+        if let filename, !filename.isEmpty { o["filename"] = filename }
+        if let caption, !caption.isEmpty { o["caption"] = caption }
+        if let timeSec, timeSec > 0 { o["t"] = timeSec }
+        return o
+    }
+}
+
+public enum AnyCodableValue: Codable, Equatable, Sendable {
+    case string(String)
+    case int(Int)
+    case double(Double)
+    case bool(Bool)
+    case array([AnyCodableValue])
+    case object([String: AnyCodableValue])
+    case null
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() { self = .null }
+        else if let b = try? c.decode(Bool.self) { self = .bool(b) }
+        else if let i = try? c.decode(Int.self) { self = .int(i) }
+        else if let d = try? c.decode(Double.self) { self = .double(d) }
+        else if let s = try? c.decode(String.self) { self = .string(s) }
+        else if let a = try? c.decode([AnyCodableValue].self) { self = .array(a) }
+        else if let o = try? c.decode([String: AnyCodableValue].self) { self = .object(o) }
+        else { self = .null }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .string(let s): try c.encode(s)
+        case .int(let i): try c.encode(i)
+        case .double(let d): try c.encode(d)
+        case .bool(let b): try c.encode(b)
+        case .array(let a): try c.encode(a)
+        case .object(let o): try c.encode(o)
+        case .null: try c.encodeNil()
+        }
+    }
+
+    public var anyValue: Any {
+        switch self {
+        case .string(let s): return s
+        case .int(let i): return i
+        case .double(let d): return d
+        case .bool(let b): return b
+        case .array(let a): return a.map(\.anyValue)
+        case .object(let o): return o.mapValues(\.anyValue)
+        case .null: return NSNull()
+        }
+    }
+}
+
 public struct TeamItem: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let projectID: String?
@@ -164,10 +242,15 @@ public struct TeamItem: Codable, Equatable, Identifiable, Sendable {
     public let bodyMD: String
     public let quote: String
     public let severity: String
+    public let attachments: [TeamAttachment]?
+    public let workMeta: [String: AnyCodableValue]?
+    public let sourceMeta: [String: AnyCodableValue]?
     public let version: Int
+    public let createdAt: String?
+    public let updatedAt: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, visibility, permission, kind, state, title, quote, severity, version
+        case id, visibility, permission, kind, state, title, quote, severity, attachments, version
         case projectID = "project_id"
         case projectName = "project_name"
         case projectKey = "project_key"
@@ -175,6 +258,48 @@ public struct TeamItem: Codable, Equatable, Identifiable, Sendable {
         case ownerName = "owner_name"
         case itemCode = "item_code"
         case bodyMD = "body_md"
+        case workMeta = "work_meta"
+        case sourceMeta = "source_meta"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+}
+
+public struct TeamHandoffResult: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let id: String
+    public let url: String
+    public let instruction: String
+    public let full: String
+    public let items: [String]
+    public let ttlMinutes: Int
+    public let expiresAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case ok, id, url, instruction, full, items
+        case ttlMinutes = "ttl_minutes"
+        case expiresAt = "expires_at"
+    }
+}
+
+public enum TeamSyncState: Equatable, Sendable {
+    case syncing
+    case synced
+    case failed(String)
+
+    public var isSynced: Bool {
+        if case .synced = self { return true }
+        return false
+    }
+
+    public var isSyncing: Bool {
+        if case .syncing = self { return true }
+        return false
+    }
+
+    public var failureMessage: String? {
+        if case .failed(let msg) = self { return msg }
+        return nil
     }
 }
 

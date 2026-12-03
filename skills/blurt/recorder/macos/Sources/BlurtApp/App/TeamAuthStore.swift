@@ -198,6 +198,13 @@ public final class TeamAuthStore: ObservableObject {
         }
     }
 
+    public func refreshBootstrap() async {
+        guard Self.currentCredentials() != nil else { return }
+        if let boot = try? await TeamAPI.bootstrap() {
+            self.bootstrap = boot
+        }
+    }
+
     public func refresh(refreshToken: String) async throws {
         _ = try await performRefresh(refreshToken: refreshToken)
     }

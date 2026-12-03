@@ -54,6 +54,7 @@
 "project.find" = "Find a project";
 "project.no_match" = "No project matches";
 "project.open_folder" = "Open Folder…";
+"project.new_project" = "New Project…";
 
 /* Handing off to an external agent */
 "handoff.copy_instruction" = "Copy instruction";
@@ -100,6 +101,9 @@
 "action.open" = "Open";
 "action.reveal_in_finder" = "Show in Finder";
 "action.copy_path" = "Copy Path";
+"action.copy" = "Copy";
+"action.copied" = "Copied";
+"action.view" = "Show";
 
 "team.slogan" = "You yap. We type.";
 "team.toolbar.title" = "Team Workspace";
@@ -135,3 +139,22 @@
 "team.login.timeout" = "Sign-in timed out. Try again.";
 "team.login.sign_in_required" = "Sign in to continue.";
 "team.workspace.open" = "Open Workspace";
+"team.share.menu" = "Share…";
+"team.share.loading" = "Loading…";
+"team.share.empty" = "Not shared with anyone yet.";
+"team.shared_by" = "Shared by %@";
+"team.shared_by_perm" = "Shared by %1$@ · %2$@";
+"team.visibility.shared" = "Shared";
+"team.sync.syncing" = "Syncing…";
+"team.sync.syncing.tip" = "Uploading to cloud storage.";
+"team.sync.failed" = "Sync failed";
+"team.sync.retry" = "Retry Sync";
+"team.handoff.blocked.syncing" = "Syncing to the cloud. You can copy once it finishes.";
+"team.handoff.blocked.failed" = "Cloud sync failed. Sync again before copying.";
+"team.banner.syncing" = "Syncing to the cloud. You can copy the instruction for an agent once it finishes.";
+"team.banner.sync_failed" = "Cloud sync failed.";
+"team.banner.sync_failed_detail" = "Cloud sync failed: %@";
+"team.banner.readonly" = "Shared with you · View only";
+"team.banner.readonly_by" = "Shared by %@ · View only";
+"team.organize.running" = "Organizing…";
+"team.organize.failed" = "Couldn’t organize. Try again.";

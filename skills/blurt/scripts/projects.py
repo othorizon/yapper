@@ -234,8 +234,11 @@ def store_for(pid: str) -> st.Store:
     if e is None:
         raise ProjectError(f"no project {pid}", "no_project")
     if not Path(e["path"]).is_dir():
-        raise ProjectError(f"{e.get('name') or pid}: its folder {e['path']} isn't there (moved or renamed?) — "
-                           "locate it: projects.py add NEWPATH", "folder_missing")
+        if e.get("cloud"):
+            Path(e["path"]).mkdir(parents=True, exist_ok=True)
+        else:
+            raise ProjectError(f"{e.get('name') or pid}: its folder {e['path']} isn't there (moved or renamed?) — "
+                               "locate it: projects.py add NEWPATH", "folder_missing")
     s = store_of(e)
     try:
         s.ensure(e["id"], e["key"])
@@ -530,6 +533,87 @@ so don't spend effort on it: what you already know from the capture is enough. Y
 if that settles it quickly."""
 
 
+def cmd_sync_cloud(payload: dict) -> dict:
+    """Sync cloud projects from Team Server into projects.json, backed by $BLURT_HOME/cloud/projects/<id>/.blurt."""
+    incoming = payload.get("projects")
+    if not isinstance(incoming, list):
+        raise ProjectError("sync-cloud requires a 'projects' list")
+    prune = bool(payload.get("prune", True))
+    cloud_root = blurt_home() / "cloud" / "projects"
+    cloud_root.mkdir(parents=True, exist_ok=True)
+    now = now_iso(timespec="milliseconds")
+
+    with editing() as reg:
+        existing_list = [p for p in reg["projects"] if isinstance(p, dict) and p.get("id")]
+        existing_by_id = {p["id"]: p for p in existing_list}
+        old_order = [p["id"] for p in existing_list]
+
+        new_by_id: dict[str, dict] = {}
+        taken_slugs = {p.get("slug") for p in existing_list if p.get("slug")}
+        for raw in incoming:
+            if not isinstance(raw, dict):
+                continue
+            pid = str(raw.get("id") or "").strip()
+            name = str(raw.get("name") or "").strip()
+            if not pid or not name:
+                continue
+            key = str(raw.get("key") or "PRJ").strip().upper()
+            cache_dir = cloud_root / pid
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            prev = existing_by_id.get(pid) or {}
+            slug = prev.get("slug") or default_slug(name, pid, taken_slugs)
+            taken_slugs.add(slug)
+            entry = {
+                "id": pid,
+                "path": str(real(cache_dir)),
+                "name": name,
+                "key": key,
+                "slug": slug,
+                "description": str(raw.get("description") or ""),
+                "modules": prev.get("modules") or [],
+                "opened": prev.get("opened") or now,
+                "last_used": prev.get("last_used") or now,
+                "pinned": bool(prev.get("pinned", False)),
+                "cloud": True,
+                "permission": str(raw.get("permission") or "owner"),
+                "visibility": str(raw.get("visibility") or "private"),
+                "owner_id": str(raw.get("owner_id") or ""),
+                "owner_name": str(raw.get("owner_name") or ""),
+            }
+            store_of(entry).ensure(pid, key)
+            new_by_id[pid] = entry
+
+        ordered_out: list[dict] = []
+        seen: set[str] = set()
+        for pid in old_order:
+            if pid in new_by_id:
+                ordered_out.append(new_by_id[pid])
+                seen.add(pid)
+            elif not prune:
+                ordered_out.append(existing_by_id[pid])
+                seen.add(pid)
+        for raw in incoming:
+            if isinstance(raw, dict):
+                pid = str(raw.get("id") or "").strip()
+                if pid in new_by_id and pid not in seen:
+                    ordered_out.append(new_by_id[pid])
+                    seen.add(pid)
+
+        reg["projects"] = ordered_out
+        cur = reg.get("current")
+        if cur is not None:
+            cur_entry = next((p for p in ordered_out if p["id"] == cur), None)
+            if cur_entry is None or cur_entry.get("permission") == "read":
+                reg["current"] = None
+
+    try:
+        import index  # noqa: PLC0415
+        index.update_paths([])
+    except Exception:  # noqa: BLE001
+        pass
+    return cmd_list()
+
+
 def cmd_candidates(recent: int = RECENT) -> dict:
     """The candidate projects an organizing run of an Unassigned capture gets in its prompt (one prompt, no extra
     model call): computed now from the registry and the stores — no profile kept anywhere, nothing learnt."""
@@ -579,6 +663,8 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("path")
     s = sub.add_parser("candidates")
     s.add_argument("--recent", type=int, default=RECENT)
+    s = sub.add_parser("sync-cloud")
+    s.add_argument("--stdin", action="store_true")
     sub.add_parser("migrate")
     try:
         a = p.parse_args(argv)
@@ -611,6 +697,13 @@ def main(argv: list[str] | None = None) -> None:
             out = {"ok": True, "project": row(e) if e else None}
         elif a.cmd == "candidates":
             out = cmd_candidates(max(0, a.recent))
+        elif a.cmd == "sync-cloud":
+            raw = sys.stdin.buffer.read().decode("utf-8-sig") if a.stdin else "{}"
+            try:
+                payload = json.loads(raw or "{}")
+            except ValueError as e:
+                raise ProjectError(f"sync-cloud stdin: {e}")
+            out = cmd_sync_cloud(payload if isinstance(payload, dict) else {})
         else:
             out = cmd_migrate()
     except ProjectError as e:

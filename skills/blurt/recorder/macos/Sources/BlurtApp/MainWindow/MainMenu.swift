@@ -65,16 +65,6 @@ enum MainMenu {
                 item(T("menu.quit"), #selector(NSApplication.terminate(_:)), "q", target: nil)]
         _ = menu("Yapper", app)
 
-        let recent = NSMenu()
-        for p in ProjectStore.shared.projects.prefix(10) {
-            let i = item(ProjectLook.menuTitle(p.name), #selector(MainWindowController.mGoProject(_:)), obj: p.id)
-            i.image = Look.symbol("folder", p.name)
-            i.toolTip = ProjectLook.menuTip(p)
-            recent.addItem(i)
-        }
-        let recentItem = NSMenuItem(title: T("menu.open_recent"), action: nil, keyEquivalent: "")
-        recentItem.submenu = recent
-        recentItem.isEnabled = !recent.items.isEmpty
         let rec = item(T("main.action.record"), #selector(MainWindowController.record))
         rec.showHotkey(.toggleRecord)
         let sn = item(T("main.action.snap"), #selector(MainWindowController.snap))
@@ -85,7 +75,7 @@ enum MainMenu {
         var file: [NSMenuItem] = []
         if recording {
             file += [item(T("main.new_item.menu"), #selector(MainWindowController.newItem as (MainWindowController) -> () -> Void), "n"),
-                     item(T("project.open_folder"), #selector(MainWindowController.openFolder), "o"), recentItem, .separator(), rec]
+                     item(T("project.new_project"), #selector(MainWindowController.newProject), "n", [.command, .shift]), .separator(), rec]
         }
         if Capability.cards.isOn { file.append(sn) }
         if !file.isEmpty { file.append(.separator()) }
@@ -115,11 +105,12 @@ enum MainMenu {
                    item(T("main.place.inbox"), #selector(MainWindowController.mGo(_:)), "1", obj: "inbox"),
                    item(T("main.place.progress"), #selector(MainWindowController.mGo(_:)), "2", obj: "progress"),
                    item(T("project.inbox"), #selector(MainWindowController.mGo(_:)), "3", obj: "unassigned"),
+                   item(T("main.place.shared"), #selector(MainWindowController.mGo(_:)), obj: "shared"),
                    item(T("main.place.all"), #selector(MainWindowController.mGo(_:)), "4", obj: "all")]
             // ⌘5–⌘9: the same five projects the key handler goes to (MainWindowController.shortcutProjects)
             for (k, p) in c.shortcutProjects.enumerated() {
                 let i = item(ProjectLook.menuTitle(p.name), #selector(MainWindowController.mGoProject(_:)), "\(k + 5)", obj: p.id)
-                i.toolTip = ProjectLook.menuTip(name: p.name, path: p.path)
+                i.toolTip = p.isCloud ? (p.key.isEmpty ? p.name : "\(p.name) · \(p.key)") : ProjectLook.menuTip(name: p.name, path: p.path)
                 go.append(i)
             }
         }
@@ -160,10 +151,10 @@ enum MainMenu {
         // the project on show: what its sidebar row's menu offers. Remove from Blurt has no key: ⌘⌫ on a selection
         // means "delete these" on the Mac (Finder), so in the list it discards the items, never the project
         _ = menu(T("menu.project"), [item(T("main.project.settings"), #selector(MainWindowController.mShownProjectSettings), "i"),
+                                     item(T("team.share.menu"), #selector(MainWindowController.mShareShownProject)),
                                      item(T("main.project.rename"), #selector(MainWindowController.mRenameShownProject)),
                                      item(T("main.project.use"), #selector(MainWindowController.mUseShownProject)), .separator(),
-                                     item(T("action.reveal_in_finder"), #selector(MainWindowController.mRevealShownProject)), .separator(),
-                                     item(T("main.project.remove"), #selector(MainWindowController.mRemoveShownProject))])
+                                     item(T("main.project.delete"), #selector(MainWindowController.mRemoveShownProject))])
         _ = menu(T("menu.window"), [item(T("menu.minimize"), #selector(NSWindow.performMiniaturize(_:)), "m", target: nil),
                                     item(T("menu.zoom"), #selector(NSWindow.performZoom(_:)), "", target: nil)])
         // ⌘/ (as Linear and Raycast): AppKit keeps ⇧⌘/ (⌘?) for the Help menu's search field, so that key never
@@ -321,12 +312,10 @@ enum ShortcutsSheet {
                 Row(label: plain(T("main.menu.rename")), keys: [["E"]]),
                 Row(label: T("main.keys.move"), keys: [["M"]]),
                 Row(label: T("main.menu.quick_look"), keys: [[T("main.keys.space")]]),
-                Row(label: T("action.reveal_in_finder"), keys: [["⇧⌘R"]]),
-                Row(label: T("main.keys.copy_path"), keys: [["⌥⌘C"]]),
             ]),
             (T("main.keys.section.general"), [
                 Row(label: T("main.keys.dictation"), keys: [["⌥⌘D"]]),
-                Row(label: T("main.keys.open_folder"), keys: [["⌘O"]]),
+                Row(label: T("main.keys.new_project"), keys: [["⇧⌘N"]]),
                 Row(label: T("main.keys.project_settings"), keys: [["⌘I"]]),
                 Row(label: T("main.keys.sidebar"), keys: [["⌃⌘S"]]),
                 Row(label: T("main.keys.detail"), keys: [["⌥⌘I"]]),
