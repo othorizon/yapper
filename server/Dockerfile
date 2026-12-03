@@ -9,6 +9,8 @@ COPY web/apps/admin ./apps/admin
 RUN pnpm --filter @blurt/admin install --no-frozen-lockfile && pnpm --filter @blurt/admin build
 
 FROM golang:1.24-bookworm AS go-builder
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY}
 WORKDIR /src/server
 COPY server/go.mod server/go.sum* ./
 RUN go mod download

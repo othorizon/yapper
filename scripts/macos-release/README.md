@@ -10,8 +10,13 @@ Run on the macOS build host from the repo root:
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 YAPPER_VERSION=1.2.2 \
 YAPPER_BUILD_NUMBER=2026120301 \
+YAPPER_DEFAULT_SERVER_URL=https://yapper.example.com \
 scripts/macos-release/build.sh --out "$PWD/dist/macos"
 ```
+
+Optional local build defaults (gitignored, auto-loaded by `build.sh` when present):
+- `.private/macos-build.env` — set team-specific defaults such as `YAPPER_DEFAULT_SERVER_URL` (written into `Info.plist` as `YapperDefaultServerURL`, never hardcoded in source) and `YAPPER_ARCH`
+- `.private/release-runbook.md` — optional team-local build host & distribution SOP
 
 Outputs (gitignored):
 - `dist/macos/Yapper-<version>-<build>-universal.dmg`

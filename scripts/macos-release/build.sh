@@ -2,18 +2,32 @@
 # Build and sign a continuous-release Yapper.app and Yapper-<version>-<build>-<arch>.dmg.
 #
 # Usage:
-#   scripts/macos-release/build.sh [--version X.Y.Z] [--build N] [--out DIR] [--arch universal|host]
+#   scripts/macos-release/build.sh [--version X.Y.Z] [--build N] [--out DIR] [--arch universal|host] [--server-url URL]
 #
-# Environment overrides (also auto-loaded from .private/apple-signing/signing.env if present):
-#   YAPPER_VERSION        CFBundleShortVersionString (default: Info.plist version)
-#   YAPPER_BUILD_NUMBER   Numeric CFBundleVersion (default: UTC YYYYMMDDHHMM)
-#   YAPPER_OUT_DIR        Output directory (default: <repo>/dist/macos)
-#   YAPPER_ARCH           universal (default, arm64+x86_64) or host
-#   YAPPER_SIGN_MODE      local (default, persistent 10-year RSA 3072) or developer-id
+# Environment overrides (also auto-loaded from .private/macos-build.env and .private/apple-signing/signing.env if present):
+#   YAPPER_VERSION             CFBundleShortVersionString (default: Info.plist version)
+#   YAPPER_BUILD_NUMBER        Numeric CFBundleVersion (default: UTC YYYYMMDDHHMM)
+#   YAPPER_OUT_DIR             Output directory (default: <repo>/dist/macos)
+#   YAPPER_ARCH                universal (default, arm64+x86_64) or host
+#   YAPPER_DEFAULT_SERVER_URL  Optional default Team Server URL written into Info.plist (YapperDefaultServerURL)
+#   YAPPER_SIGN_MODE           local (default, persistent 10-year RSA 3072) or developer-id
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
+
+# Preserve explicit caller env overrides before sourcing optional local config files
+_CALLER_VERSION="${YAPPER_VERSION-}"
+_CALLER_BUILD_NUM="${YAPPER_BUILD_NUMBER-}"
+_CALLER_OUT_DIR="${YAPPER_OUT_DIR-}"
+_CALLER_ARCH="${YAPPER_ARCH-}"
+_CALLER_SERVER_URL="${YAPPER_DEFAULT_SERVER_URL-}"
+
+BUILD_ENV="${YAPPER_BUILD_ENV:-$ROOT/.private/macos-build.env}"
+if [ -f "$BUILD_ENV" ]; then
+    # shellcheck disable=SC1090
+    source "$BUILD_ENV"
+fi
 
 SIGN_ENV="${YAPPER_SIGN_ENV:-$ROOT/.private/apple-signing/signing.env}"
 if [ -f "$SIGN_ENV" ]; then
@@ -21,10 +35,11 @@ if [ -f "$SIGN_ENV" ]; then
     source "$SIGN_ENV"
 fi
 
-VERSION="${YAPPER_VERSION:-}"
-BUILD_NUM="${YAPPER_BUILD_NUMBER:-$(date -u +%Y%m%d%H%M)}"
-OUT_DIR="${YAPPER_OUT_DIR:-$ROOT/dist/macos}"
-ARCH_MODE="${YAPPER_ARCH:-universal}"
+VERSION="${_CALLER_VERSION:-${YAPPER_VERSION:-}}"
+BUILD_NUM="${_CALLER_BUILD_NUM:-${YAPPER_BUILD_NUMBER:-$(date -u +%Y%m%d%H%M)}}"
+OUT_DIR="${_CALLER_OUT_DIR:-${YAPPER_OUT_DIR:-$ROOT/dist/macos}}"
+ARCH_MODE="${_CALLER_ARCH:-${YAPPER_ARCH:-universal}}"
+DEFAULT_SERVER_URL="${_CALLER_SERVER_URL:-${YAPPER_DEFAULT_SERVER_URL:-}}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -32,7 +47,8 @@ while [ $# -gt 0 ]; do
         --build) BUILD_NUM="$2"; shift ;;
         --out) OUT_DIR="$2"; shift ;;
         --arch) ARCH_MODE="$2"; shift ;;
-        -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+        --server-url) DEFAULT_SERVER_URL="$2"; shift ;;
+        -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
         *) echo "Unknown argument: $1" >&2; exit 2 ;;
     esac
     shift
@@ -91,6 +107,16 @@ else
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$PLIST"
 fi
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUM" "$PLIST"
+
+DEFAULT_SERVER_URL="${DEFAULT_SERVER_URL%/}"
+if [ -n "$DEFAULT_SERVER_URL" ]; then
+    case "$DEFAULT_SERVER_URL" in
+        http://*|https://*) ;;
+        *) echo "YAPPER_DEFAULT_SERVER_URL must start with http:// or https://: $DEFAULT_SERVER_URL" >&2; exit 2 ;;
+    esac
+    /usr/libexec/PlistBuddy -c "Delete :YapperDefaultServerURL" "$PLIST" 2>/dev/null || true
+    /usr/libexec/PlistBuddy -c "Add :YapperDefaultServerURL string $DEFAULT_SERVER_URL" "$PLIST"
+fi
 
 # Sanity-check bundle identity and icon before signing
 GOT_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")

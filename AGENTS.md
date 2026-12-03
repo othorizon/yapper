@@ -11,3 +11,7 @@
 - **Design docs** in docs/design say why things are the way they are, with measurements. Read the one for the area you change, and update it.
 - **The phone ↔ computer wire** has three implementations kept in sync by `tests/remote-vectors/vectors.json`
   ([docs/design/remote-protocol.md](docs/design/remote-protocol.md)).
+- **Yapper macOS release builds** use [scripts/macos-release/build.sh](scripts/macos-release/build.sh) (not `scripts/release-mac.sh`);
+  see [scripts/macos-release/README.md](scripts/macos-release/README.md) and [docs/release/private-data.md](docs/release/private-data.md).
+  Before building or releasing, check whether local gitignored `.private/release-runbook.md` and `.private/macos-build.env` exist and follow them;
+  never commit or log private URLs, signing backups, or secrets under `.private/`.

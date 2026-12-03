@@ -2,6 +2,12 @@ import { useEffect, useState } from 'react';
 import { t } from '../i18n';
 import { teamApi, type TeamProviders, type TeamSessionStatus } from '../team';
 
+const ENV_DEFAULT_SERVER_URL = (
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_YAPPER_SERVER_URL ?? ''
+)
+  .trim()
+  .replace(/\/+$/, '');
+
 export function TeamLoginGate({
   initialUrl,
   onSignedIn,
@@ -9,7 +15,7 @@ export function TeamLoginGate({
   initialUrl: string;
   onSignedIn: (st: TeamSessionStatus) => void;
 }) {
-  const [serverUrl, setServerUrl] = useState(initialUrl || 'http://localhost:8080');
+  const [serverUrl, setServerUrl] = useState(initialUrl || ENV_DEFAULT_SERVER_URL || 'http://localhost:8080');
   const [providers, setProviders] = useState<TeamProviders | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

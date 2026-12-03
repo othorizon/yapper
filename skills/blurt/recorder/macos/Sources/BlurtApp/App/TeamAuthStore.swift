@@ -52,8 +52,10 @@ public final class TeamAuthStore: ObservableObject {
         let raw = (Config.shared["team"] as? [String: Any])?["server_url"] as? String
         let env = ProcessInfo.processInfo.environment["YAPPER_TEAM_SERVER_URL"]
             ?? ProcessInfo.processInfo.environment["BLURT_TEAM_SERVER_URL"]
-        self.serverURL = (raw ?? env ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let bundled = Bundle.main.object(forInfoDictionaryKey: "YapperDefaultServerURL") as? String
+        self.serverURL = [raw, env, bundled]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/")) }
+            .first(where: { !$0.isEmpty }) ?? ""
     }
 
     /// Non-isolated snapshot read by CloudStore, CloudSpeech, and OSSStore.

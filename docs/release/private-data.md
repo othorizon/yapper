@@ -6,6 +6,8 @@ Sensitive release, signing, and deployment files for **Yapper** (`dev.easyagentt
 
 ```text
 .private/
+├── macos-build.env         # Optional team build defaults (e.g. YAPPER_DEFAULT_SERVER_URL, YAPPER_ARCH)
+├── release-runbook.md      # Optional team-local build host & release SOP
 ├── apple-signing/          # macOS code-signing backups & optional signing.env
 │   ├── yapper-local-signing.p12        # Encrypted PKCS#12 backup (Option 1)
 │   ├── yapper-local-signing.pass       # chmod 600 passphrase for the .p12 backup
