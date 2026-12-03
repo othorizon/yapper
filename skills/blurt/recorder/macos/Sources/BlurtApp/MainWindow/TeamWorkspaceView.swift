@@ -2,14 +2,12 @@ import AppKit
 import SwiftUI
 import BlurtCore
 
-/// Full-window centered login gate displayed in MainWindowController before Team sign-in.
+/// Compact centered login gate displayed in MainWindowController before Team sign-in.
 struct TeamLoginGateHost: View {
     var body: some View {
-        ZStack {
-            Color(nsColor: .windowBackgroundColor).ignoresSafeArea()
-            TeamLoginView()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        TeamLoginView()
+            .frame(width: 392)
+            .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
     }
 }
 
@@ -32,7 +30,7 @@ struct TeamLoginView: View {
     @State private var errorText: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 if let icon = NSApp.applicationIconImage {
                     Image(nsImage: icon)
@@ -45,8 +43,13 @@ struct TeamLoginView: View {
                     Text(T("team.slogan")).font(.subheadline).foregroundStyle(.secondary)
                 }
             }
-            Text(T("team.login.title")).font(.headline)
-            Text(T("team.login.subtitle")).font(.callout).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(T("team.login.title")).font(.headline)
+                Text(T("team.login.subtitle"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if auth.restoring {
                 HStack(spacing: 8) {
@@ -60,7 +63,10 @@ struct TeamLoginView: View {
                     .disabled(auth.signingIn)
 
                 if let err = errorText ?? auth.lastError {
-                    Text(err).font(.caption).foregroundStyle(.red)
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 HStack(spacing: 8) {
@@ -94,9 +100,12 @@ struct TeamLoginView: View {
             Text(T("team.archival.notice"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(28)
-        .frame(width: 400)
+        .padding(.horizontal, 24)
+        .padding(.top, 16)
+        .padding(.bottom, 22)
+        .frame(maxWidth: 392, alignment: .leading)
         .onAppear {
             if serverInput.isEmpty && !auth.serverURL.isEmpty {
                 serverInput = auth.serverURL

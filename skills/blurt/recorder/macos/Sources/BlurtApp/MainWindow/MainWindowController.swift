@@ -82,12 +82,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     var watcher: IndexWatcher?
     var watchedRoots: [String] = []
     lazy var palette = CommandPalette(controller: self)
+    private static let mainMinSize = NSSize(width: 900, height: 520)
+    private static let mainDefaultSize = NSSize(width: 1320, height: 820)
+    private static let loginMinSize = NSSize(width: 360, height: 220)
+    private static let loginFallbackSize = NSSize(width: 392, height: 280)
+
     private var saveTimer: Timer?
     private var restored = false
     private var mainToolbar: NSToolbar?
+    private var mainFrameBeforeLogin: NSRect?
     private lazy var loginHost: NSViewController = {
         let vc = NSHostingController(rootView: TeamLoginGateHost())
-        vc.sizingOptions = []
+        vc.sizingOptions = [.minSize, .maxSize, .preferredContentSize]
         return vc
     }()
     /// The job the detail shows (selected in the jobs section), until another selection replaces it.
@@ -228,22 +234,78 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func syncAuthGate() {
         guard let w = window else { return }
         let signedIn = TeamAuthStore.currentCredentials() != nil
-        let frame = w.frame
         if signedIn {
             if w.contentViewController !== split {
+                w.titlebarAppearsTransparent = false
+                w.titlebarSeparatorStyle = .automatic
+                w.isMovableByWindowBackground = false
+                w.styleMask.insert(.resizable)
+                w.collectionBehavior.insert(.fullScreenPrimary)
+                w.minSize = Self.mainMinSize
                 w.contentViewController = split
                 w.toolbar = mainToolbar
-                w.setFrame(frame, display: true)
-                if !restored { restoreState(); restored = true } else { model.reloadAll() }
+                if !restored {
+                    w.setContentSize(Self.mainDefaultSize)
+                    restoreState()
+                    restored = true
+                } else {
+                    if let prev = mainFrameBeforeLogin {
+                        w.setFrame(prev, display: true)
+                        mainFrameBeforeLogin = nil
+                    } else {
+                        w.setContentSize(Self.mainDefaultSize)
+                        w.center()
+                    }
+                    model.reloadAll()
+                }
                 syncToolbar(for: model.scope)
                 syncIndexChrome()
             }
         } else {
             if w.contentViewController !== loginHost {
+                let wasVisible = w.isVisible
+                let prevFrame = w.frame
+                if w.contentViewController === split {
+                    if restored { saveState(open: wasVisible) }
+                    mainFrameBeforeLogin = prevFrame
+                }
+                if w.styleMask.contains(.fullScreen) {
+                    w.toggleFullScreen(nil)
+                }
                 w.toolbar = nil
+                w.titlebarAppearsTransparent = true
+                w.titlebarSeparatorStyle = .none
+                w.isMovableByWindowBackground = true
+                w.styleMask.remove(.resizable)
+                w.collectionBehavior.remove(.fullScreenPrimary)
+                w.minSize = Self.loginMinSize
                 w.contentViewController = loginHost
-                w.setFrame(frame, display: true)
+                fitLoginWindow(w, anchorFrame: wasVisible ? prevFrame : nil)
             }
+        }
+    }
+
+    private func fitLoginWindow(_ w: NSWindow, anchorFrame: NSRect?) {
+        loginHost.view.layoutSubtreeIfNeeded()
+        let fit = loginHost.view.fittingSize
+        let contentSize = NSSize(
+            width: fit.width > 100 ? fit.width : Self.loginFallbackSize.width,
+            height: fit.height > 100 ? fit.height : Self.loginFallbackSize.height
+        )
+        let targetFrame = w.frameRect(forContentRect: NSRect(origin: .zero, size: contentSize))
+        if let anchor = anchorFrame {
+            var origin = NSPoint(
+                x: round(anchor.midX - targetFrame.width / 2),
+                y: round(anchor.midY - targetFrame.height / 2)
+            )
+            if let vf = (w.screen ?? NSScreen.main)?.visibleFrame {
+                origin.x = min(max(origin.x, vf.minX), vf.maxX - targetFrame.width)
+                origin.y = min(max(origin.y, vf.minY), vf.maxY - targetFrame.height)
+            }
+            w.setFrame(NSRect(origin: origin, size: targetFrame.size), display: true)
+        } else {
+            w.setContentSize(contentSize)
+            w.center()
         }
     }
 
@@ -268,6 +330,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         let signedIn = TeamAuthStore.currentCredentials() != nil
         if signedIn {
             if !restored { restoreState(); restored = true } else { model.reloadAll() }
+        } else if let w = window, !w.isVisible {
+            fitLoginWindow(w, anchorFrame: nil)
         }
         defer { if signedIn { syncIndexChrome() } }
         becomeRegular()
@@ -2163,13 +2227,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     func scheduleSave() {
-        guard restored else { return }
+        guard restored, window?.contentViewController === split else { return }
         saveTimer?.invalidate()
         saveTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self] _ in self?.saveState(open: self?.window?.isVisible == true) }
     }
 
     func saveState(open: Bool) {
-        guard restored, let w = window else { return }
+        guard restored, let w = window, w.contentViewController === split else { return }
         let items = split.splitViewItems
         var s = State()
         s.frame = w.frameDescriptor

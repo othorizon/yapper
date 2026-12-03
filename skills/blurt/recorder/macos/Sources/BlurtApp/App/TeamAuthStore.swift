@@ -1,7 +1,7 @@
 import Foundation
 import AppKit
 import Combine
-import Network
+import Darwin
 import Security
 import BlurtCore
 
@@ -22,11 +22,11 @@ private final class TeamCredBox: @unchecked Sendable {
 
 private final class LoopbackStateBox: @unchecked Sendable {
     let lock = NSLock()
-    var boundPort: UInt16 = 0
-    var startError: Error?
     var resolved = false
+    var earlyResult: Result<String, Error>?
+    var continuation: CheckedContinuation<String, Error>?
     var timeoutItem: DispatchWorkItem?
-    var finish: (@Sendable (Result<String, Error>) -> Void)?
+    var source: DispatchSourceRead?
 }
 
 private enum TeamAuthError: LocalizedError {
@@ -79,6 +79,7 @@ public final class TeamAuthStore: ObservableObject {
     private var refreshTimer: Timer?
     private var refreshTask: Task<Credentials, Error>?
     private var wakeObserver: NSObjectProtocol?
+    private var activeSignInID: UUID?
     private var activeSignInCancel: (() -> Void)?
 
     private init() {
@@ -225,6 +226,7 @@ public final class TeamAuthStore: ObservableObject {
 
     /// Cancels an in-progress browser OIDC sign-in so closing the browser never locks the login UI.
     public func cancelSignIn() {
+        activeSignInID = nil
         activeSignInCancel?()
         activeSignInCancel = nil
         signingIn = false
@@ -237,19 +239,25 @@ public final class TeamAuthStore: ObservableObject {
             throw NSError(domain: "BlurtTeam", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing server URL"])
         }
         cancelSignIn()
+        let signInID = UUID()
+        activeSignInID = signInID
         signingIn = true
         lastError = nil
         defer {
-            activeSignInCancel = nil
-            signingIn = false
+            if activeSignInID == signInID {
+                activeSignInID = nil
+                activeSignInCancel = nil
+                signingIn = false
+            }
         }
 
         let verifier = TeamPKCE.generateVerifier()
         let challenge = TeamPKCE.challenge(for: verifier)
         let state = TeamPKCE.generateVerifier()
 
-        let (port, codeFuture, cancel) = try startLoopbackListener(expectedState: state, timeoutSeconds: Self.signInTimeoutSeconds)
+        let (port, codeFuture, cancel) = try Self.startLoopbackListener(expectedState: state, timeoutSeconds: Self.signInTimeoutSeconds)
         activeSignInCancel = cancel
+        defer { cancel() }
         var comps = URLComponents(string: "\(clean)/auth/login")
         comps?.queryItems = [
             URLQueryItem(name: "desktop_callback", value: "http://127.0.0.1:\(port)/callback"),
@@ -388,101 +396,213 @@ public final class TeamAuthStore: ObservableObject {
         return creds
     }
 
-    private func startLoopbackListener(expectedState: String,
-                                       timeoutSeconds: TimeInterval) throws -> (UInt16, Task<String, Error>, @Sendable () -> Void) {
-        let params = NWParameters.tcp
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
-        let listener = try NWListener(using: params)
-        let queue = DispatchQueue(label: "dev.easyagentteam.yapper.team.oidc")
+    internal static func startLoopbackListener(expectedState: String,
+                                               timeoutSeconds: TimeInterval) throws -> (UInt16, Task<String, Error>, @Sendable () -> Void) {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            let reason = String(cString: strerror(errno))
+            throw NSError(domain: "BlurtTeam", code: 12, userInfo: [NSLocalizedDescriptionKey: "Failed to bind loopback port (\(reason))"])
+        }
 
-        let readySem = DispatchSemaphore(value: 0)
+        var one: Int32 = 1
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+
+        let bindOK = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindOK == 0 else {
+            let reason = String(cString: strerror(errno))
+            Darwin.close(fd)
+            throw NSError(domain: "BlurtTeam", code: 12, userInfo: [NSLocalizedDescriptionKey: "Failed to bind loopback port (\(reason))"])
+        }
+
+        var boundAddr = sockaddr_in()
+        var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameOK = withUnsafeMutablePointer(to: &boundAddr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.getsockname(fd, $0, &addrLen)
+            }
+        }
+        let boundPort = UInt16(bigEndian: boundAddr.sin_port)
+        guard nameOK == 0, boundPort > 0 else {
+            let reason = String(cString: strerror(errno))
+            Darwin.close(fd)
+            throw NSError(domain: "BlurtTeam", code: 12, userInfo: [NSLocalizedDescriptionKey: "Failed to bind loopback port (\(reason))"])
+        }
+
+        guard Darwin.listen(fd, 8) == 0 else {
+            let reason = String(cString: strerror(errno))
+            Darwin.close(fd)
+            throw NSError(domain: "BlurtTeam", code: 12, userInfo: [NSLocalizedDescriptionKey: "Failed to bind loopback port (\(reason))"])
+        }
+
+        let listenFlags = Darwin.fcntl(fd, F_GETFL, 0)
+        if listenFlags >= 0 {
+            _ = Darwin.fcntl(fd, F_SETFL, listenFlags | O_NONBLOCK)
+        }
+
+        let queue = DispatchQueue(label: "dev.easyagentteam.yapper.team.oidc")
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         let box = LoopbackStateBox()
+        box.source = source
+
+        let finish: @Sendable (Result<String, Error>) -> Void = { result in
+            box.lock.lock()
+            let already = box.resolved
+            if !already {
+                box.resolved = true
+            }
+            let cont = box.continuation
+            box.continuation = nil
+            if !already && cont == nil {
+                box.earlyResult = result
+            }
+            let timer = box.timeoutItem
+            box.timeoutItem = nil
+            let src = box.source
+            box.source = nil
+            box.lock.unlock()
+
+            guard !already else { return }
+            timer?.cancel()
+            src?.cancel()
+            cont?.resume(with: result)
+        }
+
+        let timeoutItem = DispatchWorkItem {
+            finish(.failure(TeamAuthError.signInTimedOut))
+        }
+        box.lock.lock()
+        box.timeoutItem = timeoutItem
+        box.lock.unlock()
+        queue.asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutItem)
+
+        source.setEventHandler {
+            while true {
+                let clientFD = Darwin.accept(fd, nil, nil)
+                if clientFD < 0 {
+                    if errno == EINTR { continue }
+                    break
+                }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    Self.handleLoopbackClient(
+                        clientFD: clientFD,
+                        expectedState: expectedState,
+                        finish: finish
+                    )
+                }
+            }
+        }
+        source.setCancelHandler {
+            Darwin.close(fd)
+        }
+        source.resume()
 
         let task = Task<String, Error> {
             try await withCheckedThrowingContinuation { cont in
-                let finish: @Sendable (Result<String, Error>) -> Void = { result in
-                    box.lock.lock()
-                    let already = box.resolved
-                    box.resolved = true
-                    let timer = box.timeoutItem
-                    box.timeoutItem = nil
-                    box.lock.unlock()
-                    guard !already else { return }
-                    timer?.cancel()
-                    listener.cancel()
-                    cont.resume(with: result)
-                }
-
-                let timeoutItem = DispatchWorkItem {
-                    finish(.failure(TeamAuthError.signInTimedOut))
-                }
                 box.lock.lock()
-                box.finish = finish
-                box.timeoutItem = timeoutItem
-                box.lock.unlock()
-                queue.asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutItem)
-
-                listener.stateUpdateHandler = { st in
-                    switch st {
-                    case .ready:
-                        box.lock.lock()
-                        box.boundPort = listener.port?.rawValue ?? 0
-                        box.lock.unlock()
-                        readySem.signal()
-                    case .failed(let err):
-                        box.lock.lock()
-                        box.startError = err
-                        box.lock.unlock()
-                        readySem.signal()
-                        finish(.failure(err))
-                    default:
-                        break
-                    }
+                if let early = box.earlyResult {
+                    box.earlyResult = nil
+                    box.lock.unlock()
+                    cont.resume(with: early)
+                } else {
+                    box.continuation = cont
+                    box.lock.unlock()
                 }
-
-                listener.newConnectionHandler = { conn in
-                    conn.start(queue: queue)
-                    conn.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
-                        let reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<html><body style=\"font-family:system-ui;padding:40px;text-align:center\"><h2>Signed in</h2><p>You can close this window and return to Yapper.</p></body></html>"
-                        conn.send(content: Data(reply.utf8), completion: .contentProcessed { _ in conn.cancel() })
-                        guard let data, let text = String(data: data, encoding: .utf8),
-                              let firstLine = text.components(separatedBy: "\r\n").first,
-                              let parsed = TeamPKCE.parseCallbackQuery(from: firstLine) else {
-                            finish(.failure(NSError(domain: "BlurtTeam", code: 10, userInfo: [NSLocalizedDescriptionKey: "Invalid OIDC callback"])))
-                            return
-                        }
-                        if parsed.state != expectedState {
-                            finish(.failure(NSError(domain: "BlurtTeam", code: 11, userInfo: [NSLocalizedDescriptionKey: "OIDC state mismatch"])))
-                            return
-                        }
-                        finish(.success(parsed.code))
-                    }
-                }
-                listener.start(queue: queue)
             }
         }
 
-        _ = readySem.wait(timeout: .now() + 5)
-        box.lock.lock()
-        let startError = box.startError
-        let boundPort = box.boundPort
-        box.lock.unlock()
-        if let err = startError { throw err }
-        guard boundPort > 0 else {
-            listener.cancel()
-            throw NSError(domain: "BlurtTeam", code: 12, userInfo: [NSLocalizedDescriptionKey: "Failed to bind loopback port"])
-        }
         let cancel: @Sendable () -> Void = {
-            box.lock.lock()
-            let f = box.finish
-            box.lock.unlock()
-            if let f {
-                f(.failure(CancellationError()))
-            } else {
-                listener.cancel()
-            }
+            finish(.failure(CancellationError()))
         }
         return (boundPort, task, cancel)
+    }
+
+    private nonisolated static func handleLoopbackClient(clientFD: Int32,
+                                                         expectedState: String,
+                                                         finish: @escaping @Sendable (Result<String, Error>) -> Void) {
+        defer { Darwin.close(clientFD) }
+        let flags = Darwin.fcntl(clientFD, F_GETFL, 0)
+        if flags >= 0, (flags & O_NONBLOCK) != 0 {
+            _ = Darwin.fcntl(clientFD, F_SETFL, flags & ~O_NONBLOCK)
+        }
+        var one: Int32 = 1
+        _ = Darwin.setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        var tv = timeval(tv_sec: 5, tv_usec: 0)
+        _ = Darwin.setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        _ = Darwin.setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        var buf = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        let crlf = Data([0x0D, 0x0A])
+        while buf.count < 8192 {
+            let n = Darwin.recv(clientFD, &chunk, chunk.count, 0)
+            if n > 0 {
+                buf.append(contentsOf: chunk[0..<n])
+                if buf.range(of: crlf) != nil { break }
+            } else if n < 0 && errno == EINTR {
+                continue
+            } else {
+                break
+            }
+        }
+
+        guard !buf.isEmpty,
+              let text = String(data: buf, encoding: .utf8),
+              let firstLine = text.components(separatedBy: "\r\n").first else {
+            return
+        }
+        let parts = firstLine.split(separator: " ")
+        guard parts.count >= 2 else { return }
+        let target = String(parts[1])
+        let path = target.split(separator: "?", maxSplits: 1).first.map(String.init) ?? target
+        guard path == "/callback" else {
+            sendAll(fd: clientFD, text: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return
+        }
+
+        guard let parsed = TeamPKCE.parseCallbackQuery(from: firstLine) else {
+            sendAll(fd: clientFD, text: "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            finish(.failure(NSError(domain: "BlurtTeam", code: 10, userInfo: [NSLocalizedDescriptionKey: "Invalid OIDC callback"])))
+            return
+        }
+        if parsed.state != expectedState {
+            sendAll(fd: clientFD, text: "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            finish(.failure(NSError(domain: "BlurtTeam", code: 11, userInfo: [NSLocalizedDescriptionKey: "OIDC state mismatch"])))
+            return
+        }
+
+        let body = "<html><body style=\"font-family:system-ui;padding:40px;text-align:center\"><h2>Signed in</h2><p>You can close this window and return to Yapper.</p></body></html>"
+        let reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+        sendAll(fd: clientFD, text: reply)
+        finish(.success(parsed.code))
+    }
+
+    private nonisolated static func sendAll(fd: Int32, text: String) {
+        let bytes = Array(text.utf8)
+        var offset = 0
+        while offset < bytes.count {
+            let n = bytes.withUnsafeBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return -1 }
+                return Darwin.send(fd, base.advanced(by: offset), bytes.count - offset, 0)
+            }
+            if n > 0 {
+                offset += n
+            } else if n < 0 && errno == EINTR {
+                continue
+            } else {
+                break
+            }
+        }
     }
 
     // MARK: Keychain
