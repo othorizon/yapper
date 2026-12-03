@@ -62,7 +62,13 @@ pub fn configured_server_url() -> String {
         .filter(|s| !s.is_empty())
         .map(String::from);
     from_cfg
-        .or_else(|| std::env::var("BLURT_TEAM_SERVER_URL").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+        .or_else(|| {
+            std::env::var("YAPPER_TEAM_SERVER_URL")
+                .or_else(|_| std::env::var("BLURT_TEAM_SERVER_URL"))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or_default()
         .trim_end_matches('/')
         .to_string()
@@ -214,7 +220,7 @@ pub async fn refresh_session() -> Result<Value, String> {
 fn hostname_hint() -> String {
     std::env::var("HOSTNAME")
         .or_else(|_| std::env::var("COMPUTERNAME"))
-        .unwrap_or_else(|_| "Blurt Desktop".into())
+        .unwrap_or_else(|_| "Yapper Desktop".into())
 }
 
 #[tauri::command]
@@ -337,7 +343,7 @@ pub async fn team_login_oidc(app: AppHandle, server_url: String) -> Result<Value
                     let mut reader = BufReader::new(&stream);
                     let mut line = String::new();
                     let _ = reader.read_line(&mut line);
-                    let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<html><body style=\"font-family:system-ui;padding:40px;text-align:center\"><h2>已登录 Blurt</h2><p>可以关闭此页面并返回应用。</p></body></html>";
+                    let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<html><body style=\"font-family:system-ui;padding:40px;text-align:center\"><h2>Signed in to Yapper</h2><p>You can close this window and return to Yapper.</p></body></html>";
                     let _ = stream.write_all(html.as_bytes());
                     let _ = stream.flush();
                     if let Some((code, got_state)) = parse_callback_query(&line) {

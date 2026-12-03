@@ -96,7 +96,7 @@ pub fn start(app: &AppHandle) {
         Box::new(Desktop { app: app.clone() }),
     );
     // files from viewers and phones go to Downloads/Blurt (quarantined there: files.rs)
-    h.set_downloads(dirs::download_dir().map(|d| d.join("Blurt")));
+    h.set_downloads(dirs::download_dir().map(|d| d.join("Yapper")));
     // test builds: a network with no direct path (BLURT_NO_DIRECT=1), so the go-between hands sessions on to the public relay
     if testing() && std::env::var("BLURT_NO_DIRECT").as_deref() == Ok("1") {
         h.test_no_direct(true);
@@ -699,7 +699,7 @@ fn banner(app: &AppHandle, who: Option<String>) {
         let w = 420.0;
         let (x, y) = banner_place(&a, w);
         let b = tauri::WebviewWindowBuilder::new(&a, LABEL, tauri::WebviewUrl::App("index.html?banner=1".into()))
-            .title("Blurt")
+            .title("Yapper")
             .inner_size(w, BANNER_H)
             .position(x, y)
             .decorations(false)
@@ -1183,7 +1183,7 @@ fn os_get(id: &str) -> Option<String> {
 fn os_put(id: &str, k: &str) -> Result<(), String> {
     use windows::Win32::Security::Credentials::{CredWriteW, CREDENTIALW, CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC};
     let mut t = target(id);
-    let mut user: Vec<u16> = "Blurt".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut user: Vec<u16> = "Yapper".encode_utf16().chain(std::iter::once(0)).collect();
     let mut blob = k.as_bytes().to_vec();
     let c = CREDENTIALW {
         Flags: CRED_FLAGS(0),

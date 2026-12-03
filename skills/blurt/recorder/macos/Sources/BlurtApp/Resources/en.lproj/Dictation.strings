@@ -86,7 +86,7 @@
 "dictation.status.fix" = "Turn On…";
 "dictation.listener.tap" = "Works in all apps.";
 "dictation.listener.monitor" = "Works in all apps.";
-"dictation.listener.tap_local" = "Works only in Blurt’s windows.";
+"dictation.listener.tap_local" = "Works only in Yapper’s windows.";
 "dictation.listener.none" = "Not running.";
 "dictation.heard.other" = "Last used in another app: %@.";
 "dictation.heard.never" = "To test it, press %@ in another app.";
@@ -586,8 +586,8 @@
 /* the speech model through the download manager, the key with another Blurt (shell) */
 "dictation.mode.send_suffix" = "double-tap to send";
 "dictation.models.downloading" = "Downloading · %1$@ of %2$@";
-"dictation.status.other_instance" = "Another copy of Blurt is using the dictation key";
-"dictation.status.other_instance.detail" = "Quit the other copy of Blurt to use the key here.";
+"dictation.status.other_instance" = "Another copy of Yapper is using the dictation key";
+"dictation.status.other_instance.detail" = "Quit the other copy of Yapper to use the key here.";
 "dictation.toast.model_downloading" = "The speech model is still downloading (%1$@ of %2$@)";
 "dictation.toast.model_downloading.action" = "Show";
 "dictation.toast.model_started" = "Downloading the speech model (%1$@) · %2$@ dictates when it’s done";
@@ -627,7 +627,7 @@
 "dictation.models.asr_missing" = "speech model not downloaded";
 "dictation.models.polish_missing" = "polish model not downloaded";
 "dictation.models.get_in_speech" = "Download in Models…";
-"dictation.status.other_instance_key" = "Another copy of Blurt is using %@";
+"dictation.status.other_instance_key" = "Another copy of Yapper is using %@";
 "dictation.models.small_missing" = "needs a small download";
 "dictation.models.n_missing" = "%ld to download";
 
@@ -681,7 +681,7 @@
 
 /* Send Feedback (DictationFeedback.swift, docs/design/feedback.md) */
 "dictation.feedback.button" = "Send Feedback";
-"dictation.feedback.button.tip" = "Send dictations to the Blurt developers so they can reproduce and fix them";
+"dictation.feedback.button.tip" = "Send dictations to the Yapper developers so they can reproduce and fix them";
 "dictation.feedback.title" = "Send Feedback";
 "dictation.feedback.note" = "Select the dictations that came out wrong and send them to us to help improve dictation.";
 "dictation.feedback.all" = "Select All";
@@ -689,8 +689,8 @@
 "dictation.feedback.text_only" = "Text only";
 "dictation.feedback.context" = "Include the text near the cursor";
 "dictation.feedback.context.detail" = "The text near the cursor when you dictated. Helps reproduce the problem.";
-"dictation.feedback.what" = "Sent: each dictation’s original recording, what every step of recognition and polish made of it, the final text and your correction, plus your Mac’s model and memory, the Blurt version, your dictation settings, the models and your custom words.";
-"dictation.feedback.where" = "Stored privately on Cloudflare and deleted within 14 days. Only the Blurt developers can read it. No account or IP address is kept.";
+"dictation.feedback.what" = "Sent: each dictation’s original recording, what every step of recognition and polish made of it, the final text and your correction, plus your Mac’s model and memory, the Yapper version, your dictation settings, the models and your custom words.";
+"dictation.feedback.where" = "Stored privately on Cloudflare and deleted within 14 days. Only the Yapper developers can read it. No account or IP address is kept.";
 "dictation.feedback.too_large" = "Over 100 MB. Select fewer dictations.";
 "dictation.feedback.sending" = "Sending…";
 "dictation.feedback.cancel" = "Cancel";

@@ -386,7 +386,7 @@ final class DictationLabModel: ObservableObject, DictationLabSink {
         var c = DictationContext()
         c.before = String(before.suffix(300))
         c.after = String(after.prefix(300))
-        c.app = "Blurt"
+        c.app = "Yapper"
         return c
     }
 

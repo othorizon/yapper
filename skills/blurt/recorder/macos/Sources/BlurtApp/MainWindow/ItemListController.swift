@@ -50,7 +50,7 @@ protocol ItemListActions: AnyObject {
 
 /// Pasteboard type for item uids dragged inside the window (onto a project in the sidebar).
 extension NSPasteboard.PasteboardType {
-    static let blurtItems = NSPasteboard.PasteboardType("dev.blurt.items")
+    static let blurtItems = NSPasteboard.PasteboardType("dev.easyagentteam.yapper.items")
 }
 
 final class ItemTableView: NSTableView {

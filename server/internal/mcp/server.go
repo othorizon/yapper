@@ -108,7 +108,7 @@ func (s *Server) dispatch(ctx context.Context, u *auth.Principal, req rpcRequest
 				"tools": map[string]any{"listChanged": false},
 			},
 			"serverInfo": map[string]any{
-				"name":    "blurt-team-cloud",
+				"name":    "yapper-team-cloud",
 				"version": "1.0.0",
 			},
 		}, nil

@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Blurt 口喷鸡</string>
+	<string>Yapper</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -22,20 +22,20 @@
 		</dict>
 	</array>
 	<key>CFBundleExecutable</key>
-	<string>blurt-recorder</string>
+	<string>yapper-recorder</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIconName</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
-	<string>dev.blurt.recorder</string>
+	<string>dev.easyagentteam.yapper</string>
 	<key>CFBundleLocalizations</key>
 	<array>
 		<string>en</string>
 		<string>zh-Hans</string>
 	</array>
 	<key>CFBundleName</key>
-	<string>Blurt</string>
+	<string>Yapper</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -46,11 +46,11 @@
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>CFBundleURLName</key>
-			<string>dev.blurt.recorder</string>
+			<string>dev.easyagentteam.yapper</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>blurt</string>
-				<string>blurt-app</string>
+				<string>yapper</string>
+				<string>yapper-app</string>
 			</array>
 		</dict>
 	</array>
@@ -69,26 +69,26 @@
 	</dict>
 	<key>NSBonjourServices</key>
 	<array>
-		<string>_blurt-remote._tcp</string>
+		<string>_yapper-remote._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Blurt listens on your local network for your paired iPhone.</string>
+	<string>Yapper listens on your local network for your paired iPhone.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Blurt records your voice while you narrate feedback.</string>
+	<string>Yapper records your voice while you narrate feedback.</string>
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>Blurt records the screen area you select.</string>
+	<string>Yapper records the screen area you select.</string>
 	<key>NSServices</key>
 	<array>
 		<dict>
 			<key>NSMenuItem</key>
 			<dict>
 				<key>default</key>
-				<string>Add to Blurt</string>
+				<string>Add to Yapper</string>
 			</dict>
 			<key>NSMessage</key>
-			<string>addToBlurt</string>
+			<string>addToYapper</string>
 			<key>NSPortName</key>
-			<string>Blurt</string>
+			<string>Yapper</string>
 			<key>NSRequiredContext</key>
 			<dict/>
 			<key>NSSendTypes</key>
@@ -101,10 +101,6 @@
 		</dict>
 	</array>
 	<key>SUEnableAutomaticChecks</key>
-	<true/>
-	<key>SUFeedURL</key>
-	<string>https://github.com/AGIHunt/blurt/releases/latest/download/appcast.xml</string>
-	<key>SUPublicEDKey</key>
-	<string></string>
+	<false/>
 </dict>
 </plist>

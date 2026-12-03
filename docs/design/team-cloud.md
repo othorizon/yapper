@@ -1,10 +1,23 @@
-# Blurt Cloud Team Edition
+# Yapper — Team Cloud Edition
 
-Architecture and contracts for the pure cloud-managed team edition of Blurt (`server/`, `web/apps/admin/`, `skills/blurt/scripts/`, `apps/desktop/`, `web/apps/desktop/`, and `skills/blurt/recorder/macos/`).
+> **You yap. We type.**
+
+Architecture and contracts for **Yapper** (the pure cloud-managed team edition: `server/`, `web/apps/admin/`, `skills/blurt/scripts/`, `apps/desktop/`, `web/apps/desktop/`, and `skills/blurt/recorder/macos/`).
+
+## 0. Brand & Local Isolation
+
+- **Product Name**: `Yapper` (slug: `yapper`, slogan: `You yap. We type.`)
+- **Apple Bundle ID / Tauri Identifier**: `dev.easyagentteam.yapper`
+- **URL Schemes**: `yapper://`, `yapper-app://`
+- **Spotlight Domain**: `dev.easyagentteam.yapper.items`
+- **Local Runtime & Data Directories**: `~/.yapper/`, `~/Yapper/`, `~/Downloads/Yapper/`, `~/Library/Caches/dev.easyagentteam.yapper/hotkeys`
+- **Keychain Services**: `Yapper Team Auth`, `Yapper Cloud Polish`, `Yapper Cloud Speech`, `Yapper Cloud Storage`, `Yapper iPhone Remote`, `Yapper Remote Viewer`
+- **Coexistence**: `Yapper.app` coexists cleanly alongside open-source `Blurt.app` (`dev.blurt.recorder`, `~/.blurt/`) and `Blurt Dev.app` (`dev.blurt.recorder.dev`, `~/.blurt-dev/`) with zero config, Keychain, Spotlight, or data collision.
+- **Private Release Data**: Local signing backups, EAT OIDC credentials, and release staging files live under gitignored `.private/` (see `docs/release/private-data.md`).
 
 ## 1. Goals & Product Boundaries
 
-- **Pure Team Cloud Mode**: Desktop clients (macOS native Swift and Windows/Linux Tauri) require signing in to a Team Server. Local personal mode, manual upstream API key entry, local OSS AK/SK configuration, and local offline ASR/LLM model downloads are removed from active client workflows.
+- **Pure Team Cloud Mode**: Desktop clients (macOS native Swift `Yapper.app` and Windows/Linux Tauri `yapper`) require signing in to a Team Server. Local personal mode, manual upstream API key entry, local OSS AK/SK configuration, and local offline ASR/LLM model downloads are removed from active client workflows.
 - **Single-Team Self-Hosted Server**: One Go server instance (`server/`) backed by PostgreSQL serves one company/team. All authenticated users belong to the same team directory and can share projects and items with one another.
 - **Zero Media Proxy Bottleneck**: Voice memos, screenshots, item attachments, and screen recordings are uploaded directly from the client to Alibaba Cloud OSS via server-issued short-lived presigned URLs (single PUT for ≤ 16 MiB, multipart presigned PUTs for > 16 MiB). Each user is strictly isolated under `users/{user_id}/...`.
 - **Enterprise Voice Asset Archival**: Every voice input proxied through the server (`dictation`, `voice_memo`, `recording`) is archived asynchronously into `voice_assets` (`user_id`, `timestamp`, `audio_path`, `raw_text`, `polished_text`, `corrected_text`, `source_type`, `metadata`, `memory_status = 'pending'`) for downstream Hindsight enterprise memory ingestion.

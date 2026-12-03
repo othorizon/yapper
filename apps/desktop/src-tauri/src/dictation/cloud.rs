@@ -37,7 +37,7 @@ pub fn job_list(job: Option<&str>, jobs: Option<&[String]>) -> Result<Vec<String
     Ok(out)
 }
 #[cfg(windows)]
-const TARGET: &str = "Blurt Cloud Polish";
+const TARGET: &str = "Yapper Cloud Polish";
 
 /// A service's preset (the Mac's CloudPreset.all, CloudServices.swift): its protocol and its address per region —
 /// one address, a mainland-China and an international one, or none (the user's own: custom-openai / custom-anthropic,

@@ -26,7 +26,7 @@ enum URLRouter {
     }
 
     static func route(_ u: URL) -> Route {
-        guard u.scheme == "blurt" else { return .unknown }
+        guard u.scheme == "yapper" else { return .unknown }
         let host = u.host ?? ""
         // path after the host, percent-decoded; "blurt://item/ABC" → "ABC"
         var rest = u.path

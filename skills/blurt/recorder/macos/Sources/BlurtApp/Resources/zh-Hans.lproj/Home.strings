@@ -64,7 +64,7 @@
 "home.try.cards" = "按 %@ 截图，卡片可拖入任何 App";
 "home.try.screen_text" = "按 %@ 框选屏幕上的文字";
 "home.try.recording" = "按 %@ 开始录屏";
-"home.try.phone" = "在手机上安装口喷鸡，扫码配对";
+"home.try.phone" = "在手机上安装 Yapper，扫码配对";
 
 /* 取字与翻译页（ScreenTextPage.swift） */
 "home.all.screen_text" = "查看全部取字与翻译";

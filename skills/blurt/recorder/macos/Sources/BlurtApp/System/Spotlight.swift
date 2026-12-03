@@ -9,12 +9,16 @@ import BlurtCore
 
 final class Spotlight {
     static let shared = Spotlight()
-    static var domain: String { ProcessInfo.processInfo.environment["BLURT_SPOTLIGHT_DOMAIN"] ?? "dev.blurt.items" }
+    static var domain: String {
+        ProcessInfo.processInfo.environment["YAPPER_SPOTLIGHT_DOMAIN"]
+            ?? ProcessInfo.processInfo.environment["BLURT_SPOTLIGHT_DOMAIN"]
+            ?? "dev.easyagentteam.yapper.items"
+    }
 
     var enabled: Bool { Config.shared["spotlight"] as? Bool ?? true }
     private var indexed = Set<String>()
     private var pending: DispatchWorkItem?
-    private let queue = DispatchQueue(label: "blurt.spotlight")
+    private let queue = DispatchQueue(label: "yapper.spotlight")
     private(set) var lastCount = 0
 
     /// Debounced full refresh (cheap: one query, upserts).
@@ -111,6 +115,6 @@ extension App {
                      restorationHandler: @escaping ([NSUserActivityRestoring]) -> Void) -> Bool {
         guard userActivity.activityType == CSSearchableItemActionType,
               let uid = userActivity.userInfo?[CSSearchableItemActivityIdentifier] as? String else { return false }
-        return URLRouter.handle(URL(string: "blurt://item/\(uid)")!)
+        return URLRouter.handle(URL(string: "yapper://item/\(uid)")!)
     }
 }

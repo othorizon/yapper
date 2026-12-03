@@ -8,7 +8,7 @@
 import Foundation
 import PackageDescription
 
-let sparkle = ProcessInfo.processInfo.environment["BLURT_SPARKLE"] == "1"
+let sparkle = (ProcessInfo.processInfo.environment["YAPPER_SPARKLE"] ?? ProcessInfo.processInfo.environment["BLURT_SPARKLE"]) == "1"
 let sparkleVersion = "2.10.0"   // ≥ 2.9.2 (CVE-2026-47121)
 let sparkleChecksum = "17e28312b8e18ab7cdbbe09a6fb28cc55a5479ec6c371dbc07cdecd2a14fd959"
 
@@ -46,10 +46,10 @@ if sparkle {
 }
 
 let package = Package(
-    name: "Blurt",
+    name: "Yapper",
     platforms: [.macOS(.v13), .iOS(.v17)],
     products: [
-        .executable(name: "blurt-recorder", targets: ["BlurtApp"]),
+        .executable(name: "yapper-recorder", targets: ["BlurtApp"]),
         .library(name: "BlurtCore", targets: ["BlurtCore"]),
         .library(name: "BlurtRemoteKit", targets: ["BlurtRemoteKit"]),
     ],

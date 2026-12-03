@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Blurt",
-  "mainBinaryName": "blurt",
+  "productName": "Yapper",
+  "mainBinaryName": "yapper",
   "version": "1.2.2",
-  "identifier": "dev.blurt.desktop",
+  "identifier": "dev.easyagentteam.yapper",
   "build": {
     "beforeDevCommand": {
       "script": "pnpm --filter @blurt/desktop dev",
@@ -22,7 +22,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Blurt",
+        "title": "Yapper",
         "width": 1280,
         "height": 800,
         "minWidth": 960,
@@ -36,8 +36,8 @@
       "assetProtocol": {
         "enable": true,
         "scope": [
-          "$HOME/Blurt/**",
-          "$HOME/.blurt/**"
+          "$HOME/Yapper/**",
+          "$HOME/.yapper/**"
         ]
       }
     }
@@ -53,8 +53,8 @@
       "app"
     ],
     "category": "Productivity",
-    "shortDescription": "Speak, snap, record — Blurt turns it into work for your coding agents",
-    "longDescription": "Talk through your screen, take a screenshot or leave a voice note; Blurt organizes it into issues, ideas, notes and tasks, files them into your project folders, and copies a hand-off note for Claude Code, Codex or any agent you use.",
+    "shortDescription": "You yap. We type.",
+    "longDescription": "You yap. We type. Talk through your screen, snap or leave a voice note — Yapper turns it into work for your team and coding agents.",
     "homepage": "https://blurt.work",
     "copyright": "MIT",
     "icon": [
@@ -111,7 +111,7 @@
           "gstreamer1.0-plugins-extra"
         ],
         "files": {
-          "/usr/share/applications/dev.blurt.desktop.desktop": "linux/dev.blurt.desktop.desktop"
+          "/usr/share/applications/dev.easyagentteam.yapper.desktop": "linux/dev.easyagentteam.yapper.desktop"
         }
       },
       "rpm": {
@@ -138,7 +138,7 @@
     "deep-link": {
       "desktop": {
         "schemes": [
-          "blurt"
+          "yapper"
         ]
       }
     },

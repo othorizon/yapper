@@ -18,7 +18,7 @@ BANNED = ["牵线", "一键", "赋能", "丝滑", "随手", "递给", "就出字
 # product name inside a status or error line: allowed in names like 欢迎使用口喷鸡, so only flagged next to these words
 PHONE_OK = {"这台 Mac", "这台Mac"}
 PHONE_PATHS = ("apps/ios/", "apps/android/")
-PRODUCT_IN_STATUS = re.compile(r"(未经|已被|无法|不能|正在)[^\"<]{0,6}(口喷鸡|Blurt)(?!技能| MCP| ?Remote| Test|之外)")
+PRODUCT_IN_STATUS = re.compile(r"(未经|已被|无法|不能|正在)[^\"<]{0,6}(口喷鸡|Blurt|Yapper)(?! ?技能| MCP| ?Remote| Test|之外)")
 
 def main() -> None:
     BASE = sys.argv[1] if len(sys.argv) > 1 else "origin/main"

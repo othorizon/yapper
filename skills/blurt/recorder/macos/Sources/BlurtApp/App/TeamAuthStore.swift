@@ -31,7 +31,7 @@ private final class LoopbackStateBox: @unchecked Sendable {
 @MainActor
 public final class TeamAuthStore: ObservableObject {
     public static let shared = TeamAuthStore()
-    public static let changed = Notification.Name("dev.blurt.team.auth.changed")
+    public static let changed = Notification.Name("dev.easyagentteam.yapper.team.auth.changed")
 
     public struct Credentials: Sendable {
         public let serverURL: String
@@ -50,7 +50,8 @@ public final class TeamAuthStore: ObservableObject {
 
     private init() {
         let raw = (Config.shared["team"] as? [String: Any])?["server_url"] as? String
-        let env = ProcessInfo.processInfo.environment["BLURT_TEAM_SERVER_URL"]
+        let env = ProcessInfo.processInfo.environment["YAPPER_TEAM_SERVER_URL"]
+            ?? ProcessInfo.processInfo.environment["BLURT_TEAM_SERVER_URL"]
         self.serverURL = (raw ?? env ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
@@ -229,7 +230,7 @@ public final class TeamAuthStore: ObservableObject {
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
         let listener = try NWListener(using: params)
-        let queue = DispatchQueue(label: "dev.blurt.team.oidc")
+        let queue = DispatchQueue(label: "dev.easyagentteam.yapper.team.oidc")
 
         let readySem = DispatchSemaphore(value: 0)
         let box = LoopbackStateBox()
@@ -267,7 +268,7 @@ public final class TeamAuthStore: ObservableObject {
                 listener.newConnectionHandler = { conn in
                     conn.start(queue: queue)
                     conn.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
-                        let reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<html><body style=\"font-family:system-ui;padding:40px;text-align:center\"><h2>Signed in</h2><p>You can close this window and return to Blurt.</p></body></html>"
+                        let reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<html><body style=\"font-family:system-ui;padding:40px;text-align:center\"><h2>Signed in</h2><p>You can close this window and return to Yapper.</p></body></html>"
                         conn.send(content: Data(reply.utf8), completion: .contentProcessed { _ in conn.cancel() })
                         guard let data, let text = String(data: data, encoding: .utf8),
                               let firstLine = text.components(separatedBy: "\r\n").first,
@@ -302,7 +303,7 @@ public final class TeamAuthStore: ObservableObject {
     // MARK: Keychain
 
     enum Key {
-        private static let service = "Blurt Team Auth"
+        private static let service = "Yapper Team Auth"
         private static let account = "refresh_token"
         private static var testBuild: Bool { ProcessInfo.processInfo.environment["BLURT_TEST_COMMANDS"] == "1" }
         private static var testToken: String?

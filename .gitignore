@@ -1,4 +1,9 @@
 .blurt/
+.yapper/
+.private/
+*.p12
+*.p8
+*.mobileprovision
 __pycache__/
 *.pyc
 .DS_Store

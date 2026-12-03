@@ -1,7 +1,7 @@
 /* Capture (P5): the island and its hanging cards, voice input, snaps, the picker, shortcuts */
 
 "capture.action.cards" = "Show cards";
-"capture.action.main" = "Open the Blurt window";
+"capture.action.main" = "Open the Yapper window";
 "capture.action.menu" = "Open the menu-bar menu";
 "capture.action.pause" = "Pause / resume";
 "capture.action.pen" = "Turn the pen on or off";
@@ -59,7 +59,7 @@
 "capture.filed" = "Filed to %1$@ · %2$@";
 "capture.hotkey.hint" = "%1$@ %2$@";
 "capture.hotkey.tip" = " (%@)";
-"capture.island.ax" = "Blurt notch";
+"capture.island.ax" = "Yapper notch";
 "capture.island.hello" = "Ready";
 "capture.island.sort_failed" = "Couldn’t organize";
 "capture.island.organize" = "Organize";
@@ -85,7 +85,7 @@
 "capture.keys.restore" = "Restore Defaults";
 "capture.keys.state_off" = "Off";
 "capture.keys.system" = "Clashes with a macOS system shortcut";
-"capture.keys.taken" = "Another copy of Blurt is using it";
+"capture.keys.taken" = "Another copy of Yapper is using it";
 "capture.keys.taken_or_twice" = "taken by another app or used twice";
 "capture.keys.title" = "Shortcuts";
 "capture.keys.type" = "Type shortcut…";
@@ -141,7 +141,7 @@
 "capture.note.ph_voice_busy" = "A voice note is recording. Type a note here";
 "capture.note.ph_mic_gone" = "Mic disconnected. Type a note";
 "capture.note.ph_no_mic" = "Mic unavailable. Type a note";
-"capture.note.ph_mic_off" = "Microphone is off for Blurt. Type a note";
+"capture.note.ph_mic_off" = "Microphone is off for Yapper. Type a note";
 "capture.note.st_voice" = "Tab accept · type to replace";
 "capture.note.st_voice_short" = "Tab accept";
 "capture.note.st_pick" = "↑↓ choose · ↩ pick · Esc back";
@@ -182,7 +182,7 @@
 "capture.picker.start" = "Start recording";
 "capture.picker.window_record" = "Click to choose this window";
 "capture.picker.window_snap" = "Click to snap this window";
-"capture.prompt.shots" = "Use the blurt skill to process this batch of captures: %@\nIt is a shots session (mode: shots, no video). Each line of shots.jsonl is one capture and anchors one item: \"type\": \"shot\" is a screenshot (its primary frame; .marked.png files already carry the user’s ink; a .wav is a voice note on it — transcribe it first), \"type\": \"voice\" is a voice note with no image (\"said\" is its transcript when it is already there, else transcribe the wav).\nThis is an unattended background run started by the Blurt app: don’t ask questions and don’t start the review page; write items.json, then summarise in 2–3 sentences.";
+"capture.prompt.shots" = "Use the blurt skill to process this batch of captures: %@\nIt is a shots session (mode: shots, no video). Each line of shots.jsonl is one capture and anchors one item: \"type\": \"shot\" is a screenshot (its primary frame; .marked.png files already carry the user’s ink; a .wav is a voice note on it — transcribe it first), \"type\": \"voice\" is a voice note with no image (\"said\" is its transcript when it is already there, else transcribe the wav).\nThis is an unattended background run started by the Yapper app: don’t ask questions and don’t start the review page; write items.json, then summarise in 2–3 sentences.";
 "capture.rec.discard" = "Discard";
 "capture.rec.discard_q" = "Discard this recording?";
 "capture.rec.discard_also" = "Also discards %@";
@@ -360,7 +360,7 @@
 "capture.sort.no_agent" = "Cards kept · To organize them, install or sign in to an agent in Settings";
 "capture.sort.no_agent.chat" = "Cards kept · You can organize them in %@";
 "capture.sort.copy_request" = "Copy";
-"capture.sort.request" = "Process my Blurt recordings";
+"capture.sort.request" = "Process my Yapper recordings";
 "capture.sort.request_copied" = "Copied. Paste it into %@’s chat.";
 "capture.sort.set_up" = "Set Up…";
 "capture.keys.wont_work_many" = "%@ shortcuts are taken";

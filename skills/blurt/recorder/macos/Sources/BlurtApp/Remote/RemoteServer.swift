@@ -86,7 +86,7 @@ final class RemoteServer {
         case relayDown
     }
 
-    private static let serviceKeychain = "Blurt iPhone Remote"
+    private static let serviceKeychain = "Yapper iPhone Remote"
     private static let silence = 2.0
     private static let pairingLife = 120.0
     private static let pairingGrace = 20.0

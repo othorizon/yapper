@@ -5,7 +5,7 @@ describe('admin portal helpers', () => {
   it('formats Streamable HTTP MCP client config', () => {
     const raw = buildMCPClientConfig('https://team.example.com/mcp', 'blt_mcp_123');
     const parsed = JSON.parse(raw);
-    expect(parsed.mcpServers['blurt-team']).toEqual({
+    expect(parsed.mcpServers.yapper).toEqual({
       type: 'http',
       url: 'https://team.example.com/mcp',
       headers: { Authorization: 'Bearer blt_mcp_123' },

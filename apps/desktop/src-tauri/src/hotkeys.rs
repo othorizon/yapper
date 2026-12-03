@@ -600,14 +600,14 @@ pub fn set(app: &AppHandle, action: &str, combo: &str) -> Value {
 /// words the hint in the UI language.
 pub fn wayland_url(action: &str) -> &'static str {
     match action {
-        "menu" => "blurt://open",
-        "snap" => "blurt://snap",
-        "pause" => "blurt://pause",
-        "stop" => "blurt://stop",
-        "marker" => "blurt://marker",
-        "voice" => "blurt://voice",
-        "project" => "blurt://project",
-        _ => "blurt://record",
+        "menu" => "yapper://open",
+        "snap" => "yapper://snap",
+        "pause" => "yapper://pause",
+        "stop" => "yapper://stop",
+        "marker" => "yapper://marker",
+        "voice" => "yapper://voice",
+        "project" => "yapper://project",
+        _ => "yapper://record",
     }
 }
 
@@ -654,7 +654,7 @@ pub mod portal {
     pub async fn register_host_app() {
         static DONE: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
         DONE.get_or_init(|| async {
-            if let Ok(id) = ashpd::AppID::try_from("dev.blurt.desktop") {
+            if let Ok(id) = ashpd::AppID::try_from("dev.easyagentteam.yapper") {
                 if let Err(e) = ashpd::register_host_app(id).await {
                     eprintln!("blurt: portal registry: {e}");
                 }

@@ -188,7 +188,7 @@ pub fn handle(app: &AppHandle, o: &Value) -> Value {
     }
     let granted_now = c.grants.lock().unwrap().allows();
     match op {
-        "hello" => json!({"ok": true, "app": "Blurt", "protocol": PROTOCOL, "pid": std::process::id(),
+        "hello" => json!({"ok": true, "app": "Yapper", "protocol": PROTOCOL, "pid": std::process::id(),
                           "version": app.package_info().version.to_string(), "granted": granted_now}),
         "status" => status(app, granted_now),
         "connect" => connect(app, o),
@@ -392,7 +392,7 @@ fn status(app: &AppHandle, granted: bool) -> Value {
         .map(|j| (j.to_string(), json!({"choice": jobs_cfg.get(*j).cloned().unwrap_or(json!("auto")), "route": sum["routes"][*j]})))
         .collect();
     json!({
-        "ok": true, "app": "Blurt", "protocol": PROTOCOL, "mac": machine(),
+        "ok": true, "app": "Yapper", "protocol": PROTOCOL, "mac": machine(),
         "dictation": {"recognizer": dm["selected"], "recommended": dm["recommended"], "recommended_local": dm["recommended"],
                       "auto": cfg.pointer("/record/dictation/asr_model").is_none(), "ready": dm["ready"], "choices": choices, "models": models},
         "polish_local": {"supported": false},

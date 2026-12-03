@@ -15,7 +15,7 @@ import UniformTypeIdentifiers
 import WebKit
 
 final class SchemeHandler: NSObject, WKURLSchemeHandler {
-    static let scheme = "blurt-app"
+    static let scheme = "yapper-app"
     /// The session the page in this web view belongs to (v2 relative paths), if any.
     var session: URL?
     private var live = Set<ObjectIdentifier>()

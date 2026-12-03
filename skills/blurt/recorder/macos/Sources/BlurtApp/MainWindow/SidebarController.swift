@@ -49,7 +49,7 @@ protocol SidebarActions: AnyObject {
 
 extension NSPasteboard.PasteboardType {
     /// a project row dragged inside the sidebar (reordering)
-    static let blurtProject = NSPasteboard.PasteboardType("dev.blurt.project")
+    static let blurtProject = NSPasteboard.PasteboardType("dev.easyagentteam.yapper.project")
 }
 
 /// Return on a project renames it in place (Finder's sidebar does the same for its items).

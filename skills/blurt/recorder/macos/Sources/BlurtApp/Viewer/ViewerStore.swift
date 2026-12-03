@@ -498,7 +498,7 @@ final class ViewerStore: ObservableObject {
 
 /// The keys this Mac was given by the computers it drives.
 enum ViewerKeys {
-    private static let service = "Blurt Remote Viewer"
+    private static let service = "Yapper Remote Viewer"
     private static var testFile: URL { BlurtPaths.home.appendingPathComponent("remote/viewer-test-keys.json") }
     private static var testKeys: [String: Data] {
         get { (try? Data(contentsOf: testFile)).flatMap { try? JSONDecoder().decode([String: Data].self, from: $0) } ?? [:] }

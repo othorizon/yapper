@@ -90,7 +90,7 @@ fn open_as(app: &AppHandle, label: &str, at: Region, params: BTreeMap<&str, Stri
     let init = format!("window.__BLURT_OVERLAY_PARAMS__ = {};", serde_json::to_string(&p).unwrap_or_default());
     let scale = monitor_of(app, &at).map_or(1.0, |m| m.1);
     let w = WebviewWindowBuilder::new(app, label, WebviewUrl::App(format!("{}rec.html", cfg.base).into()))
-        .title("Blurt")
+        .title("Yapper")
         .initialization_script(init)
         .transparent(true)
         .background_color(tauri::webview::Color(0, 0, 0, 0))

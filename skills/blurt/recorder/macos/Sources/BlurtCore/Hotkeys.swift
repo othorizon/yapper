@@ -593,7 +593,7 @@ public final class HotkeyCenter {
     // MARK: other running Blurts
 
     public static let registryDir = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Caches/dev.blurt.recorder/hotkeys")
+        .appendingPathComponent("Library/Caches/dev.easyagentteam.yapper/hotkeys")
 
     /// One running instance's entry in registryDir/<pid>.json — every Blurt build that publishes, whatever its bundle id
     /// (a release and a dev build hold the same keys and both hear Fn).
@@ -649,7 +649,7 @@ public final class HotkeyCenter {
     /// `isLive` for the process as it is now.
     public static func isLive(_ r: Registration) -> Bool {
         isLive(r, processStart: processStart(r.pid), isBlurtApp: {
-            NSRunningApplication(processIdentifier: r.pid)?.bundleIdentifier?.hasPrefix("dev.blurt.recorder") == true
+            NSRunningApplication(processIdentifier: r.pid)?.bundleIdentifier?.hasPrefix("dev.easyagentteam.yapper") == true
         })
     }
 
@@ -716,7 +716,7 @@ public final class HotkeyCenter {
     public func otherInstances() -> [Registration] {
         let me = getpid()
         var out = HotkeyCenter.registryEntries().map(\.entry).filter { $0.pid != me && HotkeyCenter.isLive($0) }
-        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "dev.blurt.recorder")
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "dev.easyagentteam.yapper")
         for app in apps where app.processIdentifier != me && !app.isTerminated && !out.contains(where: { $0.pid == app.processIdentifier }) {
             guard let launched = app.launchDate, Date().timeIntervalSince(launched) > HotkeyCenter.legacyAfter else { continue }
             out.append(Registration(pid: app.processIdentifier, started: 0, keys: HotkeyCenter.legacyKeys))

@@ -67,9 +67,9 @@ if CommandLine.arguments.dropFirst().first == "--selftest" { runSelfTest(Array(C
 // Only for plain launches — `--process`, `--background` etc. are explicit instructions for this process.
 let plainLaunch = !CommandLine.arguments.dropFirst().contains { $0.hasPrefix("--") && !$0.hasPrefix("--lang") }
 if opts.standalone, plainLaunch, ProcessInfo.processInfo.environment["BLURT_ALLOW_MULTI"] == nil,
-   NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "dev.blurt.recorder")
+   NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "dev.easyagentteam.yapper")
        .contains(where: { $0.processIdentifier != getpid() }) {
-    DistributedNotificationCenter.default().postNotificationName(.init("dev.blurt.recorder.start"), object: nil, userInfo: nil, deliverImmediately: true)
+    DistributedNotificationCenter.default().postNotificationName(.init("dev.easyagentteam.yapper.start"), object: nil, userInfo: nil, deliverImmediately: true)
     exit(0)
 }
 // Blurt's own dictation is Fn: AppKit's Edit → Start Dictation (macOS's) would be a second one in the same menu.

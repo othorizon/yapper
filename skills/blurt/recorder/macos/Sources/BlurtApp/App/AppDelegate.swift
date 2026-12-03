@@ -285,7 +285,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.takeEnded(code, event)
         }
         // A second launch (double-click the app again) → bring up the running instance's main window
-        DistributedNotificationCenter.default().addObserver(forName: .init("dev.blurt.recorder.start"), object: nil, queue: .main) { [weak self] _ in
+        DistributedNotificationCenter.default().addObserver(forName: .init("dev.easyagentteam.yapper.start"), object: nil, queue: .main) { [weak self] _ in
             guard let self = self, !self.busy else { return }
             self.openFromLaunch()
         }
@@ -476,7 +476,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// the user asked for that review, so the batch opens in the main window — the only window that ever shows one —
     /// and review.py hears back that it did, and later that it was confirmed (ReviewHandoff).
     func listenForReviews() {
-        DistributedNotificationCenter.default().addObserver(forName: .init("dev.blurt.recorder.review"), object: nil, queue: .main) { n in
+        DistributedNotificationCenter.default().addObserver(forName: .init("dev.easyagentteam.yapper.review"), object: nil, queue: .main) { n in
             guard let info = n.userInfo, let s = info["session"] as? String else { return }
             if let home = info["home"] as? String, !home.isEmpty,
                URL(fileURLWithPath: home).standardizedFileURL.path != blurtHome.standardizedFileURL.path { return }
@@ -579,7 +579,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             AppEnvironment.mainWindow?.show()
             MainWindowController.shared.openFolders(folders)
         }
-        for u in urls where u.scheme == "blurt" || u.scheme == "blurt-app" {
+        for u in urls where u.scheme == "yapper" || u.scheme == "yapper-app" {
             if AppEnvironment.openURL?(u) == true { continue }
             switch u.host {
             case "record": if resident && !busy { confirmFromURL("record") { $0.startRecording(useLast: false) } }

@@ -16,7 +16,11 @@ pub fn home() -> PathBuf {
 }
 
 pub fn blurt_home() -> PathBuf {
-    std::env::var_os("BLURT_HOME").filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join(".blurt"))
+    std::env::var_os("YAPPER_HOME")
+        .or_else(|| std::env::var_os("BLURT_HOME"))
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".yapper"))
 }
 
 pub fn index_db() -> PathBuf {
@@ -41,10 +45,11 @@ pub fn handoff_dir() -> PathBuf {
 }
 
 pub fn default_workspace() -> PathBuf {
-    std::env::var_os("BLURT_WORKSPACE")
+    std::env::var_os("YAPPER_WORKSPACE")
+        .or_else(|| std::env::var_os("BLURT_WORKSPACE"))
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| home().join("Blurt"))
+        .unwrap_or_else(|| home().join("Yapper"))
 }
 
 /// The store of unassigned items (K1): `$BLURT_WORKSPACE/inbox`.

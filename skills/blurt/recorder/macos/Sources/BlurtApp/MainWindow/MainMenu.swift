@@ -63,7 +63,7 @@ enum MainMenu {
         // "⌘Q doesn't work"); ⌘W is the one that leaves Blurt in the menu bar
         app += [item(T("menu.hide"), #selector(NSApplication.hide(_:)), "h", target: nil), .separator(),
                 item(T("menu.quit"), #selector(NSApplication.terminate(_:)), "q", target: nil)]
-        _ = menu("Blurt", app)
+        _ = menu("Yapper", app)
 
         let recent = NSMenu()
         for p in ProjectStore.shared.projects.prefix(10) {
@@ -198,8 +198,8 @@ extension MainMenu {
                   item(T("menu.paste"), #selector(NSText.paste(_:)), "v"), item(T("menu.select_all"), #selector(NSText.selectAll(_:)), "a"),
                   .separator(), item(T("menu.close"), #selector(NSWindow.performClose(_:)), "w")] { edit.addItem(i) }
         let main = NSMenu()
-        let app = NSMenuItem(title: "Blurt", action: nil, keyEquivalent: "")
-        app.submenu = NSMenu(title: "Blurt")
+        let app = NSMenuItem(title: "Yapper", action: nil, keyEquivalent: "")
+        app.submenu = NSMenu(title: "Yapper")
         app.submenu?.addItem(item(T("menu.quit"), #selector(NSApplication.terminate(_:)), "q"))
         main.addItem(app)
         let e = NSMenuItem(title: edit.title, action: nil, keyEquivalent: "")

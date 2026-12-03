@@ -103,7 +103,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                            backing: .buffered, defer: true)
         super.init(window: w)
         w.controller = self
-        w.title = "Blurt"
+        w.title = "Yapper"
         w.minSize = NSSize(width: 900, height: 520)
         w.isReleasedWhenClosed = false
         w.tabbingMode = .disallowed
@@ -1696,7 +1696,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc func mQuickLook() { list.toggleQuickLook() }
     @objc func mCopyPath() { copyPaths() }
     @objc func mCopyLink() {
-        let links = list.selectedItems.map { "blurt://item/\($0.uid)" }
+        let links = list.selectedItems.map { "yapper://item/\($0.uid)" }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(links.joined(separator: "\n"), forType: .string)
     }

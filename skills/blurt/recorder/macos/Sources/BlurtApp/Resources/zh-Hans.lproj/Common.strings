@@ -101,6 +101,7 @@
 "action.reveal_in_finder" = "在访达中显示";
 "action.copy_path" = "复制路径";
 
+"team.slogan" = "You yap. We type.";
 "team.toolbar.title" = "团队空间";
 "team.server_url" = "服务器地址";
 "team.login.title" = "登录团队账号";

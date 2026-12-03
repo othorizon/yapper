@@ -351,12 +351,12 @@ def _pid_alive(pid) -> bool:
 def app_candidates(info: dict) -> list[Path]:
     """Blurt.app bundles that would read this BLURT_HOME: the one that last ran, the built one, the installed one."""
     out = [Path(info["path"])] if info.get("path") else []
-    out.append(BLURT_HOME / "Blurt.app")
+    out.append(BLURT_HOME / "Yapper.app")
     if Path(__file__).with_name(".dev-edition").exists():
-        out.extend([Path("/Applications/Blurt.app"), Path.home() / "Applications" / "Blurt.app"])
-    elif "BLURT_HOME" not in os.environ:
-        out.append(Path.home() / "Applications" / "Blurt.app")
-    return [p for p in dict.fromkeys(out) if (p / "Contents" / "MacOS" / "blurt-recorder").exists()]
+        out.extend([Path("/Applications/Yapper.app"), Path.home() / "Applications" / "Yapper.app"])
+    elif "YAPPER_HOME" not in os.environ and "BLURT_HOME" not in os.environ:
+        out.append(Path.home() / "Applications" / "Yapper.app")
+    return [p for p in dict.fromkeys(out) if (p / "Contents" / "MacOS" / "yapper-recorder").exists()]
 
 
 def ask_app(url: str, where: Path, title: str) -> str | None:
@@ -366,7 +366,7 @@ def ask_app(url: str, where: Path, title: str) -> str | None:
         js = ('function run(a){ObjC.import("Foundation");var d=$.NSDictionary.dictionaryWithObjectsForKeys('
               '$([a[0],a[1],a[2],a[3]]),$(["url","session","title","home"]));'
               '$.NSDistributedNotificationCenter.defaultCenter.postNotificationNameObjectUserInfoDeliverImmediately('
-              '"dev.blurt.recorder.review",$(),d,true);return "ok"}')
+              '"dev.easyagentteam.yapper.review",$(),d,true);return "ok"}')
         r = subprocess.run(["osascript", "-l", "JavaScript", "-e", js, url, str(where), title, str(BLURT_HOME)],
                            capture_output=True, text=True, timeout=15)
         if r.returncode == 0:

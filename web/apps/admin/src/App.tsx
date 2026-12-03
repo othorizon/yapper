@@ -152,7 +152,13 @@ export default function App() {
     return (
       <div className="center-shell">
         <div className="login-card">
-          <h1>Blurt Team</h1>
+          <div className="login-brand">
+            <img className="brand-logo" src="/yapper-logo.png" alt="Yapper" width={48} height={48} />
+            <div>
+              <h1>Yapper</h1>
+              <p className="slogan">You yap. We type.</p>
+            </div>
+          </div>
           <p className="muted">登录团队账号以管理待办、额度与 MCP 凭证。</p>
           {error && <div className="alert-error">{error}</div>}
           {providers?.oidc_enabled && (
@@ -203,7 +209,13 @@ export default function App() {
   return (
     <div className="layout">
       <aside className="sidebar">
-        <div className="brand">Blurt Team</div>
+        <div className="brand">
+          <img className="brand-logo-sm" src="/yapper-logo.png" alt="Yapper" width={28} height={28} />
+          <div className="brand-text">
+            <span>Yapper</span>
+            <small>You yap. We type.</small>
+          </div>
+        </div>
         <nav>
           <button className={tab === 'overview' ? 'active' : ''} onClick={() => setTab('overview')}>
             概览与额度

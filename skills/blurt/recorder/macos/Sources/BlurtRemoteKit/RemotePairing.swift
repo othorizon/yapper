@@ -5,7 +5,7 @@
 import Foundation
 
 public struct RemotePairing: Equatable, Sendable {
-    public static let serviceType = "_blurt-remote._tcp"
+    public static let serviceType = "_yapper-remote._tcp"
     public static let scheme = "blurtremote"
 
     public var macID: String

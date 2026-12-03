@@ -113,7 +113,7 @@
 "models.agent.button" = "Set Up with Agent…";
 "models.agent.note" = "The agent’s first change needs your approval. It sees the API keys it adds, which are stored in Keychain.";
 "models.agent.sheet.title" = "Set Up Models with an Agent";
-"models.agent.prompt" = "Set Up Models (Blurt)\n\nSet up Blurt’s speech and AI models for me, following %1$@; run its commands as `uv run %2$@ …`. Ask me its questions before you change anything, help me find or create each service’s API key, and never write a key back into this chat. Blurt asks me to allow the first change.";
+"models.agent.prompt" = "Set Up Models (Yapper)\n\nSet up Yapper’s speech and AI models for me, following %1$@; run its commands as `uv run %2$@ …`. Ask me its questions before you change anything, help me find or create each service’s API key, and never write a key back into this chat. Yapper asks me to allow the first change.";
 "models.agent.sheet.copied" = "Copied";
 "models.agent.sheet.copy" = "Copy Instruction";
 "models.agent.sheet.detail" = "Copy the instruction and paste it into Claude Code, Codex or another agent on this Mac to set up models.";

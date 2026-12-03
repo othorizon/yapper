@@ -18,7 +18,7 @@ import BlurtCore
 
 enum CloudStore {
     /// posted (main queue) when a service, a key, a job's choice or a model list changes
-    static let changed = Notification.Name("dev.blurt.cloud.changed")
+    static let changed = Notification.Name("dev.easyagentteam.yapper.cloud.changed")
 
     private static let lock = NSLock()
     private static var cachedSetup: CloudSetup?
@@ -262,7 +262,7 @@ enum CloudStore {
     // MARK: the key (login Keychain)
 
     enum Key {
-        static let service = "Blurt Cloud Polish"
+        static let service = "Yapper Cloud Polish"
 
         /// A test build (BLURT_TEST_COMMANDS=1) never touches the login Keychain — never reads the user's real key
         /// (it would go to the service), never deletes it: BLURT_TEST_CLOUD_KEY, else what this run saved.
@@ -310,7 +310,7 @@ enum CloudStore {
             var q = query(account)
             q[kSecValueData as String] = Data(k.utf8)
             q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            q[kSecAttrLabel as String] = "Blurt Cloud Polish (\(account))"
+            q[kSecAttrLabel as String] = "Yapper Cloud Polish (\(account))"
             return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
         }
     }

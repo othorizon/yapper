@@ -43,27 +43,27 @@
 "agents.state.installed" = "Installed";
 "agents.state.unchecked" = "Can’t check sign-in";
 "agents.state.unchecked.help" = "Sign-in is checked the first time it’s used.";
-"agents.state.manual.help" = "To use Blurt in %@, click Connect….";
+"agents.state.manual.help" = "To use Yapper in %@, click Connect….";
 "agents.state.chat" = "Organizes in chat";
-"agents.state.chat.help" = "Say “Process my Blurt recordings” in %@ to organize recordings.";
-"agents.request" = "Process my Blurt recordings";
+"agents.state.chat.help" = "Say “Process my Yapper recordings” in %@ to organize recordings.";
+"agents.request" = "Process my Yapper recordings";
 "agents.request.copy" = "Copy";
 "agents.request.copied" = "Copied";
 "agents.move_up" = "Move Up";
 "agents.connected.help" = "Connected. It can find, read and update items.";
 "agents.not_connected.help" = "Not connected. Click Connect… to see what will change.";
 "agents.ask.header" = "Ask your agent";
-"agents.ask.footer" = "Agents can read your items in Blurt.";
+"agents.ask.footer" = "Agents can read your items in Yapper.";
 "agents.ask.copy" = "Copy";
 
 /* Install sheet */
-"install.title" = "Connect Blurt to %@";
-"install.title.applied" = "Blurt is connected to %@";
+"install.title" = "Connect Yapper to %@";
+"install.title.applied" = "Yapper is connected to %@";
 "install.title.failed" = "Couldn’t fully connect to %@";
-"install.title.nothing" = "Blurt is already in %@";
-"install.benefit" = "%@ will be able to find, read and update your Blurt items.";
-"install.benefit.applied" = "%@ can now find, read and update your Blurt items.";
-"install.benefit.nothing" = "%@ can already find, read and update your Blurt items.";
+"install.title.nothing" = "Yapper is already in %@";
+"install.benefit" = "%@ will be able to find, read and update your Yapper items.";
+"install.benefit.applied" = "%@ can now find, read and update your Yapper items.";
+"install.benefit.nothing" = "%@ can already find, read and update your Yapper items.";
 "install.benefit.failed" = "Some steps weren’t completed. The steps you need to do are marked below.";
 "install.footnote" = "Changes are made when you click Connect.";
 "install.next" = "Takes effect in new %@ sessions.";
@@ -72,29 +72,29 @@
 "install.details" = "Details";
 "install.copied" = "Copied";
 "install.group.in_place" = "Already set up";
-"install.row.add.skill" = "Add the Blurt skill";
-"install.row.add.mcp" = "Add the Blurt MCP server";
-"install.row.added.skill" = "Added the Blurt skill";
-"install.row.added.mcp" = "Added the Blurt MCP server";
-"install.row.failed.skill" = "Couldn’t add the Blurt skill";
-"install.row.failed.mcp" = "Couldn’t add the Blurt MCP server";
+"install.row.add.skill" = "Add the Yapper skill";
+"install.row.add.mcp" = "Add the Yapper MCP server";
+"install.row.added.skill" = "Added the Yapper skill";
+"install.row.added.mcp" = "Added the Yapper MCP server";
+"install.row.failed.skill" = "Couldn’t add the Yapper skill";
+"install.row.failed.mcp" = "Couldn’t add the Yapper MCP server";
 "install.row.failed.detail" = "%@ reported an error. See Details for the command that was run.";
-"install.row.about.skill" = "%@ can work on Blurt items in every project";
+"install.row.about.skill" = "%@ can work on Yapper items in every project";
 "install.row.about.mcp" = "Lets %@ read your items and report progress, in every project";
 "install.row.add.approve" = "Allow reading and marking items without asking";
 "install.row.added.approve" = "Allowed reading and marking items without asking";
 "install.row.in_place.approve" = "Reads and marks items without asking";
 "install.row.about.approve" = "%@ can mark, read and search your items without asking. Anything else still asks first.";
-"install.row.in_place.skill" = "Blurt skill";
-"install.row.in_place.mcp" = "Blurt MCP server";
+"install.row.in_place.skill" = "Yapper skill";
+"install.row.in_place.mcp" = "Yapper MCP server";
 "install.row.exists" = "Already installed";
 "install.row.other_copy" = "Already installed, from %@";
-"install.row.conflict.title" = "Blurt skill not added";
+"install.row.conflict.title" = "Yapper skill not added";
 "install.row.conflict" = "%@ is a different skill with the same name. Rename or remove it, then connect again.";
-"install.row.manual.skill" = "Add the Blurt skill yourself";
-"install.row.manual.mcp" = "Add the Blurt MCP server yourself";
+"install.row.manual.skill" = "Add the Yapper skill yourself";
+"install.row.manual.mcp" = "Add the Yapper MCP server yourself";
 "install.row.manual.none" = "This can’t be changed here. See %@’s documentation.";
-"agents.install.help" = "Install the Blurt skill and MCP in this agent";
+"agents.install.help" = "Install the Yapper skill and MCP in this agent";
 "agents.state.checking" = "Checking…";
 "agents.state.unknown" = "Installed · can’t check sign-in";
 "agents.state.configured" = "Installed · can’t check sign-in";
@@ -106,7 +106,7 @@
 "agents.test.failed" = "%@ didn’t pass the test. Run it in a terminal and check that it answers.";
 
 /* Settings → Agents (v0.9 redesign) */
-"agents.lead" = "Blurt uses the first agent that works, from the top.";
+"agents.lead" = "Yapper uses the first agent that works, from the top.";
 "agents.in_use" = "In use";
 "agents.use" = "Use %@";
 "agents.use.on.help" = "When this is on, it can organize recordings and cards.";
@@ -154,10 +154,10 @@
 
 /* Settings → Agents, v1.0.26: who organizes recordings, using Blurt in your agent, by hand, dragging cards */
 "agents.status.organizing" = "Recordings are organized by %@";
-"agents.status.none" = "Background organizing isn’t set up. Recordings are saved; say “Process my Blurt recordings” in a connected agent.";
+"agents.status.none" = "Background organizing isn’t set up. Recordings are saved; say “Process my Yapper recordings” in a connected agent.";
 "agents.status.off" = "Recordings are saved, not organized.";
-"agents.use.header" = "Use Blurt in Your Agent";
-"agents.use.footer" = "Once connected, say “Process my Blurt recordings” in your agent.";
+"agents.use.header" = "Use Yapper in Your Agent";
+"agents.use.footer" = "Once connected, say “Process my Yapper recordings” in your agent.";
 "agents.conn.connected" = "Connected · used %@";
 "agents.conn.linked" = "Added · not used yet";
 "agents.conn.found" = "Not connected";
@@ -167,10 +167,10 @@
 "agents.other.detail" = "Set up by hand";
 "agents.manual.title" = "Other Agent";
 "agents.manual.lead" = "Add these to your agent’s settings, or copy the prompt and let the agent install them.";
-"agents.manual.skill" = "Blurt Skill";
+"agents.manual.skill" = "Yapper Skill";
 "agents.manual.open" = "Open Folder";
 "agents.manual.zip" = "Save as .zip…";
-"agents.manual.mcp" = "Blurt MCP Server";
+"agents.manual.mcp" = "Yapper MCP Server";
 "agents.manual.command" = "Command";
 "agents.manual.args" = "Arguments";
 "agents.manual.prompt" = "Let Your Agent Install It";

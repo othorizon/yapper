@@ -11,39 +11,39 @@
 
 "onboarding.permissions" = "Permissions";
 
-"onboarding.set_up_blurt" = "Set Up Blurt";
+"onboarding.set_up_blurt" = "Set Up Yapper";
 
 "onboarding.skip_setup" = "Skip Setup";
 "onboarding.skip_step" = "Skip This Step";
 
-"onboarding.welcome_blurt" = "Welcome to Blurt";
+"onboarding.welcome_blurt" = "Welcome to Yapper";
 
 "settings.general.after_recording" = "After a recording";
 "settings.general.app" = "App";
 "settings.general.capture_into" = "Save new snaps and voice notes to";
 "settings.general.language" = "Language";
-"settings.general.language.restart" = "Takes effect the next time Blurt opens.";
+"settings.general.language.restart" = "Takes effect the next time Yapper opens.";
 "settings.general.language.system" = "Same as the system";
-"settings.general.login" = "Open Blurt at login";
+"settings.general.login" = "Open Yapper at login";
 "settings.general.none" = "Unassigned — pick a project later";
 "settings.general.open_unassigned" = "Show Unassigned in Finder";
 "settings.general.projects.hint" = "Each project is a folder, and its items are saved in that folder.";
 "settings.general.recording" = "Recording";
-"settings.general.remove.help" = "Remove from Blurt (the folder and its items stay)";
+"settings.general.remove.help" = "Remove from Yapper (the folder and its items stay)";
 "settings.general.system_audio" = "Record system audio";
 "settings.general.hide_notch" = "Don’t record the notch";
-"settings.general.hide_notch.detail" = "Blurt’s other windows are still recorded.";
+"settings.general.hide_notch.detail" = "Yapper’s other windows are still recorded.";
 "settings.general.snap_sound" = "Play the shutter sound when you snap";
 "settings.general.collect" = "Add macOS screenshots as cards";
 "settings.general.collect.hint" = "Includes ⇧⌘3, ⇧⌘4 and ⇧⌘5.";
 "settings.general.drag_copy_note" = "If the note can’t be added, copy it";
-"settings.general.drag_copy_note.hint" = "When Blurt can’t paste the note after the picture (no Accessibility, the setting above off, the app didn’t come forward, or it was the Finder), the note goes on the clipboard so ⌘V pastes it. This replaces what’s on the clipboard; Undo under the notch puts it back.";
+"settings.general.drag_copy_note.hint" = "When Yapper can’t paste the note after the picture (no Accessibility, the setting above off, the app didn’t come forward, or it was the Finder), the note goes on the clipboard so ⌘V pastes it. This replaces what’s on the clipboard; Undo under the notch puts it back.";
 "settings.general.drag_note_file.hint" = "For chat apps and Finder.";
 "settings.general.drag_note_file" = "Also attach the note as a Markdown file";
 "settings.general.drag_caption" = "Add the note under the picture when dragging";
 "settings.general.drag_caption.hint" = "On: the dragged picture is a copy with the note in a strip under it, for apps that take one picture and nothing else. The snap itself stays clean.";
 "settings.general.smart_paste" = "Chat apps: the picture, then the note";
-"settings.general.smart_paste.hint" = "Browsers, Claude, ChatGPT, Slack, Feishu, WeChat and other chat apps keep only the picture when a drop or a paste has one. With this on, a card dragged into them drops its picture and then Blurt pastes the note into the same message box; and for 2 minutes after you click (copy) a card, ⌘V there pastes the picture and then the note — for several cards, each picture then its note — and the copy stays on the clipboard for the next ⌘V. Notes, Mail, TextEdit and the like take both in one go. In a terminal, ⌘V pastes one line per card: the picture’s path, then its note, so Claude Code or Codex gets each picture with its own words. The Finder is left as it is. Needs Accessibility.";
+"settings.general.smart_paste.hint" = "Browsers, Claude, ChatGPT, Slack, Feishu, WeChat and other chat apps keep only the picture when a drop or a paste has one. With this on, a card dragged into them drops its picture and then Yapper pastes the note into the same message box; and for 2 minutes after you click (copy) a card, ⌘V there pastes the picture and then the note — for several cards, each picture then its note — and the copy stays on the clipboard for the next ⌘V. Notes, Mail, TextEdit and the like take both in one go. In a terminal, ⌘V pastes one line per card: the picture’s path, then its note, so Claude Code or Codex gets each picture with its own words. The Finder is left as it is. Needs Accessibility.";
 "settings.general.about" = "About";
 "settings.general.version" = "Version";
 "settings.general.help" = "User Guide";
@@ -73,7 +73,7 @@
 "settings.privacy.items_appear_spotlight" = "Show items in Spotlight";
 "settings.privacy.keep_raw_live_caption" = "Keep microphone audio after transcribing";
 "settings.privacy.local_speech_recognition_only" = "Speech recognition";
-"settings.privacy.macos_applies_screen_recording" = "Takes effect after Blurt restarts.";
+"settings.privacy.macos_applies_screen_recording" = "Takes effect after Yapper restarts.";
 "settings.privacy.move_trash" = "Move to Trash";
 "settings.privacy.permissions_live" = "Permissions";
 "settings.privacy.prompts" = "Prompts";
@@ -87,9 +87,9 @@
 "settings.perm.accessibility" = "Accessibility";
 "settings.perm.input_monitoring" = "Input Monitoring";
 "settings.perm.fn_key" = "Fn key in macOS";
-"settings.perm.screen.readd" = "Remove Blurt from the list with the minus button";
-"settings.perm.screen.readd_why" = "The permission in the list may belong to an older version of Blurt. Remove Blurt and add this version again.";
-"settings.perm.screen.readd_action" = "Already on but not working? Add Blurt again…";
+"settings.perm.screen.readd" = "Remove Yapper from the list with the minus button";
+"settings.perm.screen.readd_why" = "The permission in the list may belong to an older version of Yapper. Remove Yapper and add this version again.";
+"settings.perm.screen.readd_action" = "Already on but not working? Add Yapper again…";
 "settings.perm.screen.why" = "Used to record the screen, take snaps, and copy or translate text from the screen.";
 "settings.perm.microphone.why" = "Used for narration, voice notes and dictation.";
 "settings.perm.accessibility.why" = "Used to type dictated text at the cursor, detect the dictation key in any app, and draw while holding ⌃.";
@@ -99,8 +99,8 @@
 "settings.perm.step_done" = "%@ is on";
 "settings.perm.drag_hint" = "Drag into the list in System Settings";
 "settings.perm.open_settings" = "Open System Settings";
-"settings.perm.restart" = "Restart Blurt";
-"settings.perm.restart_hint" = "Still shows as off? Screen Recording takes effect after Blurt restarts.";
+"settings.perm.restart" = "Restart Yapper";
+"settings.perm.restart_hint" = "Still shows as off? Screen Recording takes effect after Yapper restarts.";
 "settings.perm.close" = "Close";
 "settings.perm.now" = "Setting up";
 "settings.perm.setup" = "Set Up Permissions…";
@@ -188,7 +188,7 @@
 "settings.storage.videos.detail" = "From organized recordings · %@";
 "settings.storage.recordings" = "Recordings";
 "settings.storage.app_data" = "App data";
-"settings.storage.uses" = "Blurt uses %@";
+"settings.storage.uses" = "Yapper uses %@";
 "settings.storage.available" = "%@ available";
 "settings.storage.counting" = "Calculating…";
 "settings.storage.none_yet" = "None yet";
@@ -262,10 +262,10 @@
 "settings.general.section.voice" = "Voice notes";
 "settings.general.section.cards" = "Cards";
 "settings.general.section.developer" = "Advanced";
-"settings.general.login.detail" = "Dictation and shortcuts work only while Blurt is open.";
+"settings.general.login.detail" = "Dictation and shortcuts work only while Yapper is open.";
 "settings.general.island_idle.detail" = "When this is off, it appears only while you record, dictate or leave a voice note.";
 "settings.general.island_idle" = "Show the notch when idle";
-"settings.general.menu_bar_icon.detail" = "When hidden, open Blurt from Spotlight or Finder.";
+"settings.general.menu_bar_icon.detail" = "When hidden, open Yapper from Spotlight or Finder.";
 "settings.general.menu_bar_icon" = "Show in menu bar";
 "settings.general.voice_end_on_pause.detail" = "Off: a voice note runs until you press its key again or click Done. On: 1.5 seconds of silence ends it.";
 "settings.general.live_text.detail" = "While you dictate or leave a voice note, the words appear under the notch.";
@@ -404,7 +404,7 @@
 "onboarding.use.key.record" = "Record";
 "onboarding.use.keys_note" = "You can change these keys in %@.";
 "onboarding.use.keys_note.link" = "Settings → Shortcuts";
-"onboarding.use.phone.help" = "Install the Blurt app on your phone, then pair it on the %@ page.";
+"onboarding.use.phone.help" = "Install the Yapper app on your phone, then pair it on the %@ page.";
 "onboarding.cap.right_option" = "right ⌥";
 "onboarding.dictation.title" = "Set up dictation";
 "onboarding.dictation.detail" = "Choose a key, then allow Microphone and Accessibility.";
@@ -450,11 +450,11 @@
 "onboarding.guide.stop" = "Stop Setup";
 "onboarding.guide.skip" = "Skip";
 "onboarding.guide.now" = "Setting up";
-"onboarding.guide.turn_on" = "Turn on Blurt in the list";
+"onboarding.guide.turn_on" = "Turn on Yapper in the list";
 "onboarding.guide.mic_prompt" = "Click Allow in the macOS dialog";
 "onboarding.guide.mic_where" = "The dialog is in the middle of your screen.";
 "onboarding.guide.fn_headline" = "Set the globe key to Do Nothing";
-"onboarding.guide.drag" = "Not in the list? Drag the Blurt icon into it.";
+"onboarding.guide.drag" = "Not in the list? Drag the Yapper icon into it.";
 "onboarding.guide.why.microphone" = "Used for dictation and voice notes.";
 "onboarding.guide.why.accessibility" = "Used to type dictation into any app.";
 "onboarding.guide.why.input_monitoring" = "Used to detect %@ in any app, and only that key.";
@@ -482,7 +482,7 @@
 "settings.general.agent_apps.add_prompt" = "Add";
 "settings.general.agent_apps.remove" = "Remove";
 "settings.general.agent_apps.done" = "Done";
-"settings.general.about.version" = "Blurt %@";
+"settings.general.about.version" = "Yapper %@";
 "settings.general.assistant.link" = "Setup Assistant…";
 "settings.projects.add" = "Add Project Folder…";
 "settings.projects.key_help" = "Item IDs in this project start with %@.";
@@ -585,10 +585,10 @@
 "onboarding.section.local" = "On Your Mac";
 "settings.storage.model.with_vad" = "includes voice detection";
 "onboarding.models.connecting" = "Connecting…";
-"settings.perm.screen.readd_title" = "Add Blurt to the list again";
-"settings.perm.screen.readd_step1" = "Select Blurt in the list, then click the minus button below it";
-"settings.perm.screen.readd_step2" = "Drag Blurt back into the list";
-"settings.perm.screen.readd_step3" = "Turn its switch on, then restart Blurt";
+"settings.perm.screen.readd_title" = "Add Yapper to the list again";
+"settings.perm.screen.readd_step1" = "Select Yapper in the list, then click the minus button below it";
+"settings.perm.screen.readd_step2" = "Drag Yapper back into the list";
+"settings.perm.screen.readd_step3" = "Turn its switch on, then restart Yapper";
 "settings.perm.screen.minus_button" = "Minus button";
 "onboarding.models.resume" = "Resume Download";
 "onboarding.upgrade.resume" = "Resume (%@ left)";
@@ -605,7 +605,7 @@
 "settings.remote.add" = "Add Device…";
 "settings.kw.remote.add" = "pair, QR code, connect, trackpad, touchpad";
 "settings.remote.scan" = "Scan with your phone";
-"settings.remote.scan.detail" = "Scan with Blurt or the Camera app on your phone, then click Allow on this Mac.";
+"settings.remote.scan.detail" = "Scan with Yapper or the Camera app on your phone, then click Allow on this Mac.";
 "settings.remote.connected" = "Connected";
 "settings.remote.not_connected" = "Not connected";
 "settings.remote.copy_link" = "Copy Link";

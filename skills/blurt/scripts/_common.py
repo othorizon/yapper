@@ -23,16 +23,16 @@ IS_LINUX = sys.platform.startswith("linux")
 
 def chosen_location() -> dict:
     """The data folder chosen in the Windows / Linux app (Settings → Storage → Data location; the app's location.rs):
-    {"home", "workspace"} in %APPDATA%\\Blurt\\location.json or ~/.config/Blurt/location.json, {} when there is none.
-    The app passes BLURT_HOME / BLURT_WORKSPACE to what it runs; this is for scripts an agent runs on its own."""
+    {"home", "workspace"} in %APPDATA%\\Yapper\\location.json or ~/.config/Yapper/location.json, {} when there is none.
+    The app passes YAPPER_HOME / YAPPER_WORKSPACE (or BLURT_HOME / BLURT_WORKSPACE) to what it runs; this is for scripts an agent runs on its own."""
     if IS_MAC:
         return {}
-    f = os.environ.get("BLURT_LOCATION_FILE")
+    f = os.environ.get("YAPPER_LOCATION_FILE") or os.environ.get("BLURT_LOCATION_FILE")
     if not f:
         base = os.environ.get("APPDATA") if IS_WIN else (os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config"))
         if not base:
             return {}
-        f = os.path.join(base, "Blurt", "location.json")
+        f = os.path.join(base, "Yapper", "location.json")
     try:
         d = json.loads(Path(f).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -42,12 +42,22 @@ def chosen_location() -> dict:
 
 
 def blurt_home() -> Path:
-    return Path(os.environ.get("BLURT_HOME") or chosen_location().get("home") or Path.home() / ".blurt")
+    return Path(
+        os.environ.get("YAPPER_HOME")
+        or os.environ.get("BLURT_HOME")
+        or chosen_location().get("home")
+        or Path.home() / ".yapper"
+    )
 
 
 def blurt_workspace() -> Path:
-    """The Blurt app's own folder (~/Blurt): the inbox store lives in it, and v0.6 recordings in recordings/."""
-    return Path(os.environ.get("BLURT_WORKSPACE") or chosen_location().get("workspace") or Path.home() / "Blurt")
+    """The Yapper app's own folder (~/Yapper): the inbox store lives in it, and v0.6 recordings in recordings/."""
+    return Path(
+        os.environ.get("YAPPER_WORKSPACE")
+        or os.environ.get("BLURT_WORKSPACE")
+        or chosen_location().get("workspace")
+        or Path.home() / "Yapper"
+    )
 
 
 BLURT_HOME = blurt_home()

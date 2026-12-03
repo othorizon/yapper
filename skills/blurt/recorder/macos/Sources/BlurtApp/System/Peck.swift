@@ -48,7 +48,7 @@ final class PeckCard: NSObject {
         chick.show(clip, frame: 0)
         let uid = items.count == 1 ? items[0].uid : nil
         var t = Island.Toast(text: text, actionTitle: nil, action: {
-            if let u = uid { _ = URLRouter.handle(URL(string: "blurt://item/\(u)")!) } else { AppEnvironment.mainWindow?.showInbox() }
+            if let u = uid { _ = URLRouter.handle(URL(string: "yapper://item/\(u)")!) } else { AppEnvironment.mainWindow?.showInbox() }
         })
         t.art = chick
         if items.count == 1 {

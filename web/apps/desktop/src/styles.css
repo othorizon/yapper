@@ -2515,6 +2515,25 @@ tr.conflict td:first-child {
   flex-direction: column;
   gap: 12px;
 }
+.team-login-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.team-login-brand h1 {
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.2;
+}
+.team-login-slogan {
+  margin: 2px 0 0;
+  font-size: 13px;
+  opacity: 0.72;
+}
+.team-login-card h2 {
+  margin: 4px 0 0;
+  font-size: 16px;
+}
 .team-login-sub,
 .team-archival-note {
   font-size: 12px;

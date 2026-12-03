@@ -42,7 +42,7 @@
 "phone.mac.screen" = "Screen Recording is off";
 "phone.mac.screen.detail" = "Until it’s on, the phone can’t show your screen. The pointer and keys still work.";
 "phone.mac.deaf" = "Phones and computers can’t connect to this Mac";
-"phone.mac.deaf.in_use" = "Another copy of Blurt or another app is using the connection. Quit it, then click Try Again.";
+"phone.mac.deaf.in_use" = "Another copy of Yapper or another app is using the connection. Quit it, then click Try Again.";
 "phone.mac.deaf.other" = "macOS couldn’t open the connection. Click Try Again, or restart the Mac if that doesn’t help.";
 "phone.mac.deaf.retry" = "Try Again";
 "phone.mac.relay" = "Your relay isn’t responding";
@@ -73,9 +73,9 @@
 /* if it won't connect: in the order to try */
 "phone.tips" = "If It Won’t Connect";
 "phone.tips.network" = "Put the phone and your Mac on the same Wi-Fi.";
-"phone.tips.open" = "Open Blurt on the phone and make sure your Mac isn’t asleep.";
-"phone.tips.vpn" = "If you use a VPN, try turning it off. Allow Blurt in the firewall.";
-"phone.tips.vpn.local" = "If you use a VPN, try turning it off. Allow Blurt in the firewall and in System Settings > Privacy & Security > Local Network.";
+"phone.tips.open" = "Open Yapper on the phone and make sure your Mac isn’t asleep.";
+"phone.tips.vpn" = "If you use a VPN, try turning it off. Allow Yapper in the firewall.";
+"phone.tips.vpn.local" = "If you use a VPN, try turning it off. Allow Yapper in the firewall and in System Settings > Privacy & Security > Local Network.";
 "phone.tips.away.none" = "On another network, the phone connects through your own relay. None is set.";
 "phone.tips.away.go_between" = "On another network, the phone connects through the public connection service. If that network can’t connect directly, set up your own relay.";
 "phone.mac.ok.go_between" = "From other networks through the public connection service";
@@ -87,7 +87,7 @@
 /* Computers this Mac drives (Viewer/, docs/design/remote-desktop-viewer.md). Agreed terms: docs/design/copy.md */
 "viewer.menu" = "Computers…";
 "viewer.title" = "Computers";
-"viewer.empty" = "Add a computer that runs Blurt to show its screen and use it from here.";
+"viewer.empty" = "Add a computer that runs Yapper to show its screen and use it from here.";
 "viewer.add" = "Add Computer…";
 "viewer.add.title" = "Add Computer";
 "viewer.open" = "Open Window";
@@ -108,21 +108,21 @@
 "viewer.add.invalid" = "That isn’t a pairing link.";
 "viewer.add.connecting" = "Connecting to %@…";
 "viewer.add.looking_more" = "Looking for more computers…";
-"viewer.add.nearby.empty" = "Computers with Add Device open in Blurt appear here.";
-"viewer.add.nearby.missing" = "Not listed? Open Add Device in Blurt on that computer.";
+"viewer.add.nearby.empty" = "Computers with Add Device open in Yapper appear here.";
+"viewer.add.nearby.missing" = "Not listed? Open Add Device in Yapper on that computer.";
 "viewer.add.link.placeholder" = "Paste the link from the other computer";
 "viewer.add.to" = "Add %@";
 "viewer.add.check.title" = "Check the Digits on %@";
 "viewer.add.waiting" = "Waiting for %@";
 "viewer.add.failed.title" = "Couldn’t Add %@";
-"viewer.no_direct.help" = "%1$@ can’t be reached directly from this network. On %1$@, open Blurt Settings → Remote Control and set a relay address. On the same network, no relay is needed.";
+"viewer.no_direct.help" = "%1$@ can’t be reached directly from this network. On %1$@, open Yapper Settings → Remote Control and set a relay address. On the same network, no relay is needed.";
 "viewer.add.check" = "If %@ shows these digits, click Pair.";
 "viewer.add.pair" = "Pair";
 "viewer.add.allow" = "Click Allow on %@.";
 "viewer.add.refused" = "%@ didn’t allow this Mac.";
 "viewer.add.unreachable" = "Can’t reach %@.";
-"viewer.add.unreachable.help" = "Make sure %@ is on and Blurt is open there.";
-"viewer.add.unreachable.help.link" = "Make sure %@ is on and Blurt is open there. A copied link works for 10 minutes.";
+"viewer.add.unreachable.help" = "Make sure %@ is on and Yapper is open there.";
+"viewer.add.unreachable.help.link" = "Make sure %@ is on and Yapper is open there. A copied link works for 10 minutes.";
 "viewer.add.expired" = "This link has expired or was already used.";
 "viewer.add.new_link" = "On %@, open Add Device, choose Copy Link and paste the new link here.";
 "viewer.add.not_now" = "%@ isn’t taking a new computer right now. Try again in a minute.";
@@ -155,7 +155,7 @@
 "viewer.ended" = "%@ ended the connection.";
 "viewer.reconnect" = "Reconnect";
 "viewer.take_over" = "Take Over";
-"viewer.screen_off" = "To see the screen, open Blurt Settings → Remote Control on %@ and allow it.";
+"viewer.screen_off" = "To see the screen, open Yapper Settings → Remote Control on %@ and allow it.";
 "viewer.screen_permission" = "%@ needs Screen Recording permission.";
 "viewer.screen_failed" = "Can’t show %@’s screen. The pointer and keys still work.";
 /* Blurt's public relay has no picture free (docs/design/remote-go-between.md §The public relay) */
@@ -186,7 +186,7 @@
 "viewer.new_window.named" = "Open Display %ld in New Window";
 "viewer.release.lead" = "Keyboard and mouse go to %@";
 "viewer.release.word" = "Release";
-"viewer.release.app_only.note" = "To send system shortcuts, allow Blurt in Input Monitoring.";
+"viewer.release.app_only.note" = "To send system shortcuts, allow Yapper in Input Monitoring.";
 "viewer.allow_shortcuts" = "Send System Shortcuts…";
 
 /* the bar on the controlled Mac */
@@ -236,8 +236,8 @@
 "viewer.file.from" = "From %@ · %@ of %@";
 "viewer.file.from.many" = "From %@ · %ld of %ld · %@ of %@";
 "viewer.file.left" = "%@ left";
-"viewer.file.saved.to.blurt" = "Saved to Downloads/Blurt on %@";
-"viewer.file.received" = "Saved to Downloads/Blurt";
+"viewer.file.saved.to.blurt" = "Saved to Downloads/Yapper on %@";
+"viewer.file.received" = "Saved to Downloads/Yapper";
 "viewer.file.reveal" = "Show in Finder";
 "viewer.file.failed.in.space" = "Not received: not enough space on this computer.";
 "viewer.file.failed.in.other" = "Not received.";
@@ -247,7 +247,7 @@
 "viewer.copied.none.locked" = "%@ is locked.";
 "viewer.copied.none.too_big" = "Too many files are copied on %@. Copy up to 1,000 at a time.";
 "viewer.copied.none.unsupported" = "Can’t get this kind of item from %@.";
-"viewer.copied.none.update" = "To use this, update Blurt on %@.";
+"viewer.copied.none.update" = "To use this, update Yapper on %@.";
 "viewer.file.left.sec" = "%ld sec";
 "viewer.file.left.min" = "%ld min";
 "viewer.copied.none.too_large" = "A file copied on %@ is larger than 4 GB.";

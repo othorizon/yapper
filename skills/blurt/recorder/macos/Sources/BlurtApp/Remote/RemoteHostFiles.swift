@@ -20,7 +20,7 @@ final class RemoteHostFiles {
     }
 
     static var downloads: URL {
-        FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0].appendingPathComponent("Blurt", isDirectory: true)
+        FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0].appendingPathComponent("Yapper", isDirectory: true)
     }
 
     let receiver: RemoteFileReceiver
@@ -200,7 +200,7 @@ final class RemoteHostFiles {
 
     private func saved(_ url: URL, from device: String) {
         // never opened or run by itself: the flag a browser's download gets
-        let q: [String: Any] = [kLSQuarantineAgentNameKey as String: "Blurt", kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String]
+        let q: [String: Any] = [kLSQuarantineAgentNameKey as String: "Yapper", kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String]
         try? (url as NSURL).setResourceValue(q, forKey: .quarantinePropertiesKey)
         emit(["event": "remote_file", "state": "saved"])
         noted?(device, .filesIn(1))

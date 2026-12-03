@@ -62,7 +62,14 @@ export function TeamLoginGate({
   return (
     <div className="team-login-gate">
       <div className="team-login-card">
-        <h1>{t('team.login.title')}</h1>
+        <div className="team-login-brand">
+          <img src="/yapper-logo.png" alt="Yapper" width={48} height={48} style={{ borderRadius: 12 }} />
+          <div>
+            <h1>Yapper</h1>
+            <p className="team-login-slogan">{t('team.slogan')}</p>
+          </div>
+        </div>
+        <h2>{t('team.login.title')}</h2>
         <p className="team-login-sub">{t('team.login.subtitle')}</p>
 
         <label className="team-field">
@@ -71,7 +78,7 @@ export function TeamLoginGate({
             type="url"
             value={serverUrl}
             onChange={(e) => setServerUrl(e.target.value)}
-            placeholder="https://blurt.company.com"
+            placeholder="https://yapper.company.com"
             disabled={busy}
           />
         </label>

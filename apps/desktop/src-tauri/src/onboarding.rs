@@ -311,7 +311,7 @@ mod win {
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     /// Task Manager's Startup apps switch: a value whose first byte is odd (3) is turned off there
     const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-    const NAME: &str = "Blurt";
+    const NAME: &str = "Yapper";
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()

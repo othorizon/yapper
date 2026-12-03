@@ -97,7 +97,7 @@ extension App {
         snapper.syncCollector()
         guard ProcessInfo.processInfo.environment["BLURT_TEST_COMMANDS"] == "1" else { return }
         let channel = ProcessInfo.processInfo.environment["BLURT_TEST_CHANNEL"].map { ".\($0)" } ?? ""
-        DistributedNotificationCenter.default().addObserver(forName: .init("dev.blurt.recorder.command" + channel), object: nil, queue: .main) { [weak self] n in
+        DistributedNotificationCenter.default().addObserver(forName: .init("dev.easyagentteam.yapper.command" + channel), object: nil, queue: .main) { [weak self] n in
             guard let cmd = n.userInfo?["cmd"] as? String else { return }
             self?.testCommand(cmd)
         }
@@ -557,7 +557,7 @@ extension App {
             MainWindowController.shared.detail.web?.evaluateJavaScript(arg) { r, e in emit(["event": "js", "result": "\(r ?? e ?? "")"]) }
         case "webjs":                                   // webjs CODE: run in every blurt-app:// canvas (main window detail)
             func webViews(_ v: NSView) -> [WKWebView] { (v as? WKWebView).map { [$0] } ?? v.subviews.flatMap(webViews) }
-            for w in NSApp.windows { for wv in webViews(w.contentView ?? NSView()) where wv.url?.scheme == "blurt-app" {
+            for w in NSApp.windows { for wv in webViews(w.contentView ?? NSView()) where wv.url?.scheme == "yapper-app" {
                 wv.evaluateJavaScript(arg) { r, e in emit(["event": "webjs", "window": w.windowNumber, "result": "\(r ?? e ?? "")"]) }
             } }
         case "recordkey":                               // recordkey ACTION: click that recorder field

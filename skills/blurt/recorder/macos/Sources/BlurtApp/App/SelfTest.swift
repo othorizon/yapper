@@ -89,12 +89,12 @@ func runSelfTest(_ args: [String]) -> Never {
     check("config_prunes", cfg.all.isEmpty)
     try? FileManager.default.removeItem(at: cfg.url)
 
-    // blurt:// routes (C7 + blurt://open, which the Tauri app and the docs use for the main window)
-    check("url_routes", URLRouter.route(URL(string: "blurt://open")!) == .open
-          && URLRouter.route(URL(string: "blurt://item/01ABC")!) == .item("01ABC")
-          && URLRouter.route(URL(string: "blurt://settings/agents")!) == .settings("agents")
-          && URLRouter.route(URL(string: "blurt://record")!) == .shell("record")
-          && URLRouter.route(URL(string: "blurt://nope")!) == .unknown)
+    // yapper:// routes (C7 + yapper://open, which the Tauri app and the docs use for the main window)
+    check("url_routes", URLRouter.route(URL(string: "yapper://open")!) == .open
+          && URLRouter.route(URL(string: "yapper://item/01ABC")!) == .item("01ABC")
+          && URLRouter.route(URL(string: "yapper://settings/agents")!) == .settings("agents")
+          && URLRouter.route(URL(string: "yapper://record")!) == .shell("record")
+          && URLRouter.route(URL(string: "yapper://nope")!) == .unknown)
 
     // Spotlight results: only our item uids (an extra hit whose id is a window number was returned once)
     check("spotlight_ids", Spotlight.isItemUID("01KAQ6N2W8C3D4E5F6G7H8J9KM") && Spotlight.isItemUID("L" + String(repeating: "a1", count: 12) + "f")

@@ -74,7 +74,7 @@ final class ViewerFileSender {
         incoming.onChange = { [weak self] t, _ in self?.changed(t) }
         incoming.onSaved = { url, _ in
             // never opened or run by itself: the flag a browser's download gets
-            let q: [String: Any] = [kLSQuarantineAgentNameKey as String: "Blurt", kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String]
+            let q: [String: Any] = [kLSQuarantineAgentNameKey as String: "Yapper", kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String]
             try? (url as NSURL).setResourceValue(q, forKey: .quarantinePropertiesKey)
         }
         incoming.onClip = { [weak self] url, name, _ in

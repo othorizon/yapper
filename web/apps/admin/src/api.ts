@@ -239,7 +239,7 @@ export function buildMCPClientConfig(endpoint: string, tokenPlaceholder = '<YOUR
   return JSON.stringify(
     {
       mcpServers: {
-        'blurt-team': {
+        yapper: {
           type: 'http',
           url: endpoint,
           headers: {

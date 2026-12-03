@@ -9,7 +9,11 @@ struct TeamLoginView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(T("team.login.title")).font(.title2.bold())
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Yapper").font(.title.bold())
+                Text(T("team.slogan")).font(.subheadline).foregroundStyle(.secondary)
+            }
+            Text(T("team.login.title")).font(.headline)
             Text(T("team.login.subtitle")).font(.callout).foregroundStyle(.secondary)
 
             TextField(T("team.server_url"), text: $serverInput)

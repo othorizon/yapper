@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Yapper
+Comment=You yap. We type.
+Exec=yapper
+Icon=yapper
+StartupWMClass=yapper
+Terminal=false
+NoDisplay=true

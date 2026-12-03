@@ -9,7 +9,7 @@ import BlurtCore
 @MainActor
 final class OSSStore: ObservableObject {
     static let shared = OSSStore()
-    static let changed = Notification.Name("dev.blurt.oss.changed")
+    static let changed = Notification.Name("dev.easyagentteam.yapper.oss.changed")
 
     @Published private(set) var config: CloudStorageConfig
     @Published private(set) var hasCredentials: Bool
@@ -304,7 +304,7 @@ final class OSSStore: ObservableObject {
     // MARK: Keychain
 
     enum Key {
-        static let service = "Blurt Cloud Storage"
+        static let service = "Yapper Cloud Storage"
         static var testBuild: Bool { ProcessInfo.processInfo.environment["BLURT_TEST_COMMANDS"] == "1" }
         private static var testKeys: [String: String] = [:]
         private static let testLock = NSLock()
@@ -371,7 +371,7 @@ final class OSSStore: ObservableObject {
             var q = query(account)
             q[kSecValueData as String] = Data(v.utf8)
             q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            q[kSecAttrLabel as String] = "Blurt Cloud Storage (\(account))"
+            q[kSecAttrLabel as String] = "Yapper Cloud Storage (\(account))"
             return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
         }
 

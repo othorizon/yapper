@@ -146,8 +146,8 @@ describe('files both ways', () => {
     expect(transferLine({ ...x, state: 'waiting' }, 'Office PC', 'goBetween')).toBe('Connecting directly…');
     expect(transferLine({ ...x, state: 'waiting' }, 'Office PC', 'local')).toBe('Waiting');
     expect(transferLine({ ...x, state: 'paused' }, 'Office PC', 'local')).toBe('Paused. Resumes when reconnected.');
-    expect(transferLine({ ...x, state: 'done' }, 'Office PC', 'local')).toBe('Saved to Downloads/Blurt');
-    expect(transferLine({ ...x, state: 'done', incoming: false }, 'Office PC', 'local')).toBe('Saved to Downloads/Blurt on Office PC');
+    expect(transferLine({ ...x, state: 'done' }, 'Office PC', 'local')).toBe('Saved to Downloads/Yapper');
+    expect(transferLine({ ...x, state: 'done', incoming: false }, 'Office PC', 'local')).toBe('Saved to Downloads/Yapper on Office PC');
     expect(transferLine({ ...x, state: 'failed', why: 'stopped' }, 'Office PC', 'local')).toBe('Stopped');
     expect(transferLine({ ...x, state: 'failed', why: 'space' }, 'Office PC', 'local')).toBe('Not received: not enough space on this computer.');
     expect(transferLine({ ...x, state: 'failed', why: 'locked', incoming: false }, 'Office PC', 'local')).toBe('Not sent: that computer is locked.');
@@ -160,7 +160,7 @@ describe('files both ways', () => {
     setLang('zh-Hans');
     expect(transferLine({ ...x, secondsLeft: 150 }, 'Office PC', 'local')).toMatch(/ · 还剩 3 分钟$/);
     expect(transferLine({ ...x, secondsLeft: 40 }, 'Office PC', 'local')).toMatch(/ · 还剩 40 秒$/);
-    expect(transferLine({ ...x, state: 'done', incoming: false }, 'Office PC', 'local')).toBe('已保存到 Office PC 的「下载/Blurt」');
+    expect(transferLine({ ...x, state: 'done', incoming: false }, 'Office PC', 'local')).toBe('已保存到 Office PC 的「下载/Yapper」');
     expect(transferLine({ ...x, index: 1, count: 3 }, 'Office PC', 'local')).toMatch(/^来自 Office PC · 第 1\/3 个 · /);
     setLang('en');
   });

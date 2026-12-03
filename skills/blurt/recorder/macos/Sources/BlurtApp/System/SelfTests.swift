@@ -45,7 +45,7 @@ enum SelfTests {
     @MainActor static var fakeJobs: [JobWriter] = []
     /// `storagetrash`: the Storage model whose last Move to Trash `storagetrash undo` takes back
     @MainActor static var storage: StorageModel?
-    static var channel: String { "dev.blurt.recorder.wp6" + (ProcessInfo.processInfo.environment["BLURT_TEST_CHANNEL"].map { ".\($0)" } ?? "") }
+    static var channel: String { "dev.easyagentteam.yapper.wp6" + (ProcessInfo.processInfo.environment["BLURT_TEST_CHANNEL"].map { ".\($0)" } ?? "") }
 
     static func install() {
         guard ProcessInfo.processInfo.environment["BLURT_TEST_COMMANDS"] == "1" else { return }
@@ -186,7 +186,7 @@ enum SelfTests {
             pb.clearContents()
             pb.setString(arg, forType: .string)
             var err: NSString?
-            ServiceProvider.shared.addToBlurt(pb, userData: nil, error: &err)
+            ServiceProvider.shared.addToYapper(pb, userData: nil, error: &err)
             out(["called": true, "error": err.map { $0 as String } ?? NSNull()])
             pb.releaseGlobally()
         case "service-image":
@@ -194,7 +194,7 @@ enum SelfTests {
             pb.clearContents()
             if let img = NSImage(contentsOfFile: arg) { pb.writeObjects([img]) }
             var err: NSString?
-            ServiceProvider.shared.addToBlurt(pb, userData: nil, error: &err)
+            ServiceProvider.shared.addToYapper(pb, userData: nil, error: &err)
             out(["called": true, "error": err.map { $0 as String } ?? NSNull()])
             pb.releaseGlobally()
         case "shortcut":                // shortcut ACTION SPEC: click the field in Settings → Shortcuts, press SPEC there

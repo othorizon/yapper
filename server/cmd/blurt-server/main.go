@@ -49,7 +49,7 @@ func main() {
 	}
 
 	go func() {
-		logger.Info("blurt team server listening", "addr", srv.Addr, "public_url", cfg.PublicBaseURL, "oidc_configured", cfg.OIDCConfigured(), "dev_local_auth", cfg.DevLocalAuth)
+		logger.Info("yapper team server listening", "addr", srv.Addr, "public_url", cfg.PublicBaseURL, "oidc_configured", cfg.OIDCConfigured(), "dev_local_auth", cfg.DevLocalAuth)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("server exited with error", "err", err)
 			os.Exit(1)

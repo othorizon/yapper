@@ -626,7 +626,7 @@ def mux(video: Path, audio: Path | None, offset: float, dest: Path) -> None:
 
 
 # ---------------------------------------------------------------- native macOS recorder
-APP_BUNDLE = BLURT_HOME / "Blurt.app"
+APP_BUNDLE = BLURT_HOME / "Yapper.app"
 ICON = Path(__file__).resolve().parent.parent / "assets" / "icon.png"
 # the app icon as the Peep release package ships it (assets/brand/import_peep.py): the paper tile, every size drawn
 APP_ICNS = ICON.with_name("AppIcon.icns")
@@ -643,14 +643,14 @@ def swift_sources() -> list[Path]:
 
 
 def test_hooks() -> bool:
-    """BLURT_TEST_HOOKS=1: build the app for scripted tests. Never for a release or a user's install."""
-    return os.environ.get("BLURT_TEST_HOOKS") == "1"
+    """YAPPER_TEST_HOOKS=1 / BLURT_TEST_HOOKS=1: build the app for scripted tests. Never for a release or a user's install."""
+    return os.environ.get("YAPPER_TEST_HOOKS") == "1" or os.environ.get("BLURT_TEST_HOOKS") == "1"
 
 
 def swift_build(scratch: Path, triple: str | None = None) -> Path | None:
-    """`swift build -c release` (Command Line Tools are enough) → the blurt-recorder executable, or None."""
+    """`swift build -c release` (Command Line Tools are enough) → the yapper-recorder executable, or None."""
     cmd = ["swift", "build", "-c", "release", "--package-path", str(SWIFT_DIR), "--scratch-path", str(scratch),
-           "--product", "blurt-recorder"]
+           "--product", "yapper-recorder"]
     if Path(__file__).with_name(".dev-edition").exists():
         cmd += ["-Xswiftc", "-DBLURT_DEV"]
     elif test_hooks():  # a build for tests: the app honours BLURT_TEST_* (main.swift); every other build ignores them
@@ -663,20 +663,20 @@ def swift_build(scratch: Path, triple: str | None = None) -> Path | None:
               file=sys.stderr)
         return None
     r = run(cmd + ["--show-bin-path"], check=False)
-    exe = Path(r.stdout.strip().splitlines()[-1]) / "blurt-recorder" if r.returncode == 0 and r.stdout.strip() else None
+    exe = Path(r.stdout.strip().splitlines()[-1]) / "yapper-recorder" if r.returncode == 0 and r.stdout.strip() else None
     return exe if exe and exe.exists() else None
 
 
 def native_binary(build: bool = True) -> Path | None:
-    """The recorder lives inside ~/.blurt/Blurt.app so it can also be launched as a standalone app.
-    Built from recorder/macos (a SwiftPM package) with `swift build`; BLURT_UNIVERSAL=1 → arm64 + x86_64 (lipo);
-    BLURT_SPARKLE=1 → with Sparkle (auto-update; release builds, see scripts/release-mac.sh)."""
+    """The recorder lives inside ~/.yapper/Yapper.app so it can also be launched as a standalone app.
+    Built from recorder/macos (a SwiftPM package) with `swift build`; YAPPER_UNIVERSAL=1 (or BLURT_UNIVERSAL=1) → arm64 + x86_64 (lipo);
+    YAPPER_SPARKLE=1 → with Sparkle (auto-update)."""
     if not IS_MAC:
         return None
     if not (SWIFT_DIR / "Package.swift").exists():
-        # the skill a release app carries (copied to ~/.blurt/skill): no source to build — the installed app records
-        return next((exe for app in (Path("/Applications/Blurt.app"), Path.home() / "Applications" / "Blurt.app")
-                     if (exe := app / "Contents" / "MacOS" / "blurt-recorder").exists()), None)
+        # the skill a release app carries (copied to ~/.yapper/skill): no source to build — the installed app records
+        return next((exe for app in (Path("/Applications/Yapper.app"), Path.home() / "Applications" / "Yapper.app")
+                     if (exe := app / "Contents" / "MacOS" / "yapper-recorder").exists()), None)
     remember_skill_dir()
     h = hashlib.sha256()
     for p in swift_sources():
@@ -685,15 +685,16 @@ def native_binary(build: bool = True) -> Path | None:
         h.update(AGENTS_JSON.read_bytes())
     if APP_ICNS.exists():                       # a new app icon is a new build too
         h.update(APP_ICNS.read_bytes())
-    if os.environ.get("BLURT_UNIVERSAL"):
+    universal = bool(os.environ.get("YAPPER_UNIVERSAL") or os.environ.get("BLURT_UNIVERSAL"))
+    if universal:
         h.update(b"universal")
-    sparkle = os.environ.get("BLURT_SPARKLE") == "1"
+    sparkle = os.environ.get("YAPPER_SPARKLE") == "1" or os.environ.get("BLURT_SPARKLE") == "1"
     if sparkle:
         h.update(b"sparkle")
     if test_hooks():
         h.update(b"test-hooks")
     digest = h.hexdigest()[:12]
-    exe = APP_BUNDLE / "Contents" / "MacOS" / "blurt-recorder"
+    exe = APP_BUNDLE / "Contents" / "MacOS" / "yapper-recorder"
     stamp = APP_BUNDLE / "Contents" / "Resources" / "source.sha"
     if exe.exists() and stamp.exists() and stamp.read_text().strip() == digest:
         return exe
@@ -702,19 +703,18 @@ def native_binary(build: bool = True) -> Path | None:
     if not shutil.which("swift"):
         return None
     print("building native recorder (one-time, ~1 min)…", file=sys.stderr, flush=True)
-    # Package.swift reads BLURT_SPARKLE: separate scratch dirs so SwiftPM's cached manifest never mixes the two
-    if test_hooks() and BLURT_HOME.resolve() == (Path.home() / ".blurt").resolve():
-        # a test build lives in its own BLURT_HOME: in ~/.blurt it would stand in for the user's recorder (and refuse to start)
-        die("BLURT_TEST_HOOKS=1 needs BLURT_HOME=<a scratch dir>: a test build never goes into ~/.blurt")
+    # Package.swift reads YAPPER_SPARKLE / BLURT_SPARKLE: separate scratch dirs so SwiftPM's cached manifest never mixes the two
+    if test_hooks() and BLURT_HOME.resolve() in {(Path.home() / ".yapper").resolve(), (Path.home() / ".blurt").resolve()}:
+        # a test build lives in its own YAPPER_HOME: in ~/.yapper it would stand in for the user's recorder (and refuse to start)
+        die("YAPPER_TEST_HOOKS=1 needs YAPPER_HOME=<a scratch dir>: a test build never goes into ~/.yapper")
     scratch = BLURT_HOME / "build" / ("swiftpm-sparkle" if sparkle else "swiftpm")
-    tmp = BLURT_HOME / "build" / "blurt-recorder"
+    tmp = BLURT_HOME / "build" / "yapper-recorder"
     tmp.parent.mkdir(parents=True, exist_ok=True)
     tmp.unlink(missing_ok=True)
-    if os.environ.get("BLURT_UNIVERSAL"):  # release builds: arm64 + x86_64 in one binary
+    if universal:  # release builds: arm64 + x86_64 in one binary
         parts = []
         for arch in ("arm64", "x86_64"):
-            built = swift_build(scratch / arch if Path(__file__).with_name(".dev-edition").exists() else scratch,
-                                f"{arch}-apple-macosx13.0")
+            built = swift_build(scratch / arch, f"{arch}-apple-macosx13.0")
             if not built:
                 return None
             parts.append(str(built))
@@ -753,7 +753,7 @@ def native_binary(build: bool = True) -> Path | None:
         d = plistlib.loads(ip.read_bytes())
         d.pop("CFBundleURLTypes", None)
         # and says it's a test copy wherever macOS names it (a crash dialog, the menu bar), never "Blurt" beside the user's own
-        d["CFBundleName"] = d["CFBundleDisplayName"] = "Blurt Test"
+        d["CFBundleName"] = d["CFBundleDisplayName"] = "Yapper Test"
         ip.write_bytes(plistlib.dumps(d))
     make_icns(APP_BUNDLE / "Contents" / "Resources" / "AppIcon.icns")
     for lproj in sorted((SWIFT_DIR / "Sources" / "BlurtApp" / "Resources").glob("*.lproj")):   # K10 string tables
@@ -809,19 +809,19 @@ def ensure_app_installed(force: bool = False) -> Path | None:
     if Path(__file__).with_name(".dev-edition").exists():
         return None  # installed Dev bundles are signed only by the build host
     setting = global_config().get("record", {}).get("install_app")
-    if setting is False or (setting is not True and "BLURT_HOME" in os.environ):
+    if setting is False or (setting is not True and ("YAPPER_HOME" in os.environ or "BLURT_HOME" in os.environ)):
         return None
     try:
         if IS_MAC:
-            dest = Path.home() / "Applications" / "Blurt.app"
+            dest = Path.home() / "Applications" / "Yapper.app"
             # a release install (the DMG, with Sparkle) updates itself: a skill build neither replaces nor duplicates it
             sparkle = Path("Contents") / "Frameworks" / "Sparkle.framework"
-            release = next((a for a in (Path("/Applications/Blurt.app"), dest) if (a / sparkle).exists()), None)
+            release = next((a for a in (Path("/Applications/Yapper.app"), dest) if (a / sparkle).exists()), None)
             if release and setting is not True and not (APP_BUNDLE / sparkle).exists():
                 return release
             if dest.exists() and not force:
                 return dest
-            if not (APP_BUNDLE / "Contents" / "MacOS" / "blurt-recorder").exists():
+            if not (APP_BUNDLE / "Contents" / "MacOS" / "yapper-recorder").exists():
                 return None
             dest.parent.mkdir(exist_ok=True)
             shutil.rmtree(dest, ignore_errors=True)
@@ -830,7 +830,7 @@ def ensure_app_installed(force: bool = False) -> Path | None:
             print(f"installed standalone recorder: {dest}", file=sys.stderr, flush=True)
             return dest
         if IS_WIN:
-            lnk = Path(os.environ["APPDATA"]) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Blurt.lnk"
+            lnk = Path(os.environ["APPDATA"]) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Yapper.lnk"
             if lnk.exists() and not force:
                 return lnk
             uv = shutil.which("uv")
@@ -849,8 +849,8 @@ def ensure_app_installed(force: bool = False) -> Path | None:
 def sign_app(bundle: Path) -> None:
     """Ad-hoc sign with a designated requirement on the bundle id (not the default per-build cdhash), so macOS keeps
     the Screen Recording / Microphone grant across rebuilds and updates instead of silently revoking it."""
-    run(["codesign", "--force", "--sign", "-", "--identifier", "dev.blurt.recorder",
-         "-r=designated => identifier \"dev.blurt.recorder\"", str(bundle)], check=False)
+    run(["codesign", "--force", "--sign", "-", "--identifier", "dev.easyagentteam.yapper",
+         "-r=designated => identifier \"dev.easyagentteam.yapper\"", str(bundle)], check=False)
 
 
 def make_icns(dest: Path) -> None:
@@ -1764,7 +1764,7 @@ START_GRACE = 600      # s for the user to start a take after blurt://record (on
 
 
 def blurt_app() -> Path | None:
-    for p in (Path("/Applications/Blurt.app"), Path.home() / "Applications" / "Blurt.app"):
+    for p in (Path("/Applications/Yapper.app"), Path.home() / "Applications" / "Yapper.app"):
         if p.exists():
             return p
     return None
@@ -1824,7 +1824,7 @@ def take_state(session: Path, ended: float | None, now: float) -> dict:
 
 
 def _app_running() -> bool:
-    return subprocess.run(["pgrep", "-xq", "blurt-recorder"], check=False).returncode == 0
+    return subprocess.run(["pgrep", "-xq", "yapper-recorder"], check=False).returncode == 0
 
 
 def cmd_app(a) -> None:
@@ -1837,19 +1837,19 @@ def cmd_app(a) -> None:
     since = time.time() - (120 if a.no_open else 1)   # --no-open: a take the user started in the last 2 minutes too
     if session is None and not a.no_open:
         if not IS_MAC:
-            die("record.py app needs the macOS Blurt app; use record.py start here")
+            die("record.py app needs the macOS Yapper app; use record.py start here")
         app = blurt_app()
         if app is None:
-            die("no Blurt.app in /Applications or ~/Applications; record.py build installs it, or use record.py start")
+            die("no Yapper.app in /Applications or ~/Applications; record.py build installs it, or use record.py start")
         if not _app_running():
             subprocess.run(["open", "-a", str(app)], check=False)
             for _ in range(30):
                 if _app_running():
                     break
                 time.sleep(0.5)
-            time.sleep(3)   # the app takes blurt:// links once it is resident
+            time.sleep(3)   # the app takes yapper:// links once it is resident
         since = time.time() - 1
-        subprocess.run(["open", "blurt://record"], check=False)
+        subprocess.run(["open", "yapper://record"], check=False)
         say({"state": "asked", "note": "the notch asks once; the user picks the area and talks, ⌥R or Finish stops"})
     deadline = time.time() + a.timeout if a.timeout else None
     ended: float | None = None

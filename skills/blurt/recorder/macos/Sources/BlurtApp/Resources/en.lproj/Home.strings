@@ -37,7 +37,7 @@
 "home.dictation.better_offer" = "Download a more accurate speech model · %@";
 "home.dictation.polish_offer" = "Download the polish model for dictation styles · %@";
 "home.dictation.polish_downloading" = "Downloading the polish model · %1$@ of %2$@";
-"home.recording.no_agent" = "Say “Process my Blurt recordings” in your agent to organize.";
+"home.recording.no_agent" = "Say “Process my Yapper recordings” in your agent to organize.";
 "home.recording.set_up_agent" = "Set Up an Agent…";
 "home.phone.needs_access" = "Phone can’t control your Mac yet";
 "home.phone.look" = "Show";
@@ -66,7 +66,7 @@
 "home.try.cards" = "Press %@ to snap; drag the card into any app";
 "home.try.screen_text" = "Press %@ to copy text from the screen";
 "home.try.recording" = "Press %@ to start recording";
-"home.try.phone" = "Install Blurt on your phone and scan the code to pair";
+"home.try.phone" = "Install Yapper on your phone and scan the code to pair";
 
 /* Text & Translation page (ScreenTextPage.swift) */
 "home.all.screen_text" = "Show All Text & Translations";

@@ -38,6 +38,7 @@ class TeamError(Exception):
 def server_url_from_env_or_config(override: str | None = None) -> str:
     raw = (
         override
+        or os.environ.get("YAPPER_TEAM_SERVER_URL")
         or os.environ.get("BLURT_TEAM_SERVER_URL")
         or ((global_config().get("team") or {}).get("server_url") if isinstance(global_config().get("team"), dict) else "")
         or ""
@@ -46,7 +47,7 @@ def server_url_from_env_or_config(override: str | None = None) -> str:
 
 
 def token_from_env(override: str | None = None) -> str:
-    return str(override or os.environ.get("BLURT_TEAM_TOKEN") or "").strip()
+    return str(override or os.environ.get("YAPPER_TEAM_TOKEN") or os.environ.get("BLURT_TEAM_TOKEN") or "").strip()
 
 
 class TeamClient:

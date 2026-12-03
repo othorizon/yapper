@@ -6,28 +6,29 @@ import Foundation
 public enum BlurtPaths {
     static func env(_ k: String) -> String? { getenv(k).map { String(cString: $0) }.flatMap { $0.isEmpty ? nil : $0 } }
 
-    /// ~/.blurt, or $BLURT_HOME
+    /// ~/.yapper, or $YAPPER_HOME / $BLURT_HOME
     public static var home: URL {
-        env("BLURT_HOME").map { URL(fileURLWithPath: $0) }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".blurt")
+        (env("YAPPER_HOME") ?? env("BLURT_HOME")).map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".yapper")
     }
     #if BLURT_DEV
     public static var devEnvironment: [String: String] {
         let cache = home.appendingPathComponent("cache")
-        return ["BLURT_HOME": home.path, "BLURT_WORKSPACE": workspace.path,
+        return ["YAPPER_HOME": home.path, "YAPPER_WORKSPACE": workspace.path,
+                "BLURT_HOME": home.path, "BLURT_WORKSPACE": workspace.path,
                 "XDG_CACHE_HOME": cache.path, "HF_HOME": cache.appendingPathComponent("huggingface").path,
                 "HF_HUB_CACHE": cache.appendingPathComponent("huggingface/hub").path,
                 "TORCH_HOME": cache.appendingPathComponent("torch").path, "UV_CACHE_DIR": cache.appendingPathComponent("uv").path]
     }
     #endif
-    /// ~/.blurt/config.json (shared with record.py)
+    /// ~/.yapper/config.json (shared with record.py)
     public static var config: URL { home.appendingPathComponent("config.json") }
-    /// ~/.blurt/index.db (C3; written only by index.py, opened read-only here)
+    /// ~/.yapper/index.db (C3; written only by index.py, opened read-only here)
     public static var indexDB: URL { home.appendingPathComponent("index.db") }
-    /// The default workspace: ~/Blurt, or $BLURT_WORKSPACE
+    /// The default workspace: ~/Yapper, or $YAPPER_WORKSPACE / $BLURT_WORKSPACE
     public static var workspace: URL {
-        env("BLURT_WORKSPACE").map { URL(fileURLWithPath: $0) }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Blurt")
+        (env("YAPPER_WORKSPACE") ?? env("BLURT_WORKSPACE")).map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Yapper")
     }
     /// The blurt skill (SKILL.md, scripts/, agents.json). A release app runs its own (BundledSkill: the copy in
     /// ~/.blurt/skill, or the bundle itself when that copy couldn't be made), whatever skill an agent has installed.
@@ -44,8 +45,8 @@ public enum BlurtPaths {
         return skillDir(config: .shared, remembered: .standard)
     }
 
-    static let rememberedKey = "BlurtSkillDir"
-    static var defaultSkillDir: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/skills/blurt") }
+    static let rememberedKey = "YapperSkillDir"
+    static var defaultSkillDir: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/skills/yapper") }
 
     static func skillDir(config: Config, remembered: UserDefaults) -> URL {
         if config.readable {

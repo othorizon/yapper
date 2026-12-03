@@ -154,7 +154,7 @@ pub fn start(app: &AppHandle) {
 /// Where a computer's files land here: Downloads/Blurt (the Mark of the Web on Windows), and a `clip` image or text onto this computer's
 /// clipboard, as the Mac viewer does.
 pub fn downloads() -> std::path::PathBuf {
-    dirs::download_dir().unwrap_or_else(crate::paths::blurt_home).join("Blurt")
+    dirs::download_dir().unwrap_or_else(crate::paths::blurt_home).join("Yapper")
 }
 
 /// How long a Get Copied Items waits for its answer.
@@ -928,7 +928,7 @@ fn on_event(label: String) -> viewer::OnEvent {
             Event::Notice(text) => {
                 // a notification, so it's seen even with this window behind
                 use tauri_plugin_notification::NotificationExt;
-                let title = v.computers.get(&w.host_id).map(|c| c.shown().to_string()).unwrap_or_else(|| "Blurt".into());
+                let title = v.computers.get(&w.host_id).map(|c| c.shown().to_string()).unwrap_or_else(|| "Yapper".into());
                 let _ = v.app.notification().builder().title(title).body(text).show();
             }
         }

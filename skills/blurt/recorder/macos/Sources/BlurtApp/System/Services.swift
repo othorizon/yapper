@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 final class ServiceProvider: NSObject {
     static let shared = ServiceProvider()
 
-    @objc func addToBlurt(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+    @objc func addToYapper(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
         let from = NSWorkspace.shared.frontmostApplication?.localizedName
         let note = Note(pboard: pboard, from: from)
         guard !note.isEmpty else {
@@ -133,7 +133,7 @@ final class ServiceProvider: NSObject {
     func register() {
         #if !BLURT_DEV
         NSApp.servicesProvider = self
-        NSRegisterServicesProvider(self, "Blurt")     // = Info.plist NSPortName (the executable is "blurt-recorder")
+        NSRegisterServicesProvider(self, "Yapper")     // = Info.plist NSPortName (the executable is "yapper-recorder")
         #endif
     }
 }

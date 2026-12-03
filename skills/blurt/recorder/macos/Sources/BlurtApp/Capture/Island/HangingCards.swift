@@ -303,7 +303,7 @@ final class LayerAXElement: NSAccessibilityElement {
 }
 
 /// The pasteboard type a card carries inside the app: "<batch dir>\n<n>".
-let capturePasteboardType = NSPasteboard.PasteboardType("dev.blurt.capture")
+let capturePasteboardType = NSPasteboard.PasteboardType("dev.easyagentteam.yapper.capture")
 
 final class HangingCards: NSObject {
     static let shotSize = CGSize(width: 112, height: 84)

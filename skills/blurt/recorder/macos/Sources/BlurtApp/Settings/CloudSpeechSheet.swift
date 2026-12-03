@@ -286,7 +286,7 @@ enum CloudSpeech {
     // MARK: the key (login Keychain)
 
     enum Key {
-        static let service = "Blurt Cloud Speech"
+        static let service = "Yapper Cloud Speech"
         /// test builds (test commands) keep keys in memory: they never touch the login Keychain
         private static var testKeys: [String: String] = [:]
         private static var testing: Bool { ProcessInfo.processInfo.environment["BLURT_TEST_COMMANDS"] == "1" }
@@ -322,7 +322,7 @@ enum CloudSpeech {
             var q = query(account)
             q[kSecValueData as String] = Data(k.utf8)
             q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            q[kSecAttrLabel as String] = "Blurt Cloud Speech (\(account))"
+            q[kSecAttrLabel as String] = "Yapper Cloud Speech (\(account))"
             return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
         }
 

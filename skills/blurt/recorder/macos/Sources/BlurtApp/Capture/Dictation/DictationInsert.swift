@@ -59,7 +59,7 @@ enum DictationInsert {
     static var testMode: Bool {
         ProcessInfo.processInfo.environment["BLURT_TEST_COMMANDS"] == "1" || Bundle.main.bundleIdentifier != productionBundleID
     }
-    static let productionBundleID = "dev.blurt.recorder"
+    static let productionBundleID = "dev.easyagentteam.yapper"
 
     /// The clipboard dictation pastes through: the general one; a test build's own (BLURT_TEST_PASTEBOARD names it,
     /// else one for this process), never the user's.

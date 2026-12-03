@@ -89,7 +89,7 @@ func emit(_ obj: [String: Any]) {
 /// (`log show --predicate 'subsystem == "dev.blurt.recorder" AND category == "capture"'`): a report of "no screenshot" or
 /// "no text" on a busy Mac (2026-11-23) had nothing to go on. Timings and outcomes only, never the text.
 enum CaptureLog {
-    static let logger = Logger(subsystem: "dev.blurt.recorder", category: "capture")
+    static let logger = Logger(subsystem: "dev.easyagentteam.yapper", category: "capture")
     static let events: Set<String> = ["snap_failed", "screen_help", "still_late", "still_timeout", "snap_still_fallback", "screen_text",
                                       "screen_text_failed", "dictation_slow", "dictation_polish_skip", "dictation_polish_skipped"]
 
@@ -107,7 +107,7 @@ enum CaptureLog {
 /// every-two-seconds picture figures, the tests' input lines and anything with a pairing link in it (a test build prints one) stay
 /// on stdout.
 enum RemoteLog {
-    static let logger = Logger(subsystem: "dev.blurt.recorder", category: "remote")
+    static let logger = Logger(subsystem: "dev.easyagentteam.yapper", category: "remote")
     private static let kept: Set<String> = ["remote_screen_mac", "remote_screen_phone", "remote_input", "remote_pairing"]
 
     static func keeps(_ obj: [String: Any]) -> Bool {
