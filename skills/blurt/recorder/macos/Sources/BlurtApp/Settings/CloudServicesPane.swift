@@ -152,7 +152,7 @@ struct CloudServicesSection: View {
         let setup = CloudStore.setup
         // the one price on the page, outside the box and only while nothing is connected (yuan in mainland China)
         let price = setup.services.isEmpty ? ChoiceText.cloudPolishPrice.map { M("models.price.deepseek", $0.per, $0.amount) } : nil
-        SettingsGroup("speech.services", footer: price) {
+        SettingsGroup(footer: price) {
             ForEach(setup.services) { s in serviceLine(s) }
             // the speech-only connections (an OpenAI-compatible recogniser): lines of this list, not a list of their own
             CloudSpeechLines()

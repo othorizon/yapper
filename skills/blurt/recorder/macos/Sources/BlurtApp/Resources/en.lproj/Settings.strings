@@ -691,7 +691,7 @@
 /* Cloud storage (OSS / S3) */
 "settings.storage.cloud" = "Cloud storage";
 "settings.storage.cloud.sync" = "Cloud sync";
-"settings.storage.cloud.sync.detail" = "Sync recordings, cards, items and dictation to Alibaba Cloud OSS or S3.";
+"settings.storage.cloud.sync.detail" = "Saves recordings, cards, items and dictation to your team’s cloud storage.";
 "settings.storage.cloud.link_ttl" = "Agent link expiration";
 "settings.storage.cloud.link_ttl.detail" = "How long cloud file links stay valid in copied agent instructions.";
 "settings.storage.cloud.cleanup" = "Clean up local copies automatically";
@@ -702,6 +702,8 @@
 "settings.storage.cloud.syncing" = "Syncing…";
 "settings.storage.cloud.connected" = "Connected · %@";
 "settings.storage.cloud.synced" = "Connected · %1$@ · %2$@ synced";
+"settings.storage.cloud.team_connected" = "Connected";
+"settings.storage.cloud.team_synced" = "Connected · %@ synced";
 "settings.storage.cloud.paused" = "Paused · %@";
 "settings.storage.cloud.ttl.minutes" = "%ld minutes";
 "settings.storage.cloud.ttl.1h" = "1 hour";
@@ -747,8 +749,9 @@
 "settings.storage.cloud.err.region" = "Enter a region.";
 "settings.storage.cloud.err.credentials" = "Enter both AccessKey ID and AccessKey Secret.";
 "settings.storage.cloud.err.ttl" = "Link expiration must be between 1 minute and 7 days.";
-"settings.kw.storage.cloud" = "cloud storage, OSS, S3, Aliyun, Alibaba Cloud, sync, backup, bucket, AccessKey, AK, SK";
-"settings.kw.storage.cloud_sync" = "cloud storage, OSS, S3, Aliyun, sync, AK, SK, AccessKey";
+"settings.kw.storage.cloud" = "cloud storage, team storage, sync, backup";
+"settings.kw.storage.cloud_sync" = "cloud storage, team storage, sync, backup";
+"settings.kw.speech.account" = "team, account, sign out, workspace, quota, server";
 "settings.kw.storage.cloud_link_ttl" = "link, expiry, expire, minutes, agent, OSS, presign";
 "settings.kw.storage.cloud_cleanup" = "auto cleanup, local copy, schedule, free space, trash, days";
 "settings.privacy.cloud_on" = "Recordings, snaps, items, handoff files, dictation history and screen text history are uploaded to your cloud storage. Cloud copies remain after local cleanup.";

@@ -228,8 +228,18 @@ final class SettingsController: NSObject, SettingsHosting, NSWindowDelegate {
         emit(["event": "settings_features", "off": Capability.off.map(\.rawValue).sorted(), "pane": SettingsNavigator.shared.pane.rawValue])
     }
 
+    func closeWindow() {
+        DispatchQueue.main.async { [self] in
+            self.window?.close()
+        }
+    }
+
     func show(pane: String?) {
         DispatchQueue.main.async { [self] in
+            if TeamAuthStore.currentCredentials() == nil {
+                AppEnvironment.mainWindow?.show()
+                return
+            }
             MainActor.assumeIsolated {
                 let nav = SettingsNavigator.shared
                 // "speech" or "speech/dictation": the pane, then a row or section of it; a pane that moved: where it went

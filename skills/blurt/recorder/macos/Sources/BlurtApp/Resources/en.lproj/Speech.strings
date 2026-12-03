@@ -270,3 +270,10 @@
 "speech.rec.title.short" = "Recommended models";
 "speech.auto.check" = "Choose Automatically";
 "speech.voice.goes" = "Voice goes to %@.";
+
+/* Team Cloud Edition */
+"speech.section.team" = "Team";
+"speech.account" = "Team account";
+"speech.account.detail" = "Uses your team’s models and cloud storage.";
+"speech.team.lead" = "Models are provided by your team.";
+"speech.team.jobs.footer" = "Managed by your team.";

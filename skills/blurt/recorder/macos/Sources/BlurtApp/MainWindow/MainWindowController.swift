@@ -62,6 +62,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         let p: FullPage
         switch s {
         case .home: p = HomePage()
+        case .team: p = TeamFullPage()
         case .cards: p = CardsPage()
         case .phone: p = PhonePage()
         case .screenText: p = ScreenTextPage()
@@ -83,6 +84,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     lazy var palette = CommandPalette(controller: self)
     private var saveTimer: Timer?
     private var restored = false
+    private var mainToolbar: NSToolbar?
+    private lazy var loginHost: NSViewController = {
+        let vc = NSHostingController(rootView: TeamLoginGateHost())
+        vc.sizingOptions = []
+        return vc
+    }()
     /// The job the detail shows (selected in the jobs section), until another selection replaces it.
     private(set) var shownJob: String?
     /// The reminder sheet while it is up (tests answer it).
@@ -143,6 +150,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         tb.delegate = self
         tb.displayMode = .iconOnly
         tb.allowsUserCustomization = false
+        mainToolbar = tb
         w.toolbar = tb
 
         list.actions = self
@@ -210,8 +218,34 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         NotificationCenter.default.addObserver(forName: Capability.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.capabilitiesChanged() }
         }
+        NotificationCenter.default.addObserver(forName: TeamAuthStore.changed, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncAuthGate() }
+        }
+        syncAuthGate()
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    func syncAuthGate() {
+        guard let w = window else { return }
+        let signedIn = TeamAuthStore.currentCredentials() != nil
+        let frame = w.frame
+        if signedIn {
+            if w.contentViewController !== split {
+                w.contentViewController = split
+                w.toolbar = mainToolbar
+                w.setFrame(frame, display: true)
+                if !restored { restoreState(); restored = true } else { model.reloadAll() }
+                syncToolbar(for: model.scope)
+                syncIndexChrome()
+            }
+        } else {
+            if w.contentViewController !== loginHost {
+                w.toolbar = nil
+                w.contentViewController = loginHost
+                w.setFrame(frame, display: true)
+            }
+        }
+    }
 
     // MARK: MainWindowHosting
 
@@ -230,15 +264,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     func show() {
-        if !restored { restoreState(); restored = true } else { model.reloadAll() }
-        defer { syncIndexChrome() }
+        syncAuthGate()
+        let signedIn = TeamAuthStore.currentCredentials() != nil
+        if signedIn {
+            if !restored { restoreState(); restored = true } else { model.reloadAll() }
+        }
+        defer { if signedIn { syncIndexChrome() } }
         becomeRegular()
         activateApp()
         window?.makeKeyAndOrderFront(nil)
         window?.orderFrontRegardless()
+        guard signedIn else { return }
         if model.scope == .dictation { dictation.didShow() }
         shownFullPage?.didShow()
         if window?.firstResponder == nil || window?.firstResponder === window { focusList() }
+    }
+
+    func showTeam() {
+        show()
+        guard TeamAuthStore.currentCredentials() != nil else { return }
+        go(.team)
     }
 
     /// The Dictation page (⌥⌘D, the menu-bar menu, the palette, Settings → Dictation).
@@ -1863,6 +1908,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     // MARK: keys that work wherever the focus is
 
     func handleKeyEquivalent(_ e: NSEvent) -> Bool {
+        guard TeamAuthStore.currentCredentials() != nil else { return false }
         let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
         let ch = e.charactersIgnoringModifiers?.lowercased() ?? ""
         if mods == .command {

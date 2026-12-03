@@ -449,25 +449,9 @@ struct OnboardingView: View {
             guard !guide.missing(.dictation).isEmpty else { return nil }
             return StepAction(title: guide.running ? T("settings.perm.setup_running") : T("settings.perm.setup")) { startWalk() }
         case 2:
-            // dictation works already (macOS's recogniser, or the cloud key on macOS 13–15): the local models are an
-            // upgrade, Next is the primary
-            if models.startNow || models.dictationReady { return nil }
-            guard SpeechSetup.pending(m.speechStep, settled: models.settled, retrying: m.retrying) else { return nil }
-            switch m.speechStep {
-            case .needsUV:
-                return StepAction(title: T("onboarding.install_uv"), enabled: !m.installingUV, help: OnboardingModel.uvInstallCommand) { m.installUV() }
-            case .offer:
-                // offline, the download can't start: the line above says so and the button waits for the network
-                // the size on the button: what Download fetches, or what is left of it
-                return StepAction(title: downloadTitle, enabled: m.online != false) { models.start() }
-            default:
-                return StepAction(title: T("onboarding.models.retry"), enabled: !m.retrying) { m.retrySetup(via: "models") }
-            }
-        case 3:
             switch tryBlock {
             case .permissions?: return StepAction(title: T("settings.perm.setup")) { startWalk() }
-            case .noModel?: return StepAction(title: T("onboarding.try.download"), enabled: m.online != false) { models.start() }
-            case .tools?: return StepAction(title: T("onboarding.models.retry")) { m.step = 2; m.retrySetup(via: "try") }
+            case .tools?: return StepAction(title: T("onboarding.models.retry")) { m.retrySetup(via: "try") }
             default: return nil
             }
         default:
@@ -501,7 +485,6 @@ struct OnboardingView: View {
                 switch m.step {
                 case 0: welcome
                 case 1: permissions
-                case 2: modelsStep
                 default: tryIt
                 }
             }
@@ -567,12 +550,8 @@ struct OnboardingView: View {
 
     // MARK: the download under every step
 
-    /// A download runs and this step has no bar of its own for it (BlurtCore ModelDownloadNotice.assistantLine).
-    var showsDownloadLine: Bool {
-        var bar = false
-        if m.step == 3, case .downloading? = tryBlock { bar = true }
-        return ModelDownloadNotice.assistantLine(downloading: ModelDownloads.shared.active, modelsStep: m.step == 2, tryShowsBar: bar)
-    }
+    /// Team Cloud Edition does not download local models during onboarding.
+    var showsDownloadLine: Bool { false }
 
     /// "Downloading speech models in the background · 1.2 of 5.9 GB · Stop", and — only while macOS's recogniser
     /// dictates now — what they are for. Quiet: a fact, not a question.
@@ -608,12 +587,6 @@ struct OnboardingView: View {
         case 0: return (T("onboarding.welcome_blurt"), T("onboarding.subtitle"))
         // what the step is for, in both states: the rows carry the status (and Next says it is done)
         case 1: return (T("onboarding.dictation.title"), T("onboarding.dictation.detail"))
-        // "on this Mac, nothing uploaded" only while that is true (not with the cloud key dictating on macOS 13–15)
-        // without macOS's recogniser the step leads with the cloud keys: the line says both ways, not "nothing is uploaded"
-        // start now: "Dictation works now. Two optional extras…", the step's two boxes say which two
-        case 2: return (T("onboarding.models"), T(models.startNow ? "onboarding.start.lead"
-                                                  : speechKey && models.dictationReady ? "onboarding.start.detail"
-                                                  : "onboarding.models.detail_cloud"))
         default: return (T("onboarding.try"), T("onboarding.try.subtitle"))
         }
     }
@@ -1264,6 +1237,7 @@ struct OnboardingView: View {
     var tryBlock: TryBlock? {
         if m.tried { return nil }
         if !guide.missing(.dictation).isEmpty { return .permissions }
+        if TeamAuthStore.currentCredentials() != nil { return nil }
         // macOS's recogniser: only its language files can still be coming
         if models.startNow, !models.dictationReady, !models.systemReady { return .system }
         // only the recogniser itself blocks trying it: its own bar
@@ -1506,9 +1480,8 @@ struct OnboardingHero: View {
                                             : [Color(red: 0.953, green: 0.937, blue: 0.910), Color(red: 0.929, green: 0.910, blue: 0.878)],
                                startPoint: .top, endPoint: .bottom)
                 if !reduceTransparency {
-                    // the mint light has to be seen on paper (at a quarter it was the paper's own colour): the panel is
-                    // Peep's place, not an empty margin
-                    RadialGradient(colors: [Color(nsColor: BrandColor.srgb(0x61DBBD)).opacity(dark ? 0.20 : 0.42), .clear],
+                    // soft warm golden halo behind the Yapper mascot
+                    RadialGradient(colors: [Color(nsColor: BrandColor.srgb(0xF2B830)).opacity(dark ? 0.18 : 0.26), .clear],
                                    center: .center, startRadius: 0, endRadius: 140)
                         .frame(width: 300, height: 300)
                         .position(x: g.size.width / 2, y: g.size.height * 0.45)
@@ -1535,7 +1508,7 @@ final class Onboarding: NSObject, NSWindowDelegate {
     /// The step the first-run assistant was on when Blurt quit (config app.onboarding_step): the next launch opens it
     /// there. Gone once it is done, skipped or closed.
     static let stepKey = "app.onboarding_step"
-    static var resumeStep: Int { min(max(Config.shared[stepKey] as? Int ?? 0, 0), 3) }
+    static var resumeStep: Int { min(max(Config.shared[stepKey] as? Int ?? 0, 0), OnboardingFlow.allSteps - 1) }
 
     func show(step: Int = 0) {
         DispatchQueue.main.async { MainActor.assumeIsolated { self.present(step) } }

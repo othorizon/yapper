@@ -567,7 +567,15 @@ def is_auto(cfg: dict) -> bool:
     return not (cfg.get("backend") and cfg.get("backend") != "sensevoice")
 
 
+def team_mode() -> bool:
+    """Blurt Cloud Team Edition: signed in with Team Server URL and access token."""
+    return bool((os.environ.get("BLURT_TEAM_SERVER_URL") or "").strip()
+                and (os.environ.get("BLURT_TEAM_TOKEN") or "").strip())
+
+
 def local_only() -> bool:
+    if team_mode():
+        return False
     return bool((global_config().get("privacy") or {}).get("local_asr"))
 
 
@@ -1019,6 +1027,8 @@ def adopt_snapshot(m: dict, snap: Path) -> None:
 
 def installed(m: dict) -> bool:
     if not m.get("local", True):
+        if team_mode() and m.get("id") == "qwen3-asr-flash":
+            return True
         if m.get("id") in os.environ.get("BLURT_AVAILABLE_ASR", "").split(","):
             return True
         # every one of its variables when it needs a pair (Volcengine: App ID + Access Token), else any one
@@ -2275,14 +2285,16 @@ class DashScope:
         self.speed = cloud_speed()
         self.terms: list[str] = []
         self.field = ""
+        self.take_id = ""
+        self.source_type = ""
         self.last: dict = {}
 
     def _headers(self) -> dict[str, str]:
         h = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
-        take_id = (os.environ.get("BLURT_TAKE_ID") or "").strip()
+        take_id = (getattr(self, "take_id", "") or os.environ.get("BLURT_TAKE_ID") or "").strip()
         if take_id:
             h["X-Blurt-Take-Id"] = take_id
-        source_type = (os.environ.get("BLURT_SOURCE_TYPE") or "").strip()
+        source_type = (getattr(self, "source_type", "") or os.environ.get("BLURT_SOURCE_TYPE") or "").strip()
         if source_type:
             h["X-Blurt-Source-Type"] = source_type
         return h
@@ -2952,6 +2964,12 @@ def select(purpose: str, a=None) -> dict:
         return entry_for(name, model) or {"id": f"{name}:{model or 'default'}", "backend": name, "model": model,
                                           "languages": "multi", "local": name in LOCAL}
     chosen = (cfg.get("models") or {}).get(purpose) if isinstance(cfg.get("models"), dict) else None
+    if team_mode():
+        if chosen and entry(chosen) and not entry(chosen).get("local", True) and installed(entry(chosen)):
+            return entry(chosen)
+        tm = entry("qwen3-asr-flash")
+        if tm:
+            return tm
     if not is_auto(cfg):
         if chosen and entry(chosen):
             return entry(chosen)
@@ -3803,7 +3821,8 @@ class NoteEngine:
 
     def note(self, wav: Path, language: str | None = None, model_id: str | None = None, vocab=None,
              purpose: str | None = None, prior: str | None = None, hint: str | None = None, stop=None,
-             app: str | None = None, before: str | None = None, voiceprint: bool | None = None) -> dict:
+             app: str | None = None, before: str | None = None, voiceprint: bool | None = None,
+             take_id: str | None = None, source_type: str | None = None) -> dict:
         """vocab: None = no words; True = the file's; a list = these (strings or term dicts). The model is biased toward
         them where it can be (Whisper's prompt, Qwen3-ASR's context / hotwords); they are hints, so `text` (and
         `asr_text`, the same) is what the model wrote. A misheard name is polish's to fix: it gets the words and sees
@@ -3876,6 +3895,10 @@ class NoteEngine:
             self.backend.last = {}
         if hasattr(self.backend, "looped"):
             self.backend.looped = False
+        if hasattr(self.backend, "take_id"):
+            self.backend.take_id = (take_id or "").strip()
+        if hasattr(self.backend, "source_type"):
+            self.backend.source_type = (source_type or "").strip()
         try:
             results, _speech, _blank = transcribe_track(x, self.backend, self.name, workers, quiet=True)
             # Qwen3-ASR now and then answers nothing for a short piece that follows a whole sentence of context (a
@@ -3897,6 +3920,10 @@ class NoteEngine:
                 self.backend.set_prior("")
             if field:
                 self.backend.set_field("")
+            if hasattr(self.backend, "take_id"):
+                self.backend.take_id = ""
+            if hasattr(self.backend, "source_type"):
+                self.backend.source_type = ""
         text, lang = note_text(results)
         out = {"ok": True, "text": text, "language": lang or language, "ms": int((time.perf_counter() - t0) * 1000),
                "model": self.model_id, "audio_seconds": round(len(x) / SR, 2), "load_ms": load_ms}
@@ -4152,13 +4179,15 @@ def cmd_note(a):
     purpose = "dictation" if a.dictation else None
     if not a.no_server:
         r = _server_call({"cmd": "note", "wav": str(wav), "language": a.language, "model_id": a.model_id,
-                          "vocab": vocab, "purpose": purpose, "no_download": bool(getattr(a, "no_download", False))})
+                          "vocab": vocab, "purpose": purpose, "no_download": bool(getattr(a, "no_download", False)),
+                          "take_id": getattr(a, "take_id", None), "source_type": getattr(a, "source_type", None)})
         if r is not None:
             if not r.get("ok"):
                 raise Fail(r.get("error") or "server error", r.get("code") or "error")
             return emit({**r, "server": True})
     throttle("note")
-    emit(NoteEngine().note(wav, a.language, a.model_id, vocab, purpose))
+    emit(NoteEngine().note(wav, a.language, a.model_id, vocab, purpose,
+                           take_id=getattr(a, "take_id", None), source_type=getattr(a, "source_type", None)))
 
 
 def voiceprint_verdict(wav: Path) -> dict:
@@ -4307,7 +4336,8 @@ def cmd_serve(a):
                             resp = eng.note(Path(req["wav"]), req.get("language"), req.get("model_id"), req.get("vocab"),
                                             req.get("purpose"), req.get("prior"), req.get("hint"), stop=stop,
                                             app=req.get("app"), before=req.get("before"),
-                                            voiceprint=req.get("voiceprint"))
+                                            voiceprint=req.get("voiceprint"),
+                                            take_id=req.get("take_id"), source_type=req.get("source_type"))
                         if interim:
                             resp["interim"] = True
                     elif req.get("cmd") == "vp_gate":
@@ -4553,10 +4583,17 @@ def dictation_models(hw: dict | None = None) -> dict:
     vad = (MODELS_DIR / "silero_vad.onnx").is_file()
     # without the VAD, macOS's recogniser (the voice-note pick then) runs before a model whose files only are here —
     # unless the user chose that model
-    pick = (configured,) if not vad and note_pick["id"] == APPLE else (configured, rec, *usable)
-    # only what Blurt downloaded runs unasked (blurt_downloaded); the model the user configured is their choice
-    selected = next((mid for mid in pick if mid and entry(mid) and runs_here(entry(mid))
-                     and installed(entry(mid)) and (mid == configured or blurt_downloaded(entry(mid)))), note_pick["id"])
+    if team_mode() and entry("qwen3-asr-flash"):
+        rec = "qwen3-asr-flash"
+        if configured and entry(configured) and not entry(configured).get("local", True) and installed(entry(configured)):
+            selected = configured
+        else:
+            selected = "qwen3-asr-flash"
+    else:
+        pick = (configured,) if not vad and note_pick["id"] == APPLE else (configured, rec, *usable)
+        # only what Blurt downloaded runs unasked (blurt_downloaded); the model the user configured is their choice
+        selected = next((mid for mid in pick if mid and entry(mid) and runs_here(entry(mid))
+                         and installed(entry(mid)) and (mid == configured or blurt_downloaded(entry(mid)))), note_pick["id"])
     rows = []
     for mid in DICTATION_MODELS + DICTATION_CLOUD:
         m = entry(mid)
@@ -4650,7 +4687,8 @@ def cmd_models(_a):
     emit({"ok": True, "models_dir": str(MODELS_DIR), "configured": cfg, "auto": is_auto(cfg), "tier": hw["tier"],
           "platform": platform_key(), "hardware": hw, "limits": lim, "languages": langs,
           "languages_set": bool(cfg.get("languages")), "selected": sel,
-          "recommended": {p: recommend(langs, p, hw, cfg)["pick"]["model"] for p in PURPOSES},
+          "recommended": {p: ("qwen3-asr-flash" if team_mode() and entry("qwen3-asr-flash")
+                              else recommend(langs, p, hw, cfg)["pick"]["model"]) for p in PURPOSES},
           "local_only": local_only(), "models": rows})
 
 
@@ -4977,6 +5015,8 @@ def main():
     n.add_argument("--dictation", action="store_true", help="dictation's model (record.dictation.asr_model)")
     n.add_argument("--vocab", action="store_true", help="the dictation words: bias the model toward them (hints only)")
     n.add_argument("--no-download", action="store_true", help="a model that isn't here is an error (model_missing), never a download")
+    n.add_argument("--take-id", dest="take_id", help="optional take identifier for team voice asset archival")
+    n.add_argument("--source-type", dest="source_type", help="optional source type (dictation | voice_memo) for team archival")
     sv = sub.add_parser("serve")
     sv.add_argument("--preload", action="store_true", help="load the voice-note model now (e.g. when recording starts)")
     sv.add_argument("--model-id", dest="model_id", metavar="ID", help="preload this model instead")

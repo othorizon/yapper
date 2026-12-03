@@ -415,13 +415,18 @@ final class Snapper {
         transcribeWhole(s, wav, key: key, take: take)
     }
 
+    private static func voiceTakeID(for s: Shot) -> String {
+        "v-\(s.batch?.dir.lastPathComponent ?? "card")-\(ShotBatch.name(s.n))"
+    }
+
     /// The whole wav → its words: the warm speech server when it runs or is starting (the snap's note bubble and ⌥V
     /// start it as they begin listening: VoiceInput.warmSpeechModel), else `transcribe.py note` (a cold model load).
     private func transcribeWhole(_ s: Shot, _ wav: URL, key: ObjectIdentifier, take: Int) {
         let fail = Snapper.testFailWords()
+        let takeID = Self.voiceTakeID(for: s)
         DispatchQueue.global(qos: .userInitiated).async {
             if let d = Snapper.testWordsDelay { Thread.sleep(forTimeInterval: d) }
-            let r = fail ? nil : Snapper.testWords.map { ["ok": true, "text": $0] } ?? VoiceInput.transcribePiece(wav, prior: "")
+            let r = fail ? nil : Snapper.testWords.map { ["ok": true, "text": $0] } ?? VoiceInput.transcribePiece(wav, prior: "", takeID: takeID, sourceType: "voice_memo")
             let text = (r?["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let why = r == nil && !fail ? VoiceInput.lastPieceFailure : nil
             DispatchQueue.main.async { self.wordsArrived(s, text, key: key, take: take, via: "whole", why: why) }
@@ -484,11 +489,12 @@ final class Snapper {
         working.working = true
         working.seconds = Dictation.loadBudget + Dictation.structureTimeout + 60
         if !noModel { island.toast(working) }
+        let takeID = Self.voiceTakeID(for: s)
         DispatchQueue.global(qos: .userInitiated).async {
             var viaCLI = false
             var r = Snapper.testStructure.map { t -> [String: Any]? in t == "-" ? nil : ["ok": true, "text": t, "list": true] }
                 ?? Dictation.structure(raw, timeout: Dictation.structureTimeout, loadBudget: Dictation.loadBudget, vocab: vocab,
-                                       cloud: DictationCloud.payload())
+                                       cloud: DictationCloud.payload(takeID: takeID, sourceType: "voice_memo", stage: "final"))
             // no server to ask (it never came up): the CLI loads the model itself
             if r == nil, !noModel, Snapper.testStructure == nil, !WarmServer.running("polish-serve") {
                 viaCLI = true

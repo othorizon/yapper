@@ -1162,6 +1162,46 @@ class OneKey(unittest.TestCase):
                 else:
                     os.environ[k] = v
 
+    def test_team_mode_prefers_cloud_asr_and_ignores_local_only(self):
+        real = fake_installed()
+        keys = ("BLURT_TEAM_SERVER_URL", "BLURT_TEAM_TOKEN", "BLURT_AVAILABLE_ASR", "DASHSCOPE_ASR_MODEL")
+        old = {k: os.environ.get(k) for k in keys}
+        try:
+            os.environ["BLURT_TEAM_SERVER_URL"] = "https://team.example.test"
+            os.environ["BLURT_TEAM_TOKEN"] = "tok_team_123"
+            os.environ["BLURT_AVAILABLE_ASR"] = "qwen3-asr-flash"
+            os.environ["DASHSCOPE_ASR_MODEL"] = "qwen3-asr-flash"
+            with config({"asr": {"languages": ["zh"], "auto": False, "backend": "sensevoice"},
+                         "privacy": {"local_asr": True},
+                         "record": {"dictation": {"asr_model": "sensevoice-small"}}}):
+                self.assertFalse(T.local_only())
+                self.assertEqual(T.select("note")["id"], "qwen3-asr-flash")
+                self.assertEqual(T.select("batch")["id"], "qwen3-asr-flash")
+                d = T.dictation_models(hw())
+                self.assertEqual(d["selected"], "qwen3-asr-flash")
+                self.assertEqual(d["recommended"], "qwen3-asr-flash")
+                self.assertTrue(d["ready"])
+                self.assertEqual(d["missing"], [])
+                self.assertTrue(d["selected_cloud"])
+                self.assertTrue(d["selected_installed"])
+                row = next(m for m in d["models"] if m["id"] == "qwen3-asr-flash")
+                self.assertTrue(row["installed"])
+                self.assertTrue(row["recommended"])
+            ds = T.DashScope(Namespace(model="qwen3-asr-flash", prompt=None, language=None))
+            ds.take_id = "take-42"
+            ds.source_type = "dictation"
+            hdrs = ds._headers()
+            self.assertEqual(hdrs["X-Blurt-Take-Id"], "take-42")
+            self.assertEqual(hdrs["X-Blurt-Source-Type"], "dictation")
+            self.assertEqual(hdrs["Authorization"], "Bearer tok_team_123")
+        finally:
+            T.installed = real
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
 
 # ------------------------------------------------------------------ the real thing (opt-in: BLURT_ASR_SLOW=1)
 @unittest.skipUnless(os.environ.get("BLURT_ASR_SLOW") and sys.platform == "darwin", "set BLURT_ASR_SLOW=1 (macOS, models installed)")

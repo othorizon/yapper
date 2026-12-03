@@ -97,20 +97,13 @@ struct PrivacyPane: View {
     @StateObject var perms = Permissions()
     @StateObject var m = PrivacyModel()
     @ObservedObject private var oss = OSSStore.shared
-    @ObservedObject var speech = SpeechModel.shared
 
     var body: some View {
-        SettingsPage(.privacy, lead: SettingsLead(text: PrivacyPromise.text(syncing: oss.config.enabled, hasArchives: oss.hasArchives || oss.config.isConfigured))) {
+        SettingsPage(.privacy, lead: SettingsLead(text: PrivacyPromise.text(syncing: oss.isActive, hasArchives: oss.hasArchives || oss.isActive || oss.config.isConfigured))) {
             SettingsGroup("privacy.permissions", content: {
                 PermissionsSummary(p: perms)
             })
             SettingsGroup("privacy.data") {
-                // where speech is recognized, said for where things stand (Automatic with no cloud key set: here too)
-                SettingRow("privacy.local_asr", detail: localDetail, help: T("settings.privacy.local_asr.help")) {
-                    ChoicePopup(label: T("settings.privacy.local_speech_recognition_only"),
-                                choices: [(false, T("settings.privacy.local_asr.auto")), (true, T("settings.privacy.local_asr.local"))],
-                                selection: Binding(get: { m.localASR }, set: { m.setLocal($0) }))
-                }
                 SettingToggle("privacy.keep_live", isOn: Binding(get: { m.keepLive }, set: { m.setKeep($0) }))
                 SettingToggle("privacy.spotlight", isOn: Binding(get: { m.spotlight }, set: { m.setSpotlight($0) }))
             }
@@ -122,26 +115,19 @@ struct PrivacyPane: View {
         })
         .onAppear { m.reload(); perms.start() }
         .onDisappear { perms.stop() }
-        .task { if speech.state == nil { await speech.load() } }      // which cloud services have a key
-    }
-
-    /// On this Mac only: never the cloud. Automatic: here anyway while no cloud key is set; with one, it may go there.
-    var localDetail: String {
-        if m.localASR { return T("settings.privacy.local_asr.on") }
-        let cloud = speech.models.filter { !$0.local && $0.installed }.map(\.title)
-        return cloud.isEmpty ? T("settings.privacy.local_asr.off_none") : T("settings.privacy.local_asr.off_keys", Loc.list(cloud))
     }
 }
 
-/// The page's lead: what stays on this Mac, said as it is — with an agent on (the default), organizing and hand-offs
-/// send what they need to it, so "nothing is uploaded" would be untrue then — and where the files are (a link to
-/// Storage).
+/// The page's lead: what stays on this Mac or goes to team cloud storage, and where the files are (a link to Storage).
 enum PrivacyPromise {
     @MainActor static func text(syncing: Bool, hasArchives: Bool) -> Text {
         // record.agents = [] turns every agent off; unset is the registry's default order (agents on)
         let agentsOff = Agents.shared.order?.isEmpty == true
         let line: String
-        if syncing || hasArchives {
+        if TeamAuthStore.currentCredentials() != nil {
+            let team = T("team.archival.notice")
+            line = agentsOff ? team : team + (Loc.isChinese ? "" : " ") + T("settings.privacy.agent_receives")
+        } else if syncing || hasArchives {
             let storage = T(syncing ? "settings.privacy.cloud_on" : "settings.privacy.cloud_paused")
             line = agentsOff ? storage : storage + (Loc.isChinese ? "" : " ") + T("settings.privacy.agent_receives")
         } else {
@@ -366,7 +352,7 @@ final class StorageModel: ObservableObject {
     var modelBytes: Int64 { models.reduce(0) { $0 + $1.bytes } }
     var fileBytes: Int64 { files.reduce(0) { $0 + $1.bytes } }
     /// Videos and live-caption audio are inside the recordings' folders: counted there, not again.
-    var total: Int64 { recordingBytes + modelBytes + fileBytes }
+    var total: Int64 { recordingBytes + fileBytes }
 
     func videos(olderThan days: Int?) -> [VideoRetention.Candidate] {
         guard let d = days else { return videos }
@@ -785,18 +771,13 @@ struct StorageRow: View {
 struct StoragePane: View {
     @StateObject var m = StorageModel()
     @ObservedObject private var oss = OSSStore.shared
-    /// what each model is used for (its rows say it in Speech's words)
-    @ObservedObject private var speech = SpeechModel.shared
-    @ObservedObject private var dictationModels = DictationModels.shared
+    @ObservedObject private var auth = TeamAuthStore.shared
     /// What the confirmation is about: only turning on automatic deletion asks (it deletes on its own from then on).
     enum Ask: Identifiable {
         case auto(Int)
         var id: String { switch self { case .auto(let d): return "a\(d)" } }
     }
     @State var ask: Ask?
-    @State private var showCloudSheet = false
-    @State private var customTTL = false
-    @State private var customTTLText = ""
 
     var body: some View {
         SettingsPage(.storage, lead: summary) {
@@ -811,22 +792,6 @@ struct StoragePane: View {
                 }
             }, accessory: { headingSize(m.recordingBytes) })
 
-            SettingsGroup("storage.models", note: AnyView(modelsFootnote), content: {
-                if m.loaded {
-                    if m.models.isEmpty {
-                        StorageRow(icon: "cube", title: T("settings.storage.model.none"), size: storageSize(0))
-                    }
-                    // the voice detector is part of local speech recognition, not a model to choose: said on the
-                    // recognition rows, never a row of its own
-                    ForEach(m.models.filter { !$0.vad }) { r in modelRow(r) }
-                }
-            }, accessory: {
-                HStack(spacing: 8) {
-                    if m.checkingModels { BrandSpinnerView(size: 10) }
-                    headingSize(m.modelBytes)
-                }
-            })
-
             if !m.files.isEmpty {
                 SettingsGroup("storage.files", content: {
                     ForEach(m.groupedFiles) { r in fileRow(r) }
@@ -835,16 +800,6 @@ struct StoragePane: View {
         }
         .task { await m.load() }
         .task { oss.refreshStatus() }
-        .task { if speech.state == nil { await speech.load() } }
-        .task { dictationModels.loadIfNeeded() }
-        .onAppear {
-            if !CloudStorageConfig.linkTTLChoices.contains(oss.config.linkTTLMinutes) {
-                customTTLText = "\(oss.config.linkTTLMinutes)"
-            }
-        }
-        .sheet(isPresented: $showCloudSheet) {
-            CloudStorageSheet { showCloudSheet = false }.buttonStyle(.automatic)
-        }
         // the one question left: a policy that deletes on its own from now on (a Move to Trash has Undo instead)
         .alert(alertTitle, isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }), presenting: ask) { a in
             Button(T("settings.storage.videos.auto_on"), role: .destructive) {
@@ -866,72 +821,13 @@ struct StoragePane: View {
         SettingsGroup("storage.cloud", content: {
             SettingRow("storage.cloud_sync", detail: cloudDetail, icon: "icloud",
                        detailColor: oss.lastError != nil ? Color.brandAttnInk : nil) {
-                HStack(spacing: 8) {
-                    if oss.config.isConfigured && oss.hasCredentials {
-                        if oss.syncing {
-                            BrandSpinnerView(size: 10)
-                        } else if oss.isActive {
-                            Button(T("settings.storage.cloud.sync_now")) { oss.syncNow(full: false) }
-                                .buttonStyle(SettingsOutlinedButtonStyle())
-                        }
-                        Button(T("settings.storage.cloud.edit")) { showCloudSheet = true }
-                            .buttonStyle(SettingsOutlinedButtonStyle())
-                        Toggle("", isOn: Binding(get: { oss.isActive }, set: { oss.setEnabled($0) }))
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                    } else {
-                        Button(T("settings.storage.cloud.setup")) { showCloudSheet = true }
-                            .buttonStyle(SettingsOutlinedButtonStyle())
-                    }
+                if oss.syncing {
+                    BrandSpinnerView(size: 10)
+                } else {
+                    Button(T("settings.storage.cloud.sync_now")) { oss.syncNow(full: false) }
+                        .buttonStyle(SettingsOutlinedButtonStyle())
+                        .disabled(!oss.isActive)
                 }
-            }
-            SettingRow("storage.cloud_link_ttl", icon: "link") {
-                HStack(spacing: 6) {
-                    if customTTL || !CloudStorageConfig.linkTTLChoices.contains(oss.config.linkTTLMinutes) {
-                        TextField("", text: $customTTLText, onEditingChanged: { editing in
-                            if !editing { applyCustomTTL() }
-                        })
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 64)
-                            .multilineTextAlignment(.trailing)
-                            .onSubmit { applyCustomTTL() }
-                        Text(T("settings.storage.cloud.minutes_unit"))
-                            .font(.system(size: SettingsMetrics.detailSize))
-                            .foregroundStyle(.secondary)
-                    }
-                    ChoicePopup(
-                        label: T("settings.storage.cloud.link_ttl"),
-                        choices: CloudStorageConfig.linkTTLChoices.map { ($0, linkTTLTitle($0)) }
-                            + [(-1, T("settings.storage.cloud.ttl.custom"))],
-                        selection: Binding(
-                            get: {
-                                (customTTL || !CloudStorageConfig.linkTTLChoices.contains(oss.config.linkTTLMinutes))
-                                    ? -1 : oss.config.linkTTLMinutes
-                            },
-                            set: { v in
-                                if v == -1 {
-                                    customTTLText = "\(oss.config.linkTTLMinutes)"
-                                    customTTL = true
-                                } else {
-                                    customTTL = false
-                                    oss.setLinkTTL(v)
-                                }
-                            }
-                        ),
-                        dividers: [CloudStorageConfig.linkTTLChoices.count]
-                    )
-                }
-                .disabled(!(oss.config.isConfigured && oss.hasCredentials))
-            }
-            SettingRow("storage.cloud_cleanup", icon: "clock.arrow.circlepath") {
-                ChoicePopup(
-                    label: T("settings.storage.cloud.cleanup"),
-                    choices: [(0, T("settings.storage.videos.never"))]
-                        + CloudStorageConfig.cleanupChoices.filter { $0 > 0 }.map { ($0, T("settings.storage.videos.after", $0)) },
-                    selection: Binding(get: { oss.config.cleanupDays }, set: { oss.setCleanupDays($0) }),
-                    dividers: [1]
-                )
-                .disabled(!(oss.config.isConfigured && oss.hasCredentials))
             }
         })
     }
@@ -949,28 +845,12 @@ struct StoragePane: View {
 
     var cloudDetail: String {
         if let err = oss.lastError, !err.isEmpty { return err }
-        guard oss.config.isConfigured && oss.hasCredentials else { return T("settings.storage.cloud.sync.detail") }
         if oss.syncing { return T("settings.storage.cloud.syncing") }
-        if !oss.isActive { return T("settings.storage.cloud.paused", oss.config.bucket) }
+        guard auth.signedIn || oss.isActive else { return T("settings.storage.cloud.sync.detail") }
         if oss.syncedFiles > 0 {
-            return T("settings.storage.cloud.synced", oss.config.bucket, TP("settings.storage.cloud.files_count", oss.syncedFiles))
+            return T("settings.storage.cloud.team_synced", TP("settings.storage.cloud.files_count", oss.syncedFiles))
         }
-        return T("settings.storage.cloud.connected", oss.config.bucket)
-    }
-
-    func linkTTLTitle(_ minutes: Int) -> String {
-        switch minutes {
-        case 60: return T("settings.storage.cloud.ttl.1h")
-        case 1440: return T("settings.storage.cloud.ttl.24h")
-        default: return T("settings.storage.cloud.ttl.minutes", minutes)
-        }
-    }
-
-    func applyCustomTTL() {
-        let digits = customTTLText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard customTTL || !CloudStorageConfig.linkTTLChoices.contains(oss.config.linkTTLMinutes) else { return }
-        if let minutes = Int(digits) { oss.setLinkTTL(CloudStorageConfig.clampTTL(minutes)) }
-        customTTLText = String(oss.config.linkTTLMinutes)
+        return T("settings.storage.cloud.team_connected")
     }
 
     // MARK: summary

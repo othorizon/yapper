@@ -304,7 +304,7 @@ struct DictationCompareSheet: View {
                 .padding(.top, 4)
             // the catalogue's section (a search for "accuracy" lands on this sheet), open: no box, no inset of its own,
             // so the headings and names share the title's edge
-            SettingsGroup("speech.compare", title: "", boxed: false) {
+            VStack(alignment: .leading, spacing: 0) {
                 ForEach(Section.allCases, id: \.self) { sec in
                     let rows = order(shown.filter { sec == .local ? $0.local : !$0.local }, now: now, lang: lang)
                     if !rows.isEmpty {

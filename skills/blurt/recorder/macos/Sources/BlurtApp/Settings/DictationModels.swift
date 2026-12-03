@@ -130,7 +130,10 @@ final class DictationModels: ObservableObject {
     /// Dictation has a recogniser to run on: the selected model (a local one on this Mac, or a cloud one with its key)
     /// and the VAD every take goes through (`ready`; an older script: the selected row). nil = not read yet, or not
     /// known (the Fn key then doesn't wait on this).
-    var dictationReady: Bool? { asr?.ready ?? selectedASR.map(\.installed) }
+    var dictationReady: Bool? {
+        if TeamAuthStore.currentCredentials() != nil { return true }
+        return asr?.ready ?? selectedASR.map(\.installed)
+    }
     /// What dictation's "Download" gets, as one job for the download manager (DictationSpeechModels.toGet): the
     /// configured model when that is the one missing, else the recommended one; with the model's files in and only
     /// the VAD missing, the selected model's setup, which fetches just the VAD (0.6 MB, not the model again). Never
@@ -158,7 +161,10 @@ final class DictationModels: ObservableObject {
     /// and banner, Home, the menu bar — one model and one size: the first, small model when this Mac has none at all
     /// (`firstModelJob`), else `dictationJob`. Settings → Speech keeps offering the recommended one (dogfood 1.1.0:
     /// the island offered 228 MB while the page and the menu offered 2.5 GB for the same missing model).
-    var offerJob: ModelDownloadQueue.Job? { firstModelJob ?? dictationJob }
+    var offerJob: ModelDownloadQueue.Job? {
+        if TeamAuthStore.currentCredentials() != nil { return nil }
+        return firstModelJob ?? dictationJob
+    }
     /// The recogniser download under way, whichever of the two it is (the progress lines).
     var queuedJob: ModelDownloadQueue.Job? { [firstModelJob, dictationJob].compactMap { $0 }.first { dl.queue.contains($0.id) } }
 
@@ -264,9 +270,10 @@ final class DictationModels: ObservableObject {
     /// (`dictationJob`: the configured or recommended one, or only the VAD) and — when a style polishes — the polish
     /// model in use (or the recommended one). Nothing a download already has, nothing pinned. Empty: all in.
     func missingJobs(polish needsPolish: Bool) -> [ModelDownloadQueue.Job] {
+        if TeamAuthStore.currentCredentials() != nil { return [] }
         var jobs: [ModelDownloadQueue.Job] = []
         if dictationReady == false, let j = dictationJob { jobs.append(j) }
-        if needsPolish, let p = polish, p.supported, selectedPolish?.installed != true,
+        if needsPolish, !DictationCloud.ready, let p = polish, p.supported, selectedPolish?.installed != true,
            let x = selectedPolish ?? recommendedPolish {
             jobs.append(.init(id: x.id, kind: .polish, name: x.name, sizeMB: x.sizeMB))
         }

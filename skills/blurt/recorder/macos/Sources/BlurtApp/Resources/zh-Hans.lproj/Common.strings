@@ -130,3 +130,8 @@
 "team.action.close" = "关闭";
 "team.account.sign_out" = "退出登录";
 "team.mcp.create" = "新建 MCP 令牌";
+"team.menu.sign_in" = "登录团队账号…";
+"team.login.restoring" = "正在登录…";
+"team.login.timeout" = "登录已超时，请重试。";
+"team.login.sign_in_required" = "请先登录团队账号。";
+"team.workspace.open" = "打开团队空间";

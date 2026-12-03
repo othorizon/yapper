@@ -1,16 +1,15 @@
 // The setup assistant's steps for a set of capability switches (Capabilities.swift; BlurtApp Onboarding.swift):
 //   0  what do you want to use — the five capabilities, each with its switch (all on until one is turned off)
-//   1  dictation: its key and permissions      ┐
-//   2  dictation: the speech model             ├ only while Dictation is on
-//   3  dictation: try it                       ┘
+//   1  dictation: its key and permissions      ┐ only while Dictation is on
+//   2  dictation: try it                       ┘
 // With Dictation off the first step is the whole assistant (its primary is Done, "Open Blurt at login" is the footer's
-// checkbox where the step dots were, so the list never moves as Dictation's switch flips). Nothing of dictation's is read before the first run's first step is answered — macOS's language files, the
-// model list — and no model downloads unasked (the founder, 2026-11-21): the models step offers the recogniser with
-// its size and the free space.
+// checkbox where the step dots were, so the list never moves as Dictation's switch flips). Nothing of dictation's is
+// read before the first run's first step is answered. Speech recognition and polish run through Team Cloud, so no local
+// model download step is shown.
 import Foundation
 
 public enum OnboardingFlow {
-    public static let allSteps = 4
+    public static let allSteps = 3
 
     public static func steps(off: Set<Capability>) -> Int { off.contains(.dictation) ? 1 : allSteps }
 

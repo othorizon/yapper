@@ -407,6 +407,7 @@ final class HomeModel: ObservableObject {
     /// Dictation's line about this Mac's more accurate models while dictation already works: the download with Stop,
     /// the offer after a Stop, or the retry after it broke off.
     private func betterModels(_ dm: DictationModels, into r: inout HomeRow) {
+        guard TeamAuthStore.currentCredentials() == nil else { return }
         let dl = ModelDownloads.shared
         let better = dm.recommendedASR
         let betterMissing = better.map { !$0.installed && $0.builtin != true } ?? false

@@ -86,7 +86,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
     /// names, which can be any length, keep their middle truncation and tooltip.
     static var minimumWidth: CGFloat {
         let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
-        let names = [T("home.title"), T("dictation.history.sidebar"), T("cards.title"), T("feature.screen_text"), T("feature.phone"),
+        let names = [T("home.title"), T("team.toolbar.title"), T("dictation.history.sidebar"), T("cards.title"), T("feature.screen_text"), T("feature.phone"),
                      T("main.place.inbox"), T("main.place.progress"), T("project.inbox"), T("main.place.all")]
         let widest = names.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
         return max(190, ceil(widest) + rowChrome)
@@ -212,7 +212,10 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         // off has no place: Home (always), Dictation, Cards, Phone — pages of their own — then Recording's two groups,
         // the items' places and the projects they are filed in. Screen Text has no place: it leaves nothing behind
         // but the clipboard (Home has its tile).
-        var pages = [place(T("home.title"), .home, "house", nil)]
+        var pages = [
+            place(T("home.title"), .home, "house", nil),
+            place(T("team.toolbar.title"), .team, "person.2", nil),
+        ]
         // what was dictated into other apps (DictationPage.swift); text typed at a cursor, as Settings → Dictation,
         // the menu bar and ⌘K mark it (the mic is a voice note's)
         if Capability.dictation.isOn {

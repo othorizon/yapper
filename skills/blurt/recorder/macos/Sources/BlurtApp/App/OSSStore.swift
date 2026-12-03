@@ -160,7 +160,7 @@ final class OSSStore: ObservableObject {
         Scripts.call("oss_sync.py", ["status"], timeout: 15) { [weak self] r in
             guard let self, self.transfers === current, case .success(let o) = r else { return }
             self.hasArchives = o["has_archives"] as? Bool ?? false
-            guard self.config.isConfigured else { return }
+            guard self.isActive || self.config.isConfigured else { return }
             self.syncedFiles = o["synced_files"] as? Int ?? 0
             if let n = o["synced_bytes"] as? NSNumber { self.syncedBytes = n.int64Value }
             self.lastSync = o["last_sync"] as? String

@@ -270,3 +270,10 @@
 "speech.rec.title.short" = "推荐模型";
 "speech.auto.check" = "自动选择";
 "speech.voice.goes" = "语音发往 %@。";
+
+/* Team Cloud Edition */
+"speech.section.team" = "团队";
+"speech.account" = "团队账号";
+"speech.account.detail" = "使用团队提供的模型和云存储。";
+"speech.team.lead" = "模型由团队提供。";
+"speech.team.jobs.footer" = "由团队管理。";

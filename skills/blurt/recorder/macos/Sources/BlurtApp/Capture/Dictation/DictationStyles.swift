@@ -228,6 +228,7 @@ extension Dictation {
     /// island with Set Up…; afterwards the setting lives only in Settings. Called by afterPaste when the take has no
     /// other line; `inBlurt`: the take went into Blurt's own window (the setup assistant's Try it).
     func remindCloudPolish(takes: Int, inBlurt: Bool) {
+        guard TeamAuthStore.currentCredentials() == nil else { return }
         // a second later, when the take's own lines (the list chip, its Undo) would be up
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             guard let self = self else { return }
@@ -305,7 +306,7 @@ extension Dictation {
 
     /// Light for a take that was typed verbatim: polish it now (the warm server; off the dictation's path).
     private func withLight(_ lp: DictationLastPaste, _ then: @escaping () -> Void) {
-        let cloud = DictationCloud.payload()
+        let cloud = DictationCloud.payload(takeID: lp.id, sourceType: "dictation", stage: "final")
         guard lp.light == nil, !lp.raw.isEmpty, Dictation.polishOn, polishModel != nil || cloud != nil else { return then() }
         let vocab = DictationVocabulary.shared.payload(), variant = lp.category == .chat ? "chat" : DictationAppCategory.isTerminal(bundle: lp.bundle) ? "terminal" : nil
         DispatchQueue.global(qos: .userInitiated).async {
@@ -330,7 +331,7 @@ extension Dictation {
         DispatchQueue.global(qos: .userInitiated).async {
             let t0 = CACurrentMediaTime()
             let r = Dictation.structure(src, timeout: Dictation.structureTimeout, loadBudget: Dictation.loadBudget, vocab: vocab,
-                                        cloud: DictationCloud.payload())
+                                        cloud: DictationCloud.payload(takeID: lp.id, sourceType: "dictation", stage: "final"))
             let text = (r?["text"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             DispatchQueue.main.async {
                 if r?["fell_back"] as? Bool != true, let t = text { lp.structured = t }
@@ -357,11 +358,12 @@ extension Dictation {
             switch style {
             case .structured, .auto:
                 if let r = Dictation.structure(edited, timeout: Dictation.structureTimeout, loadBudget: Dictation.loadBudget, vocab: vocab,
-                                               cloud: DictationCloud.payload()),
+                                               cloud: DictationCloud.payload(takeID: lp.id, sourceType: "dictation", stage: "final")),
                    r["fell_back"] as? Bool != true, let t = r["text"] as? String, !t.isEmpty { out = t; fellBack = false }
             case .light:
                 if let r = Dictation.polish(edited, timeout: Dictation.polishTimeout, loadBudget: Dictation.loadBudget, vocab: vocab,
-                                            context: nil, variant: variant, cloud: DictationCloud.payload()),
+                                            context: nil, variant: variant,
+                                            cloud: DictationCloud.payload(takeID: lp.id, sourceType: "dictation", stage: "final")),
                    r["fell_back"] as? Bool != true, let t = r["text"] as? String, !t.isEmpty { out = t; fellBack = false }
             case .verbatim:
                 break

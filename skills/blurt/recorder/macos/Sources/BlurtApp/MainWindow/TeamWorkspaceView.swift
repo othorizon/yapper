@@ -1,50 +1,107 @@
+import AppKit
 import SwiftUI
 import BlurtCore
+
+/// Full-window centered login gate displayed in MainWindowController before Team sign-in.
+struct TeamLoginGateHost: View {
+    var body: some View {
+        ZStack {
+            Color(nsColor: .windowBackgroundColor).ignoresSafeArea()
+            TeamLoginView()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Sidebar full page hosting the Team Workspace view inside MainWindowController.
+final class TeamFullPage: FullPage {
+    let viewController: NSViewController
+
+    @MainActor
+    init() {
+        let vc = NSHostingController(rootView: TeamWorkspaceView())
+        vc.sizingOptions = []
+        self.viewController = vc
+    }
+}
 
 /// Pure Team Cloud sign-in sheet (EAT Portal OIDC + optional dev login).
 struct TeamLoginView: View {
     @ObservedObject var auth = TeamAuthStore.shared
-    @State private var serverInput: String = TeamAuthStore.shared.serverURL.isEmpty ? "http://localhost:8080" : TeamAuthStore.shared.serverURL
+    @State private var serverInput: String = TeamAuthStore.shared.serverURL
     @State private var errorText: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Yapper").font(.title.bold())
-                Text(T("team.slogan")).font(.subheadline).foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                if let icon = NSApp.applicationIconImage {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .frame(width: 44, height: 44)
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Yapper").font(.title2.bold())
+                    Text(T("team.slogan")).font(.subheadline).foregroundStyle(.secondary)
+                }
             }
             Text(T("team.login.title")).font(.headline)
             Text(T("team.login.subtitle")).font(.callout).foregroundStyle(.secondary)
 
-            TextField(T("team.server_url"), text: $serverInput)
-                .textFieldStyle(.roundedBorder)
+            if auth.restoring {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(T("team.login.restoring")).font(.callout).foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 8)
+            } else {
+                TextField(T("team.server_url"), text: $serverInput)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(auth.signingIn)
 
-            if let err = errorText ?? auth.lastError {
-                Text(err).font(.caption).foregroundStyle(.red)
-            }
+                if let err = errorText ?? auth.lastError {
+                    Text(err).font(.caption).foregroundStyle(.red)
+                }
 
-            Button {
-                Task {
-                    errorText = nil
-                    do {
-                        try await auth.signInWithOIDC(serverURL: serverInput)
-                    } catch {
-                        errorText = error.localizedDescription
+                HStack(spacing: 8) {
+                    Button {
+                        Task {
+                            errorText = nil
+                            do {
+                                try await auth.signInWithOIDC(serverURL: serverInput)
+                            } catch is CancellationError {
+                                errorText = nil
+                            } catch {
+                                errorText = error.localizedDescription
+                            }
+                        }
+                    } label: {
+                        Text(auth.signingIn ? T("team.login.waiting") : T("team.login.oidc_button"))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(auth.signingIn || serverInput.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                    if auth.signingIn {
+                        Button(T("action.cancel")) {
+                            errorText = nil
+                            auth.cancelSignIn()
+                        }
                     }
                 }
-            } label: {
-                Text(auth.signingIn ? T("team.login.waiting") : T("team.login.oidc_button"))
-                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(auth.signingIn || serverInput.trimmingCharacters(in: .whitespaces).isEmpty)
 
             Text(T("team.archival.notice"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(24)
-        .frame(width: 380)
+        .padding(28)
+        .frame(width: 400)
+        .onAppear {
+            if serverInput.isEmpty && !auth.serverURL.isEmpty {
+                serverInput = auth.serverURL
+            }
+        }
     }
 }
 

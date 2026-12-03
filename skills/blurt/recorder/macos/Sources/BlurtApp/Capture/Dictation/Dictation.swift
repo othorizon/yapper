@@ -360,7 +360,7 @@ final class Dictation {
     /// priority; the server ends again after 10 idle minutes, with Blurt, and when memory runs short.
     func prewarm(_ why: String) {
         let gb = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
-        let skip: String? = !Dictation.enabled ? "off" : !keys.installed ? "key_not_heard" : gb < 15 ? "memory" :
+        let skip: String? = TeamAuthStore.currentCredentials() == nil ? "signed_out" : !Dictation.enabled ? "off" : !keys.installed ? "key_not_heard" : gb < 15 ? "memory" :
             WarmSpawn.testNoServers ? "test" : phase != .idle ? "busy" : MemoryPressure.shared.recent ? "memory_pressure" : nil
         if let s = skip { return emit(["event": "dictation_prewarm", "why": why, "skipped": s]) }
         refreshSpeechModels { [weak self] in
@@ -552,6 +552,7 @@ final class Dictation {
     /// At launch macOS is never asked (DictationAccess.asksAtLaunch): only the island's reminder, whose button starts
     /// the permission guide; a guide cut short by a relaunch (Screen Recording) carries on.
     private func launchCheck() {
+        guard TeamAuthStore.currentCredentials() != nil else { return }
         MainActor.assumeIsolated { PermissionGuide.shared.resumeIfNeeded() }
         if !assistantShows { nudge("launch") }
     }
@@ -593,14 +594,15 @@ final class Dictation {
         trigger.modifierTapCommand = Dictation.modifierTapCommand
         trigger.modifierDoubleTapWindow = Dictation.modifierDoubleTapWindow
         trigger.modifierCooldown = Dictation.modifierCooldown
+        let teamSignedIn = TeamAuthStore.currentCredentials() != nil
         keys.watchedKeyCodes = trigger.key.keyCodes
-        keys.wantsFilter = Dictation.enabled && trigger.key == .fn && Dictation.fnCapture
+        keys.wantsFilter = teamSignedIn && Dictation.enabled && trigger.key == .fn && Dictation.fnCapture
         // another running Blurt (a release next to a dev build) already listens to this key: it keeps it — two
         // listeners would both type — and this one takes over when that one quits (App.otherInstancesChanged)
         let hk = Hotkeys.shared
         hk.testBuild = DictationInsert.testMode
-        deferredTo = Dictation.enabled && hk.resident ? hk.dictationOwner(trigger.key.rawValue) : nil
-        if Dictation.enabled && deferredTo == nil {
+        deferredTo = teamSignedIn && Dictation.enabled && hk.resident ? hk.dictationOwner(trigger.key.rawValue) : nil
+        if teamSignedIn && Dictation.enabled && deferredTo == nil {
             // DictationKeys polls (and listens for Blurt being activated) until the key is heard everywhere; test
             // builds only simulate macOS, and only when a test says something about it
             keys.start()
@@ -1122,7 +1124,7 @@ final class Dictation {
         opt.vocab = DictationVocabulary.shared.payload()
         // the user's cloud model polishes when it is set up (the local one is its fall-back); without a local model
         // it is the only one
-        opt.cloud = DictationCloud.payload()
+        opt.cloud = DictationCloud.payload(takeID: entryID, sourceType: "dictation", stage: "final")
         opt.polish = Dictation.polishOn && (polishModel != nil || opt.cloud != nil) && base.polishes
         if opt.cloud != nil, Dictation.contextOn {
             opt.recent = DictationCloud.recent(bundle: DictationInsert.testMode ? testStyleBundle ?? front?.bundleIdentifier : front?.bundleIdentifier)
@@ -1589,7 +1591,7 @@ final class Dictation {
     /// again); nil = the setting decides.
     static func transcribe(_ wav: URL, vocab: [[String: Any]], language: String, prior: String, budget: Double,
                            hint: String = "", app: String = "", before: String = "", audioSeconds: Double,
-                           voiceprint: Bool? = nil) -> [String: Any] {
+                           voiceprint: Bool? = nil, takeID: String? = nil, sourceType: String? = nil) -> [String: Any] {
         if AppleSpeech.forDictation { return AppleSpeech.transcribe(wav, language: language, vocab: vocab, purpose: "dictation") }
         var req: [String: Any] = ["cmd": "note", "wav": wav.path, "language": language, "purpose": "dictation", "vocab": vocab,
                                   "no_download": true]
@@ -1598,6 +1600,8 @@ final class Dictation {
         if !hint.isEmpty { req["hint"] = hint }
         if !app.isEmpty { req["app"] = app }
         if !before.isEmpty { req["before"] = before }
+        if let takeID, !takeID.isEmpty { req["take_id"] = takeID }
+        if let sourceType, !sourceType.isEmpty { req["source_type"] = sourceType }
         let until = Date().addingTimeInterval(budget)
         while !WarmServer.running("asr-serve") && Date() < until && VoiceInput.serverStarting { usleep(50_000) }
         var restarted = false, replaced = false
@@ -1649,8 +1653,10 @@ final class Dictation {
         var out: [String: Any] = ["ok": false, "code": "error"]
         Task.detached {
             do {
-                out = try await ScriptRunner.shared.json("transcribe.py", ["note", wav.path, "--language", language, "--dictation",
-                                                                           "--vocab", "--no-server", "--no-download"], timeout: 120)
+                var args = ["note", wav.path, "--language", language, "--dictation", "--vocab", "--no-server", "--no-download"]
+                if let takeID, !takeID.isEmpty { args += ["--take-id", takeID] }
+                if let sourceType, !sourceType.isEmpty { args += ["--source-type", sourceType] }
+                out = try await ScriptRunner.shared.json("transcribe.py", args, timeout: 120)
             } catch ScriptError.failed(_, let stdout, _) {
                 let line = String(decoding: stdout, as: UTF8.self).split(separator: "\n").last { $0.hasPrefix("{") }
                 let o = line.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }

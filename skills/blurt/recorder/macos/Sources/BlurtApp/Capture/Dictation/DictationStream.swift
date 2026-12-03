@@ -515,7 +515,8 @@ final class DictationStream {
             : Dictation.transcribe(url, vocab: opt.vocab, language: opt.language, prior: prior, budget: 30,
                                    hint: lock.locked { context }?.hint ?? "", app: lock.locked { context }?.app ?? "",
                                    before: lock.locked { context }?.asrBefore ?? "",
-                                   audioSeconds: Double(samples.count) / NoteVoice.rate)
+                                   audioSeconds: Double(samples.count) / NoteVoice.rate,
+                                   takeID: id, sourceType: "dictation")
         if opt.voiceGate, verdict == nil, let sp = answer["speaker"] as? [String: Any] {
             judged(p, sp)
             samples = masked(samples, from: p.start)
@@ -593,7 +594,8 @@ final class DictationStream {
                                           hint: lock.locked { context }?.hint ?? "", app: lock.locked { context }?.app ?? "",
                                           before: lock.locked { context }?.asrBefore ?? "",
                                           audioSeconds: Double(samples.count) / NoteVoice.rate,
-                                          voiceprint: opt.voiceGate && judgedAll ? false : nil)
+                                          voiceprint: opt.voiceGate && judgedAll ? false : nil,
+                                          takeID: id, sourceType: "dictation")
         w.asrSpan = (t0, CACurrentMediaTime())
         if opt.voiceGate, !judgedAll, let sp = answer["speaker"] as? [String: Any] { judged(w, sp) }
         if let s = second { hearSecond(w, masked(s, from: w.start)) }
@@ -619,7 +621,8 @@ final class DictationStream {
                                              prior: String((prior + DictationStitch.join(before)).suffix(200)), budget: 30,
                                              hint: lock.locked { context }?.hint ?? "", app: lock.locked { context }?.app ?? "",
                                              before: lock.locked { context }?.asrBefore ?? "",
-                                             audioSeconds: Double(b - a) / NoteVoice.rate, voiceprint: opt.voiceGate ? false : nil)
+                                             audioSeconds: Double(b - a) / NoteVoice.rate, voiceprint: opt.voiceGate ? false : nil,
+                                             takeID: id, sourceType: "dictation")
                 try? FileManager.default.removeItem(at: mu)
                 w.loadMS += r["load_ms"] as? Int ?? 0
                 let t = (r["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -723,8 +726,10 @@ final class DictationStream {
         // after key-up in Structured with the cloud: no Light call — the structuring call does it (`lightInStructure`)
         let skipLight = lock.locked { lightInStructure }
         if skipLight { lock.locked { lightSkipped = true } }
+        var windowCloud = opt.cloud
+        if windowCloud != nil { windowCloud?["stage"] = p.last ? "final" : "window" }
         let r = skipLight ? nil : Dictation.polish(input, timeout: opt.polishTimeout, loadBudget: opt.loadBudget, vocab: opt.vocab,
-                                                   context: ctx.isEmpty ? nil : ctx, variant: opt.variant, cloud: opt.cloud)
+                                                   context: ctx.isEmpty ? nil : ctx, variant: opt.variant, cloud: windowCloud)
         p.polishSpan = (t0, CACurrentMediaTime())
         p.loadMS += r?["load_ms"] as? Int ?? 0
         p.polish = r
@@ -930,7 +935,8 @@ final class DictationStream {
                 DictationStream.writeWav(samples, to: url)
                 a = Dictation.transcribe(url, vocab: self.opt.vocab, language: self.opt.language, prior: "", budget: 30,
                                          hint: ctx?.hint ?? "", app: ctx?.app ?? "", before: ctx?.asrBefore ?? "",
-                                         audioSeconds: Double(samples.count) / NoteVoice.rate)
+                                         audioSeconds: Double(samples.count) / NoteVoice.rate,
+                                         takeID: self.id, sourceType: "dictation")
                 try? FileManager.default.removeItem(at: url)
             }
             self.lock.locked { self.cloudAnswer = a; self.hearingWhole = false }
@@ -1166,7 +1172,8 @@ final class DictationStream {
             answer = Dictation.transcribe(wholeWav, vocab: opt.vocab, language: opt.language, prior: "", budget: 30,
                                           hint: lock.locked { context }?.hint ?? "", app: lock.locked { context }?.app ?? "",
                                           before: lock.locked { context }?.asrBefore ?? "",
-                                          audioSeconds: DictationStream.seconds(of: wholeWav))
+                                          audioSeconds: DictationStream.seconds(of: wholeWav),
+                                          takeID: id, sourceType: "dictation")
             lock.locked { hearingWhole = false }
         }
         guard answer["ok"] as? Bool == true else {

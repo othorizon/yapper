@@ -22,7 +22,9 @@ enum DictationCloud {
     enum Provider: String { case deepseek, dashscope, openai, anthropic }
 
     /// The request's `cloud` for polish.py — nil while Polish runs on this Mac (or its service has no key).
-    static func payload() -> [String: Any]? { CloudStore.payload(.polish) }
+    static func payload(takeID: String? = nil, sourceType: String? = nil, stage: String? = nil) -> [String: Any]? {
+        CloudStore.payload(.polish, takeID: takeID, sourceType: sourceType, stage: stage)
+    }
 
     /// polish runs in the cloud: what the reminder and the rows ask
     static var ready: Bool { CloudStore.route(.polish) != .local }

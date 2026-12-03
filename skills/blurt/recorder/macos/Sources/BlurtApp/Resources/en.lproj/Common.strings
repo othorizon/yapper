@@ -130,3 +130,8 @@
 "team.action.close" = "Close";
 "team.account.sign_out" = "Sign Out";
 "team.mcp.create" = "New MCP Token";
+"team.menu.sign_in" = "Sign In to Your Team…";
+"team.login.restoring" = "Signing in…";
+"team.login.timeout" = "Sign-in timed out. Try again.";
+"team.login.sign_in_required" = "Sign in to continue.";
+"team.workspace.open" = "Open Workspace";

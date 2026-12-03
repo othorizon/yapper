@@ -29,6 +29,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// where the take in `lastSession` goes — decided when it starts, so a project located (or switched) during the
     /// take doesn't make its meta.json name another project than the store it is in. nil: Unassigned.
     var takeProject: Project?
+    private var wasTeamSignedIn = false
+    private var teamOnboardingTriggered = false
+    private var teamAuthObserver: NSObjectProtocol?
 
     var resident: Bool { opts.standalone }
 
@@ -98,6 +101,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// by name: the switches are the menu-bar app's.
     func applyCapabilityHotkeys() {
         let hk = Hotkeys.shared
+        if resident && TeamAuthStore.currentCredentials() == nil {
+            hk.disabled = Set(HotAction.allCases)
+            hk.standby = []
+            hk.apply()
+            return
+        }
         let off = resident ? Capability.off : []
         hk.disabled = Capability.disabledHotkeys(off: off, recording: rec != nil).union(AppEnvironment.mainWindow == nil ? [.openMain] : [])
         hk.standby = Capability.standbyHotkeys(recording: rec != nil)
@@ -105,6 +114,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func hotkey(_ k: HK) {
+        if resident && TeamAuthStore.currentCredentials() == nil {
+            if k == .menu { popMenu() } else { openFromLaunch() }
+            return
+        }
         switch k {
         case .pause: command("toggle")
         case .stop: command("stop")
@@ -293,24 +306,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Dictation.shared.install()      // the dictation key (right ⌥ / Fn), history retention
         RemoteServer.shared.install()   // the iPhone remote: listens once a phone is paired
         RemoteBanner.start()            // while a device controls this Mac, a bar says which, with Disconnect
-        // the setup assistant greets a first run itself: no second hello next to it
+        // Blurt Cloud Team Edition: keep capture hotkeys, model downloads, personal welcome, and onboarding gated until Team sign-in.
         let assisted = Onboarding.needed && ProcessInfo.processInfo.environment["BLURT_NO_ONBOARDING"] == nil
-        MainActor.assumeIsolated { ModelDownloads.shared.resumeAtLaunch() }    // a download a quit or a crash cut short carries on
         watchOtherInstances()
         watchConfigEdits()
-        // an unreadable config.json reads as empty: that's no first launch (its own line says what happened)
-        if Config.shared.readable, recordConfig()["welcomed"] == nil, !assisted {
-            postWelcome()
-        } else {
-            // a shortcut another app holds: the first line, and the way to change it (the reason is in Settings)
-            let fnTaken = HotkeySettings.shared.dictationTaken && Capability.dictation.isOn ? 1 : 0
-            Hotkeys.shared.warnOnce(alsoTaken: fnTaken) { text in
-                var t = Island.Toast(text: text.components(separatedBy: "\n")[0], actionTitle: T("app.toast.change_shortcut")) {
-                    AppEnvironment.settings?.show(pane: SettingsPane.shortcuts.rawValue)
-                }
-                t.seconds = 8
-                LaunchMessages.shared.post(.shortcuts, t)
-            }
+        teamAuthObserver = NotificationCenter.default.addObserver(forName: TeamAuthStore.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.teamAuthChanged()
+        }
+        Task { @MainActor in
+            await TeamAuthStore.shared.restoreSessionIfPossible()
         }
         // v1.0.5: the default shortcuts lost their ⇧ (⌥A, ⌥C, ⌥V…). Someone who used the ⌥⇧ ones is told once; a new
         // user never knew them
@@ -337,6 +341,33 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ReviewHandoff.show(url: arg("--review"), session: s)
         } else if !args.contains("--background") && !App.launchedAtLogin {
             openFromLaunch()
+        }
+    }
+
+    private func teamAuthChanged() {
+        let signedIn = TeamAuthStore.currentCredentials() != nil
+        applyCapabilityHotkeys()
+        Dictation.shared.apply()
+        refreshStatus()
+        if signedIn && !wasTeamSignedIn {
+            wasTeamSignedIn = true
+            Task { @MainActor in
+                await DictationModels.shared.load()
+                await SpeechModel.shared.load()
+            }
+            Dictation.shared.refreshSpeechModels()
+            Dictation.shared.refreshPolishModel()
+            if !teamOnboardingTriggered, Onboarding.needed,
+               ProcessInfo.processInfo.environment["BLURT_NO_ONBOARDING"] == nil {
+                teamOnboardingTriggered = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    Onboarding.shared.show(step: Onboarding.resumeStep)
+                }
+            }
+        } else if !signedIn && wasTeamSignedIn {
+            wasTeamSignedIn = false
+            SettingsController.shared.closeWindow()
+            AppEnvironment.mainWindow?.show()
         }
     }
 
@@ -1022,6 +1053,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             m.addItem(it)
             return it
         }
+        if TeamAuthStore.currentCredentials() == nil {
+            let signIn = add(T("team.menu.sign_in"), #selector(mOpenMain))
+            signIn.image = App.menuSymbol("person.crop.circle")
+            menu.addItem(.separator())
+            _ = add(T("app.menu.quit"), #selector(mQuit), key: "q")
+            App.giveSymbols(menu)
+            return
+        }
         if let r = rec {
             add(T("app.menu.finish"), #selector(mStop)).showHotkey(.finish)
             _ = add(T("app.menu.video_only"), #selector(mVideoOnly))        // BA-66: kept, not organized
@@ -1054,26 +1093,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if #available(macOS 14.4, *) { d.subtitle = T("dictation.menu.set_up.subtitle") }
             menu.addItem(.separator())
         case .getModel?:
-            let size = MainActor.assumeIsolated { dm.offerJob.map { modelSize($0.sizeMB) } }
-            let d = add(T("dictation.menu.get_model"), #selector(mDictationGetModel))
-            d.image = App.warningImage
-            if #available(macOS 14.4, *) {
-                d.subtitle = size.map { T("dictation.menu.get_model.subtitle", $0) } ?? T("dictation.menu.get_model.subtitle_plain")
-            }
-            menu.addItem(.separator())
+            // Team Cloud routes speech recognition through Team Server: never prompt for local model downloads.
+            break
         case nil:
             break
-        }
-        // a model download runs: where it is (live while the menu is open), with Show and Stop
-        if let title = MainActor.assumeIsolated({ ModelDownloads.shared.menuTitle }) {
-            let it = add(title, nil)
-            it.image = App.menuSymbol("arrow.down.circle")
-            let sub = NSMenu()
-            add(T("app.models.show"), #selector(mShowDownloads), to: sub)
-            add(T("app.models.stop"), #selector(mStopDownloads), to: sub)
-            it.submenu = sub
-            downloadItem = it
-            menu.addItem(.separator())
         }
         // the skill and the app don't speak the same contract: says so until it's fixed (Settings → General too)
         if let m = SkillContract.check(skill: SkillContract.skillVersion()) {
@@ -1213,9 +1236,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func mOpenMain() { AppEnvironment.mainWindow?.show() }
     @objc func mOpenInbox() { AppEnvironment.mainWindow?.showInbox() }
     @objc func mOpenJob(_ it: NSMenuItem) { (it.representedObject as? String).map { AppEnvironment.mainWindow?.reveal(job: $0) } }
-    @objc func mSettings() { AppEnvironment.settings?.show(pane: nil) }
+    @objc func mSettings() {
+        if TeamAuthStore.currentCredentials() == nil {
+            AppEnvironment.mainWindow?.show()
+            return
+        }
+        AppEnvironment.settings?.show(pane: nil)
+    }
     @objc func mDictationSetup() { Dictation.shared.openSetup(from: "menu") }
-    @objc func mDictationSetUpSpeech() { Onboarding.shared.show(step: 2) }
+    @objc func mDictationSetUpSpeech() { Onboarding.shared.show(step: 1) }
     @objc func mDictationGetModel() { Dictation.getSpeechModel(from: "menu") }
     @objc func mShowDownloads() { MainActor.assumeIsolated { ModelDownloads.showProgress() } }
     @objc func mStopDownloads() { MainActor.assumeIsolated { ModelDownloads.shared.stop() } }

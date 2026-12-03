@@ -205,7 +205,18 @@ enum CloudStore {
 
     // MARK: where a job goes
 
+    private static func teamModel(_ job: CloudJob, from team: TeamAuthStore.Credentials) -> String {
+        switch job {
+        case .vision: return team.defaults.vision
+        case .translate: return team.defaults.translate
+        case .polish: return team.defaults.polish
+        }
+    }
+
     static func route(_ job: CloudJob) -> CloudRoute {
+        if let team = TeamAuthStore.currentCredentials() {
+            return .cloud(service: "team", model: teamModel(job, from: team))
+        }
         let choice = setup.choice(job)
         if choice == .local { return .local }
         return CuratedRouting.resolve(job, choice: choice, connected: connected, list: CuratedModels.list)
@@ -213,25 +224,22 @@ enum CloudStore {
 
     /// A model Blurt didn't measure on a job: the curated option to switch to (CuratedRouting.recommendation).
     static func recommendation(_ job: CloudJob) -> CuratedRouting.Pick? {
-        CuratedRouting.recommendation(job, route: route(job), connected: connected, list: CuratedModels.list)
+        if TeamAuthStore.currentCredentials() != nil { return nil }
+        return CuratedRouting.recommendation(job, route: route(job), connected: connected, list: CuratedModels.list)
     }
 
     /// The services connected with a key that run a curated option of the job (Compare's "a key for cloud polish").
     static func curatedConnected(_ job: CloudJob) -> Bool {
-        CuratedModels.list.options(job).contains { o in connected.contains(where: o.runs(on:)) }
+        if TeamAuthStore.currentCredentials() != nil { return true }
+        return CuratedModels.list.options(job).contains { o in connected.contains(where: o.runs(on:)) }
     }
 
     /// What a job's request carries to the scripts ({"provider", "base_url", "model", "protocol", "key"}, the model
     /// also as translate's and Copy Text from Screen's), nil when the job runs on this Mac or has no key.
-    static func payload(_ job: CloudJob) -> [String: Any]? {
+    static func payload(_ job: CloudJob, takeID: String? = nil, sourceType: String? = nil, stage: String? = nil) -> [String: Any]? {
         if let team = TeamAuthStore.currentCredentials() {
-            let model: String
-            switch job {
-            case .vision: model = team.defaults.vision
-            case .translate: model = team.defaults.translate
-            case .polish: model = team.defaults.polish
-            }
-            return [
+            let model = teamModel(job, from: team)
+            var out: [String: Any] = [
                 "provider": "team",
                 "service": "team",
                 "base_url": "\(team.serverURL)/api/v1/proxy",
@@ -242,6 +250,10 @@ enum CloudStore {
                 "vision_model": team.defaults.vision,
                 "job": job.rawValue,
             ]
+            if let takeID, !takeID.isEmpty { out["take_id"] = takeID }
+            if let sourceType, !sourceType.isEmpty { out["source_type"] = sourceType }
+            if let stage, !stage.isEmpty { out["stage"] = stage }
+            return out
         }
         guard case .cloud(let id, let model) = route(job), let s = setup.service(id), let k = key(s), !model.isEmpty else { return nil }
         return payload(s, model: model, key: k)
@@ -255,6 +267,11 @@ enum CloudStore {
     /// The job's model and where it runs, for a line: ("DeepSeek V4.1 Flash", "DeepSeek") — a curated model by its
     /// name, any other by its id —, or nil on this Mac.
     static func cloudModel(_ job: CloudJob) -> (model: String, service: String)? {
+        if let team = TeamAuthStore.currentCredentials() {
+            let id = teamModel(job, from: team)
+            let display = team.availableModels.first(where: { $0.id == id })?.name ?? id
+            return (display, T("team.toolbar.title"))
+        }
         guard case .cloud(let id, let model) = route(job), let s = setup.service(id) else { return nil }
         return (CuratedModels.list.option(job, on: s, model: model)?.name ?? model, name(s))
     }

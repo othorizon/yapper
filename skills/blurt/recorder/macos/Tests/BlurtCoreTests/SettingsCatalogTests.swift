@@ -245,14 +245,19 @@ final class SettingsCatalogTests: XCTestCase {
         func ids(_ q: String) -> [String] { SettingsCatalog.search(q, off: []).map(\.entry.id) }
         XCTAssertEqual(top("open yapper at login"), "general.login")
         XCTAssertEqual(top("startup"), "general.login")               // a keyword
-        XCTAssertEqual(top("mirror"), "speech.mirror")
+        XCTAssertEqual(top("team account"), "speech.account")
         XCTAssertEqual(top("开机"), "general.login")                   // Chinese in the English UI
         XCTAssertTrue(ids("hotkey").contains("shortcuts.snap"))       // the pane's keywords: its rows
         XCTAssertTrue(ids("voice").contains("cards.voice_end_on_pause"))
         XCTAssertFalse(ids("voice").contains("dictation.key"))       // …but not when rows match themselves
         XCTAssertFalse(ids("voice").contains("dictation.mode"))      // a pane keyword alone doesn't pull in its rows
-        XCTAssertTrue(ids("model").contains("speech.threads"))       // "model" names the Models pane (v1.0.4): its rows come
-        XCTAssertTrue(ids("model").contains("storage.models"))
+        XCTAssertTrue(ids("model").contains("speech.recognition"))   // "model" names the Models pane: its rows come
+        XCTAssertTrue(ids("model").contains("speech.account"))
+        // Retired personal-edition settings must not appear in search results
+        XCTAssertTrue(ids("hf-mirror").isEmpty)
+        XCTAssertTrue(ids("AccessKey").isEmpty)
+        XCTAssertFalse(ids("model").contains("storage.models"))
+        XCTAssertFalse(ids("local").contains("privacy.local_asr"))
         XCTAssertEqual(ids("shortcuts").first, "shortcuts.record")   // a pane's name: its rows lead, in page order
         XCTAssertEqual(ids("shortcut").first, "shortcuts.record")    // …or the start of it, as it's typed
         XCTAssertEqual(ids("short").first, "shortcuts.record")
@@ -272,7 +277,7 @@ final class SettingsCatalogTests: XCTestCase {
 
         Loc.setting = "zh-Hans"
         XCTAssertEqual(top("开机"), "general.login")
-        XCTAssertEqual(top("镜像"), "speech.mirror")
+        XCTAssertEqual(top("团队账号"), "speech.account")
         XCTAssertEqual(top("login"), "general.login")                 // English in the Chinese UI
         XCTAssertTrue(ids("快捷键").contains("shortcuts.record"))
         XCTAssertEqual(ids("快捷").first, "shortcuts.record")

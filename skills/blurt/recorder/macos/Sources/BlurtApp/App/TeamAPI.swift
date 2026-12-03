@@ -4,24 +4,32 @@ import BlurtCore
 /// Typed async HTTP client for Blurt Cloud Team Server (Projects, Items, 2-level ACL Shares, Cloud Organize, MCP Tokens).
 public enum TeamAPI {
     private static func request(method: String, path: String, body: [String: Any]? = nil) async throws -> Data {
-        guard let creds = TeamAuthStore.currentCredentials(),
-              let url = URL(string: creds.serverURL + path) else {
-            throw NSError(domain: "BlurtTeamAPI", code: 401, userInfo: [NSLocalizedDescriptionKey: "Not signed in"])
+        let bodyData = try body.map { try JSONSerialization.data(withJSONObject: $0) }
+        var creds = try await TeamAuthStore.shared.ensureFreshCredentials()
+        for attempt in 0..<2 {
+            guard let url = URL(string: creds.serverURL + path) else {
+                throw NSError(domain: "BlurtTeamAPI", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid server URL"])
+            }
+            var req = URLRequest(url: url)
+            req.httpMethod = method
+            req.setValue("Bearer \(creds.accessToken)", forHTTPHeaderField: "Authorization")
+            if let bodyData {
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = bodyData
+            }
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 500
+            if status == 401 && attempt == 0 {
+                creds = try await TeamAuthStore.shared.ensureFreshCredentials(force: true)
+                continue
+            }
+            guard (200...299).contains(status) else {
+                let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String ?? "Request failed"
+                throw NSError(domain: "BlurtTeamAPI", code: status, userInfo: [NSLocalizedDescriptionKey: msg])
+            }
+            return data
         }
-        var req = URLRequest(url: url)
-        req.httpMethod = method
-        req.setValue("Bearer \(creds.accessToken)", forHTTPHeaderField: "Authorization")
-        if let body {
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        }
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String ?? "Request failed"
-            throw NSError(domain: "BlurtTeamAPI", code: (resp as? HTTPURLResponse)?.statusCode ?? 500,
-                          userInfo: [NSLocalizedDescriptionKey: msg])
-        }
-        return data
+        throw NSError(domain: "BlurtTeamAPI", code: 401, userInfo: [NSLocalizedDescriptionKey: "Unauthorized"])
     }
 
     private struct MembersResp: Decodable { let members: [TeamMember] }

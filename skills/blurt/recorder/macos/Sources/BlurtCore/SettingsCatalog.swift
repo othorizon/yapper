@@ -199,6 +199,10 @@ public enum SettingsCatalog {
         // 2026-10-30: Copy Text from Screen got its own page
         "general.screen_text_refine": "screentext.refine", "general.screen_text_translate": "screentext.translate",
         "general.screen_text": "screentext.copy",
+        // Team Cloud Edition: local model / personal cloud service settings retired
+        "speech.dictation": "speech.recognition",
+        "speech.services": "speech.account",
+        "speech.models": "speech.jobs",
     ]
 
     /// "export" or "export/target" → "agents/agents.ask"; "general/general.capture_into" (or "general/capture_into") →
@@ -253,14 +257,9 @@ public enum SettingsCatalog {
         sec("remote.options", "settings.remote.section.options"),
         sec("remote.relay", "settings.remote.section.relay"),
 
-        sec("speech.use", "speech.section.mac", "Speech"),
-        sec("speech.services", "models.section.services", "Models"),
+        sec("speech.team", "speech.section.team", "Speech"),
         sec("speech.jobs", "speech.section.jobs", "Speech"),
         sec("speech.languages", "speech.section.languages", "Speech"),
-        sec("speech.advanced", "speech.section.advanced", "Speech"),
-        sec("speech.models", "speech.section.models", "Speech"),
-        // dictation's choices side by side, a sheet (Compare… on the page's lead) that a search or a link opens
-        sec("speech.compare", "speech.compare.title", "Speech"),
 
         sec("shortcuts.capture", "capture.keys.section.capture", "Capture"),
         sec("shortcuts.recording", "capture.keys.while_recording", "Capture"),
@@ -280,7 +279,6 @@ public enum SettingsCatalog {
 
         sec("storage.cloud", "settings.storage.cloud"),
         sec("storage.recordings", "settings.storage.recordings"),
-        sec("storage.models", "settings.storage.models"),
         sec("storage.files", "settings.storage.app_data"),
     ]
 
@@ -301,8 +299,8 @@ public enum SettingsCatalog {
     public static func shortcutSection(_ action: String) -> String? { shortcutSections.first { $0.actions.contains(action) }?.section }
     /// The actions whose name needs a line to say what it does (capture.action.<name>.detail).
     public static let describedShortcuts: Set<String> = ["cards", "reformat", "text", "translate"]
-    /// The three jobs of speech recognition (BlurtApp ASRPurpose), in the pane's order.
-    public static let speechPurposes = ["batch", "live", "note"]
+    /// Team Cloud Edition uses one managed speech recognition row instead of per-purpose local pickers.
+    public static let speechPurposes: [String] = []
 
     public static let entries: [SettingsEntry] = {
         var e: [SettingsEntry] = [
@@ -407,32 +405,19 @@ public enum SettingsCatalog {
             // its footnote's Copy Instructions is found by this row's keywords (cloudflare, set up a relay…)
             row("remote.relay.address", "remote.relay", "settings.remote.relay.own", detail: S("settings.remote.relay.address.detail")),
 
-            // Speech
+            // Speech (Team Cloud Edition: managed team account, read-only model defaults, and spoken languages)
         ]
         for p in speechPurposes {
             e.append(row("speech.\(p)", "speech.jobs", P("speech.purpose.\(p)"), detail: P("speech.purpose.\(p).detail"), generated: true))
         }
-        // dictation's two models are two more jobs; "speech.dictation" stays the id links use (speech/dictation)
         e += [
+            row("speech.account", "speech.team", P("speech.account"), detail: P("speech.account.detail")),
             row("speech.recognition", "speech.jobs", P("speech.purpose.recognition"), detail: P("speech.purpose.recognition.detail")),
-            row("speech.dictation", "speech.jobs", P("speech.purpose.dictation"), detail: P("speech.purpose.dictation.detail")),
             row("speech.polish", "speech.jobs", P("speech.purpose.polish"), detail: P("speech.purpose.polish.detail")),
             row("speech.translate", "speech.jobs", SettingsText("models.job.translate", "Models"), detail: SettingsText("models.job.translate.detail", "Models")),
             row("speech.vision", "speech.jobs", SettingsText("models.job.vision", "Models"), detail: SettingsText("models.job.vision.detail", "Models")),
-            // the cloud services (the services themselves come from the user's setup; the section is what search finds)
-            whole("speech.services", detail: SettingsText("models.services.detail", "Models")),
             whole("speech.languages", detail: P("speech.languages.footer")),
             row("speech.language", "speech.languages", P("speech.advanced.language"), detail: P("speech.advanced.language.detail")),
-            row("speech.threads", "speech.advanced", P("speech.limits.threads"), detail: P("speech.limits.threads.detail"),
-                more: P("speech.limits.footer")),
-            row("speech.concurrent", "speech.advanced", P("speech.limits.concurrent"), detail: P("speech.limits.concurrent.detail")),
-            row("speech.memory", "speech.advanced", P("speech.limits.memory"), detail: P("speech.limits.memory.detail")),
-            row("speech.battery", "speech.advanced", P("speech.limits.battery"), detail: P("speech.limits.battery.detail")),
-            row("speech.mirror", "speech.advanced", P("speech.advanced.mirror"), detail: P("speech.advanced.mirror.detail")),
-            // cloud recognition's model and audio speed (its keys are Cloud services' lines: CloudSpeechLines)
-            row("speech.cloud", "speech.advanced", P("speech.cloud.title"), detail: P("speech.note.cloud")),
-            whole("speech.models", detail: P("speech.models.footer")),
-            whole("speech.compare", detail: P("speech.compare.note")),
         ]
 
         // Shortcuts: one row per action (HotkeyCenter.Action), section by section in the page's order, the dictation
@@ -460,21 +445,14 @@ public enum SettingsCatalog {
 
             // Privacy
             whole("privacy.permissions", detail: S("settings.privacy.macos_applies_screen_recording")),
-            row("privacy.local_asr", "privacy.data", "settings.privacy.local_speech_recognition_only",
-                detail: S("settings.privacy.audio_never_goes_cloud")),
             row("privacy.keep_live", "privacy.data", "settings.privacy.keep_raw_live_caption", detail: S("settings.privacy.deleted_by_default_once")),
             row("privacy.spotlight", "privacy.data", "settings.privacy.items_appear_spotlight", detail: S("settings.privacy.spotlight.detail")),
 
             // Storage
-            // (the storage rows themselves — folders, videos, models, files — come from the disk; the sections and
-            // their keywords are what search lands on)
             whole("storage.cloud"),
             row("storage.cloud_sync", "storage.cloud", "settings.storage.cloud.sync", detail: S("settings.storage.cloud.sync.detail")),
-            row("storage.cloud_link_ttl", "storage.cloud", "settings.storage.cloud.link_ttl", detail: S("settings.storage.cloud.link_ttl.detail")),
-            row("storage.cloud_cleanup", "storage.cloud", "settings.storage.cloud.cleanup", detail: S("settings.storage.cloud.cleanup.detail")),
             whole("storage.recordings"),
             row("storage.auto_delete", "storage.recordings", "settings.storage.videos.auto", detail: S("settings.storage.videos.footer")),
-            whole("storage.models", detail: S("settings.storage.model.footer")),
             whole("storage.files"),
         ]
         return e

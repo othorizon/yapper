@@ -688,7 +688,7 @@
 /* Cloud storage (OSS / S3) */
 "settings.storage.cloud" = "云存储";
 "settings.storage.cloud.sync" = "云同步";
-"settings.storage.cloud.sync.detail" = "将录屏、卡片、事项和听写等内容同步到阿里云 OSS 或 S3。";
+"settings.storage.cloud.sync.detail" = "将录屏、卡片、事项和听写保存到团队云存储。";
 "settings.storage.cloud.link_ttl" = "Agent 链接有效期";
 "settings.storage.cloud.link_ttl.detail" = "复制给 Agent 的指令中，云端文件链接的有效时长。";
 "settings.storage.cloud.cleanup" = "自动清理本地副本";
@@ -699,6 +699,8 @@
 "settings.storage.cloud.syncing" = "正在同步…";
 "settings.storage.cloud.connected" = "已连接 · %@";
 "settings.storage.cloud.synced" = "已连接 · %1$@ · 已同步 %2$@";
+"settings.storage.cloud.team_connected" = "已连接";
+"settings.storage.cloud.team_synced" = "已连接 · 已同步 %@";
 "settings.storage.cloud.paused" = "已暂停 · %@";
 "settings.storage.cloud.ttl.minutes" = "%ld 分钟";
 "settings.storage.cloud.ttl.1h" = "1 小时";
@@ -744,8 +746,9 @@
 "settings.storage.cloud.err.region" = "请填写地域。";
 "settings.storage.cloud.err.credentials" = "请填写 AccessKey ID 和 AccessKey Secret。";
 "settings.storage.cloud.err.ttl" = "链接有效期需在 1 分钟至 7 天之间。";
-"settings.kw.storage.cloud" = "云存储, OSS, S3, 阿里云, 同步, 备份, Bucket, AccessKey, AK, SK";
-"settings.kw.storage.cloud_sync" = "云存储, OSS, S3, 阿里云, 同步, AK, SK, AccessKey";
+"settings.kw.storage.cloud" = "云存储, 团队存储, 同步, 备份";
+"settings.kw.storage.cloud_sync" = "云存储, 团队存储, 同步, 备份";
+"settings.kw.speech.account" = "团队, 账号, 退出登录, 团队空间, 额度, 服务器";
 "settings.kw.storage.cloud_link_ttl" = "链接, 有效期, 过期, 分钟, Agent, OSS, 签名";
 "settings.kw.storage.cloud_cleanup" = "自动清理, 本地副本, 定期清理, 释放空间, 废纸篓, 天数";
 "settings.privacy.cloud_on" = "录屏、截图、事项、交接文件、听写和取字历史会上传到你的云存储。清理本机文件后，云端仍保留副本。";

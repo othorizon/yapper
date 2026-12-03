@@ -25,28 +25,61 @@ private final class LoopbackStateBox: @unchecked Sendable {
     var boundPort: UInt16 = 0
     var startError: Error?
     var resolved = false
+    var timeoutItem: DispatchWorkItem?
+    var finish: (@Sendable (Result<String, Error>) -> Void)?
+}
+
+private enum TeamAuthError: LocalizedError {
+    case httpStatus(Int, String)
+    case signInTimedOut
+    case notSignedIn
+
+    var isAuthRejected: Bool {
+        if case .httpStatus(let code, _) = self { return code == 401 || code == 403 }
+        return false
+    }
+
+    var errorDescription: String? {
+        switch self {
+        case .httpStatus(_, let msg): return msg
+        case .signInTimedOut: return T("team.login.timeout")
+        case .notSignedIn: return T("team.login.sign_in_required")
+        }
+    }
 }
 
 /// Manages Blurt Cloud Team Edition authentication (EAT Portal OIDC PKCE loopback relay + Keychain refresh tokens).
 @MainActor
 public final class TeamAuthStore: ObservableObject {
     public static let shared = TeamAuthStore()
-    public static let changed = Notification.Name("dev.easyagentteam.yapper.team.auth.changed")
+    public nonisolated static let changed = Notification.Name("dev.easyagentteam.yapper.team.auth.changed")
 
     public struct Credentials: Sendable {
         public let serverURL: String
         public let accessToken: String
+        public let expiresAt: Date
         public let defaults: TeamModelDefaults
+        public let availableModels: [TeamModelOption]
         public let userPrefix: String
     }
 
     @Published public private(set) var signedIn = false
+    @Published public private(set) var restoring = false
     @Published public private(set) var serverURL: String
     @Published public private(set) var bootstrap: TeamBootstrap?
     @Published public private(set) var lastError: String?
     @Published public private(set) var signingIn = false
 
     private nonisolated static let credBox = TeamCredBox()
+    private static let refreshLeadSeconds: TimeInterval = 180
+    private static let minRefreshSeconds: TimeInterval = 30
+    private static let maxRefreshSeconds: TimeInterval = 12 * 60
+    private static let signInTimeoutSeconds: TimeInterval = 180
+
+    private var refreshTimer: Timer?
+    private var refreshTask: Task<Credentials, Error>?
+    private var wakeObserver: NSObjectProtocol?
+    private var activeSignInCancel: (() -> Void)?
 
     private init() {
         let raw = (Config.shared["team"] as? [String: Any])?["server_url"] as? String
@@ -56,6 +89,15 @@ public final class TeamAuthStore: ObservableObject {
         self.serverURL = [raw, env, bundled]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/")) }
             .first(where: { !$0.isEmpty }) ?? ""
+
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in await self?.refreshInBackgroundIfNeeded() }
+        }
+        NetworkWatch.shared.onBackOnline { [weak self] in
+            Task { @MainActor in await self?.refreshInBackgroundIfNeeded() }
+        }
     }
 
     /// Non-isolated snapshot read by CloudStore, CloudSpeech, and OSSStore.
@@ -67,8 +109,38 @@ public final class TeamAuthStore: ObservableObject {
         Self.credBox.set(creds)
         self.bootstrap = boot
         self.signedIn = creds != nil && boot != nil
+        if let creds {
+            scheduleProactiveRefresh(expiresAt: creds.expiresAt)
+        } else {
+            refreshTimer?.invalidate()
+            refreshTimer = nil
+        }
         CloudSpeech.invalidate()
         NotificationCenter.default.post(name: Self.changed, object: nil)
+    }
+
+    private func scheduleProactiveRefresh(expiresAt: Date) {
+        refreshTimer?.invalidate()
+        let remaining = expiresAt.timeIntervalSinceNow - Self.refreshLeadSeconds
+        let delay = max(Self.minRefreshSeconds, min(Self.maxRefreshSeconds, remaining))
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                _ = try? await self?.ensureFreshCredentials(force: true)
+            }
+        }
+        timer.tolerance = 15
+        RunLoop.main.add(timer, forMode: .common)
+        refreshTimer = timer
+    }
+
+    private func refreshInBackgroundIfNeeded() async {
+        if let current = Self.currentCredentials() {
+            if current.expiresAt.timeIntervalSinceNow <= Self.refreshLeadSeconds {
+                _ = try? await ensureFreshCredentials(force: true)
+            }
+        } else if !restoring, !signingIn, !serverURL.isEmpty, Key.readRefreshToken() != nil {
+            await restoreSessionIfPossible()
+        }
     }
 
     public func saveServerURL(_ raw: String) -> String {
@@ -84,15 +156,52 @@ public final class TeamAuthStore: ObservableObject {
     /// Restores an existing session from Keychain refresh token on launch.
     public func restoreSessionIfPossible() async {
         guard !serverURL.isEmpty, let rt = Key.readRefreshToken() else { return }
+        restoring = true
+        defer { restoring = false }
         do {
             try await refresh(refreshToken: rt)
-        } catch {
+        } catch let err as TeamAuthError where err.isAuthRejected {
             Key.deleteRefreshToken()
             setCredentials(nil, boot: nil)
+        } catch {
+            // Keep the refresh token on transient offline/server errors so network recovery can restore the session.
+            if Self.currentCredentials() == nil {
+                setCredentials(nil, boot: nil)
+            }
+        }
+    }
+
+    /// Returns a fresh access token, coalescing concurrent refresh calls (mirrors Tauri team_auth.rs).
+    public func ensureFreshCredentials(force: Bool = false) async throws -> Credentials {
+        if !force, let current = Self.currentCredentials(), current.expiresAt.timeIntervalSinceNow > 60 {
+            return current
+        }
+        if let existing = refreshTask {
+            return try await existing.value
+        }
+        guard !serverURL.isEmpty, let rt = Key.readRefreshToken() else {
+            setCredentials(nil, boot: nil)
+            throw TeamAuthError.notSignedIn
+        }
+        let task = Task<Credentials, Error> { @MainActor in
+            try await self.performRefresh(refreshToken: rt)
+        }
+        refreshTask = task
+        defer { refreshTask = nil }
+        do {
+            return try await task.value
+        } catch let err as TeamAuthError where err.isAuthRejected {
+            Key.deleteRefreshToken()
+            setCredentials(nil, boot: nil)
+            throw err
         }
     }
 
     public func refresh(refreshToken: String) async throws {
+        _ = try await performRefresh(refreshToken: refreshToken)
+    }
+
+    private func performRefresh(refreshToken: String) async throws -> Credentials {
         guard let url = URL(string: "\(serverURL)/api/v1/auth/refresh") else {
             throw NSError(domain: "BlurtTeam", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid server URL"])
         }
@@ -104,12 +213,21 @@ public final class TeamAuthStore: ObservableObject {
             "device_name": Host.current().localizedName ?? "Mac",
         ])
         let (data, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-              let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200...299).contains(status),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tokens = obj["tokens"] as? [String: Any] else {
-            throw NSError(domain: "BlurtTeam", code: 2, userInfo: [NSLocalizedDescriptionKey: "Session refresh failed"])
+            let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String ?? "Session refresh failed"
+            throw TeamAuthError.httpStatus(status, msg)
         }
-        try await applyTokensAndBootstrap(serverURL: serverURL, tokens: tokens)
+        return try await applyTokensAndBootstrap(serverURL: serverURL, tokens: tokens)
+    }
+
+    /// Cancels an in-progress browser OIDC sign-in so closing the browser never locks the login UI.
+    public func cancelSignIn() {
+        activeSignInCancel?()
+        activeSignInCancel = nil
+        signingIn = false
     }
 
     /// Runs EAT Portal confidential OIDC flow via system browser + localhost loopback PKCE handoff.
@@ -118,15 +236,20 @@ public final class TeamAuthStore: ObservableObject {
         guard !clean.isEmpty else {
             throw NSError(domain: "BlurtTeam", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing server URL"])
         }
+        cancelSignIn()
         signingIn = true
         lastError = nil
-        defer { signingIn = false }
+        defer {
+            activeSignInCancel = nil
+            signingIn = false
+        }
 
         let verifier = TeamPKCE.generateVerifier()
         let challenge = TeamPKCE.challenge(for: verifier)
         let state = TeamPKCE.generateVerifier()
 
-        let (port, codeFuture) = try startLoopbackListener(expectedState: state)
+        let (port, codeFuture, cancel) = try startLoopbackListener(expectedState: state, timeoutSeconds: Self.signInTimeoutSeconds)
+        activeSignInCancel = cancel
         var comps = URLComponents(string: "\(clean)/auth/login")
         comps?.queryItems = [
             URLQueryItem(name: "desktop_callback", value: "http://127.0.0.1:\(port)/callback"),
@@ -134,11 +257,20 @@ public final class TeamAuthStore: ObservableObject {
             URLQueryItem(name: "desktop_state", value: state),
         ]
         guard let loginURL = comps?.url else {
+            cancel()
             throw NSError(domain: "BlurtTeam", code: 3, userInfo: [NSLocalizedDescriptionKey: "Invalid login URL"])
         }
         NSWorkspace.shared.open(loginURL)
 
-        let code = try await codeFuture.value
+        let code: String
+        do {
+            code = try await codeFuture.value
+        } catch is CancellationError {
+            return
+        } catch {
+            lastError = error.localizedDescription
+            throw error
+        }
         guard let exURL = URL(string: "\(clean)/api/v1/auth/desktop/exchange") else {
             throw NSError(domain: "BlurtTeam", code: 4, userInfo: [NSLocalizedDescriptionKey: "Invalid exchange URL"])
         }
@@ -151,14 +283,15 @@ public final class TeamAuthStore: ObservableObject {
             "device_name": Host.current().localizedName ?? "Mac",
         ])
         let (data, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-              let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200...299).contains(status),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tokens = obj["tokens"] as? [String: Any] else {
             let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String ?? "Sign in failed"
             lastError = msg
-            throw NSError(domain: "BlurtTeam", code: 5, userInfo: [NSLocalizedDescriptionKey: msg])
+            throw TeamAuthError.httpStatus(status, msg)
         }
-        try await applyTokensAndBootstrap(serverURL: clean, tokens: tokens)
+        _ = try await applyTokensAndBootstrap(serverURL: clean, tokens: tokens)
     }
 
     public func signInDev(serverURL rawURL: String, email: String, displayName: String = "") async throws {
@@ -179,17 +312,21 @@ public final class TeamAuthStore: ObservableObject {
             "device_name": Host.current().localizedName ?? "Mac",
         ])
         let (data, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-              let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200...299).contains(status),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tokens = obj["tokens"] as? [String: Any] else {
             let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String ?? "Sign in failed"
             lastError = msg
-            throw NSError(domain: "BlurtTeam", code: 6, userInfo: [NSLocalizedDescriptionKey: msg])
+            throw TeamAuthError.httpStatus(status, msg)
         }
-        try await applyTokensAndBootstrap(serverURL: clean, tokens: tokens)
+        _ = try await applyTokensAndBootstrap(serverURL: clean, tokens: tokens)
     }
 
     public func signOut() async {
+        cancelSignIn()
+        refreshTimer?.invalidate()
+        refreshTimer = nil
         if let rt = Key.readRefreshToken(), let url = URL(string: "\(serverURL)/api/v1/auth/logout") {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
@@ -201,7 +338,25 @@ public final class TeamAuthStore: ObservableObject {
         setCredentials(nil, boot: nil)
     }
 
-    private func applyTokensAndBootstrap(serverURL: String, tokens: [String: Any]) async throws {
+    private static func parseExpiresAt(_ tokens: [String: Any]) -> Date {
+        if let raw = tokens["expires_at"] as? String, !raw.isEmpty {
+            let frac = ISO8601DateFormatter()
+            frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let d = frac.date(from: raw) { return d }
+            let plain = ISO8601DateFormatter()
+            plain.formatOptions = [.withInternetDateTime]
+            if let d = plain.date(from: raw) { return d }
+        }
+        if let seconds = tokens["expires_in"] as? Double, seconds > 0 {
+            return Date().addingTimeInterval(seconds)
+        }
+        if let seconds = tokens["expires_in"] as? Int, seconds > 0 {
+            return Date().addingTimeInterval(TimeInterval(seconds))
+        }
+        return Date().addingTimeInterval(15 * 60)
+    }
+
+    private func applyTokensAndBootstrap(serverURL: String, tokens: [String: Any]) async throws -> Credentials {
         guard let access = tokens["access_token"] as? String, !access.isEmpty else {
             throw NSError(domain: "BlurtTeam", code: 7, userInfo: [NSLocalizedDescriptionKey: "Missing access token"])
         }
@@ -214,21 +369,27 @@ public final class TeamAuthStore: ObservableObject {
         var req = URLRequest(url: url)
         req.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
         let (data, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw NSError(domain: "BlurtTeam", code: 9, userInfo: [NSLocalizedDescriptionKey: "Bootstrap failed"])
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200...299).contains(status) else {
+            let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String ?? "Bootstrap failed"
+            throw TeamAuthError.httpStatus(status, msg)
         }
         let boot = try JSONDecoder().decode(TeamBootstrap.self, from: data)
         let creds = Credentials(
             serverURL: serverURL,
             accessToken: access,
+            expiresAt: Self.parseExpiresAt(tokens),
             defaults: boot.models.defaults,
+            availableModels: boot.models.available,
             userPrefix: boot.storage.userPrefix
         )
         setCredentials(creds, boot: boot)
         OSSStore.shared.scheduleSync(delay: 2)
+        return creds
     }
 
-    private func startLoopbackListener(expectedState: String) throws -> (UInt16, Task<String, Error>) {
+    private func startLoopbackListener(expectedState: String,
+                                       timeoutSeconds: TimeInterval) throws -> (UInt16, Task<String, Error>, @Sendable () -> Void) {
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
         let listener = try NWListener(using: params)
@@ -243,11 +404,23 @@ public final class TeamAuthStore: ObservableObject {
                     box.lock.lock()
                     let already = box.resolved
                     box.resolved = true
+                    let timer = box.timeoutItem
+                    box.timeoutItem = nil
                     box.lock.unlock()
                     guard !already else { return }
+                    timer?.cancel()
                     listener.cancel()
                     cont.resume(with: result)
                 }
+
+                let timeoutItem = DispatchWorkItem {
+                    finish(.failure(TeamAuthError.signInTimedOut))
+                }
+                box.lock.lock()
+                box.finish = finish
+                box.timeoutItem = timeoutItem
+                box.lock.unlock()
+                queue.asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutItem)
 
                 listener.stateUpdateHandler = { st in
                     switch st {
@@ -299,7 +472,17 @@ public final class TeamAuthStore: ObservableObject {
             listener.cancel()
             throw NSError(domain: "BlurtTeam", code: 12, userInfo: [NSLocalizedDescriptionKey: "Failed to bind loopback port"])
         }
-        return (boundPort, task)
+        let cancel: @Sendable () -> Void = {
+            box.lock.lock()
+            let f = box.finish
+            box.lock.unlock()
+            if let f {
+                f(.failure(CancellationError()))
+            } else {
+                listener.cancel()
+            }
+        }
+        return (boundPort, task, cancel)
     }
 
     // MARK: Keychain

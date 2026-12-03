@@ -34,7 +34,10 @@ extension Dictation {
     static let translateConfigChanged = Notification.Name("dev.blurt.dictation.translateConfigChanged")
 
     /// The cloud model for translation: the Translate job's (Settings → Models), with its key. nil: the local model.
-    static var translateCloud: [String: Any]? { CloudStore.payload(.translate) }
+    static var translateCloud: [String: Any]? { translateCloud(takeID: nil) }
+    static func translateCloud(takeID: String?) -> [String: Any]? {
+        CloudStore.payload(.translate, takeID: takeID, sourceType: "dictation", stage: "final")
+    }
 
     /// What would translate a take now.
     var translateEngine: DictationTranslateRoute.Engine {
@@ -60,7 +63,7 @@ extension Dictation {
             emit(["event": "dictation_translate", "action": "unavailable", "via": via, "id": entryID])
             var t = Island.Toast(text: Loc.t("dictation.translate.toast.unavailable", table: "Dictation"),
                                  actionTitle: Loc.t("dictation.translate.toast.setup", table: "Dictation"), action: {
-                AppEnvironment.settings?.show(pane: "speech/speech.services")
+                AppEnvironment.settings?.show(pane: "speech")
             })
             t.key = Dictation.styleToastKey
             t.seconds = 6
@@ -119,7 +122,7 @@ extension Dictation {
         let engine = translateEngine
         guard engine != .none else { return nil }
         return DictationStream.TranslateJob(setting: Dictation.translateConfig.target, auto: TranslateTargets.pair, style: style,
-                                            cloud: engine == .cloud ? Dictation.translateCloud : nil, engine: engine,
+                                            cloud: engine == .cloud ? Dictation.translateCloud(takeID: entryID) : nil, engine: engine,
                                             source: translating.source, toggles: translating.toggles)
     }
 

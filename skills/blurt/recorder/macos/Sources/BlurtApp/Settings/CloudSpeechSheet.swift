@@ -141,6 +141,17 @@ enum CloudSpeech {
         lock.lock(); defer { lock.unlock() }
         if let c = cached { return c }
         var env: [String: String] = [:]
+        // Blurt Cloud Team Edition: route ASR through Team Server Bailian proxy automatically.
+        if let team = TeamAuthStore.currentCredentials() {
+            env["BLURT_TEAM_SERVER_URL"] = team.serverURL
+            env["BLURT_TEAM_TOKEN"] = team.accessToken
+            env["DASHSCOPE_API_KEY"] = team.accessToken
+            env["DASHSCOPE_BASE_URL"] = "\(team.serverURL)/api/v1/proxy/asr"
+            env["DASHSCOPE_ASR_MODEL"] = team.defaults.asr
+            env["BLURT_AVAILABLE_ASR"] = dashScopeModel
+            cached = env
+            return env
+        }
         let services = CloudStore.setup.services
         // a key no request can carry (stray "ç" from ⌥C, a space) is never sent: the other key, if any, is
         func usable(_ k: String?) -> String? { k.flatMap { CloudKeyCheck.problem($0) == nil ? $0 : nil } }
@@ -165,16 +176,6 @@ enum CloudSpeech {
            VolcengineSpeech.problem(appID: pair.appID, token: pair.token) == nil {
             env[VolcengineSpeech.appIDVariable] = pair.appID
             env[VolcengineSpeech.tokenVariable] = pair.token
-        }
-        // Blurt Cloud Team Edition: route ASR through Team Server Bailian proxy automatically.
-        if let team = TeamAuthStore.currentCredentials() {
-            env["BLURT_TEAM_SERVER_URL"] = team.serverURL
-            env["BLURT_TEAM_TOKEN"] = team.accessToken
-            env["DASHSCOPE_API_KEY"] = team.accessToken
-            env["DASHSCOPE_BASE_URL"] = "\(team.serverURL)/api/v1/proxy/asr"
-            env["DASHSCOPE_ASR_MODEL"] = team.defaults.asr
-            cached = env
-            return env
         }
         // DashScope: Model Studio's key under Cloud services (one key: first-minute-speech.md §4.3), else the key set
         // for speech alone, at that service's address (Singapore for an international account). Cloud services first:
@@ -257,15 +258,34 @@ enum CloudSpeech {
     }
 
     /// Inventory commands only need to know which speech models can run. Background jobs such as OSS status
-    /// need neither credentials nor their presence. Only transcription and explicit speech tests receive secrets.
+    /// need neither credentials nor their presence. Only transcription, speech tests, and team dictation corrections
+    /// receive credentials.
     static func install() {
         ScriptRunner.extraEnvironment = { script, args in
-            guard URL(fileURLWithPath: script).lastPathComponent == "transcribe.py", let command = args.first,
-                  Config.shared["privacy.local_asr"] as? Bool != true else { return [:] }
+            let name = URL(fileURLWithPath: script).lastPathComponent
+            if name == "dictation.py" {
+                guard let team = TeamAuthStore.currentCredentials() else { return [:] }
+                return [
+                    "BLURT_TEAM_SERVER_URL": team.serverURL,
+                    "BLURT_TEAM_TOKEN": team.accessToken,
+                ]
+            }
+            guard name == "transcribe.py", let command = args.first else { return [:] }
+            let team = TeamAuthStore.currentCredentials()
+            // Team Cloud always routes ASR through Team Server, ignoring legacy privacy.local_asr = true.
+            if team == nil, Config.shared["privacy.local_asr"] as? Bool == true { return [:] }
             switch command {
             case "run", "note", "serve", "check-cloud", "bench":
                 return environment()
             case "models", "dictation-models", "backends", "auto", "recommend", "probe":
+                if let team {
+                    return [
+                        "BLURT_AVAILABLE_ASR": dashScopeModel,
+                        "BLURT_TEAM_SERVER_URL": team.serverURL,
+                        "BLURT_TEAM_TOKEN": team.accessToken,
+                        "DASHSCOPE_ASR_MODEL": team.defaults.asr,
+                    ]
+                }
                 var available = Set<String>()
                 if Key.has(openAIModel) { available.insert(openAIModel) }
                 if Key.has(dashScopeModel) { available.insert(dashScopeModel) }
