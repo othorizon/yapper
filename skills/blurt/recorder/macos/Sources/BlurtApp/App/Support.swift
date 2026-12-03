@@ -142,6 +142,39 @@ enum DragLogFile {
     }
 }
 
+/// <BLURT_HOME>/logs/yapper.log: persistent client log for Team Cloud sync, handoff, and API errors.
+enum AppLogFile {
+    static let url = blurtHome.appendingPathComponent("logs").appendingPathComponent("yapper.log")
+    private static let maxBytes = 2 * 1024 * 1024
+    private static let queue = DispatchQueue(label: "dev.easyagentteam.yapper.applog", qos: .utility)
+
+    static func write(level: String, category: String, _ message: String) {
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let clean = message.replacingOccurrences(of: "\n", with: " ")
+        let line = "\(stamp) [\(level)] [\(category)] \(clean)\n"
+        queue.async {
+            let fm = FileManager.default
+            try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let n = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int, n > maxBytes {
+                let old = url.appendingPathExtension("1")
+                try? fm.removeItem(at: old)
+                try? fm.moveItem(at: url, to: old)
+            }
+            guard let d = line.data(using: .utf8) else { return }
+            if let h = try? FileHandle(forWritingTo: url) {
+                defer { try? h.close() }
+                _ = try? h.seekToEnd()
+                try? h.write(contentsOf: d)
+            } else {
+                try? d.write(to: url)
+            }
+        }
+    }
+
+    static func error(_ category: String, _ message: String) { write(level: "ERROR", category: category, message) }
+    static func info(_ category: String, _ message: String) { write(level: "INFO", category: category, message) }
+}
+
 /// Global coordinates: AppKit uses bottom-left origin, CoreGraphics / ScreenCaptureKit use top-left.
 var primaryHeight: CGFloat { NSScreen.screens.first?.frame.maxY ?? 0 }
 func toCG(_ r: NSRect) -> CGRect { CGRect(x: r.minX, y: primaryHeight - r.maxY, width: r.width, height: r.height) }

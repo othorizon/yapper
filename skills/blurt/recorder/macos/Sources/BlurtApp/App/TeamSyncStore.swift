@@ -108,8 +108,8 @@ final class TeamSyncStore: ObservableObject {
             // Local item not yet tracked in ledger — treat as syncing until pushed
             return .syncing
         }
-        if rec.dirty || rec.syncStatus == "syncing" { return .syncing }
         if rec.syncStatus == "failed" { return .failed(rec.syncError ?? T("main.error.generic")) }
+        if rec.dirty || rec.syncStatus == "syncing" { return .syncing }
         if rec.cloudVersion != nil { return .synced }
         return .syncing
     }
@@ -176,7 +176,9 @@ final class TeamSyncStore: ObservableObject {
     }
 
     var activeSyncCount: Int {
-        records.values.filter { $0.dirty || $0.syncStatus == "syncing" }.count
+        records.values.filter {
+            inFlightPushes.contains($0.uid) || ($0.syncStatus != "failed" && ($0.dirty || $0.syncStatus == "syncing"))
+        }.count
     }
 
     var failedSyncCount: Int {
@@ -390,6 +392,7 @@ final class TeamSyncStore: ObservableObject {
             notifyChanged()
         } catch {
             NSLog("yapper team sync push %@ failed: %@", uid, error.localizedDescription)
+            AppLogFile.error("team-sync", "push \(uid) failed: \(error.localizedDescription)")
             var rec = records[uid] ?? ItemRecord(
                 uid: uid,
                 syncStatus: "failed",
@@ -518,6 +521,7 @@ final class TeamSyncStore: ObservableObject {
                 return
             } catch {
                 NSLog("yapper team sync pull failed: %@", error.localizedDescription)
+                AppLogFile.error("team-sync", "pull failed: \(error.localizedDescription)")
                 self.lastPullError = error.localizedDescription
             }
             self.notifyChanged()
@@ -705,9 +709,42 @@ final class TeamSyncStore: ObservableObject {
         try await pullProjectsNow()
     }
 
+    /// Triggers an immediate full sync (projects + items), waiting for any in-flight pull to finish first.
+    func syncNow() async {
+        guard isSignedIn else { return }
+        if let existing = pullTask {
+            await existing.value
+        }
+        pullNow()
+        if let task = pullTask {
+            await task.value
+        }
+    }
+
     func deleteProject(id: String) async throws {
         try await TeamAPI.deleteProject(projectID: id)
-        try await pullProjectsNow()
+        // Migrate unsynced/dirty local items in the deleted project to inbox before pruning projects.json
+        // and cleaning up the old local project mirror folder.
+        var dirtyUIDs: [String] = []
+        if let reader = try? IndexReader(url: BlurtPaths.indexDB),
+           let localUIDs = try? reader.uids(ItemQuery(project: id, limit: 0)) {
+            dirtyUIDs = localUIDs.filter { uid in
+                guard let rec = records[uid] else { return true }
+                return inFlightPushes.contains(uid) || rec.dirty || rec.cloudVersion == nil
+            }
+        }
+        if !dirtyUIDs.isEmpty {
+            _ = await Scripts.awaiting { Scripts.move(dirtyUIDs, to: "inbox", done: $0) }
+            enqueueSync(uids: dirtyUIDs)
+        }
+        await syncNow()
+        if projectsByID[id] == nil {
+            let mirrorDir = BlurtPaths.home.appendingPathComponent("cloud/projects").appendingPathComponent(id)
+            if FileManager.default.fileExists(atPath: mirrorDir.path) {
+                try? FileManager.default.removeItem(at: mirrorDir)
+            }
+        }
+        notifyChanged()
     }
 
     // MARK: Cloud Organize (Cards & Recordings -> Cloud Items)

@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"bytes"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -32,6 +34,9 @@ func TestOSSV4PresignURLs(t *testing.T) {
 	if q.Get("x-oss-signature-version") != "OSS4-HMAC-SHA256" {
 		t.Fatalf("missing signature version: %s", putURL)
 	}
+	if q.Get("x-oss-additional-headers") != "host" {
+		t.Fatalf("missing x-oss-additional-headers=host: %s", putURL)
+	}
 	if !strings.Contains(q.Get("x-oss-credential"), "LTAI5tTestKey/") || !strings.HasSuffix(q.Get("x-oss-credential"), "/cn-hangzhou/oss/aliyun_v4_request") {
 		t.Fatalf("bad credential scope: %s", q.Get("x-oss-credential"))
 	}
@@ -47,13 +52,111 @@ func TestOSSV4PresignURLs(t *testing.T) {
 	if pu.Query().Get("partNumber") != "2" || pu.Query().Get("uploadId") != "upload-xyz" {
 		t.Fatalf("missing multipart query params: %s", partURL)
 	}
+	if pu.Query().Get("x-oss-additional-headers") != "host" {
+		t.Fatalf("missing x-oss-additional-headers=host on upload part: %s", partURL)
+	}
 
 	getURL, err := c.PresignGet("users/u1/screenshots/2026/12/test.png", 5*time.Minute)
 	if err != nil {
 		t.Fatalf("PresignGet failed: %v", err)
 	}
-	if !strings.Contains(getURL, "x-oss-expires=300") {
+	gu, _ := url.Parse(getURL)
+	if gu.Query().Get("x-oss-expires") != "300" {
 		t.Fatalf("expected 300s expiry in %s", getURL)
+	}
+	if gu.Query().Get("x-oss-additional-headers") != "host" {
+		t.Fatalf("missing x-oss-additional-headers=host on get: %s", getURL)
+	}
+}
+
+func TestOSSV4PresignDeterministicAndContentTypeBinding(t *testing.T) {
+	c := NewOSSV4Client("cn-beijing", "https://oss-cn-beijing.aliyuncs.com", "blurt-team-assets", "LTAI5tTestKey", "TestSecret123")
+	fixed := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+	putPNG, err := c.presign("PUT", "prod/users/u1/screenshot/test.png", "image/png", nil, 10*time.Minute, fixed)
+	if err != nil {
+		t.Fatalf("presign PUT png failed: %v", err)
+	}
+	putJPEG, err := c.presign("PUT", "prod/users/u1/screenshot/test.png", "image/jpeg", nil, 10*time.Minute, fixed)
+	if err != nil {
+		t.Fatalf("presign PUT jpeg failed: %v", err)
+	}
+	putEmpty, err := c.presign("PUT", "prod/users/u1/screenshot/test.png", "", nil, 10*time.Minute, fixed)
+	if err != nil {
+		t.Fatalf("presign PUT empty failed: %v", err)
+	}
+	if putPNG == putJPEG || putPNG == putEmpty {
+		t.Fatalf("expected Content-Type to be bound into OSS V4 canonical headers")
+	}
+
+	uPNG, _ := url.Parse(putPNG)
+	if uPNG.Query().Get("x-oss-additional-headers") != "host" {
+		t.Fatalf("expected x-oss-additional-headers=host, got %q", uPNG.Query().Get("x-oss-additional-headers"))
+	}
+
+	// Verify exact OSS V4 CanonicalRequest calculation with content-type + host
+	params := map[string]string{
+		"x-oss-additional-headers":  "host",
+		"x-oss-credential":          "LTAI5tTestKey/20261203/cn-beijing/oss/aliyun_v4_request",
+		"x-oss-date":                "20261203T120000Z",
+		"x-oss-expires":             "600",
+		"x-oss-signature-version":   "OSS4-HMAC-SHA256",
+	}
+	canonQuery := buildCanonicalQuery(params)
+	canonHeaders := "content-type:image/png\nhost:blurt-team-assets.oss-cn-beijing.aliyuncs.com\n"
+	canonReq := strings.Join([]string{
+		"PUT",
+		"/blurt-team-assets/prod/users/u1/screenshot/test.png",
+		canonQuery,
+		canonHeaders,
+		"host",
+		"UNSIGNED-PAYLOAD",
+	}, "\n")
+	sts := strings.Join([]string{
+		"OSS4-HMAC-SHA256",
+		"20261203T120000Z",
+		"20261203/cn-beijing/oss/aliyun_v4_request",
+		sha256Hex([]byte(canonReq)),
+	}, "\n")
+	expectedSig := strings.ToLower(uPNG.Query().Get("x-oss-signature"))
+	computedSig := hexEncode(hmacSHA256(c.signingKey("20261203"), sts))
+	if expectedSig != computedSig {
+		t.Fatalf("signature mismatch: got %s want %s", expectedSig, computedSig)
+	}
+}
+
+func hexEncode(b []byte) string {
+	const digits = "0123456789abcdef"
+	out := make([]byte, len(b)*2)
+	for i, v := range b {
+		out[i*2] = digits[v>>4]
+		out[i*2+1] = digits[v&0x0f]
+	}
+	return string(out)
+}
+
+func TestOSSV4SignRequestUsesUnsignedPayload(t *testing.T) {
+	c := NewOSSV4Client("cn-beijing", "https://oss-cn-beijing.aliyuncs.com", "blurt-team-assets", "LTAI5tTestKey", "TestSecret123")
+	fixed := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	payload := []byte("# Handoff Note\n")
+	req, err := http.NewRequest(http.MethodPut, "https://blurt-team-assets.oss-cn-beijing.aliyuncs.com/prod/handoff/test.md", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Host = "blurt-team-assets.oss-cn-beijing.aliyuncs.com"
+	req.Header.Set("Content-Type", "text/markdown; charset=utf-8")
+
+	c.signRequest(req, "/blurt-team-assets/prod/handoff/test.md", nil, payload, fixed)
+
+	if got := req.Header.Get("x-oss-content-sha256"); got != "UNSIGNED-PAYLOAD" {
+		t.Fatalf("expected x-oss-content-sha256=UNSIGNED-PAYLOAD, got %q", got)
+	}
+	if got := req.Header.Get("x-oss-date"); got != "20261203T120000Z" {
+		t.Fatalf("unexpected x-oss-date: %q", got)
+	}
+	auth := req.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, "OSS4-HMAC-SHA256 Credential=LTAI5tTestKey/20261203/cn-beijing/oss/aliyun_v4_request,AdditionalHeaders=host,Signature=") {
+		t.Fatalf("unexpected Authorization header: %q", auth)
 	}
 }
 

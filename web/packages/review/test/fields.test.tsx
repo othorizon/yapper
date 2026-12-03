@@ -51,4 +51,37 @@ describe("labels for fields the agent adds", () => {
     act(() => root.unmount());
     s.dispose();
   });
+  it("hides internal cloud_* mirror keys from the inspector", async () => {
+    const doc: SessionDoc = {
+      items: [{
+        id: "I-002",
+        kind: "note",
+        title: "Mirrored cloud note",
+        cloud_owner: "Alice",
+        cloud_owner_id: "11111111-2222-3333-4444-555555555555",
+        cloud_code: "PRJ-ABCDE",
+        cloud_permission: "owner",
+        cloud_visibility: "private",
+        cloud_version: 3,
+      }],
+    };
+    const host: BlurtHost = {
+      host: "browser",
+      load: async () => ({ doc, etag: '"1"' }),
+      poll: async (e) => ({ etag: e }),
+      sendOps: async () => ({ ok: true, etag: '"2"' }),
+      fileUrl: (r) => r,
+    };
+    const s = new ReviewStore(host, { lang: "en" });
+    await s.load();
+    const el = document.createElement("div");
+    const root = createRoot(el);
+    await act(async () => root.render(<StoreCtx.Provider value={s}><Inspector /></StoreCtx.Provider>));
+    const labels = [...el.querySelectorAll(".f > label")].map((l) => l.textContent ?? "");
+    const text = el.textContent ?? "";
+    expect(labels.join("|")).not.toMatch(/Cloud owner|Cloud code|Cloud permission|Cloud visibility|Cloud version/i);
+    expect(text).not.toContain("11111111-2222-3333-4444-555555555555");
+    act(() => root.unmount());
+    s.dispose();
+  });
 });

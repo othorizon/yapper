@@ -113,6 +113,9 @@ export function createMacosHost(win: W = window as W, timeoutMs = 30000, toastTi
   const info = win.blurtHostInfo || {};
   const scope = scopeFrom(win, info);
   const has = new Set<string>(info.methods ?? OPTIONAL);
+  const proto = win.location?.protocol === "blurt-app:" || win.location?.protocol === "yapper-app:"
+    ? win.location.protocol
+    : "yapper-app:";
   const host: BlurtHost = {
     host: "macos",
     inApp: true,
@@ -120,7 +123,7 @@ export function createMacosHost(win: W = window as W, timeoutMs = 30000, toastTi
     load: () => call<LoadResult>("load", { scope }),
     poll: (etag: string) => call<PollResult>("poll", { etag, scope }),
     sendOps: (ops: UserOp[], confirm?: boolean) => call<OpsResult>("sendOps", { ops, confirm: !!confirm, scope }),
-    fileUrl: (p: string) => (!p ? "" : isAbs(p) ? "blurt-app://file/" + encodeURIComponent(p) : "blurt-app://session/" + encodeRel(p)),
+    fileUrl: (p: string) => (!p ? "" : isAbs(p) ? `${proto}//file/` + encodeURIComponent(p) : `${proto}//session/` + encodeRel(p)),
     confirmed: () => notify("confirmed", { scope }),
   };
   if (has.has("reveal")) host.reveal = (path) => notify("reveal", { path });

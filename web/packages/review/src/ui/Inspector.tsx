@@ -19,7 +19,8 @@ type FieldType = "text" | "area" | "list" | "tags" | "src";
 const RESERVED = new Set(["id", "uid", "kind", "title", "quote", "time", "frames", "clip", "source", "tags", "confidence",
   "questions", "answer", "state", "restore_to", "status", "exported", "merged_from", "merged_into", "severity", "type", "fix", "fix_history",
   "schema", "work", "work_history", "project", "project_by", "project_confidence", "suggested_project", "created",
-  "updated", "path", "store", "aliases", "language", "assignee", "enrich"]);
+  "updated", "path", "store", "aliases", "language", "assignee", "enrich",
+  "cloud_owner", "cloud_owner_id", "cloud_code", "cloud_permission", "cloud_visibility", "cloud_version"]);
 /** shown by the kind's own layout (issue: its code refs): never repeated as a generic field */
 const CUSTOM = new Set(["code_refs"]);
 /** shown by a layout of their own on every kind (attached files: one row a file, AttachedFiles) */
@@ -821,7 +822,7 @@ function specsOf(i: Item, kind: string, s: ReviewStore): { body: Spec; prompt: s
   // (another kind's field — an idea's `expected` after a kind change — included)
   const own = new Set([body.k, ...rest.map((f) => f.k)]);
   for (const [k, v] of Object.entries(i)) {
-    if (RESERVED.has(k) || OWN.has(k) || own.has(k) || k.startsWith("_") || (kind === "issue" && CUSTOM.has(k))) continue;
+    if (RESERVED.has(k) || OWN.has(k) || own.has(k) || k.startsWith("_") || k.startsWith("cloud_") || (kind === "issue" && CUSTOM.has(k))) continue;
     if (typeof v === "string") rest.push({ k, label: fieldLabel(k, s.i18n) });
     else if (Array.isArray(v) && v.every((x) => typeof x === "string")) rest.push({ k, label: fieldLabel(k, s.i18n), type: "list" });
   }

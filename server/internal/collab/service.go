@@ -232,7 +232,7 @@ func (s *Service) DeleteProject(ctx context.Context, userID uuid.UUID, projectID
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if _, err := tx.Exec(ctx, `UPDATE items SET project_id = NULL, updated_at = now() WHERE project_id = $1 AND deleted_at IS NULL`, projectID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE items SET project_id = NULL, version = version + 1, updated_at = now() WHERE project_id = $1 AND deleted_at IS NULL`, projectID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM project_shares WHERE project_id = $1`, projectID); err != nil {

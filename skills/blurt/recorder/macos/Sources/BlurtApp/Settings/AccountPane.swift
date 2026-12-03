@@ -11,6 +11,7 @@ final class AccountModel: ObservableObject {
     @Published var refreshing = false
     @Published var creatingToken = false
     @Published var freshToken: String?
+    @Published var freshTokenID: String?
     @Published var copiedToken = false
     @Published var copiedEndpoint = false
     @Published var error: String?
@@ -46,6 +47,7 @@ final class AccountModel: ObservableObject {
             let host = Host.current().localizedName ?? "Mac"
             let res = try await TeamAPI.createMCPToken(name: "\(host) Agent")
             freshToken = res.plain
+            freshTokenID = res.info.id
             copiedToken = false
             error = nil
             await loadTokens()
@@ -58,6 +60,11 @@ final class AccountModel: ObservableObject {
         do {
             try await TeamAPI.revokeMCPToken(id: id)
             tokens.removeAll { $0.id == id }
+            if freshTokenID == id {
+                freshToken = nil
+                freshTokenID = nil
+                copiedToken = false
+            }
             error = nil
         } catch {
             self.error = error.localizedDescription

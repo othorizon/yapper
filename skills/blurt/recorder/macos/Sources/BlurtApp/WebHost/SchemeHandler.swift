@@ -72,7 +72,8 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler {
     static var allowedRoots: [URL] {
         let store = ProjectStore.shared
         return store.projects.map(\.store) + [store.inbox.store, BlurtPaths.workspace.appendingPathComponent("recordings"),
-                                              BlurtPaths.home.appendingPathComponent("handoff")]
+                                              BlurtPaths.home.appendingPathComponent("handoff"),
+                                              BlurtPaths.home.appendingPathComponent("cloud/media")]
     }
 
     /// The file, resolved (symlinks too), if it exists and lies under an allowed root or the page's session.

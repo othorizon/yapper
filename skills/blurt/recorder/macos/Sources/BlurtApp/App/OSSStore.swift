@@ -198,6 +198,7 @@ final class OSSStore: ObservableObject {
                     self.refreshStatus()
                 case .failure(let f):
                     NSLog("blurt team cloud sync: %@", f.message)
+                    AppLogFile.error("oss-sync", "team sync [\(f.code)]: \(f.message)")
                     self.lastError = f.localized
                 }
                 done?(r)
@@ -226,6 +227,7 @@ final class OSSStore: ObservableObject {
                 self.refreshStatus()
             case .failure(let f):
                 NSLog("blurt cloud sync: %@", f.message)
+                AppLogFile.error("oss-sync", "sync [\(f.code)]: \(f.message)")
                 self.lastError = f.localized
             }
             done?(r)
@@ -252,6 +254,7 @@ final class OSSStore: ObservableObject {
                 case .success: self.refreshStatus()
                 case .failure(let error):
                     NSLog("blurt team cloud cleanup: %@", error.message)
+                    AppLogFile.error("oss-sync", "team cleanup [\(error.code)]: \(error.message)")
                     self.lastError = error.localized
                 }
             }
@@ -268,6 +271,7 @@ final class OSSStore: ObservableObject {
             case .success: self.refreshStatus()
             case .failure(let error):
                 NSLog("blurt cloud cleanup: %@", error.message)
+                AppLogFile.error("oss-sync", "cleanup [\(error.code)]: \(error.message)")
                 self.lastError = error.localized
             }
         }

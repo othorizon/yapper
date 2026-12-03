@@ -9,6 +9,7 @@ import BlurtCore
 /// code → its sentence, a timeout → "等太久了", else the general one. `context` names the call in the log line.
 func peopleText(_ e: Error, context: String) -> String {
     NSLog("blurt %@: %@", context, "\(e)")
+    AppLogFile.error(context, "\(e)")
     switch e {
     case let f as Scripts.Failure: return f.localized
     case let p as ProjectError: return Scripts.Failure(code: p.code, message: "\(p)").localized
@@ -31,6 +32,7 @@ enum Scripts {
         /// What to tell the user: the code's own sentence when there is one, else a general one.
         var localized: String {
             if code == "oss_timeout" { return T("main.error.timeout") }
+            if code == "attachments_not_ready" { return T("team.handoff.blocked.syncing") }
             if code == "oss_missing_files" { return T("main.error.oss_missing_files") + "\n" + message }
             let k = "main.error.\(code)"
             return T(k) == k ? T("main.error.generic") : T(k)
@@ -144,8 +146,12 @@ enum Scripts {
                     out["cloud"] = true
                     done(.success(out))
                 } catch let apiErr as TeamAPIError {
+                    NSLog("yapper handoff failed: HTTP %d [%@] %@", apiErr.status, apiErr.code, apiErr.localizedDescription)
+                    AppLogFile.error("handoff", "HTTP \(apiErr.status) [\(apiErr.code)]: \(apiErr.localizedDescription)")
                     done(.failure(Failure(code: apiErr.code, message: apiErr.localizedDescription)))
                 } catch {
+                    NSLog("yapper handoff failed: %@", error.localizedDescription)
+                    AppLogFile.error("handoff", error.localizedDescription)
                     done(.failure(Failure(code: "failed", message: error.localizedDescription)))
                 }
             }

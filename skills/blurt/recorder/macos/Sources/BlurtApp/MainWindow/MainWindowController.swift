@@ -1372,7 +1372,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             a.alertStyle = .warning
             a.messageText = T("main.project.delete_confirm.title", p.name)
             a.informativeText = T("main.project.delete_confirm.message")
-            a.addButton(withTitle: T("main.project.delete_confirm.action"))
+            let deleteButton = a.addButton(withTitle: T("main.project.delete_confirm.action"))
+            deleteButton.hasDestructiveAction = true
             a.addButton(withTitle: T("action.cancel"))
             let confirm: (NSApplication.ModalResponse) -> Void = { [weak self] r in
                 guard r == .alertFirstButtonReturn, let self else { return }
@@ -1603,7 +1604,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 reply(["id": o["id"] ?? "", "path": o["path"] ?? "", "text": text])
             case .failure(let f):
                 self.drop(step)
-                self.alert(T("main.handoff.failed"), f.localized)
+                AppLogFile.error("handoff", "[\(f.code)] \(f.message)")
+                let detail: String
+                if f.localized == T("main.error.generic") && !f.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    detail = "\(f.localized)\n\n\(f.message)"
+                } else {
+                    detail = f.localized
+                }
+                self.alert(T("main.handoff.failed"), detail)
                 reply(nil)
             }
         }

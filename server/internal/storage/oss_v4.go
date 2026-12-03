@@ -112,20 +112,21 @@ func (c *OSSV4Client) signingKey(dateStamp string) []byte {
 
 // PresignPut creates an OSS V4 presigned PUT URL (direct client upload).
 func (c *OSSV4Client) PresignPut(key, contentType string, ttl time.Duration) (string, map[string]string, error) {
-	u, err := c.presign("PUT", key, nil, ttl, time.Now().UTC())
+	ct := strings.TrimSpace(contentType)
+	u, err := c.presign("PUT", key, ct, nil, ttl, time.Now().UTC())
 	if err != nil {
 		return "", nil, err
 	}
 	headers := map[string]string{}
-	if contentType != "" {
-		headers["Content-Type"] = contentType
+	if ct != "" {
+		headers["Content-Type"] = ct
 	}
 	return u, headers, nil
 }
 
 // PresignGet creates a short-lived OSS V4 presigned GET URL.
 func (c *OSSV4Client) PresignGet(key string, ttl time.Duration) (string, error) {
-	return c.presign("GET", key, nil, ttl, time.Now().UTC())
+	return c.presign("GET", key, "", nil, ttl, time.Now().UTC())
 }
 
 // PresignUploadPart creates an OSS V4 presigned PUT URL for one multipart chunk.
@@ -134,10 +135,10 @@ func (c *OSSV4Client) PresignUploadPart(key, uploadID string, partNumber int, tt
 		"partNumber": strconv.Itoa(partNumber),
 		"uploadId":   uploadID,
 	}
-	return c.presign("PUT", key, query, ttl, time.Now().UTC())
+	return c.presign("PUT", key, "", query, ttl, time.Now().UTC())
 }
 
-func (c *OSSV4Client) presign(method, key string, extraQuery map[string]string, ttl time.Duration, now time.Time) (string, error) {
+func (c *OSSV4Client) presign(method, key, contentType string, extraQuery map[string]string, ttl time.Duration, now time.Time) (string, error) {
 	host, objectPath, canonicalURI, scheme, err := c.virtualHost(key)
 	if err != nil {
 		return "", err
@@ -161,15 +162,35 @@ func (c *OSSV4Client) presign(method, key string, extraQuery map[string]string, 
 	params["x-oss-credential"] = c.AccessKeyID + "/" + scope
 	params["x-oss-date"] = amzDate
 	params["x-oss-expires"] = strconv.Itoa(secs)
+	params["x-oss-additional-headers"] = "host"
 
 	canonicalQuery := buildCanonicalQuery(params)
-	canonicalHeaders := fmt.Sprintf("host:%s\n", host)
+
+	headersToSign := map[string]string{
+		"host": host,
+	}
+	if ct := strings.TrimSpace(contentType); ct != "" {
+		headersToSign["content-type"] = ct
+	}
+	headerKeys := make([]string, 0, len(headersToSign))
+	for k := range headersToSign {
+		headerKeys = append(headerKeys, k)
+	}
+	sort.Strings(headerKeys)
+	var canonicalHeaders strings.Builder
+	for _, k := range headerKeys {
+		canonicalHeaders.WriteString(k)
+		canonicalHeaders.WriteByte(':')
+		canonicalHeaders.WriteString(headersToSign[k])
+		canonicalHeaders.WriteByte('\n')
+	}
+
 	canonicalRequest := strings.Join([]string{
 		method,
 		canonicalURI,
 		canonicalQuery,
-		canonicalHeaders,
-		"",
+		canonicalHeaders.String(),
+		"host",
 		"UNSIGNED-PAYLOAD",
 	}, "\n")
 
@@ -185,10 +206,13 @@ func (c *OSSV4Client) presign(method, key string, extraQuery map[string]string, 
 }
 
 func (c *OSSV4Client) signRequest(req *http.Request, canonicalURI string, query map[string]string, payload []byte, now time.Time) {
+	_ = payload
 	dateStamp := now.Format("20060102")
 	amzDate := now.Format("20060102T150405Z")
 	scope := fmt.Sprintf("%s/%s/oss/aliyun_v4_request", dateStamp, c.Region)
-	payloadHash := sha256Hex(payload)
+	// Alibaba Cloud OSS V4 strictly requires UNSIGNED-PAYLOAD for x-oss-content-sha256
+	// (hex SHA-256 values are rejected with HTTP 400 InvalidArgument / EC 0002-00000214).
+	const payloadHash = "UNSIGNED-PAYLOAD"
 
 	req.Header.Set("x-oss-date", amzDate)
 	req.Header.Set("x-oss-content-sha256", payloadHash)

@@ -131,6 +131,13 @@ describe("macos host (WKWebView bridge, protocol v3)", () => {
     const win = fakeWindow({ webkit: { messageHandlers: { blurt: { postMessage: () => {} } } } }, "blurt-app://ui/index.html?session=%2Fx");
     expect(detectHost(win).host).toBe("macos");
   });
+  it("is detected from yapper-app:// and generates yapper-app:// file URLs", () => {
+    const win = fakeWindow({ webkit: { messageHandlers: { blurt: { postMessage: () => {} } } } }, "yapper-app://ui/index.html?project=3f2a");
+    const h = detectHost(win);
+    expect(h.host).toBe("macos");
+    expect(h.fileUrl("frames/I-001 1.jpg")).toBe("yapper-app://session/frames/I-001%201.jpg");
+    expect(h.fileUrl("/Users/me/p/.blurt/assets/U/1.png")).toBe("yapper-app://file/%2FUsers%2Fme%2Fp%2F.blurt%2Fassets%2FU%2F1.png");
+  });
 });
 
 describe("tauri host", () => {
