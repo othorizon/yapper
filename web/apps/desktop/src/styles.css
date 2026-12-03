@@ -976,10 +976,10 @@ tr.conflict td:first-child {
   height: 260px;
   left: calc(50% - 130px);
   top: calc(45% - 130px);
-  background: radial-gradient(closest-side, rgb(97 219 189 / 0.26), transparent);
+  background: radial-gradient(closest-side, rgb(242 184 48 / 0.22), transparent);
 }
 [data-theme='dark'] .wl-glow {
-  background: radial-gradient(closest-side, rgb(97 219 189 / 0.16), transparent);
+  background: radial-gradient(closest-side, rgb(242 184 48 / 0.14), transparent);
 }
 @media (prefers-reduced-transparency: reduce) {
   .wl-glow {

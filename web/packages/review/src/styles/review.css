@@ -45,8 +45,7 @@ body {
   font-size: calc(var(--fs) + 1px);
 }
 .brand .logo {
-  /* Peep (the vector drawing, no tile): its body and beak fill the 28 px box's width */
-  width: 32px;
+  width: 28px;
   height: 28px;
 }
 .peep-logo {
@@ -56,16 +55,6 @@ body {
   display: block;
   width: 100%;
   height: 100%;
-}
-/* on dark the slate beak keeps a lighter top so it parts from the background (the dark drawing's one change) */
-[data-theme="dark"] .peep-logo stop[stop-color="#33433F"] {
-  stop-color: #6a7f7c;
-}
-[data-theme="dark"] .peep-logo stop[stop-color="#1F2B29"] {
-  stop-color: #566a67; /* the beak on dark: never darker than the dark-notch slate (#4A5D5B) */
-}
-[data-theme="dark"] .peep-logo stop[stop-color="#141c1b"] {
-  stop-color: #4a5d5b;
 }
 .brand small {
   color: var(--mute);

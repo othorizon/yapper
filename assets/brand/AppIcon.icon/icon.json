@@ -25,6 +25,10 @@
           "image-name-specializations": [
             {
               "value": "yapper-icon.png"
+            },
+            {
+              "appearance": "dark",
+              "value": "yapper-icon.png"
             }
           ],
           "name": "yapper",
