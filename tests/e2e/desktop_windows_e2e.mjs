@@ -1,9 +1,9 @@
 /**
  * End-to-end verification & screenshot suite for the Windows Tauri desktop app (yapper.exe).
  *
- * Launches the real compiled Windows binary (WebView2) with remote debugging enabled and
- * drives it directly over CDP via Playwright against a local blurt-server (PostgreSQL +
- * ci-mock-services for OSS V4, OIDC & DashScope).
+ * Uses Yapper's built-in BLURT_TEST_EVAL harness and WebView2's native ICoreWebView2::CapturePreview
+ * (!SNAPSHOT) to drive the real compiled Windows binary against a local blurt-server (PostgreSQL +
+ * ci-mock-services for OSS V4, OIDC & DashScope) — zero msedgedriver/CDP version or elevation issues.
  *
  * Usage:
  *   YAPPER_APP=apps/desktop/src-tauri/target/debug/yapper.exe \
@@ -16,20 +16,12 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, '../..');
-const reviewRequire = createRequire(path.join(REPO_ROOT, 'web/packages/review/package.json'));
-const { chromium } = reviewRequire('@playwright/test');
 
 const SERVER_URL = (process.env.SERVER_URL || 'http://127.0.0.1:8080').replace(/\/+$/, '');
 const APP_BIN = path.resolve(process.env.YAPPER_APP || 'apps/desktop/src-tauri/target/debug/yapper.exe');
 const SCREENSHOT_DIR = path.resolve(process.env.SCREENSHOT_DIR || 'e2e-windows-screenshots');
-const CDP_PORT = Number(process.env.CDP_PORT || 9222);
 
 fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
 assert.ok(fs.existsSync(APP_BIN), `Yapper binary not found: ${APP_BIN}`);
@@ -114,29 +106,98 @@ async function seedCloudData() {
   return { project: proj.json.project, item: item.json.item };
 }
 
-async function waitForCDP(port, child, timeoutMs = 45000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      throw new Error(`yapper.exe exited early with code ${child.exitCode}`);
-    }
-    try {
-      const res = await fetch(`http://127.0.0.1:${port}/json/version`);
-      if (res.ok) {
-        return await res.json();
-      }
-    } catch {
-      // keep polling
-    }
-    await new Promise((r) => setTimeout(r, 400));
+class EvalBridge {
+  constructor(evalFile, child) {
+    this.evalFile = evalFile;
+    this.outFile = evalFile.replace(/\.[^.]+$/, '.out');
+    this.child = child;
+    this.seq = 0;
+    this.cursor = 0;
   }
-  throw new Error(`Timed out waiting for WebView2 CDP on http://127.0.0.1:${port}`);
-}
 
-async function snap(page, filename, description) {
-  await page.screenshot({ path: path.join(SCREENSHOT_DIR, filename) });
-  manifest.push({ file: filename, description });
-  console.log(`[screenshot] ${filename} — ${description}`);
+  readNewLines() {
+    if (!fs.existsSync(this.outFile)) return [];
+    const raw = fs.readFileSync(this.outFile, 'utf-8');
+    const lines = raw.split(/\r?\n/).filter(Boolean);
+    const fresh = lines.slice(this.cursor);
+    this.cursor = lines.length;
+    return fresh.map((l) => {
+      try {
+        return JSON.parse(l);
+      } catch {
+        return { raw: l };
+      }
+    });
+  }
+
+  async waitForEvent(pred, label, timeoutMs = 30000) {
+    const deadline = Date.now() + timeoutMs;
+    const seen = [];
+    while (Date.now() < deadline) {
+      if (this.child.exitCode !== null) {
+        throw new Error(`yapper.exe exited early (${this.child.exitCode}) while waiting for ${label}`);
+      }
+      for (const ev of this.readNewLines()) {
+        seen.push(ev);
+        if (pred(ev)) return ev;
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    throw new Error(`Timed out waiting for ${label}; recent events: ${JSON.stringify(seen.slice(-5))}`);
+  }
+
+  sendRaw(windowLabel, body) {
+    fs.writeFileSync(this.evalFile, `${windowLabel}\n${body}`, 'utf-8');
+  }
+
+  async evalJS(jsBody, label, timeoutMs = 30000) {
+    const id = ++this.seq;
+    const wrapped = `
+      /* seq:${id} */
+      (async () => {
+        const __emit = (obj) => window.__TAURI_INTERNALS__.invoke('plugin:event|emit', {
+          event: 'blurt://test-result',
+          payload: Object.assign({ id: ${id} }, obj),
+        });
+        const __setInput = (el, val) => {
+          const desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+          desc.set.call(el, val);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+        const __waitSel = async (sel, ms = 20000) => {
+          const end = Date.now() + ms;
+          while (Date.now() < end) {
+            const el = document.querySelector(sel);
+            if (el) return el;
+            await new Promise((r) => setTimeout(r, 150));
+          }
+          throw new Error('selector timeout: ' + sel);
+        };
+        try {
+          const result = await (async () => { ${jsBody} })();
+          await __emit({ ok: true, result: result ?? null });
+        } catch (err) {
+          await __emit({ ok: false, error: String(err && err.stack || err) });
+        }
+      })();
+    `;
+    this.sendRaw('main', wrapped);
+    const ev = await this.waitForEvent((e) => e && e.id === id, label, timeoutMs);
+    if (!ev.ok) {
+      throw new Error(`evalJS(${label}) failed: ${ev.error}`);
+    }
+    return ev.result;
+  }
+
+  async snap(filename, description) {
+    const dest = path.join(SCREENSHOT_DIR, filename);
+    this.sendRaw('main', `!SNAPSHOT ${dest}`);
+    const ev = await this.waitForEvent((e) => e && e.event === 'snapshot', `snapshot ${filename}`, 25000);
+    assert.ok(ev.ok && fs.existsSync(dest) && fs.statSync(dest).size > 500, `snapshot failed: ${JSON.stringify(ev)}`);
+    manifest.push({ file: filename, description, bytes: ev.bytes });
+    console.log(`[screenshot] ${filename} (${ev.bytes} bytes) — ${description}`);
+  }
 }
 
 async function run() {
@@ -147,6 +208,7 @@ async function run() {
   const yapperHome = path.join(scratch, '.yapper');
   const workspace = path.join(scratch, 'Yapper');
   const wv2Dir = path.join(scratch, 'wv2');
+  const evalFile = path.join(scratch, 'eval.js');
   fs.mkdirSync(yapperHome, { recursive: true });
   fs.mkdirSync(workspace, { recursive: true });
   fs.mkdirSync(wv2Dir, { recursive: true });
@@ -158,101 +220,127 @@ async function run() {
     BLURT_WORKSPACE: workspace,
     YAPPER_WORKSPACE: workspace,
     BLURT_TEAM_SERVER_URL: SERVER_URL,
+    BLURT_TEST_EVAL: evalFile,
     BLURT_QUIT_ON_CLOSE: '1',
     BLURT_NO_ISLAND: '1',
     BLURT_NO_TRAY: '1',
+    BLURT_NO_DICTATION: '1',
+    BLURT_NO_SETUP: '1',
+    BLURT_NO_SCAN: '1',
     BLURT_LANG: 'en',
     WEBVIEW2_USER_DATA_FOLDER: wv2Dir,
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT} --disable-gpu --no-first-run`,
   };
 
-  console.log(`Launching ${APP_BIN} with WebView2 CDP on port ${CDP_PORT}...`);
+  console.log(`Launching ${APP_BIN} with BLURT_TEST_EVAL=${evalFile}...`);
   const child = spawn(APP_BIN, [], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout.on('data', (d) => process.stdout.write(`[yapper stdout] ${d}`));
   child.stderr.on('data', (d) => process.stderr.write(`[yapper stderr] ${d}`));
 
-  let browser;
-  try {
-    const versionInfo = await waitForCDP(CDP_PORT, child);
-    console.log('WebView2 CDP ready:', versionInfo.Browser || versionInfo['User-Agent'] || 'connected');
+  const bridge = new EvalBridge(evalFile, child);
 
-    browser = await chromium.connectOverCDP(`http://127.0.0.1:${CDP_PORT}`);
-    // Wait for main Yapper window page
-    let page = null;
-    const deadline = Date.now() + 25000;
-    while (Date.now() < deadline && !page) {
-      for (const ctx of browser.contexts()) {
-        for (const p of ctx.pages()) {
-          const u = p.url();
-          if (u && !u.includes('/overlays/') && (u.includes('tauri.localhost') || u.startsWith('http'))) {
-            page = p;
-            break;
-          }
-        }
-        if (page) break;
-      }
-      if (!page) await new Promise((r) => setTimeout(r, 300));
-    }
-    assert.ok(page, 'Could not find main Yapper WebView2 page via CDP');
-    console.log('Attached to main WebView2 page:', page.url());
+  try {
+    await bridge.waitForEvent((e) => e && e.event === 'ready', 'yapper ready', 35000);
+    console.log('[ok] yapper.exe setup ready');
+    await new Promise((r) => setTimeout(r, 1500));
 
     // 1. Signed-out Login Gate
-    await page.getByTestId('team-login-gate').waitFor({ state: 'visible', timeout: 25000 });
-    await page.getByTestId('team-server-url').fill(SERVER_URL);
-    await page.locator('.team-dev-form input[type="email"]').waitFor({ state: 'visible', timeout: 15000 });
-    await snap(page, '01-windows-login-gate.png', 'Windows Yapper signed-out Team Cloud Login Gate');
+    await bridge.evalJS(
+      `
+        await __waitSel('[data-testid="team-login-gate"]', 25000);
+        const urlInput = await __waitSel('[data-testid="team-server-url"]', 10000);
+        __setInput(urlInput, ${JSON.stringify(SERVER_URL)});
+        await __waitSel('.team-dev-form input[type="email"]', 15000);
+        return 'login-gate-ready';
+      `,
+      'wait login gate',
+      35000,
+    );
+    await new Promise((r) => setTimeout(r, 400));
+    await bridge.snap('01-windows-login-gate.png', 'Windows Yapper signed-out Team Cloud Login Gate');
 
-    // 2. Sign in via Dev Login
-    await page.locator('.team-dev-form input[type="email"]').fill('admin@yapper.local');
-    await page.locator('.team-dev-form input[type="text"]').fill('Windows CI User');
-    await page.locator('.team-dev-form button[type="submit"]').click();
+    // 2. Sign in via Dev Login & dismiss post-login Welcome onboarding if shown
+    await bridge.evalJS(
+      `
+        __setInput(document.querySelector('.team-dev-form input[type="email"]'), 'admin@yapper.local');
+        __setInput(document.querySelector('.team-dev-form input[type="text"]'), 'Windows CI User');
+        document.querySelector('.team-dev-form button[type="submit"]').click();
+        const end = Date.now() + 30000;
+        while (Date.now() < end) {
+          const skip = document.querySelector('[data-testid="welcome-skip"]');
+          if (skip) skip.click();
+          if (document.querySelector('[data-testid="list"]') && !document.querySelector('[data-testid="team-login-gate"]')) {
+            return 'signed-in';
+          }
+          await new Promise((r) => setTimeout(r, 250));
+        }
+        throw new Error('timed out waiting for signed-in workspace');
+      `,
+      'sign in via dev-login',
+      40000,
+    );
+    await new Promise((r) => setTimeout(r, 1200));
+    await bridge.snap('02-windows-workspace.png', 'Windows Yapper signed-in Team Cloud workspace');
 
-    // Dismiss post-login Welcome onboarding if shown, then wait for main workspace
-    const wsDeadline = Date.now() + 35000;
-    while (Date.now() < wsDeadline) {
-      const skipBtn = page.getByTestId('welcome-skip');
-      if (await skipBtn.isVisible().catch(() => false)) {
-        await skipBtn.click();
-      }
-      const listVisible = await page.getByTestId('list').isVisible().catch(() => false);
-      const gateVisible = await page.getByTestId('team-login-gate').isVisible().catch(() => false);
-      if (listVisible && !gateVisible) break;
-      await new Promise((r) => setTimeout(r, 300));
-    }
-    await page.getByTestId('list').waitFor({ state: 'visible', timeout: 10000 });
-    await page.waitForTimeout(1000);
-    await snap(page, '02-windows-workspace.png', 'Windows Yapper signed-in Team Cloud workspace');
+    // 3. Open centered New Cloud Project modal sheet
+    await bridge.evalJS(
+      `
+        (await __waitSel('[data-testid="new-project"]', 10000)).click();
+        await __waitSel('[data-testid="new-project-sheet"]', 10000);
+        __setInput(await __waitSel('[data-testid="new-project-name"]', 5000), 'Windows Desktop Project');
+        return 'modal-open';
+      `,
+      'open new project modal',
+      20000,
+    );
+    await new Promise((r) => setTimeout(r, 400));
+    await bridge.snap('03-windows-new-project-modal.png', 'Centered New Cloud Project modal sheet');
 
-    // 3. Create a new Cloud Project via centered modal sheet
-    await page.getByTestId('new-project').click();
-    await page.getByTestId('new-project-sheet').waitFor({ state: 'visible', timeout: 10000 });
-    await page.getByTestId('new-project-name').fill('Windows Desktop Project');
-    await snap(page, '03-windows-new-project-modal.png', 'Centered New Cloud Project modal sheet');
-    await page.getByTestId('new-project-submit').click();
-    await page.getByTestId('new-project-sheet').waitFor({ state: 'hidden', timeout: 15000 });
-    await page.waitForTimeout(1000);
-    await snap(page, '04-windows-project-created.png', 'Cloud project created and listed in sidebar');
+    // 4. Submit new project & wait for sidebar update
+    await bridge.evalJS(
+      `
+        document.querySelector('[data-testid="new-project-submit"]').click();
+        const end = Date.now() + 15000;
+        while (Date.now() < end) {
+          if (!document.querySelector('[data-testid="new-project-sheet"]')) return 'created';
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        throw new Error('new-project-sheet did not close');
+      `,
+      'submit new project',
+      25000,
+    );
+    await new Promise((r) => setTimeout(r, 1200));
+    await bridge.snap('04-windows-project-created.png', 'Cloud project created and listed in sidebar');
 
-    // 4. Open seeded cloud project and view synced item in Review pane
-    const seededNav = page.getByTestId(`nav-project-${seeded.project.id}`);
-    await seededNav.waitFor({ state: 'visible', timeout: 30000 });
-    await seededNav.click();
+    // 5. Open seeded cloud project and click synced item in Review pane
+    await bridge.evalJS(
+      `
+        const nav = await __waitSel('[data-testid="nav-project-${seeded.project.id}"]', 30000);
+        nav.click();
+        const row = await __waitSel('[data-testid="item-row"]', 30000);
+        row.click();
+        return 'item-opened';
+      `,
+      'open seeded item',
+      45000,
+    );
+    await new Promise((r) => setTimeout(r, 1200));
+    await bridge.snap('05-windows-item-detail.png', 'Synced Team Cloud item opened in Review pane');
 
-    const firstRow = page.getByTestId('item-row').first();
-    await firstRow.waitFor({ state: 'visible', timeout: 30000 });
-    await firstRow.click();
-    await page.waitForTimeout(1200);
-    await snap(page, '05-windows-item-detail.png', 'Synced Team Cloud item opened in Review pane');
-
-    // 5. Open Settings -> Account and create an MCP token
-    await page.getByTestId('nav-settings').click();
-    await page.getByTestId('mcp-create-token').waitFor({ state: 'visible', timeout: 15000 });
-    await page.getByTestId('mcp-create-token').click();
-    const tokenEl = page.getByTestId('mcp-fresh-token-value');
-    await tokenEl.waitFor({ state: 'visible', timeout: 15000 });
-    const freshToken = ((await tokenEl.textContent()) || '').trim();
-    assert.ok(freshToken.startsWith('blt_mcp_'), `unexpected MCP token: ${freshToken}`);
-    await snap(page, '06-windows-settings-account-mcp.png', 'Settings -> Account showing quota and newly minted MCP token');
+    // 6. Open Settings -> Account and mint a fresh MCP token
+    const freshToken = await bridge.evalJS(
+      `
+        (await __waitSel('[data-testid="nav-settings"]', 10000)).click();
+        (await __waitSel('[data-testid="mcp-create-token"]', 15000)).click();
+        const tok = await __waitSel('[data-testid="mcp-fresh-token-value"]', 15000);
+        return (tok.textContent || '').trim();
+      `,
+      'mint mcp token in settings',
+      30000,
+    );
+    assert.ok(String(freshToken).startsWith('blt_mcp_'), `unexpected MCP token: ${freshToken}`);
+    await new Promise((r) => setTimeout(r, 500));
+    await bridge.snap('06-windows-settings-account-mcp.png', 'Settings -> Account showing quota and newly minted MCP token');
 
     fs.writeFileSync(
       path.join(SCREENSHOT_DIR, 'manifest.json'),
@@ -260,18 +348,18 @@ async function run() {
     );
     console.log(`\n✅ Windows Desktop E2E passed! ${manifest.length} screenshots saved to ${SCREENSHOT_DIR}`);
   } catch (err) {
-    if (browser) {
-      try {
-        const p = browser.contexts()[0]?.pages()[0];
-        if (p) await snap(p, '99-failure-state.png', 'Failure screenshot');
-      } catch {
-        // ignore
-      }
+    try {
+      await bridge.snap('99-failure-state.png', 'Failure screenshot');
+    } catch {
+      // ignore
     }
     throw err;
   } finally {
-    if (browser) {
-      await browser.close().catch(() => {});
+    try {
+      bridge.sendRaw('main', '!QUIT');
+      await new Promise((r) => setTimeout(r, 800));
+    } catch {
+      // ignore
     }
     child.kill();
   }

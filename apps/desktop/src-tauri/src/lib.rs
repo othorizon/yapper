@@ -1122,30 +1122,108 @@ fn linux_graphics_workarounds() {
 /// Tests only: `BLURT_TEST_EVAL=<file>` — whenever the file changes, its first line names a window (`main`,
 /// `blurt-overlay-island`, …) and the rest is JavaScript evaluated there. Scripted smoke runs drive the UI through
 /// the DOM this way, without touching the real mouse or keyboard.
+#[cfg(windows)]
+fn capture_webview_snapshot(w: &tauri::WebviewWindow, dest: std::path::PathBuf, out_log: std::path::PathBuf) {
+    use webview2_com::CapturePreviewCompletedHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG;
+    use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, GetHGlobalFromStream};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+
+    let append = move |line: String| {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&out_log) {
+            use std::io::Write as _;
+            let _ = writeln!(f, "{line}");
+        }
+    };
+    let append_err = append.clone();
+    if let Err(e) = w.with_webview(move |wv| unsafe {
+        let Ok(core) = wv.controller().CoreWebView2() else {
+            append(r#"{"event":"snapshot","ok":false,"error":"CoreWebView2 unavailable"}"#.to_string());
+            return;
+        };
+        let Ok(stream) = CreateStreamOnHGlobal(Default::default(), true) else {
+            append(r#"{"event":"snapshot","ok":false,"error":"CreateStreamOnHGlobal failed"}"#.to_string());
+            return;
+        };
+        let stream_cb = stream.clone();
+        let dest_cb = dest.clone();
+        let append_cb = append.clone();
+        let handler = CapturePreviewCompletedHandler::create(Box::new(move |res| {
+            if let Err(e) = res {
+                append_cb(json!({"event":"snapshot","ok":false,"error":format!("{e}")}).to_string());
+                return Ok(());
+            }
+            let Ok(hglobal) = GetHGlobalFromStream(&stream_cb) else {
+                append_cb(r#"{"event":"snapshot","ok":false,"error":"GetHGlobalFromStream failed"}"#.to_string());
+                return Ok(());
+            };
+            let size = GlobalSize(hglobal);
+            let ptr = GlobalLock(hglobal);
+            if ptr.is_null() || size == 0 {
+                append_cb(r#"{"event":"snapshot","ok":false,"error":"empty snapshot buffer"}"#.to_string());
+                return Ok(());
+            }
+            let bytes = std::slice::from_raw_parts(ptr as *const u8, size);
+            let wr = std::fs::write(&dest_cb, bytes);
+            let _ = GlobalUnlock(hglobal);
+            match wr {
+                Ok(()) => append_cb(
+                    json!({"event":"snapshot","ok":true,"path":dest_cb.to_string_lossy(),"bytes":size}).to_string(),
+                ),
+                Err(e) => append_cb(json!({"event":"snapshot","ok":false,"error":format!("{e}")}).to_string()),
+            }
+            Ok(())
+        }));
+        if let Err(e) = core.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &stream, &handler) {
+            append(json!({"event":"snapshot","ok":false,"error":format!("{e}")}).to_string());
+        }
+    }) {
+        append_err(json!({"event":"snapshot","ok":false,"error":format!("{e}")}).to_string());
+    }
+}
+
 fn test_channel(app: &AppHandle) {
     let Some(file) = std::env::var_os("BLURT_TEST_EVAL").map(std::path::PathBuf::from) else { return };
     // what a script reports back (`emit('blurt://test-result', …)` from any page) lands in <file>.out, one JSON per line
     let out = file.with_extension("out");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&out) {
+        use std::io::Write as _;
+        let _ = writeln!(f, r#"{{"event":"ready"}}"#);
+    }
+    let out_listen = out.clone();
     app.listen_any("blurt://test-result", move |e| {
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&out) {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&out_listen) {
             use std::io::Write as _;
             let _ = writeln!(f, "{}", e.payload());
         }
     });
     let app = app.clone();
+    #[cfg(windows)]
+    let out_poll = out.clone();
     std::thread::spawn(move || {
-        let mut seen = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        let mut last_seq = String::new();
         loop {
-            std::thread::sleep(Duration::from_millis(300));
-            let m = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
-            if m.is_none() || m == seen {
+            std::thread::sleep(Duration::from_millis(120));
+            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+            if text.is_empty() || text == last_seq {
                 continue;
             }
-            seen = m;
-            let Ok(text) = std::fs::read_to_string(&file) else { continue };
-            let (label, js) = text.split_once('\n').unwrap_or((text.as_str(), ""));
+            last_seq = text.clone();
+            let (label, body) = text.split_once('\n').unwrap_or((text.as_str(), ""));
+            let body_trimmed = body.trim();
+            if body_trimmed == "!QUIT" {
+                app.exit(0);
+                return;
+            }
+            if let Some(dest) = body_trimmed.strip_prefix("!SNAPSHOT ") {
+                #[cfg(windows)]
+                if let Some(w) = app.get_webview_window(label.trim()) {
+                    capture_webview_snapshot(&w, std::path::PathBuf::from(dest.trim()), out_poll.clone());
+                }
+                continue;
+            }
             if let Some(w) = app.get_webview_window(label.trim()) {
-                let _ = w.eval(js);
+                let _ = w.eval(body);
             }
         }
     });

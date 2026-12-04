@@ -143,15 +143,11 @@ async function run() {
     await page.getByRole('heading', { name: '阿里云百炼配置' }).waitFor({ state: 'visible', timeout: 10000 });
     await snap(page, '07-admin-models.png', 'Admin view — Bailian model catalog and proxy settings');
 
-    // Step 7: API-level end-to-end checks (Real OSS V4 presigned PUT + commit + Cloud Handoff + Mock DashScope ASR + MCP)
-    const adminLogin = await apiJson(`${SERVER_URL}/api/v1/auth/dev-login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'admin@yapper.local', display_name: 'Yapper CI Admin' }),
-    });
-    assert.equal(adminLogin.status, 200);
-    const adminToken = adminLogin.json.tokens.access_token;
-    const authHeaders = { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' };
+    // Step 7: API-level end-to-end checks using the EXACT SAME OIDC-authenticated admin session cookie
+    const sessionCookies = await context.cookies();
+    const cookieHeader = sessionCookies.map((c) => `${c.name}=${c.value}`).join('; ');
+    assert.ok(cookieHeader.length > 0, 'expected OIDC session cookie in browser context');
+    const authHeaders = { Cookie: cookieHeader, 'Content-Type': 'application/json' };
 
     // 7a. Real OSS V4 Presign -> direct PUT to Mock OSS -> Commit -> Presign Download
     const sha256 = crypto.createHash('sha256').update(SAMPLE_PNG).digest('hex');
