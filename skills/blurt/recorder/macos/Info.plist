@@ -71,6 +71,8 @@
 	<array>
 		<string>_yapper-remote._tcp</string>
 	</array>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 EasyAgentTeam. Licensed under the Apache License, Version 2.0.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Yapper listens on your local network for your paired iPhone.</string>
 	<key>NSMicrophoneUsageDescription</key>

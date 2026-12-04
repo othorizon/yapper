@@ -1,7 +1,7 @@
 {
-  "name": "blurt",
-  "owner": { "name": "AGI Hunt", "url": "https://github.com/AGIHunt" },
+  "name": "yapper",
+  "owner": { "name": "EasyAgentTeam", "url": "https://github.com/othorizon/yapper" },
   "plugins": [
-    { "name": "blurt", "source": "./", "description": "Screen + voice → bugs, ideas, notes and todos (review page; Markdown/CSV and hand-off .zip; your agent files them anywhere). 口喷鸡" }
+    { "name": "yapper", "source": "./", "description": "Self-hosted team cloud workspace for voice, screenshots, and screen recordings." }
   ]
 }

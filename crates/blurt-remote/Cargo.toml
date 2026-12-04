@@ -3,7 +3,7 @@ name = "blurt-remote"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.90"
-license = "MIT"
+license = "Apache-2.0"
 publish = false
 description = "Blurt on Windows/Linux as the host for Blurt on the phone: the remote protocol (docs/design/remote-protocol.md), the session server, and each OS's screen, encoder and input"
 

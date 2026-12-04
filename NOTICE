@@ -1,0 +1,66 @@
+Yapper
+Copyright 2026 EasyAgentTeam
+
+This product includes software developed by EasyAgentTeam
+(https://github.com/othorizon/yapper).
+
+Yapper as a whole, together with all modifications and additions contributed
+by EasyAgentTeam, is licensed under the Apache License, Version 2.0 (see the
+LICENSE file in the root of this repository).
+
+Yapper and EasyAgentTeam are independent of and are not affiliated with,
+sponsored by, or endorsed by AGI Hunt or the upstream Blurt project.
+
+========================================================================
+Upstream Attribution — Blurt (MIT License)
+========================================================================
+
+This project is derived from Blurt (https://github.com/AGIHunt/blurt),
+forked from release 1.2.2 (commit ea7d000e), originally licensed under
+the MIT License. Pre-existing portions derived from upstream Blurt
+remain subject to their original copyright and MIT License. In accordance
+with the MIT License, the original copyright notice and permission notice
+are retained below:
+
+MIT License
+
+Copyright (c) 2026 blurt contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+========================================================================
+Bundled Third-Party Components
+========================================================================
+
+This repository and its binary distributions bundle the following
+third-party components, each governed by its respective license:
+
+1. Silero VAD (skills/blurt/models/silero_vad.onnx)
+   Source: https://github.com/snakers4/silero-vad
+   Distribution: k2-fsa/sherpa-onnx
+   License: MIT License
+
+2. React (bundled in skills/blurt/scripts/review.html and web UI builds)
+   Source: https://github.com/facebook/react
+   Copyright (c) Meta Platforms, Inc. and affiliates.
+   License: MIT License (original header retained in bundled assets)
+
+3. Material Symbols Rounded (subset font in apps/android/)
+   Source: https://github.com/google/material-design-icons
+   License: Apache License, Version 2.0

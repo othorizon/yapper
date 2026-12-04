@@ -55,8 +55,9 @@
     "category": "Productivity",
     "shortDescription": "You yap. We type.",
     "longDescription": "You yap. We type. Talk through your screen, snap or leave a voice note — Yapper turns it into work for your team and coding agents.",
-    "homepage": "https://blurt.work",
-    "copyright": "MIT",
+    "homepage": "https://github.com/othorizon/yapper",
+    "license": "Apache-2.0",
+    "copyright": "Copyright (c) 2026 EasyAgentTeam",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -67,6 +68,8 @@
     "resources": {
       "gen/skill/": "skill/",
       "../../../skills/blurt/models/*": "models/",
+      "../../../LICENSE": "LICENSE",
+      "../../../NOTICE": "NOTICE",
       "sounds/*.wav": "sounds/"
     },
     "createUpdaterArtifacts": false,

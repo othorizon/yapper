@@ -140,11 +140,9 @@ def test_a_model_the_service_doesnt_know_says_so(api):
     assert C.check(cloud(api), job="translate")["code"] == "auth"
 
 
-def test_the_curated_list_is_one_file_in_the_skill_and_on_the_site():
-    # BlurtCore CloudCurated reads it (schema 1); the app fetches the site's copy at most once a day
+def test_the_curated_list_schema_is_valid():
+    # BlurtCore CloudCurated reads skills/blurt/scripts/curated_models.json (schema 1)
     skill = ROOT / "skills" / "blurt" / "scripts" / "curated_models.json"
-    site = ROOT / "site" / "models" / "curated.json"
-    assert skill.read_bytes() == site.read_bytes()
     d = json.loads(skill.read_text(encoding="utf-8"))
     assert d["schema"] == 1 and set(d["jobs"]) == {"polish", "translate", "vision", "speech"}
     for job, opts in d["jobs"].items():

@@ -21,5 +21,6 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/blurt-s
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata && rm -rf /var/lib/apt/lists/*
 COPY --from=go-builder /out/blurt-server /usr/local/bin/blurt-server
+COPY LICENSE NOTICE /usr/share/doc/yapper/
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/blurt-server"]

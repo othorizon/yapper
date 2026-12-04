@@ -3,7 +3,7 @@ name = "blurt-capture"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.90"
-license = "MIT"
+license = "Apache-2.0"
 publish = false
 description = "Blurt on Windows/Linux: drives record.py's ffmpeg engine (--status-jsonl) and opens the transparent overlay windows (region picker, island, hanging cards, note bubble)"
 

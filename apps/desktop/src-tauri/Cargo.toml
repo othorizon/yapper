@@ -3,7 +3,7 @@ name = "blurt-desktop"
 version = "1.2.2"
 description = "Yapper — You yap. We type."
 authors = ["EasyAgentTeam"]
-license = "MIT"
+license = "Apache-2.0"
 edition = "2021"
 rust-version = "1.90"
 

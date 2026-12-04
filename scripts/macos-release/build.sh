@@ -98,6 +98,7 @@ fi
 SKILL_DEST="$APP/Contents/Resources/skill"
 mkdir -p "$SKILL_DEST"
 rsync -a --exclude=/recorder --exclude=__pycache__ --exclude='*.pyc' "$ROOT/skills/blurt/" "$SKILL_DEST/"
+cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$APP/Contents/Resources/"
 rm -f "$APP/Contents/Resources/source.sha"
 
 PLIST="$APP/Contents/Info.plist"
