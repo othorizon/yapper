@@ -119,7 +119,7 @@ On first launch, enter your **Server Address** (such as `https://yapper.yourcomp
 ```bash
 scripts/macos-release/build.sh --out "$PWD/dist/macos"
 ```
-See [scripts/macos-release/README.md](scripts/macos-release/README.md) and [docs/release/private-data.md](docs/release/private-data.md) for persistent local code signing, Apple Developer ID notarization, and setting a default server URL (`YAPPER_DEFAULT_SERVER_URL`) in `.private/macos-build.env`.
+See [scripts/macos-release/README.md](scripts/macos-release/README.md) for code signing, Apple Developer ID notarization, and optional environment variables such as `YAPPER_DEFAULT_SERVER_URL`.
 
 **Windows**:
 ```bash
@@ -156,12 +156,13 @@ Available tools (each respects project and item sharing permissions): `list_proj
 
 ## CI, E2E Verification & Releases
 
-GitHub Actions workflows under [`.github/workflows/`](.github/workflows/):
+GitHub Actions workflows under [`.github/workflows/`](.github/workflows/) (see [docs/release/workflow.md](docs/release/workflow.md) for the full `dev` → `main` → release workflow):
 
 - **[`ci.yml`](.github/workflows/ci.yml)** — Runs on PRs and `main`: Go vet, race, and PostgreSQL 17 tests; server Docker image build; web typecheck, unit tests, and builds; and `tools/copy-check.py`.
 - **[`e2e.yml`](.github/workflows/e2e.yml)** — Runs offline end-to-end verification with screenshot artifacts across 3 parallel jobs (`e2e-admin`, `e2e-windows`, `e2e-macos`) using [`server/cmd/ci-mock-services`](server/cmd/ci-mock-services/main.go) (local Mock OSS V4, Mock RS256 OIDC Provider, and Mock DashScope).
-- **[`release.yml`](.github/workflows/release.yml)** — Triggered on `v*` tags or manual dispatch: builds and publishes macOS Universal DMG, Windows NSIS/MSI installers, and `.sha256` checksums to GitHub Releases, and pushes `ghcr.io/othorizon/yapper-server` to GHCR.
-  - Optional macOS signing secrets (see [docs/release/private-data.md](docs/release/private-data.md)): `YAPPER_LOCAL_SIGNING_P12` + `YAPPER_LOCAL_SIGNING_PASS` for persistent local signing, or `YAPPER_APPLE_CERT_P12` + `YAPPER_APPLE_CERT_PASSWORD` + `YAPPER_SIGN_IDENTITY` + `NOTARY_*` for Apple Developer ID and notarization.
+- **[`dev-build.yml`](.github/workflows/dev-build.yml)** — Manual dispatch (`gh workflow run dev-build.yml --ref dev`) for on-demand development test builds (defaults to macOS arm64 DMG artifact, optionally Windows or Universal) without creating a Release or pushing Docker images.
+- **[`release.yml`](.github/workflows/release.yml)** — Triggered on `v*` tags (after PRs merge to `main`) or manual dispatch: builds and publishes macOS Universal DMG, Windows NSIS/MSI installers, and `.sha256` checksums to GitHub Releases, and pushes `ghcr.io/othorizon/yapper-server` to GHCR.
+  - Optional macOS signing secrets (GitHub Actions Secrets): `YAPPER_LOCAL_SIGNING_P12` + `YAPPER_LOCAL_SIGNING_PASS` for persistent local signing, or `YAPPER_APPLE_CERT_P12` + `YAPPER_APPLE_CERT_PASSWORD` + `YAPPER_SIGN_IDENTITY` + `NOTARY_*` for Apple Developer ID and notarization.
 
 ## License & Credits
 

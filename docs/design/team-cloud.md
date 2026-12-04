@@ -13,7 +13,6 @@ Architecture and contracts for **Yapper** (the pure cloud-managed team edition: 
 - **Local Runtime & Data Directories**: `~/.yapper/`, `~/Yapper/`, `~/Downloads/Yapper/`, `~/Library/Caches/dev.easyagentteam.yapper/hotkeys`
 - **Keychain Services**: `Yapper Team Auth`, `Yapper Cloud Polish`, `Yapper Cloud Speech`, `Yapper Cloud Storage`, `Yapper iPhone Remote`, `Yapper Remote Viewer`
 - **Coexistence**: `Yapper.app` coexists cleanly alongside open-source `Blurt.app` (`dev.blurt.recorder`, `~/.blurt/`) and `Blurt Dev.app` (`dev.blurt.recorder.dev`, `~/.blurt-dev/`) with zero config, Keychain, Spotlight, or data collision.
-- **Private Release Data**: Local signing backups, EAT OIDC credentials, and release staging files live under gitignored `.private/` (see `docs/release/private-data.md`).
 
 ## 1. Goals & Product Boundaries
 

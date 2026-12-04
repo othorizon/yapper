@@ -119,7 +119,7 @@ DEV_LOCAL_AUTH_ENABLED=true INITIAL_ADMIN_EMAILS=admin@example.com go run ./cmd/
 ```bash
 scripts/macos-release/build.sh --out "$PWD/dist/macos"
 ```
-关于本地持久签名、Apple Developer ID 公证，以及在未纳入 Git 的 `.private/macos-build.env` 中设置默认服务器地址（`YAPPER_DEFAULT_SERVER_URL`），详见 [scripts/macos-release/README.md](scripts/macos-release/README.md) 与 [docs/release/private-data.md](docs/release/private-data.md)。
+关于本地持久签名、Apple Developer ID 公证及可选环境变量（如 `YAPPER_DEFAULT_SERVER_URL`），详见 [scripts/macos-release/README.md](scripts/macos-release/README.md)。
 
 **Windows**：
 ```bash
@@ -156,12 +156,13 @@ pnpm -C apps/desktop tauri build --bundles nsis,msi
 
 ## CI、端到端验证与版本发布
 
-[`.github/workflows/`](.github/workflows/) 下包含 3 个工作流：
+[`.github/workflows/`](.github/workflows/) 下包含 4 个工作流（完整开发与发版流程见 [docs/release/workflow.md](docs/release/workflow.md)：日常在 `dev` 开发、按需手动触发测试构建，PR 合并到 `main` 后发布正式版）：
 
 - **[`ci.yml`](.github/workflows/ci.yml)** — PR 与 `main` 自动触发，运行 Go 静态检查与 PostgreSQL 17 集成测试、服务端 Docker 镜像构建校验、前端类型检查与构建测试，以及 `tools/copy-check.py` 文案检查。
 - **[`e2e.yml`](.github/workflows/e2e.yml)** — 离线端到端自动化验证，包含 3 个独立并行任务（`e2e-admin`、`e2e-windows`、`e2e-macos`），借助 [`server/cmd/ci-mock-services`](server/cmd/ci-mock-services/main.go) 在本地模拟 OSS V4、OIDC 与百炼接口，每次运行自动上传各端截图产物。
-- **[`release.yml`](.github/workflows/release.yml)** — 推送 `v*` 标签或手动触发，构建 macOS Universal DMG、Windows NSIS/MSI 安装包及 `.sha256` 校验和并发布到 GitHub Release，同时推送服务端镜像到 `ghcr.io/othorizon/yapper-server`。
-  - 可选 macOS 签名 Secrets（详见 [docs/release/private-data.md](docs/release/private-data.md)）：`YAPPER_LOCAL_SIGNING_P12` + `YAPPER_LOCAL_SIGNING_PASS`（10 年本地持久签名），或 `YAPPER_APPLE_CERT_P12` + `YAPPER_APPLE_CERT_PASSWORD` + `YAPPER_SIGN_IDENTITY` + `NOTARY_*`（Apple Developer ID 与公证）。
+- **[`dev-build.yml`](.github/workflows/dev-build.yml)** — 手动按需触发（`gh workflow run dev-build.yml --ref dev`），用于在 `dev` 分支构建开发测试包（默认仅构建 macOS arm64 DMG Artifact，可选 Windows 或 Universal），不创建 Release 也不推送 Docker 镜像。
+- **[`release.yml`](.github/workflows/release.yml)** — PR 合并到 `main` 后，推送 `v*` 标签或手动触发，构建 macOS Universal DMG、Windows NSIS/MSI 安装包及 `.sha256` 校验和并发布到 GitHub Release，同时推送服务端镜像到 `ghcr.io/othorizon/yapper-server`。
+  - 可选 macOS 签名 Secrets（在 GitHub Actions Secrets 中配置）：`YAPPER_LOCAL_SIGNING_P12` + `YAPPER_LOCAL_SIGNING_PASS`（10 年本地持久签名），或 `YAPPER_APPLE_CERT_P12` + `YAPPER_APPLE_CERT_PASSWORD` + `YAPPER_SIGN_IDENTITY` + `NOTARY_*`（Apple Developer ID 与公证）。
 
 ## 开源协议与致谢
 

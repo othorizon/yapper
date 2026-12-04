@@ -11,7 +11,11 @@
 - **Design docs** in docs/design say why things are the way they are, with measurements. Read the one for the area you change, and update it.
 - **The phone ↔ computer wire** has three implementations kept in sync by `tests/remote-vectors/vectors.json`
   ([docs/design/remote-protocol.md](docs/design/remote-protocol.md)).
-- **Yapper macOS release builds** use [scripts/macos-release/build.sh](scripts/macos-release/build.sh) (not `scripts/release-mac.sh`);
-  see [scripts/macos-release/README.md](scripts/macos-release/README.md) and [docs/release/private-data.md](docs/release/private-data.md).
-  Before building or releasing, check whether local gitignored `.private/release-runbook.md` and `.private/macos-build.env` exist and follow them;
-  never commit or log private URLs, signing backups, or secrets under `.private/`.
+- **Branching, dev builds & releases** ([docs/release/workflow.md](docs/release/workflow.md)):
+  - Day-to-day development happens on the `dev` branch.
+  - When a testable desktop build is needed from `dev`, manually trigger `.github/workflows/dev-build.yml`
+    (`gh workflow run dev-build.yml --ref dev`, defaults to macOS `host`/arm64 DMG artifact; does not publish a Release).
+  - Open a PR from `dev` to `main` to run CI and E2E verification; once merged into `main`, cut a `v*` tag (or trigger
+    `.github/workflows/release.yml` with `publish_release=true`) to publish the official release.
+  - macOS builds use [scripts/macos-release/build.sh](scripts/macos-release/build.sh) (not `scripts/release-mac.sh`);
+    see [scripts/macos-release/README.md](scripts/macos-release/README.md).
