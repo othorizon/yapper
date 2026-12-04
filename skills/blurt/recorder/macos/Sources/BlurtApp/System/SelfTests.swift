@@ -178,7 +178,7 @@ enum SelfTests {
                 Task { @MainActor in
                     do {
                         try await TeamAuthStore.shared.signInDev(serverURL: srvURL, email: email, displayName: name)
-                        out(["ok": true, "signed_in": TeamAuthStore.shared.isSignedIn, "email": email])
+                        out(["ok": true, "signed_in": TeamAuthStore.shared.signedIn, "email": email])
                     } catch {
                         out(["ok": false, "error": error.localizedDescription])
                     }

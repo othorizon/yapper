@@ -15,9 +15,15 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { Builder, By, Capabilities } from 'selenium-webdriver';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '../..');
+const desktopRequire = createRequire(path.join(REPO_ROOT, 'apps/desktop/package.json'));
+const { Builder, By, Capabilities } = desktopRequire('selenium-webdriver');
 
 const SERVER_URL = (process.env.SERVER_URL || 'http://127.0.0.1:8080').replace(/\/+$/, '');
 const APP_BIN = path.resolve(process.env.YAPPER_APP || 'src-tauri/target/release/yapper.exe');

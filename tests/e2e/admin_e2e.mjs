@@ -14,8 +14,14 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import { chromium } from '@playwright/test';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '../..');
+const reviewRequire = createRequire(path.join(REPO_ROOT, 'web/packages/review/package.json'));
+const { chromium } = reviewRequire('@playwright/test');
 
 const SERVER_URL = (process.env.SERVER_URL || 'http://127.0.0.1:8080').replace(/\/+$/, '');
 const MOCK_OSS_URL = (process.env.MOCK_OSS_URL || 'http://127.0.0.1:9009').replace(/\/+$/, '');
