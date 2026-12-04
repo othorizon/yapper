@@ -780,7 +780,11 @@ def ingest(session: Path, mode: str = "ingest") -> dict:
                 **local}  # draft id → uid, for merged_from / _removed (v2 used draft ids there)
 
         def uid_for(lid):
-            return lmap.get(lid) or legacy_uid(session.name, lid)
+            if lid in lmap:
+                return lmap[lid]
+            uid = legacy_uid(session.name, lid) if mode == "migrate" else new_ulid()
+            lmap[lid] = uid
+            return uid
         for n, it in enumerate(entries):
             lid = str(it.get("id") or f"I-{n + 1:03d}")
             uid = local[lid] = local.get(lid) or uid_for(lid)

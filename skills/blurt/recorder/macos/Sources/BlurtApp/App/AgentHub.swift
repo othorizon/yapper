@@ -683,6 +683,11 @@ extension App {
                 if !uids.isEmpty { job.setItems(uids) }
                 job.finish(.done)
                 Scripts.indexUpdate([dir])
+                if !uids.isEmpty {
+                    Task { @MainActor in TeamSyncStore.shared.enqueueSync(uids: uids) }
+                } else {
+                    Task { @MainActor in TeamSyncStore.shared.enqueueUnsyncedLocalItems() }
+                }
                 // a recording re-filed while it ran ("Filed to X · Change"): its items go where the user said
                 Refile.organized(dir)
                 self.refreshStatus()
@@ -760,6 +765,9 @@ extension App {
                 self?.organisers[job.id] = nil
                 try? FileManager.default.removeItem(at: cwd)
                 Scripts.indexUpdate(files)  // the sandboxed run doesn't touch index.db
+                if status == 0 {
+                    Task { @MainActor in TeamSyncStore.shared.enqueueSync(uids: uids) }
+                }
                 let tokens = a.def.tokensUsed(in: (try? String(contentsOf: log, encoding: .utf8)) ?? "")
                 job.setUsage(tokens: tokens, agent: a.def.id, model: pa.model, effort: pa.effort)
                 emit(["event": "process_usage", "job": job.id, "agent": a.def.id, "model": pa.model ?? NSNull(), "tokens": tokens ?? NSNull()])

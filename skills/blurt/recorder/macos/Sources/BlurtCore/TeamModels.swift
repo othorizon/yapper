@@ -369,3 +369,33 @@ public enum TeamPKCE {
         return (code, state)
     }
 }
+
+// MARK: - Sync Identity & Pruning Rules
+
+public enum TeamSyncRules {
+    /// Matches server `ulidRe` (`^[0-9A-HJKMNP-TV-Z]{26}$` after uppercasing):
+    /// 26-char Crockford Base32 ULIDs (excludes I, L, O, U — notably legacy `"L..."` UIDs).
+    public static func isValidCloudULID(_ raw: String) -> Bool {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard s.utf8.count == 26 else { return false }
+        for byte in s.utf8 {
+            let up: UInt8 = (byte >= 97 && byte <= 122) ? (byte - 32) : byte
+            let isDigit = up >= 48 && up <= 57
+            let isCrockfordAlpha = (up >= 65 && up <= 72)
+                || (up >= 74 && up <= 75)
+                || (up >= 77 && up <= 78)
+                || (up >= 80 && up <= 84)
+                || (up >= 86 && up <= 90)
+            if !(isDigit || isCrockfordAlpha) { return false }
+        }
+        return true
+    }
+
+    /// An item that has never been created on the cloud server (`cloudVersion == nil`)
+    /// does not need to be uploaded once discarded locally, nor if its UID is not a valid cloud ULID.
+    public static func shouldDropUnsynced(uid: String, state: String?, cloudVersion: Int?) -> Bool {
+        guard cloudVersion == nil else { return false }
+        if !isValidCloudULID(uid) { return true }
+        return state == "discarded"
+    }
+}

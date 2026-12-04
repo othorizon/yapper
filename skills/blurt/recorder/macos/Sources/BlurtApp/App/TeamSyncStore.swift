@@ -105,6 +105,8 @@ final class TeamSyncStore: ObservableObject {
         guard isSignedIn else { return .synced }
         if inFlightPushes.contains(uid) { return .syncing }
         guard let rec = records[uid] else {
+            // Legacy non-ULID items (e.g. "L..." migrated items) are local-only and never pushed.
+            guard TeamSyncRules.isValidCloudULID(uid) else { return .synced }
             // Local item not yet tracked in ledger — treat as syncing until pushed
             return .syncing
         }
@@ -217,6 +219,12 @@ final class TeamSyncStore: ObservableObject {
         for raw in uids {
             let uid = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !uid.isEmpty else { continue }
+            if !TeamSyncRules.isValidCloudULID(uid) {
+                if records[uid]?.cloudVersion == nil, records.removeValue(forKey: uid) != nil {
+                    changedAny = true
+                }
+                continue
+            }
             if let existing = records[uid], !existing.permission.canEdit {
                 continue
             }
@@ -257,7 +265,20 @@ final class TeamSyncStore: ObservableObject {
     }
 
     func retryAllFailed() {
-        let failed = records.values.filter { $0.syncStatus == "failed" }.map(\.uid)
+        var pruned = false
+        var failed: [String] = []
+        for (uid, rec) in records where rec.syncStatus == "failed" {
+            if TeamSyncRules.shouldDropUnsynced(uid: uid, state: nil, cloudVersion: rec.cloudVersion) {
+                records.removeValue(forKey: uid)
+                pruned = true
+            } else {
+                failed.append(uid)
+            }
+        }
+        if pruned {
+            saveLedger()
+            notifyChanged()
+        }
         if !failed.isEmpty { enqueueSync(uids: failed) }
     }
 
@@ -271,7 +292,7 @@ final class TeamSyncStore: ObservableObject {
                 if rec.dirty || rec.syncStatus == "failed" || rec.cloudVersion == nil {
                     toPush.append(uid)
                 }
-            } else if uid.count == 26 && !uid.hasPrefix("L") {
+            } else if TeamSyncRules.isValidCloudULID(uid) {
                 toPush.append(uid)
             }
         }
@@ -298,19 +319,27 @@ final class TeamSyncStore: ObservableObject {
                 return
             }
 
+            let state = item["state"] as? String ?? "new"
+            let existing = records[uid]
+            if TeamSyncRules.shouldDropUnsynced(uid: uid, state: state, cloudVersion: existing?.cloudVersion) {
+                // Never synced to cloud and already discarded locally (or non-ULID legacy item) — drop without uploading.
+                records.removeValue(forKey: uid)
+                saveLedger()
+                notifyChanged()
+                return
+            }
+
             let attachments = try await uploadLocalAttachments(for: item)
             let projectIDRaw = item["project"] as? String ?? "inbox"
             let projectID: String? = (projectIDRaw == "inbox" || projectIDRaw.isEmpty || projectsByID[projectIDRaw] == nil) ? nil : projectIDRaw
             let title = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let effectiveTitle = (title?.isEmpty == false ? title! : (item["id"] as? String ?? uid))
             let kind = item["kind"] as? String ?? "note"
-            let state = item["state"] as? String ?? "new"
             let quote = item["quote"] as? String ?? ""
             let severity = item["severity"] as? String ?? ""
             let workMeta = item["work"] as? [String: Any]
             let (bodyMD, sourceMeta) = buildCloudContent(from: item)
 
-            let existing = records[uid]
             let syncedItem: TeamItem
             if let ver = existing?.cloudVersion {
                 do {
@@ -329,6 +358,12 @@ final class TeamSyncStore: ObservableObject {
                         sourceMeta: sourceMeta
                     )
                 } catch let apiErr as TeamAPIError where apiErr.status == 404 {
+                    if state == "discarded" {
+                        records.removeValue(forKey: uid)
+                        saveLedger()
+                        notifyChanged()
+                        return
+                    }
                     syncedItem = try await TeamAPI.createItem(
                         id: uid,
                         projectID: projectID,
@@ -817,8 +852,12 @@ final class TeamSyncStore: ObservableObject {
             return
         }
         if loadedUserID.isEmpty { loadedUserID = ledger.userID }
-        records = ledger.items
+        let beforeCount = ledger.items.count
+        records = ledger.items.filter { !TeamSyncRules.shouldDropUnsynced(uid: $0.key, state: nil, cloudVersion: $0.value.cloudVersion) }
         uploadedFiles = ledger.uploadedFiles
+        if records.count != beforeCount {
+            saveLedger()
+        }
     }
 
     private func saveLedger() {

@@ -173,8 +173,16 @@ fn load_ledger_into(st: &mut SyncInner) {
     if st.loaded_user_id.is_empty() {
         st.loaded_user_id = ledger.user_id;
     }
-    st.records = ledger.items;
+    let before = ledger.items.len();
+    st.records = ledger
+        .items
+        .into_iter()
+        .filter(|(uid, rec)| !should_drop_unsynced(uid, None, rec.cloud_version))
+        .collect();
     st.uploaded_files = ledger.uploaded_files;
+    if st.records.len() != before {
+        save_ledger(st);
+    }
 }
 
 fn save_ledger(st: &SyncInner) {
@@ -207,6 +215,31 @@ fn notify_changed(app: Option<&AppHandle>) {
 
 // ------------------------------------------------------------------ Query helpers
 
+/// Matches server `ulidRe` (`^[0-9A-HJKMNP-TV-Z]{26}$` after uppercasing):
+/// 26-char Crockford Base32 ULIDs (excludes I, L, O, U — notably legacy `"L..."` UIDs).
+pub fn is_valid_cloud_ulid(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.len() != 26 {
+        return false;
+    }
+    s.bytes().all(|b| {
+        let up = b.to_ascii_uppercase();
+        matches!(up, b'0'..=b'9' | b'A'..=b'H' | b'J'..=b'K' | b'M'..=b'N' | b'P'..=b'T' | b'V'..=b'Z')
+    })
+}
+
+/// An item that has never been created on the cloud server (`cloud_version.is_none()`)
+/// does not need to be uploaded once discarded locally, nor if its UID is not a valid cloud ULID.
+pub fn should_drop_unsynced(uid: &str, state: Option<&str>, cloud_version: Option<i64>) -> bool {
+    if cloud_version.is_some() {
+        return false;
+    }
+    if !is_valid_cloud_ulid(uid) {
+        return true;
+    }
+    state == Some("discarded")
+}
+
 /// Pure sync state precedence (matches macOS `TeamSyncStore.syncState` P1 fix):
 /// `inFlight → failed → dirty/syncing → synced`.
 pub fn compute_sync_state(in_flight: bool, rec: Option<&ItemRecord>) -> SyncState {
@@ -233,12 +266,19 @@ pub fn compute_sync_state(in_flight: bool, rec: Option<&ItemRecord>) -> SyncStat
     SyncState::Syncing
 }
 
+pub fn compute_sync_state_for_uid(uid: &str, in_flight: bool, rec: Option<&ItemRecord>) -> SyncState {
+    if !in_flight && rec.is_none() && !is_valid_cloud_ulid(uid) {
+        return SyncState::Synced;
+    }
+    compute_sync_state(in_flight, rec)
+}
+
 pub fn sync_state(uid: &str) -> SyncState {
     if !team_auth::is_signed_in() || team_auth::gate_bypassed() {
         return SyncState::Synced;
     }
     let guard = inner().read().unwrap_or_else(|e| e.into_inner());
-    compute_sync_state(guard.in_flight_pushes.contains(uid), guard.records.get(uid))
+    compute_sync_state_for_uid(uid, guard.in_flight_pushes.contains(uid), guard.records.get(uid))
 }
 
 pub fn is_synced(uid: &str) -> bool {
@@ -265,7 +305,7 @@ pub fn sync_status_token(uids: &[String]) -> String {
     sorted
         .iter()
         .map(|uid| {
-            let st = match compute_sync_state(guard.in_flight_pushes.contains(uid), guard.records.get(uid)) {
+            let st = match compute_sync_state_for_uid(uid, guard.in_flight_pushes.contains(uid), guard.records.get(uid)) {
                 SyncState::Syncing => "s",
                 SyncState::Failed(_) => "f",
                 SyncState::Synced => "ok",
@@ -297,7 +337,7 @@ pub fn annotate_doc(doc: &mut Value) -> Vec<String> {
         if !active {
             continue;
         }
-        let st = compute_sync_state(guard.in_flight_pushes.contains(&uid), guard.records.get(&uid));
+        let st = compute_sync_state_for_uid(&uid, guard.in_flight_pushes.contains(&uid), guard.records.get(&uid));
         if let Some(obj) = item.as_object_mut() {
             obj.insert("_sync".into(), json!(st.as_str()));
             if let SyncState::Failed(err) = st {
@@ -453,6 +493,13 @@ pub fn enqueue_sync(app: &AppHandle, uids: &[String]) {
             if uid.is_empty() {
                 continue;
             }
+            if !is_valid_cloud_ulid(uid) {
+                if guard.records.get(uid).is_some_and(|r| r.cloud_version.is_none()) {
+                    guard.records.remove(uid);
+                    changed = true;
+                }
+                continue;
+            }
             if let Some(existing) = guard.records.get(uid) {
                 if existing.permission == "read" {
                     continue;
@@ -501,15 +548,31 @@ pub fn enqueue_sync(app: &AppHandle, uids: &[String]) {
 }
 
 pub fn retry_all_failed(app: &AppHandle) {
-    let failed: Vec<String> = {
-        let guard = inner().read().unwrap_or_else(|e| e.into_inner());
-        guard
-            .records
-            .values()
-            .filter(|r| r.sync_status == "failed")
-            .map(|r| r.uid.clone())
-            .collect()
+    let (failed, pruned): (Vec<String>, bool) = {
+        let mut guard = inner().write().unwrap_or_else(|e| e.into_inner());
+        let mut to_remove = Vec::new();
+        let mut failed = Vec::new();
+        for (uid, rec) in &guard.records {
+            if rec.sync_status == "failed" {
+                if should_drop_unsynced(uid, None, rec.cloud_version) {
+                    to_remove.push(uid.clone());
+                } else {
+                    failed.push(uid.clone());
+                }
+            }
+        }
+        let pruned = !to_remove.is_empty();
+        for uid in to_remove {
+            guard.records.remove(&uid);
+        }
+        if pruned {
+            save_ledger(&guard);
+        }
+        (failed, pruned)
     };
+    if pruned {
+        notify_changed(Some(app));
+    }
     if !failed.is_empty() {
         enqueue_sync(app, &failed);
     }
@@ -535,7 +598,7 @@ pub fn enqueue_unsynced_local_items(app: &AppHandle) {
                 if let Some(rec) = guard.records.get(uid) {
                     rec.permission != "read" && (rec.dirty || rec.sync_status == "failed" || rec.cloud_version.is_none())
                 } else {
-                    uid.len() == 26 && !uid.starts_with('L')
+                    is_valid_cloud_ulid(uid)
                 }
             })
             .collect()
@@ -597,6 +660,19 @@ async fn run_push_once(app: &AppHandle, uid: &str) {
         return;
     };
 
+    let state = item["state"].as_str().unwrap_or("new");
+    let existing_ver = inner()
+        .read()
+        .ok()
+        .and_then(|g| g.records.get(uid).and_then(|r| r.cloud_version));
+
+    if should_drop_unsynced(uid, Some(state), existing_ver) {
+        let mut guard = inner().write().unwrap_or_else(|e| e.into_inner());
+        guard.records.remove(uid);
+        save_ledger(&guard);
+        return;
+    }
+
     let attachments = match upload_local_attachments(item).await {
         Ok(a) => a,
         Err(e) => {
@@ -623,16 +699,10 @@ async fn run_push_once(app: &AppHandle, uid: &str) {
         item["id"].as_str().unwrap_or(uid)
     };
     let kind = item["kind"].as_str().unwrap_or("note");
-    let state = item["state"].as_str().unwrap_or("new");
     let quote = item["quote"].as_str().unwrap_or("");
     let severity = item["severity"].as_str().unwrap_or("");
     let work_meta = item.get("work").filter(|v| v.is_object()).cloned();
     let (body_md, source_meta) = build_cloud_content(item);
-
-    let existing_ver = inner()
-        .read()
-        .ok()
-        .and_then(|g| g.records.get(uid).and_then(|r| r.cloud_version));
 
     let synced_res = if let Some(ver) = existing_ver {
         let patch = build_update_payload(
@@ -651,6 +721,12 @@ async fn run_push_once(app: &AppHandle, uid: &str) {
         match team_cloud::update_item(uid, patch).await {
             Ok(it) => Ok(it),
             Err(e) if e.status == 404 => {
+                if state == "discarded" {
+                    let mut guard = inner().write().unwrap_or_else(|e| e.into_inner());
+                    guard.records.remove(uid);
+                    save_ledger(&guard);
+                    return;
+                }
                 let create = build_create_payload(
                     uid,
                     project_id,
@@ -1526,5 +1602,25 @@ mod tests {
         assert!(body.contains("- Open app"));
         assert_eq!(meta["source_type"], "manual");
         assert_eq!(meta["fields"]["summary"], "Login hangs on retry");
+    }
+
+    #[test]
+    fn cloud_ulid_validation_and_unsynced_drop_rules() {
+        let valid = "01JABCDEFGHJKMNPQRSTVWXYZ0";
+        let legacy = "L1234567890abcdef123456789";
+        assert!(is_valid_cloud_ulid(valid));
+        assert!(is_valid_cloud_ulid(&valid.to_lowercase()));
+        assert!(!is_valid_cloud_ulid(legacy));
+        assert!(!is_valid_cloud_ulid("short"));
+        assert!(!is_valid_cloud_ulid("01OABCDEFGHJKMNPQRSTVWXYZ0"));
+
+        assert!(should_drop_unsynced(valid, Some("discarded"), None));
+        assert!(should_drop_unsynced(legacy, Some("new"), None));
+        assert!(should_drop_unsynced(legacy, None, None));
+        assert!(!should_drop_unsynced(valid, Some("new"), None));
+        assert!(!should_drop_unsynced(valid, Some("discarded"), Some(1)));
+
+        assert_eq!(compute_sync_state_for_uid(legacy, false, None), SyncState::Synced);
+        assert_eq!(compute_sync_state_for_uid(valid, false, None), SyncState::Syncing);
     }
 }

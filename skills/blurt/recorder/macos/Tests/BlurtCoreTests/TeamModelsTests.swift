@@ -46,4 +46,22 @@ final class TeamModelsTests: XCTestCase {
         XCTAssertTrue(boot.storage.mandatory)
         XCTAssertEqual(boot.mcp.endpoint, "https://team.example.com/mcp")
     }
+
+    func testCloudULIDValidationAndDropRules() {
+        let validULID = "01JABCDEFGHJKMNPQRSTVWXYZ0"
+        let legacyUID = "L1234567890abcdef123456789"
+        XCTAssertTrue(TeamSyncRules.isValidCloudULID(validULID))
+        XCTAssertTrue(TeamSyncRules.isValidCloudULID(validULID.lowercased()))
+        XCTAssertFalse(TeamSyncRules.isValidCloudULID(legacyUID))
+        XCTAssertFalse(TeamSyncRules.isValidCloudULID("01JABCDEFGHJKMNPQRSTVWXY")) // too short
+        XCTAssertFalse(TeamSyncRules.isValidCloudULID("01IABCDEFGHJKMNPQRSTVWXYZ0")) // contains I
+
+        // Unsynced discarded or legacy items should be dropped instead of failing cloud create
+        XCTAssertTrue(TeamSyncRules.shouldDropUnsynced(uid: validULID, state: "discarded", cloudVersion: nil))
+        XCTAssertTrue(TeamSyncRules.shouldDropUnsynced(uid: legacyUID, state: "new", cloudVersion: nil))
+        XCTAssertTrue(TeamSyncRules.shouldDropUnsynced(uid: legacyUID, state: nil, cloudVersion: nil))
+        XCTAssertFalse(TeamSyncRules.shouldDropUnsynced(uid: validULID, state: "new", cloudVersion: nil))
+        // Already-synced items must still push discard updates to cloud
+        XCTAssertFalse(TeamSyncRules.shouldDropUnsynced(uid: validULID, state: "discarded", cloudVersion: 2))
+    }
 }

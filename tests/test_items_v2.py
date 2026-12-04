@@ -65,7 +65,8 @@ class Ingest(Base):
         out = self.ok("ingest", self.s)
         self.assertEqual([r["id"] for r in out["items"]], ["WA-1", "WA-2", "WA-3"])
         self.assertEqual(out["inbox"], 0)
-        self.assertTrue(all(ULID.fullmatch(r["uid"]) is None for r in out["items"]))  # draft items: legacy uid
+        self.assertTrue(all(ULID.fullmatch(r["uid"]) is not None for r in out["items"]))  # fresh ingest gets real ULIDs
+        self.assertEqual(len({r["uid"] for r in out["items"]}), 3)
         self.assertEqual([r["local"] for r in out["items"]], ["I-001", "I-002", "I-003"])
         self.assertFalse((self.s / "items.json").exists())
         self.assertTrue((self.s / "items.ingested.json").is_file())  # kept for debugging
@@ -417,6 +418,8 @@ class UserOps(Base):
     def setUp(self):
         super().setUp()
         self.ok("ingest", self.s)
+        self._init_items = {p.name: p.read_bytes() for p in (self.proj / ".blurt" / "items").glob("*.md")}
+        self._init_batch = (self.s / "batch.json").read_bytes()
 
     def via_review(self, scope, ops, confirm=False):
         h = review.make_handler(scope, threading.Event())
@@ -441,13 +444,15 @@ class UserOps(Base):
 
     def reset(self):
         import shutil  # noqa: PLC0415
-        shutil.rmtree(self.proj / ".blurt" / "items")
+        items_dir = self.proj / ".blurt" / "items"
+        shutil.rmtree(items_dir)
         shutil.rmtree(self.proj / ".blurt" / "assets", ignore_errors=True)
-        (self.s / "batch.json").unlink()
-        (self.s / "items.ingested.json").rename(self.s / "items.json")
-        st.Store(self.proj / ".blurt").set_meta(next=1)
+        items_dir.mkdir(parents=True, exist_ok=True)
+        for name, data in self._init_items.items():
+            (items_dir / name).write_bytes(data)
+        (self.s / "batch.json").write_bytes(self._init_batch)
+        st.Store(self.proj / ".blurt").set_meta(next=4)
         st._MAPS.clear()
-        self.ok("ingest", self.s)
 
     def test_same_result_as_review_post(self):
         for confirm in (False, True):

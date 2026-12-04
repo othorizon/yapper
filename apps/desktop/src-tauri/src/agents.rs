@@ -633,6 +633,7 @@ struct Attempts {
 fn attempts(app: &AppHandle, runner: &Runner, run: &Run, job: &Arc<JobWriter>, mut at: Attempts) {
     let session = &run.session;
     job.step("transcribe", "running", None);
+    let mut filed_uids: Vec<String> = Vec::new();
     while !at.queue.is_empty() {
         let a = at.queue.remove(0);
         log_line(&job.id, &format!("organizing ({}) with {}", processing_kind(session), a.name));
@@ -685,6 +686,7 @@ fn attempts(app: &AppHandle, runner: &Runner, run: &Run, job: &Arc<JobWriter>, m
         log_line(&job.id, &format!("{} ended (exit {exit}): {ended:?}", a.name));
         match ended {
             Ended::Filed(uids) => {
+                filed_uids = uids.clone();
                 finish_done(job, session, uids);
                 break;
             }
@@ -718,6 +720,9 @@ fn attempts(app: &AppHandle, runner: &Runner, run: &Run, job: &Arc<JobWriter>, m
         }
     }
     crate::watcher::update(app, std::slice::from_ref(session));
+    if !filed_uids.is_empty() {
+        crate::team_sync::enqueue_sync(app, &filed_uids);
+    }
 }
 
 fn finish_done(job: &JobWriter, session: &Path, uids: Vec<String>) {
