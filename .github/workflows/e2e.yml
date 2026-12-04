@@ -389,3 +389,71 @@ jobs:
             ${{ runner.temp }}/postgres.log
           if-no-files-found: ignore
           retention-days: 14
+
+  publish-screenshots:
+    name: Publish E2E Screenshot Report
+    runs-on: ubuntu-24.04
+    needs: [e2e-admin, e2e-windows, e2e-macos]
+    if: ${{ always() && !cancelled() }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout publisher script
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tests/e2e/publish_snapshots.py
+          sparse-checkout-cone-mode: false
+
+      - name: Download E2E screenshot artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/e2e-artifacts
+          pattern: e2e-*-screenshots
+
+      - name: Check snapshot deploy key availability
+        id: keycheck
+        env:
+          DEPLOY_KEY: ${{ secrets.E2E_SNAPSHOTS_DEPLOY_KEY }}
+        run: |
+          if [ -n "$DEPLOY_KEY" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout E2E snapshots repository
+        if: steps.keycheck.outputs.available == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: othorizon/yapper-e2e-snapshots
+          ref: main
+          path: .e2e-snapshots-repo
+          ssh-key: ${{ secrets.E2E_SNAPSHOTS_DEPLOY_KEY }}
+          fetch-depth: 1
+          persist-credentials: true
+
+      - name: Publish snapshots and write Job Summary
+        env:
+          E2E_SNAPSHOT_REPO: othorizon/yapper-e2e-snapshots
+          E2E_SNAPSHOT_BRANCH: main
+          E2E_ADMIN_RESULT: ${{ needs.e2e-admin.result }}
+          E2E_WINDOWS_RESULT: ${{ needs.e2e-windows.result }}
+          E2E_MACOS_RESULT: ${{ needs.e2e-macos.result }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REF_NAME: ${{ github.head_ref || github.ref_name }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ "${{ steps.keycheck.outputs.available }}" = "true" ]; then
+            python3 tests/e2e/publish_snapshots.py \
+              --artifacts-dir "${{ runner.temp }}/e2e-artifacts" \
+              --target-repo-dir ".e2e-snapshots-repo" \
+              --sha "$SOURCE_SHA" \
+              --ref-name "$REF_NAME" \
+              --push
+          else
+            python3 tests/e2e/publish_snapshots.py \
+              --artifacts-dir "${{ runner.temp }}/e2e-artifacts" \
+              --sha "$SOURCE_SHA" \
+              --ref-name "$REF_NAME" \
+              --skip-reason "E2E_SNAPSHOTS_DEPLOY_KEY is unavailable (for example, on an external fork PR); skipped pushing to othorizon/yapper-e2e-snapshots."
+          fi
