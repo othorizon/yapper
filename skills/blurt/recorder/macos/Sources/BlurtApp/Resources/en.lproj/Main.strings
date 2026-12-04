@@ -807,3 +807,17 @@
 "main.project.delete_confirm.message" = "Items in this project will move to Unassigned, and project sharing will end. This can’t be undone.";
 "main.project.delete_confirm.action" = "Delete Project";
 "main.project.deleted" = "Deleted “%@”";
+
+/* Cloud dictation history, audio playback & team visibility */
+"main.dictation.team_status.included" = "In team activity";
+"main.dictation.team_status.pending" = "Queued for team activity";
+"main.dictation.team_status.excluded" = "Not in team activity";
+"main.dictation.from_cloud" = "From another device";
+"main.dictation.team.remove" = "Remove from Team Activity";
+"main.dictation.team.make_private" = "Exclude from Team Activity";
+"main.dictation.team.share" = "Include in Team Activity";
+"main.dictation.team.exclude_app" = "Exclude %@ from Team Activity";
+"main.dictation.audio.play" = "Play Recording";
+"main.dictation.audio.stop" = "Stop";
+"main.dictation.audio.loading" = "Loading recording…";
+"main.dictation.retry_delete" = "Try Again";

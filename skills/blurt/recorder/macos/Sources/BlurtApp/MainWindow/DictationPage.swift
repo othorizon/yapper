@@ -19,9 +19,18 @@
 // goes through dictation.py (items.py add). `DictationHistoryWindow` keeps the name the rest of the app (and the test
 // hooks) call: it opens this page.
 import AppKit
+import AVFoundation
 import Combine
 import SwiftUI
 import BlurtCore
+
+private final class AudioPlayerFinishDelegate: NSObject, AVAudioPlayerDelegate {
+    let onFinish: () -> Void
+    init(_ onFinish: @escaping () -> Void) { self.onFinish = onFinish }
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        DispatchQueue.main.async { self.onFinish() }
+    }
+}
 
 /// What a newer dictation engine may add to an entry; read defensively (any of a few shapes, or nothing).
 struct DictationExtras: Equatable {
@@ -131,10 +140,28 @@ final class DictationHistoryModel: ObservableObject {
     /// Dictation's state, for the header and the empty state: off in Settings, or on but its key can't be heard.
     @Published var enabled = true
     @Published var needsSetup = false
+    /// Cloud delayed-delete state: hidden locally during the 5 s Undo window; quitting cancels deletion.
+    struct FailedDeleteBatch: Equatable {
+        var ids: [String]
+        var entries: [DictationEntry]
+        var message: String
+        var isTimeout: Bool
+    }
+    @Published var pendingDeleteIDs: Set<String> = []
+    @Published var failedDeleteBatch: FailedDeleteBatch?
+    @Published var playingID: String?
+    @Published var audioLoadingID: String?
+    private var pendingDeleteWork: [String: DispatchWorkItem] = [:]
+    private var audioPlayer: AVAudioPlayer?
+    private var audioDelegate: AudioPlayerFinishDelegate?
 
     func reload() {
         let h = DictationHistory.shared
-        entries = h.load()
+        let local = h.load()
+        let merged = TeamMemoryStore.shared.isSignedIn
+            ? DictationHistory.mergeCloudAssets(local: local, cloud: TeamMemoryStore.shared.cloudAssets)
+            : local
+        entries = pendingDeleteIDs.isEmpty ? merged : merged.filter { !pendingDeleteIDs.contains($0.id) }
         extras = DictationExtras.load(h.url)
         let ids = Set(entries.map(\.id))
         if !selection.isSubset(of: ids) { selection = selection.intersection(ids) }
@@ -237,17 +264,58 @@ final class DictationHistoryModel: ObservableObject {
         return T("main.dictation.status.parts", p.n, p.of, reasonText(e.reason))
     }
 
-    /// ⌘Z — or the island's "Deleted · Undo" — puts them back: the text, the item link and a recording kept with them
-    /// (it waits in audio/.deleted/ for a couple of minutes: DictationHistory.delete). The row after the last deleted
-    /// one is selected, as in Mail.
+    /// ⌘Z — or the island's "Deleted · Undo" — puts them back. When signed in to Team Cloud, deletion is delayed
+    /// for 5 seconds while local files stay intact; Undo or quitting the app cancels the delete with zero cloud calls.
+    /// After 5 seconds, the server delete runs first and local files are only removed after confirmation.
     func delete(_ es: [DictationEntry], undo: UndoManager? = nil) {
         guard !es.isEmpty else { return }
         let undo = DictationHistoryWindow.shared.undoManager ?? undo     // the main window's: what ⌘Z in its Edit menu reaches
         let gone = Set(es.map(\.id))
+        if let p = playingID, gone.contains(p) { stopAudio() }
         let list = filtered
         let next = list.firstIndex { gone.contains($0.id) }.flatMap { i in
             list[i...].first { !gone.contains($0.id) } ?? list[..<i].last { !gone.contains($0.id) }
         }
+
+        if TeamMemoryStore.shared.isSignedIn {
+            let token = UUID().uuidString
+            let ids = es.map(\.id)
+            let audioFiles = es.compactMap { $0.audio.map { DictationHistory.shared.resolve($0).lastPathComponent } }
+            pendingDeleteIDs.formUnion(gone)
+            failedDeleteBatch = nil
+            reload()
+            selection = next.map { [$0.id] } ?? []
+
+            let cancelPending: () -> Void = { [weak self] in
+                guard let self = self else { return }
+                if let w = self.pendingDeleteWork.removeValue(forKey: token) {
+                    w.cancel()
+                }
+                self.pendingDeleteIDs.subtract(gone)
+                self.reload()
+                self.selection = gone
+            }
+
+            let work = DispatchWorkItem { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self = self else { return }
+                    guard self.pendingDeleteWork.removeValue(forKey: token) != nil else { return }
+                    await self.commitCloudDelete(ids: ids, entries: es, audioFiles: audioFiles)
+                }
+            }
+            pendingDeleteWork[token] = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5.0, execute: work)
+
+            island.toast(es.count == 1 ? T("dictation.history.deleted.one") : T("dictation.history.deleted.many", es.count),
+                         key: DictationToastKeys.historyDeleted, seconds: 5, actionTitle: T("dictation.toast.undo")) {
+                Task { @MainActor in cancelPending() }
+            }
+            undo?.registerUndo(withTarget: self) { _ in cancelPending() }
+            undo?.setActionName(T("dictation.history.delete"))
+            for e in es { emit(["event": "dictation_history", "action": "delete_pending", "id": e.id]) }
+            return
+        }
+
         DictationHistory.shared.delete(es.map(\.id))
         reload()
         selection = next.map { [$0.id] } ?? []
@@ -278,6 +346,148 @@ final class DictationHistoryModel: ObservableObject {
         }
         undo?.setActionName(T("dictation.history.delete"))
         for e in es { emit(["event": "dictation_history", "action": "delete", "id": e.id]) }
+    }
+
+    private func commitCloudDelete(ids: [String], entries es: [DictationEntry], audioFiles: [String]) async {
+        let gone = Set(ids)
+        let outcome = await TeamMemoryStore.shared.commitDelete(ids: ids)
+        switch outcome {
+        case .ok:
+            pendingDeleteIDs.subtract(gone)
+            let localIDs = Set(DictationHistory.shared.load().map(\.id))
+            let toRemoveLocal = ids.filter { localIDs.contains($0) }
+            if !toRemoveLocal.isEmpty {
+                DictationHistory.shared.delete(toRemoveLocal)
+            }
+            if !audioFiles.isEmpty {
+                DictationHistory.shared.purgeDeleted(audioFiles)
+            }
+            failedDeleteBatch = nil
+            reload()
+            for id in ids { emit(["event": "dictation_history", "action": "delete_committed", "id": id]) }
+        case .offline:
+            // Request never left this Mac: restore visibility immediately and let the user retry manually.
+            pendingDeleteIDs.subtract(gone)
+            failedDeleteBatch = FailedDeleteBatch(ids: ids, entries: es, message: T("dictation.history.delete_offline"), isTimeout: false)
+            reload()
+        case .timeout:
+            // Server outcome uncertain: keep prompt with manual Retry and trigger cloud sync reconciliation.
+            pendingDeleteIDs.subtract(gone)
+            failedDeleteBatch = FailedDeleteBatch(ids: ids, entries: es, message: T("dictation.history.delete_timeout"), isTimeout: true)
+            reload()
+            Task { await TeamMemoryStore.shared.syncCloudHistory() }
+        }
+    }
+
+    func retryFailedDelete() {
+        guard let batch = failedDeleteBatch else { return }
+        failedDeleteBatch = nil
+        let audioFiles = batch.entries.compactMap { $0.audio.map { DictationHistory.shared.resolve($0).lastPathComponent } }
+        pendingDeleteIDs.formUnion(batch.ids)
+        reload()
+        Task { [weak self] in
+            await self?.commitCloudDelete(ids: batch.ids, entries: batch.entries, audioFiles: audioFiles)
+        }
+    }
+
+    func dismissFailedDelete() {
+        failedDeleteBatch = nil
+    }
+
+    func setTeamVisibility(_ e: DictationEntry, eligible: Bool) {
+        Task { [weak self] in
+            let ok = await TeamMemoryStore.shared.setTeamVisibility(takeID: e.id, eligible: eligible)
+            if ok {
+                self?.reload()
+            }
+        }
+    }
+
+    func excludeApp(_ e: DictationEntry) {
+        let appName = AppNames.display(name: e.app, bundle: e.bundle) ?? e.app ?? ""
+        let appID = e.bundle ?? appName
+        guard !appID.isEmpty else { return }
+        Task { [weak self] in
+            _ = await TeamMemoryStore.shared.excludeApp(id: appID, name: appName)
+            self?.reload()
+        }
+    }
+
+    func hasPlayableAudio(_ e: DictationEntry) -> Bool {
+        if let a = e.audio, FileManager.default.fileExists(atPath: DictationHistory.shared.resolve(a).path) {
+            return true
+        }
+        return e.cloudHasAudio && TeamMemoryStore.shared.isSignedIn
+    }
+
+    func stopAudio() {
+        audioPlayer?.stop()
+        audioPlayer = nil
+        audioDelegate = nil
+        playingID = nil
+        audioLoadingID = nil
+    }
+
+    func togglePlayback(_ e: DictationEntry) {
+        if playingID == e.id {
+            stopAudio()
+            return
+        }
+        stopAudio()
+        if let a = e.audio {
+            let fileURL = DictationHistory.shared.resolve(a)
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                do {
+                    let player = try AVAudioPlayer(contentsOf: fileURL)
+                    let del = AudioPlayerFinishDelegate { [weak self] in
+                        Task { @MainActor in self?.stopAudio() }
+                    }
+                    player.delegate = del
+                    audioDelegate = del
+                    audioPlayer = player
+                    playingID = e.id
+                    player.play()
+                    return
+                } catch {
+                    self.error = error.localizedDescription
+                    return
+                }
+            }
+        }
+        guard e.cloudHasAudio, TeamMemoryStore.shared.isSignedIn else { return }
+        audioLoadingID = e.id
+        Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let dlURL = try await TeamAPI.voiceAssetAudioURL(takeID: e.id)
+                let (data, _) = try await URLSession.shared.data(from: dlURL)
+                guard self.audioLoadingID == e.id else { return }
+                let player = try AVAudioPlayer(data: data)
+                let del = AudioPlayerFinishDelegate { [weak self] in
+                    Task { @MainActor in self?.stopAudio() }
+                }
+                player.delegate = del
+                self.audioDelegate = del
+                self.audioPlayer = player
+                self.audioLoadingID = nil
+                self.playingID = e.id
+                player.play()
+            } catch {
+                if self.audioLoadingID == e.id {
+                    self.audioLoadingID = nil
+                    self.error = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    static func teamStatusText(_ status: String?) -> String? {
+        switch status {
+        case "included": return T("main.dictation.team_status.included")
+        case "pending", "processing": return T("main.dictation.team_status.pending")
+        case "excluded", "filtered_non_work": return T("main.dictation.team_status.excluded")
+        default: return nil
+        }
     }
 
     /// dictation.py item ID --project <the current project, else Unassigned>
@@ -338,6 +548,12 @@ final class DictationHistoryModel: ObservableObject {
         guard !t.isEmpty, t != e.finalText else { return [] }
         let before = e.finalText, previous = e.corrected
         DictationHistory.shared.correct(e.id, text: t)
+        if TeamMemoryStore.shared.isSignedIn {
+            let takeID = e.id
+            Task.detached(priority: .utility) {
+                _ = try? await TeamAPI.finalizeVoiceAsset(payload: ["take_id": takeID, "corrected_text": t])
+            }
+        }
         let results = DictationVocabulary.shared.learnCorrection(typed: before, corrected: t)
         var note = SavedNote(id: e.id)
         for r in results {
@@ -530,7 +746,7 @@ final class DictationPage {
         // the subtitle and the detail column follow what the tab shows: the search, the words, the cases
         countWatch = Publishers.Merge4(model.$query.map { _ in () }, model.$entries.map { _ in () },
                                        words.$mine.map { _ in () }, lab.$cases.map { _ in () })
-            .merge(with: words.$projects.map { _ in () }, words.$builtIn.map { _ in () })
+            .merge(with: words.$team.map { _ in () }, words.$projects.map { _ in () }, words.$builtIn.map { _ in () })
             .sink { [weak self] _ in
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
@@ -552,7 +768,7 @@ final class DictationPage {
         switch m.tab {
         case .history: return m.subtitle
         case .words:
-            let n = words.mine.count + words.projects.count + words.builtIn.count
+            let n = words.mine.count + words.team.count + words.projects.count + words.builtIn.count
             return n > 0 ? TP("main.dictation.words_count", n) : ""
         case .lab: return TP("main.dictation.cases_count", lab.cases.count)
         }
@@ -611,6 +827,15 @@ final class DictationPage {
         words.reload()
         syncDetailColumn()
         DictationModels.shared.loadIfNeeded()          // the models' names in the detail
+        if TeamMemoryStore.shared.isSignedIn {
+            Task { @MainActor [weak self] in
+                await TeamMemoryStore.shared.refreshPrefs()
+                await TeamMemoryStore.shared.syncCloudHistory()
+                await TeamMemoryStore.shared.syncVocab()
+                self?.model.reload()
+                self?.words.reload()
+            }
+        }
         // granting Input Monitoring needs no restart: the header and the empty state follow it; a word learned
         // meanwhile shows up in the Words tab
         accessTimer?.invalidate()
@@ -964,6 +1189,23 @@ struct DictationListView: View {
                 Text(e).font(.system(size: 12)).foregroundStyle(Color.brandErr).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16).padding(.vertical, 6)
             }
+            if let failed = m.failedDeleteBatch {
+                HStack(spacing: 8) {
+                    Text(failed.message).font(.system(size: 12)).foregroundStyle(Color.brandAttnInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button(T("main.dictation.retry_delete")) { m.retryFailedDelete() }
+                        .controlSize(.small)
+                    Button { m.dismissFailedDelete() } label: {
+                        Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .accessibilityLabel(T("dictation.toast.close"))
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05)))
+                .padding(.horizontal, 12).padding(.bottom, 6)
+            }
             if m.entries.isEmpty {
                 DictationEmptyView(m: m)
             } else if m.filtered.isEmpty {
@@ -1268,7 +1510,7 @@ struct DictationEntryMenu: View {
         if withItem {
             if let it = e.item, let uid = e.itemUID {
                 Button(T("main.dictation.show_item", it)) { AppEnvironment.mainWindow?.reveal(uid: uid) }
-            } else {
+            } else if !e.fromCloud {
                 Button(T("dictation.history.make_item")) { m.makeItem(e) }.disabled(failed || m.working.contains(e.id))
             }
         }
@@ -1276,6 +1518,19 @@ struct DictationEntryMenu: View {
         if let a = e.audio, FileManager.default.fileExists(atPath: DictationHistory.shared.resolve(a).path) {
             Button(T("main.dictation.reveal_audio")) {
                 NSWorkspace.shared.activateFileViewerSelecting([DictationHistory.shared.resolve(a)])
+            }
+        }
+        if TeamMemoryStore.shared.isSignedIn {
+            Divider()
+            if e.teamMemoryStatus == "included" {
+                Button(T("main.dictation.team.remove")) { m.setTeamVisibility(e, eligible: false) }
+            } else if e.teamMemoryStatus == "pending" || e.teamMemoryStatus == "processing" || e.teamMemoryStatus == nil {
+                Button(T("main.dictation.team.make_private")) { m.setTeamVisibility(e, eligible: false) }
+            } else if (e.teamMemoryStatus == "excluded" || e.teamMemoryStatus == "filtered_non_work") && e.teamExcludeReason != "pre_feature" {
+                Button(T("main.dictation.team.share")) { m.setTeamVisibility(e, eligible: true) }
+            }
+            if let appLabel = AppNames.display(name: e.app, bundle: e.bundle) ?? e.app, !appLabel.isEmpty {
+                Button(T("main.dictation.team.exclude_app", appLabel)) { m.excludeApp(e) }
             }
         }
         Button(T("main.dictation.settings")) { m.openSettings() }
@@ -1761,6 +2016,27 @@ struct DictationDetailView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 10)
                 }
+                if TeamMemoryStore.shared.isSignedIn, !editing,
+                   let statusText = DictationHistoryModel.teamStatusText(e.teamMemoryStatus) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Text(statusText)
+                                .font(.system(size: 11, weight: .medium))
+                                .padding(.horizontal, 8).padding(.vertical, 2)
+                                .background(Capsule().fill(e.teamMemoryStatus == "included" ? Color.brandTint : Color.primary.opacity(0.06)))
+                                .foregroundStyle(e.teamMemoryStatus == "included" ? Color.brandInk : Color.secondary)
+                            if e.fromCloud {
+                                Text(T("main.dictation.from_cloud"))
+                                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                            }
+                        }
+                        if let sum = e.teamSummary, !sum.isEmpty {
+                            Text(sum).font(.system(size: 12)).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.top, 12)
+                }
                 if !editing {
                     actions(e).padding(.top, 22)
                     info(e).padding(.top, 26)
@@ -1984,8 +2260,24 @@ struct DictationDetailView: View {
         return HStack(spacing: 10) {
             if let it = e.item, let uid = e.itemUID {
                 Button(T("main.dictation.show_item", it)) { AppEnvironment.mainWindow?.reveal(uid: uid) }
-            } else if !failed {
+            } else if !failed && !e.fromCloud {
                 makeItemButton(e, busy: busy)
+            }
+            if m.hasPlayableAudio(e) {
+                Button {
+                    m.togglePlayback(e)
+                } label: {
+                    HStack(spacing: 4) {
+                        if m.audioLoadingID == e.id {
+                            BrandSpinnerView(size: 12, label: T("main.dictation.audio.loading"))
+                        } else {
+                            Image(systemName: m.playingID == e.id ? "stop.fill" : "play.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        Text(T(m.playingID == e.id ? "main.dictation.audio.stop" : "main.dictation.audio.play"))
+                    }
+                }
+                .disabled(m.audioLoadingID == e.id)
             }
             Menu {
                 DictationEntryMenu(m: m, e: e)

@@ -14,7 +14,7 @@
 // Accessibility banner. The recording has no player here, as on the Mac: Show Recording is in ⋯.
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@blurt/icons';
-import { api, inTauri, listen, type DictationEntry, type DictationHistory } from '../api';
+import { api, fileSrc, inTauri, listen, type DictationEntry, type DictationHistory, type MemoryPrefs } from '../api';
 import * as D from '../dictation';
 import { i18n, plural, t } from '../i18n';
 import { isImeKey } from '../ime';
@@ -183,6 +183,10 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
   const [draft, setDraft] = useState('');
   const [copied, setCopied] = useState<string | null>(null);
   const [undo, setUndo] = useState<Undo | null>(null);
+  const [pendingDeleteIds, setPendingDeleteIds] = useState<Set<string>>(new Set());
+  const [deleteError, setDeleteError] = useState<{ ids: string[]; kind: string } | null>(null);
+  const [memPrefs, setMemPrefs] = useState<MemoryPrefs | null>(null);
+  const [audioUrl, setAudioUrl] = useState<{ id: string; url: string } | null>(null);
   const [menu, setMenu] = useState<MenuAt | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   // a shorter period (or Don't keep) that would delete saved dictations asks first (the Mac's chooseRetention)
@@ -190,21 +194,37 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
   const [error, setError] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const pendingCommitTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const reload = useCallback(() => api.dictationHistory().then(setData, (e) => setError(String(e))), []);
+  const syncCloud = useCallback(() => {
+    if (!teamManaged) return;
+    api.dictationHistorySync().then(() => reload(), () => {});
+    api.memoryPrefsGet().then((r) => setMemPrefs(r.prefs), () => {});
+  }, [teamManaged, reload]);
   useEffect(() => {
     reload();
+    syncCloud();
     api.settings().then((s) => setCfg(s.config ?? {}), () => {});
     const off = listen('dictation://changed', () => reload());
-    const focus = () => reload();
+    const focus = () => {
+      reload();
+      syncCloud();
+    };
     window.addEventListener('focus', focus);
     return () => {
+      // Quitting or leaving before the Undo toast expires cancels any uncommitted deletion.
+      clearTimeout(undoTimer.current);
+      clearTimeout(pendingCommitTimer.current);
       off();
       window.removeEventListener('focus', focus);
     };
-  }, []);
+  }, [syncCloud]);
 
-  const entries = data?.entries ?? [];
+  const entries = useMemo(
+    () => (data?.entries ?? []).filter((e) => !pendingDeleteIds.has(e.id)),
+    [data?.entries, pendingDeleteIds],
+  );
   const filtered = useMemo(() => entries.filter((e) => D.matches(e, query, appLabel)), [entries, query]);
   const days = useMemo(() => D.byDay(filtered), [filtered]);
   const terms = useMemo(() => D.queryTerms(query), [query]);
@@ -253,27 +273,124 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
     }
   };
 
-  /** ⌫: the row after the last deleted one is selected next, as in Mail; the recordings wait for Undo. */
+  const commitCloudDelete = async (ids: string[]) => {
+    try {
+      const res = await api.dictationCommitDelete(ids);
+      if (res.ok) {
+        setPendingDeleteIds((cur) => {
+          const next = new Set(cur);
+          ids.forEach((id) => next.delete(id));
+          return next;
+        });
+        setDeleteError(null);
+        await reload();
+        return;
+      }
+      const kind = res.error_kind || 'server';
+      if (kind === 'offline') {
+        // Request never left the device: restore visibility and prompt manual retry.
+        setPendingDeleteIds((cur) => {
+          const next = new Set(cur);
+          ids.forEach((id) => next.delete(id));
+          return next;
+        });
+        setDeleteError({ ids, kind });
+        onToast(t('dictation_page.delete_failed_offline'));
+      } else {
+        // Request may have reached server (timeout/server): show retry & reconcile on sync.
+        setDeleteError({ ids, kind });
+        onToast(t('dictation_page.delete_failed_timeout'));
+        syncCloud();
+      }
+    } catch {
+      setPendingDeleteIds((cur) => {
+        const next = new Set(cur);
+        ids.forEach((id) => next.delete(id));
+        return next;
+      });
+      setDeleteError({ ids, kind: 'offline' });
+      onToast(t('dictation_page.delete_failed_offline'));
+    }
+  };
+
+  /** ⌫: hide locally first while keeping local audio/text intact; commit to server only after Undo toast expires naturally. */
   const remove = async (es: DictationEntry[]) => {
     if (!es.length) return;
-    const gone = new Set(es.map((e) => e.id));
+    const ids = es.map((e) => e.id);
+    const gone = new Set(ids);
     const i = filtered.findIndex((e) => gone.has(e.id));
     const next = filtered.slice(i).find((e) => !gone.has(e.id)) ?? filtered.slice(0, i).reverse().find((e) => !gone.has(e.id));
-    setData((d) => (d ? { ...d, entries: d.entries.filter((e) => !gone.has(e.id)) } : d));
+    setPendingDeleteIds((cur) => new Set([...cur, ...ids]));
     setSel(new Set(next ? [next.id] : []));
     // the keys stay on the list (Del, Ctrl+Z, ↑↓), not in a search field that happened to have the focus
     if (inField(document.activeElement)) (document.activeElement as HTMLElement).blur();
-    try {
-      const r = await api.dictationEdit({ op: 'delete', ids: [...gone] });
-      const back = r.deleted?.length ? r.deleted : es;
-      offerUndo(es.length === 1 ? t('dictation_page.deleted_one') : plural('dictation_page.deleted', es.length), async () => {
-        await api.dictationEdit({ op: 'restore', entries: back });
-        await reload();
+
+    clearTimeout(undoTimer.current);
+    clearTimeout(pendingCommitTimer.current);
+    const msg = es.length === 1 ? t('dictation_page.deleted_one') : plural('dictation_page.deleted', es.length);
+    setUndo({
+      msg,
+      run: async () => {
+        clearTimeout(pendingCommitTimer.current);
+        setPendingDeleteIds((cur) => {
+          const nextSet = new Set(cur);
+          ids.forEach((id) => nextSet.delete(id));
+          return nextSet;
+        });
         setSel(gone);
+      },
+    });
+    pendingCommitTimer.current = setTimeout(() => {
+      setUndo(null);
+      void commitCloudDelete(ids);
+    }, 5000);
+  };
+
+  const setTeamVisibility = async (e: DictationEntry, teamEligible: boolean) => {
+    try {
+      await api.dictationSetTeamVisibility(e.id, teamEligible);
+      await reload();
+      onToast(teamEligible ? t('dictation_page.team.restored') : t('dictation_page.team.made_private'));
+    } catch (err) {
+      onToast(String(err));
+    }
+  };
+
+  const excludeEntryApp = async (e: DictationEntry) => {
+    const id = (e.bundle || e.app || '').trim();
+    const name = (appLabel(e) || id).trim();
+    if (!id) return;
+    const cur = memPrefs?.excluded_apps ?? [];
+    if (cur.some((a) => a.id.toLowerCase() === id.toLowerCase())) return;
+    const plat = navigator.userAgent.toLowerCase().includes('win') ? 'windows' : 'linux';
+    try {
+      const r = await api.memoryPrefsUpdate({
+        share_dictation_to_team: memPrefs?.share_dictation_to_team ?? true,
+        excluded_apps: [...cur, { platform: plat, id, name }],
       });
-    } catch (e) {
-      onToast(String(e));
-      reload();
+      setMemPrefs(r.prefs);
+      onToast(t('dictation_page.team.app_excluded', { app: name }));
+    } catch (err) {
+      onToast(String(err));
+    }
+  };
+
+  const playAudio = async (e: DictationEntry) => {
+    if (audioUrl?.id === e.id) {
+      setAudioUrl(null);
+      return;
+    }
+    if (e.audio_path) {
+      setAudioUrl({ id: e.id, url: fileSrc(e.audio_path) });
+      return;
+    }
+    if (e.cloud_has_audio) {
+      try {
+        const r = await api.dictationAudioUrl(e.id);
+        setAudioUrl({ id: e.id, url: r.download_url });
+      } catch (err) {
+        onToast(String(err));
+      }
     }
   };
 
@@ -363,6 +480,12 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
   };
   const clearAll = async () => {
     setConfirmClear(false);
+    const ids = entries.map((e) => e.id);
+    if (teamManaged && ids.length) {
+      await commitCloudDelete(ids);
+      setSel(new Set());
+      return;
+    }
     try {
       await api.dictationEdit({ op: 'clear' });
       setSel(new Set());
@@ -480,6 +603,15 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
             <MenuItem label={t('dictation_page.make_item')} keys="Ctrl+Enter" disabled={failed || working.has(e.id)} onClick={() => makeItem(e)} />
           ))}
         {e.audio_path && <MenuItem label={t('dictation_page.reveal_audio')} onClick={() => api.reveal(e.audio_path!)} />}
+        {teamManaged && e.team_memory_status === 'pending' && (
+          <MenuItem label={t('dictation_page.team.make_private')} onClick={() => void setTeamVisibility(e, false)} />
+        )}
+        {teamManaged && e.team_memory_status === 'included' && (
+          <MenuItem label={t('dictation_page.team.remove')} onClick={() => void setTeamVisibility(e, false)} />
+        )}
+        {teamManaged && (e.bundle || e.app) && !memPrefs?.excluded_apps?.some((a) => a.id.toLowerCase() === (e.bundle || e.app || '').toLowerCase()) && (
+          <MenuItem label={t('dictation_page.team.exclude_app', { app: appLabel(e) || e.app || '' })} onClick={() => void excludeEntryApp(e)} />
+        )}
         <MenuItem label={t('dictation_page.settings')} onClick={onSettings} />
         <div className="dict-sep" />
         <MenuItem label={t('dictation_page.delete')} keys="Del" danger onClick={() => remove([e])} />
@@ -647,6 +779,14 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
           <div className="dict-sep" />
           <MenuItem label={t('dictation_page.clear')} danger testId="dictation-clear" onClick={() => setConfirmClear(true)} />
         </Menu>
+      )}
+      {deleteError && (
+        <div className="dict-undo" role="alert">
+          <span>{deleteError.kind === 'offline' ? t('dictation_page.delete_failed_offline') : t('dictation_page.delete_failed_timeout')}</span>
+          <button className="dict-undo-btn" onClick={() => void commitCloudDelete(deleteError.ids)}>
+            {t('dictation_page.retry_delete')}
+          </button>
+        </div>
       )}
       {undo && (
         // docked in its own lane at the list's foot (the rows get that much room under them): it never covers a row
@@ -841,6 +981,11 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
             )}
             {!failed && (
               <>
+                {(e.audio_path || e.cloud_has_audio) && (
+                  <button className="icon-btn dict-ghost" title={t('dictation_page.play_audio')} aria-label={t('dictation_page.play_audio')} onClick={() => void playAudio(e)}>
+                    <Icon name="play" size={15} />
+                  </button>
+                )}
                 <button className="icon-btn dict-ghost" title={t('dictation_page.correct.tip')} aria-label={t('dictation_page.correct')} onClick={() => beginEdit(e)}>
                   <Icon name="pencil" size={15} />
                 </button>
@@ -854,6 +999,37 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
               onClick={(ev) => { const r = ev.currentTarget.getBoundingClientRect(); setMenu({ x: r.left, y: r.bottom + 4, ids: [e.id], detail: true }); }}>
               <Icon name="more" size={15} />
             </button>
+          </div>
+        )}
+
+        {!isEditing && audioUrl?.id === e.id && (
+          <audio controls autoPlay src={audioUrl.url} style={{ width: '100%', marginTop: 8, height: 34 }} />
+        )}
+
+        {!isEditing && teamManaged && e.team_memory_status && (
+          <div className="dict-team-box" style={{ marginTop: 10 }}>
+            <div className="dict-team-row">
+              <span className="dim small">
+                {e.team_memory_status === 'included'
+                  ? t('dictation_page.team.status.included')
+                  : e.team_memory_status === 'pending' || e.team_memory_status === 'processing'
+                    ? t('dictation_page.team.status.pending')
+                    : t('dictation_page.team.status.private')}
+              </span>
+              {e.team_memory_status === 'pending' && (
+                <button className="link small" onClick={() => void setTeamVisibility(e, false)}>
+                  {t('dictation_page.team.make_private')}
+                </button>
+              )}
+              {e.team_memory_status === 'included' && (
+                <button className="link small" onClick={() => void setTeamVisibility(e, false)}>
+                  {t('dictation_page.team.remove')}
+                </button>
+              )}
+            </div>
+            {e.team_memory_status === 'included' && e.team_summary && (
+              <p className="dim small" style={{ margin: '4px 0 0' }}>{e.team_summary}</p>
+            )}
           </div>
         )}
 
@@ -880,7 +1056,7 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
     );
   }
 
-  if (tab === 'words') return <DictationWords header={header} onToast={onToast} onCount={setWordsN} />;
+  if (tab === 'words') return <DictationWords header={header} onToast={onToast} onCount={setWordsN} teamManaged={teamManaged} />;
   const menuEntries = menu ? entries.filter((e) => menu.ids.includes(e.id)) : [];
   // nothing dictated yet: the list column stands alone; a search that found nothing keeps both columns (the field
   // doesn't stretch across the window, nothing jumps)

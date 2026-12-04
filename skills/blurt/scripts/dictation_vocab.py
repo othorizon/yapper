@@ -9,7 +9,7 @@
                     which, so the words are the models' hints (the speech model is told them, polish lists them)
   • allowed_units() what polish may add without the content-loss guard calling it new (terms + the context)
 
-A term: {"term", "sounds_like": [...], "source": manual|learned|project|default, "state": active|suggested|rejected|
+A term: {"term", "sounds_like": [...], "source": manual|learned|auto|team|project|default, "state": active|suggested|rejected|
 removed, "added", "hits", "seen"}. Only active terms are used; a sounds-like (what a speech model wrote instead, learned
 from the user's fixes) only ranks a term as relevant. Requests may also pass the terms inline (a list of strings or
 dicts), which wins over the file.
@@ -180,7 +180,7 @@ def ranked(terms: list[dict], raw: str = "", context: str = "", limit: int = MAX
             s += 3
         if k in low_ctx:
             s += 2
-        src = {"manual": 2, "learned": 1}.get(t.get("source"), 0)
+        src = {"manual": 3, "learned": 2, "auto": 1, "team": 1}.get(t.get("source"), 0)
         return (-s, -src, -t.get("hits", 0))
 
     # which terms make the cut: relevance, then whose, then use; their order in the prompt: the same without the hit

@@ -11,7 +11,7 @@
 // The words are hints to the models, never replacements.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Icon } from '@blurt/icons';
-import { api, type ProjectRow, type VocabTerm } from '../api';
+import { api, listen, type ProjectRow, type VocabTerm } from '../api';
 import { i18n, t } from '../i18n';
 import { isImeKey } from '../ime';
 import { inField } from '../util';
@@ -26,7 +26,7 @@ const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLow
 /** What the field would add: one word per comma (or 、 ; a line) — as words.rs `add` splits it. */
 const entriesOf = (s: string) => s.split(/[,，、;；\n]/).map((x) => x.trim()).filter(Boolean);
 
-export function DictationWords({ header, onToast, onCount }: { header: ReactNode; onToast: (msg: string) => void; onCount?: (n: number) => void }) {
+export function DictationWords({ header, onToast, onCount, teamManaged }: { header: ReactNode; onToast: (msg: string) => void; onCount?: (n: number) => void; teamManaged?: boolean }) {
   const [terms, setTerms] = useState<VocabTerm[] | null>(null);
   const [projects, setProjects] = useState<ProjectRow[]>([]);
   const [field, setField] = useState('');
@@ -42,11 +42,17 @@ export function DictationWords({ header, onToast, onCount }: { header: ReactNode
   useEffect(() => {
     reload();
     api.projects().then((p) => setProjects(p.projects ?? []), () => {});
-  }, []);
+    if (teamManaged) {
+      api.dictationWordsSync().then((r) => { if (r.terms) setTerms(r.terms); }, () => {});
+    }
+    const off = listen('dictation://words-changed', () => reload());
+    return () => off();
+  }, [teamManaged]);
 
   const all = terms ?? [];
   const active = all.filter((x) => (x.state ?? 'active') === 'active');
-  const mine = active.filter((x) => (x.source ?? 'manual') === 'manual' || x.source === 'learned').sort(byName);
+  const mine = active.filter((x) => (x.source ?? 'manual') === 'manual' || x.source === 'learned' || x.source === 'auto').sort(byName);
+  const teamWords = active.filter((x) => x.source === 'team').sort(byName);
   const projectWords = active.filter((x) => x.source === 'project').sort(byName);
   const builtIn = active.filter((x) => x.source === 'default').sort(byName);
   const suggestions = all.filter((x) => x.state === 'suggested');
@@ -85,7 +91,7 @@ export function DictationWords({ header, onToast, onCount }: { header: ReactNode
     const dup = duplicates.length ? active.find((x) => same(x.term, duplicates[0])) : undefined;
     if (dup) return setSelected(dup.term);
     if (!filtering) return;
-    const shown = [...matching(suggestions), ...matching(mine), ...matching(projectWords), ...matching(builtIn)];
+    const shown = [...matching(suggestions), ...matching(mine), ...matching(teamWords), ...matching(projectWords), ...matching(builtIn)];
     if (!shown.some((x) => x.term === selected)) setSelected(shown[0]?.term ?? null);
   }, [field, terms]);
   // a word waiting for review is what the detail opens on
@@ -267,7 +273,7 @@ export function DictationWords({ header, onToast, onCount }: { header: ReactNode
           ? t('dictation_words.add_hint', { w: addable[0] })
           : '';
 
-  const noMatch = filtering && [suggestions, mine, projectWords, builtIn].every((ts) => !matching(ts).length);
+  const noMatch = filtering && [suggestions, mine, teamWords, projectWords, builtIn].every((ts) => !matching(ts).length);
   const shownGroups = groups.filter((g) => !filtering || matching(g.terms).length);
   const builtInOpen = filtering || showBuiltIn;
 
@@ -339,6 +345,12 @@ export function DictationWords({ header, onToast, onCount }: { header: ReactNode
               <div className="dw-group">
                 {heading(t('dictation_words.mine'), mine.length, undefined, matching(mine).length)}
                 {mine.length ? chips(matching(mine)) : <p className="dw-empty">{t('dictation_words.mine_empty')}</p>}
+              </div>
+            )}
+            {teamWords.length > 0 && (!filtering || matching(teamWords).length > 0) && (
+              <div className="dw-group">
+                {heading(t('dictation_words.team'), teamWords.length, undefined, matching(teamWords).length)}
+                {chips(matching(teamWords))}
               </div>
             )}
             {shownGroups.length > 0 && (

@@ -43,8 +43,11 @@ pub struct Context {
     pub before: String,
     pub hint: String,
     pub app: String,
+    pub app_bundle: String,
     pub prior: String,
     pub take_id: Option<String>,
+    pub team_eligible: Option<bool>,
+    pub team_exclude_reason: Option<String>,
 }
 
 /// Build the system context string sent alongside the audio (active vocabulary terms, app name, hint, prior text, field text).
@@ -264,6 +267,7 @@ async fn post_chunk(
     context: &str,
     take_id: Option<&str>,
     source_type: &str,
+    privacy: &Context,
 ) -> Result<String, String> {
     let mut creds = team_auth::ensure_access_token().await.map_err(|e| {
         app_log::error("team-asr", &format!("token unavailable: {e}"));
@@ -303,6 +307,18 @@ async fn post_chunk(
             .json(&payload);
         if let Some(tid) = take_id.filter(|t| !t.is_empty()) {
             req = req.header("X-Blurt-Take-Id", tid);
+        }
+        if !privacy.app.trim().is_empty() {
+            req = req.header("X-Blurt-App-Name", crate::team_cloud::uri_encode(privacy.app.trim()));
+        }
+        if !privacy.app_bundle.trim().is_empty() {
+            req = req.header("X-Blurt-App-Bundle", crate::team_cloud::uri_encode(privacy.app_bundle.trim()));
+        }
+        if let Some(eligible) = privacy.team_eligible {
+            req = req.header("X-Blurt-Team-Eligible", if eligible { "true" } else { "false" });
+        }
+        if let Some(reason) = privacy.team_exclude_reason.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.header("X-Blurt-Team-Exclude-Reason", reason);
         }
 
         let resp = match req.send().await {
@@ -384,6 +400,7 @@ pub fn transcribe(
     let total_chunks = chunks.len();
     let timeout = Duration::from_secs(60u64.saturating_mul(total_chunks.max(1) as u64).min(180));
     let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
+    let privacy_ctx = ctx.clone();
     let handle = rt().spawn(async move {
         let mut texts = Vec::with_capacity(total_chunks);
         for (idx, chunk) in chunks.into_iter().enumerate() {
@@ -394,7 +411,7 @@ pub fn transcribe(
                     tid.clone()
                 }
             });
-            match post_chunk(&chunk, language.as_deref(), &context_str, chunk_tid.as_deref(), &source_type).await {
+            match post_chunk(&chunk, language.as_deref(), &context_str, chunk_tid.as_deref(), &source_type, &privacy_ctx).await {
                 Ok(t) => {
                     if !t.is_empty() {
                         texts.push(t);
@@ -440,6 +457,7 @@ mod tests {
             hint: "Deploy note".into(),
             prior: "".into(),
             take_id: None,
+            ..Default::default()
         };
         assert_eq!(
             build_context(&ctx, &["Yapper".into(), "DashScope".into()]),

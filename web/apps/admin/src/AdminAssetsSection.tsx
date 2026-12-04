@@ -4,21 +4,21 @@ import { api, type TeamMember, type UsageLedgerRow, type VoiceAssetRow } from '.
 const PAGE_SIZES = [20, 50, 100];
 
 const TEAM_STATUS_LABELS: Record<string, string> = {
-  pending: '等待整理',
-  processing: '整理中',
+  pending: '待纳入团队动态',
+  processing: '汇总中',
   included: '已纳入团队动态',
-  excluded: '仅自己可见',
+  excluded: '未纳入团队动态',
   filtered_non_work: '非工作内容',
-  failed: '整理失败',
+  failed: '汇总失败',
 };
 
-const PERSONAL_STATUS_LABELS: Record<string, string> = {
-  pending: '待索引',
-  processing: '索引中',
-  indexed: '已索引',
-  skipped: '已跳过',
-  deleted: '已删除',
-  failed: '失败',
+const EXCLUDE_REASON_LABELS: Record<string, string> = {
+  user_disabled: '成员已关闭「将听写纳入团队动态」',
+  setting_off: '成员已关闭「将听写纳入团队动态」',
+  excluded_app: '来自排除的 App',
+  app_excluded: '来自排除的 App',
+  manual_exclude: '成员手动排除',
+  pre_feature: '「团队动态」上线前的记录',
 };
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -29,12 +29,12 @@ const SOURCE_LABELS: Record<string, string> = {
 
 const JOB_LABELS: Record<string, string> = {
   asr: '语音识别',
-  polish: '文本润色',
+  polish: '润色',
   translate: '翻译',
-  vision: '视觉',
+  vision: '图片识别',
   organize: '整理',
-  memory: '记忆提取',
-  vocab: '热词挖掘',
+  memory: '团队动态汇总',
+  vocab: '词库提取',
   report: '日报汇总',
 };
 
@@ -202,11 +202,11 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
 
   return (
     <section>
-      <h2>用量流水与语音记录</h2>
+      <h2>用量与语音记录</h2>
 
       <div className="card">
         <div className="table-head-bar">
-          <h3>企业语音记录</h3>
+          <h3>团队语音记录</h3>
           <div className="filter-bar">
             <select
               value={assetUserId}
@@ -241,15 +241,15 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
                 setAssetsPage(1);
               }}
             >
-              <option value="">全部团队状态</option>
-              <option value="pending">等待整理</option>
+              <option value="">全部状态</option>
+              <option value="pending">待纳入团队动态</option>
               <option value="included">已纳入团队动态</option>
-              <option value="excluded">仅自己可见</option>
+              <option value="excluded">未纳入团队动态</option>
               <option value="filtered_non_work">非工作内容</option>
             </select>
             <input
               type="search"
-              placeholder="搜索转写文本或应用…"
+              placeholder="搜索内容或 App…"
               value={assetQueryInput}
               onChange={(e) => setAssetQueryInput(e.target.value)}
             />
@@ -262,18 +262,17 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
             <tr>
               <th>时间</th>
               <th>成员</th>
-              <th>来源 / 应用</th>
+              <th>来源 / App</th>
               <th>文本</th>
-              <th>团队状态</th>
-              <th>个人记忆</th>
+              <th>团队动态</th>
               <th></th>
             </tr>
           </thead>
           <tbody>
             {assets.length === 0 && (
               <tr>
-                <td colSpan={7} className="muted">
-                  {assetsLoading ? '加载中…' : '暂无匹配记录'}
+                <td colSpan={6} className="muted">
+                  {assetsLoading ? '加载中…' : '暂无记录'}
                 </td>
               </tr>
             )}
@@ -301,11 +300,6 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
                       </span>
                     </td>
                     <td>
-                      <span className="badge">
-                        {PERSONAL_STATUS_LABELS[v.personal_memory_status || ''] || v.memory_status}
-                      </span>
-                    </td>
-                    <td>
                       <button
                         type="button"
                         className="btn-secondary small"
@@ -320,14 +314,14 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
                   </tr>
                   {isOpen && (
                     <tr className="detail-row">
-                      <td colSpan={7}>
+                      <td colSpan={6}>
                         <div className="asset-detail-grid">
                           <div>
                             <div className="muted small">识别原文</div>
                             <div className="detail-text">{v.raw_text || '—'}</div>
                           </div>
                           <div>
-                            <div className="muted small">润色 / 改正文本</div>
+                            <div className="muted small">最终文字</div>
                             <div className="detail-text">{v.corrected_text || v.polished_text || '—'}</div>
                           </div>
                           {v.team_summary && (
@@ -336,11 +330,19 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
                               <div className="detail-text">{v.team_summary}</div>
                             </div>
                           )}
-                          <div className="muted small">
-                            音频路径：<code>{v.audio_path || '—'}</code>
-                            {v.app_bundle ? ` · 应用标识：${v.app_bundle}` : ''}
-                            {v.team_exclude_reason ? ` · 排除原因：${v.team_exclude_reason}` : ''}
-                          </div>
+                          {(v.app_name || v.team_exclude_reason || v.audio_path) && (
+                            <div className="muted small">
+                              {[
+                                v.app_name ? `App：${v.app_name}` : '',
+                                v.team_exclude_reason
+                                  ? `未纳入原因：${EXCLUDE_REASON_LABELS[v.team_exclude_reason] || v.team_exclude_reason}`
+                                  : '',
+                                v.audio_path ? '已保存录音' : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </div>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -365,7 +367,7 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
 
       <div className="card mt">
         <div className="table-head-bar">
-          <h3>模型调用流水</h3>
+          <h3>模型调用记录</h3>
           <div className="filter-bar">
             <select
               value={ledgerUserId}
@@ -374,8 +376,8 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
                 setLedgerPage(1);
               }}
             >
-              <option value="">全部成员与系统</option>
-              <option value="system">仅系统后台</option>
+              <option value="">全部</option>
+              <option value="system">仅系统调用</option>
               {members.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.display_name || m.email}
@@ -389,7 +391,7 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
                 setLedgerPage(1);
               }}
             >
-              <option value="">全部任务</option>
+              <option value="">全部用途</option>
               {Object.entries(JOB_LABELS).map(([k, label]) => (
                 <option key={k} value={k}>
                   {label}
@@ -412,23 +414,23 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
               <th>时间</th>
               <th>成员</th>
               <th>模型</th>
-              <th>任务</th>
-              <th>Tokens</th>
-              <th>语音秒数</th>
+              <th>用途</th>
+              <th>Token</th>
+              <th>语音时长（秒）</th>
             </tr>
           </thead>
           <tbody>
             {ledger.length === 0 && (
               <tr>
                 <td colSpan={6} className="muted">
-                  {ledgerLoading ? '加载中…' : '暂无匹配记录'}
+                  {ledgerLoading ? '加载中…' : '暂无记录'}
                 </td>
               </tr>
             )}
             {ledger.map((u) => (
               <tr key={u.id}>
                 <td className="nowrap">{new Date(u.created_at).toLocaleString()}</td>
-                <td>{u.user_display_name || u.user_email || '系统后台'}</td>
+                <td>{u.user_display_name || u.user_email || '系统调用'}</td>
                 <td>
                   <code>{u.model}</code>
                 </td>

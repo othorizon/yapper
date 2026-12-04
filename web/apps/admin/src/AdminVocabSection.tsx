@@ -110,7 +110,7 @@ export function AdminVocabSection({ onNotice }: { onNotice: (msg: string) => voi
     <section>
       <h2>团队词库</h2>
       <p className="muted small">
-        团队词条会同步到成员听写词库作为识别提示；成员在本地移除后仅对自己隐藏，不影响他人。
+        团队词条会同步到成员词库，提高听写准确率。成员移除后仅对自己隐藏。
       </p>
 
       <div className="card">
@@ -119,13 +119,13 @@ export function AdminVocabSection({ onNotice }: { onNotice: (msg: string) => voi
           <input
             type="text"
             required
-            placeholder="词条名称（如 Hindsight）"
+            placeholder="词条（如 Notion、Kubernetes）"
             value={newTerm}
             onChange={(e) => setNewTerm(e.target.value)}
           />
           <input
             type="text"
-            placeholder="常见误听词，用逗号分隔（可选）"
+            placeholder="常被识别为（可选，逗号分隔）"
             value={newSoundsLike}
             onChange={(e) => setNewSoundsLike(e.target.value)}
           />
@@ -147,12 +147,12 @@ export function AdminVocabSection({ onNotice }: { onNotice: (msg: string) => voi
               }}
             >
               <option value="">全部来源</option>
-              <option value="team">自动总结</option>
+              <option value="team">自动提取</option>
               <option value="manual">手动添加</option>
             </select>
             <input
               type="search"
-              placeholder="搜索词条或误听词…"
+              placeholder="搜索词条…"
               value={queryInput}
               onChange={(e) => setQueryInput(e.target.value)}
             />
@@ -164,7 +164,7 @@ export function AdminVocabSection({ onNotice }: { onNotice: (msg: string) => voi
           <thead>
             <tr>
               <th>词条</th>
-              <th>常见误听词</th>
+              <th>常被识别为</th>
               <th>来源</th>
               <th>出现次数</th>
               <th>更新时间</th>
@@ -204,7 +204,7 @@ export function AdminVocabSection({ onNotice }: { onNotice: (msg: string) => voi
                     )}
                   </td>
                   <td>
-                    <span className="badge">{row.source === 'manual' ? '手动添加' : '自动总结'}</span>
+                    <span className="badge">{row.source === 'manual' ? '手动添加' : '自动提取'}</span>
                   </td>
                   <td>{row.seen}</td>
                   <td className="nowrap">{new Date(row.updated_at).toLocaleString()}</td>
@@ -260,18 +260,21 @@ export function AdminVocabSection({ onNotice }: { onNotice: (msg: string) => voi
             共 {total.toLocaleString()} 条 · 第 {page} / {totalPages} 页
           </span>
           <div className="pagination-controls">
-            <select
-              value={pageSize}
-              disabled={loading}
-              onChange={(e) => {
-                setPageSize(Number(e.target.value));
-                setPage(1);
-              }}
-            >
-              <option value={20}>20 条/页</option>
-              <option value={50}>50 条/页</option>
-              <option value={100}>100 条/页</option>
-            </select>
+            <label className="small muted inline-label">
+              每页
+              <select
+                value={pageSize}
+                disabled={loading}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setPage(1);
+                }}
+              >
+                <option value={20}>20</option>
+                <option value={50}>50</option>
+                <option value={100}>100</option>
+              </select>
+            </label>
             <button
               type="button"
               className="btn-secondary small"

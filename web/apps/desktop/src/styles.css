@@ -2910,3 +2910,25 @@ tr.conflict td:first-child {
   font-size: 12px;
   color: #b91c1c;
 }
+.st-sublist {
+  border-top: 1px solid var(--border, rgba(0, 0, 0, 0.08));
+  padding: 6px 0;
+}
+.st-subrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 14px;
+  font-size: 13px;
+}
+.dict-team-box {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-2, rgba(127, 127, 127, 0.08));
+}
+.dict-team-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}

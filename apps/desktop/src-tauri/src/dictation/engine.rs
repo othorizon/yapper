@@ -356,6 +356,7 @@ impl Take {
             before: self.context.as_ref().map(Context::asr_before).unwrap_or_default(),
             hint: self.context.as_ref().map(Context::hint).unwrap_or_default(),
             app: self.front.as_ref().map(display_name).unwrap_or_default(),
+            app_bundle: self.front.as_ref().map(|f| f.exe.clone()).unwrap_or_default(),
         }
     }
 }
@@ -2244,14 +2245,14 @@ impl Engine {
             // "Learned “X” · Undo": the word goes again
             "dictation.forget" => {
                 for t in arg.split('\n') {
-                    let _ = super::commands::dictation_words_edit("remove".into(), t.to_string(), None);
+                    let _ = super::commands::dictation_words_edit(self.app.clone(), "remove".into(), t.to_string(), None);
                 }
             }
             // "New word from your edit: X · Add to Words"
             "dictation.accept" => {
                 let terms: Vec<String> = arg.split('\n').filter(|t| !t.is_empty()).map(String::from).collect();
                 for t in &terms {
-                    let _ = super::commands::dictation_words_edit("accept".into(), t.clone(), None);
+                    let _ = super::commands::dictation_words_edit(self.app.clone(), "accept".into(), t.clone(), None);
                 }
                 say_learned(&self.app, &terms);
             }
@@ -2688,6 +2689,7 @@ pub(super) struct AsrCtx {
     pub(super) before: String,
     pub(super) hint: String,
     pub(super) app: String,
+    pub(super) app_bundle: String,
 }
 
 /// Takes one of whose pieces came back from a cut repetition loop (`looped`), and the take the speech worker hears now.
@@ -2765,12 +2767,16 @@ pub(super) fn recognise_with(
 ) -> Result<String, String> {
     // Team Cloud mode: call the Team Server ASR proxy directly in Rust (no uv / Python / local model loading).
     if crate::team_auth::current_credentials().is_some() {
+        let (eligible, reason) = super::memory_prefs::evaluate_dictation(&field.app_bundle, &field.app);
         let ctx = super::team_asr::Context {
             before: field.before.clone(),
             hint: field.hint.clone(),
             app: field.app.clone(),
+            app_bundle: field.app_bundle.clone(),
             prior: prior.to_string(),
             take_id: None,
+            team_eligible: Some(eligible),
+            team_exclude_reason: reason.map(String::from),
         };
         return super::team_asr::transcribe(wav, purpose, &ctx, give_up);
     }
@@ -3158,6 +3164,26 @@ fn deliver(app: &AppHandle, d: Done) -> Delivered {
     let into = now.as_ref().or(d.front.as_ref());
     let total_ms = d.stopped_at.elapsed().as_millis() as u64;
     history(&d, &p, &text, into, result, total_ms, polish_ms, &fitted);
+    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+        let app_bundle = into.map(|f| f.exe.clone()).unwrap_or_default();
+        let app_name = into.and_then(ins::app_name).unwrap_or_else(|| apps::stem(&app_bundle));
+        let (eligible, reason) = super::memory_prefs::evaluate_dictation(&app_bundle, &app_name);
+        let finalize_payload = json!({
+            "take_id": d.id,
+            "source_type": "dictation",
+            "raw_text": d.raw,
+            "polished_text": text,
+            "duration_ms": (d.duration * 1000.0).round() as i64,
+            "app_name": app_name,
+            "app_bundle": app_bundle,
+            "team_eligible": eligible,
+            "exclude_reason": reason.unwrap_or(""),
+            "timestamp": d.wall.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        });
+        tauri::async_runtime::spawn(async move {
+            let _ = crate::team_cloud::finalize_voice_asset(finalize_payload).await;
+        });
+    }
     // record.dictation.keep_audio off: the recording goes once the text is in (a failed take keeps its own for Retry)
     if !d.keep_audio {
         let _ = std::fs::remove_file(&d.wav);
@@ -3750,7 +3776,11 @@ fn polish_full_with(
         let ask = |structure: bool| -> Result<Value, String> {
             let stage = if structure { struct_stage } else { final_stage };
             let make_req = || -> Option<Value> {
-                let c = super::cloud::payload_with_meta("polish", take_id, source_type, Some(stage))?;
+                let mut c = super::cloud::payload_with_meta("polish", take_id, source_type, Some(stage))?;
+                let app_bundle = app.unwrap_or("");
+                let app_name = app.map(apps::stem).unwrap_or_default();
+                let (eligible, reason) = super::memory_prefs::evaluate_dictation(app_bundle, &app_name);
+                super::cloud::attach_privacy_meta(&mut c, &app_name, app_bundle, eligible, reason);
                 let mut req = if structure {
                     json!({"cmd": "structure", "text": raw, "timeout": budget * 2.0, "vocab": vocab(), "context": ctx, "cloud": c, "local_fallback": false})
                 } else {

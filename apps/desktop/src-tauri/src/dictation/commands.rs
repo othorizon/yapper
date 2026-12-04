@@ -601,7 +601,7 @@ pub fn dictation_words() -> Value {
 /// Edit the word list: `op` add (`term` may be "a, b, c") | remove | rename (`to`) | accept | reject | restore |
 /// suggest.
 #[tauri::command]
-pub fn dictation_words_edit(op: String, term: String, to: Option<String>) -> R<Value> {
+pub fn dictation_words_edit(app: AppHandle, op: String, term: String, to: Option<String>) -> R<Value> {
     use super::words;
     let mut d = vocab_doc();
     let changed = match op.as_str() {
@@ -615,15 +615,97 @@ pub fn dictation_words_edit(op: String, term: String, to: Option<String>) -> R<V
         _ => return Err(format!("unknown op {op}")),
     };
     if changed {
-        let p = vocab_path();
-        if let Some(dir) = p.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        let tmp = p.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&d).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
+        save_vocab_doc(&d)?;
+        spawn_vocab_sync(app);
     }
     Ok(json!({"changed": changed, "terms": words::listed(&d)}))
+}
+
+fn save_vocab_doc(d: &Value) -> R<()> {
+    let p = vocab_path();
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(d).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Triggers an asynchronous bidirectional vocabulary sync with Team Cloud when signed in.
+pub fn spawn_vocab_sync(app: AppHandle) {
+    if !crate::team_auth::is_signed_in() || crate::team_auth::gate_bypassed() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let _ = sync_words_impl(&app).await;
+    });
+}
+
+async fn sync_words_impl(app: &AppHandle) -> R<Value> {
+    use super::words;
+    if !crate::team_auth::is_signed_in() || crate::team_auth::gate_bypassed() {
+        return Ok(json!({"ok": true, "terms": words::listed(&vocab_doc())}));
+    }
+    let local_doc = vocab_doc();
+    let payload = json!({ "terms": words::payload_for_sync(&local_doc) });
+    let resp = crate::team_cloud::vocab_sync(payload)
+        .await
+        .map_err(|e| e.message)?;
+    let server_terms = resp["terms"].as_array().cloned().unwrap_or_default();
+    let server_overrides = resp["overrides"].as_array().cloned().unwrap_or_default();
+
+    let mut latest = vocab_doc();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let changed = words::merge_cloud_sync(&mut latest, &server_terms, &server_overrides, &now);
+    if changed {
+        save_vocab_doc(&latest)?;
+        let _ = app.emit("dictation://words-changed", json!({}));
+    }
+    Ok(json!({ "ok": true, "changed": changed, "terms": words::listed(&latest) }))
+}
+
+/// Synchronizes personal + team vocabulary with Team Cloud using tombstone-first conflict-free merge.
+#[tauri::command]
+pub async fn dictation_words_sync(app: AppHandle) -> R<Value> {
+    sync_words_impl(&app).await
+}
+
+/// Lists recent dictation apps (from local history + running apps) for the Excluded Apps picker in Settings.
+#[tauri::command(async)]
+pub fn dictation_recent_apps() -> Value {
+    let mut seen = std::collections::HashSet::<String>::new();
+    let mut out = Vec::<Value>::new();
+    let platform = super::memory_prefs::current_platform();
+
+    for e in super::history::entries() {
+        let bundle = e["bundle"].as_str().unwrap_or("").trim();
+        let app_raw = e["app"].as_str().unwrap_or("").trim();
+        let name = e["app_name"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| if !app_raw.is_empty() { Some(app_raw) } else { None })
+            .unwrap_or(bundle)
+            .trim();
+        let id = if !bundle.is_empty() { bundle } else { app_raw };
+        if id.is_empty() {
+            continue;
+        }
+        let key = super::apps::stem(id);
+        if key.is_empty() || !seen.insert(key) {
+            continue;
+        }
+        out.push(json!({
+            "platform": platform,
+            "id": id,
+            "name": if name.is_empty() { id } else { name },
+            "exe_path": e["exe_path"].as_str().unwrap_or(id),
+        }));
+        if out.len() >= 30 {
+            break;
+        }
+    }
+    json!({ "apps": out })
 }
 
 /// An app's icon as Windows shows it (the Dictation page's rows; the Mac shows the app's icon there), a PNG data URL, or

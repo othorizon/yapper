@@ -20,9 +20,10 @@
 import Foundation
 
 public struct VocabTerm: Equatable, Identifiable, Hashable {
-    /// manual (the user's own), learned (from a fix), project (the projects' names and keys), default (built in: the
-    /// product names nearly every user says, `DictationVocabulary.builtIn`) — both seeds, removable
-    public enum Source: String { case manual, learned, project, builtIn = "default" }
+    /// manual (the user's own), learned (from a fix), auto (mined from the user's own dictations), team (shared team
+    /// vocabulary), project (the projects' names and keys), default (built in: the product names nearly every user says,
+    /// `DictationVocabulary.builtIn`) — removable
+    public enum Source: String { case manual, learned, auto, team, project, builtIn = "default" }
     public enum State: String { case active, suggested, rejected, removed }
 
     public var term: String
@@ -146,12 +147,17 @@ public final class DictationVocabulary {
     public func suggestions() -> [VocabTerm] { load().filter { $0.state == .suggested } }
     /// The active words the user sees as theirs (added, learned, their projects'), in the file's order.
     public func userWords() -> [VocabTerm] { load().filter { $0.state == .active && $0.source != .builtIn } }
-    /// The Words tab's groups of the active words: the user's own (added, learned from their corrections) and their
-    /// projects' names and keys (seeded — shown apart, so nobody wonders whether they added them).
+    /// The Words tab's groups of the active words: the user's own (added, learned from their corrections, auto-mined)
+    /// and their projects' names and keys (seeded — shown apart, so nobody wonders whether they added them).
     public static func groups(_ all: [VocabTerm]) -> (own: [VocabTerm], projects: [VocabTerm], builtIn: [VocabTerm]) {
         let active = all.filter { $0.state == .active }
-        return (active.filter { $0.source == .manual || $0.source == .learned }, active.filter { $0.source == .project },
+        return (active.filter { $0.source == .manual || $0.source == .learned || $0.source == .auto },
+                active.filter { $0.source == .project },
                 active.filter { $0.source == .builtIn })
+    }
+    /// The active team-shared words (shown in their own Team section in the Words tab).
+    public static func team(_ all: [VocabTerm]) -> [VocabTerm] {
+        all.filter { $0.state == .active && $0.source == .team }
     }
     /// The active built-in words (the Words tab shows them on one folded line).
     public func builtInWords() -> [VocabTerm] { load().filter { $0.state == .active && $0.source == .builtIn } }
@@ -192,16 +198,90 @@ public final class DictationVocabulary {
         }
     }
 
-    /// Removes a word: a manual one goes; a seeded one is remembered as removed (never seeded again); a learned one as
-    /// rejected (never suggested again).
+    /// Removes a word: a manual one goes; a seeded, auto-mined, or team one is remembered as removed (never pushed back);
+    /// a learned one as rejected (never suggested again).
     public func remove(_ term: String) {
         edit { all in
             guard let i = DictationVocabulary.index(all, term) else { return }
             switch all[i].source {
             case .manual: all.remove(at: i)
-            case .project, .builtIn: all[i].state = .removed
+            case .project, .builtIn, .auto, .team: all[i].state = .removed
             case .learned: all[i].state = .rejected
             }
+        }
+    }
+
+    /// Normalizes a term identically to the Go server (`vocab.NormalizeTermKey`) for conflict-free sync.
+    public static func normalizeTermKey(_ s: String) -> String {
+        key(s.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Payload uploaded to `POST /api/v1/vocab/sync`.
+    public func payloadForCloudSync() -> [[String: Any]] {
+        load().map {
+            ["term": $0.term, "sounds_like": $0.soundsLike, "source": $0.source.rawValue,
+             "state": $0.state.rawValue, "hits": $0.hits, "seen": $0.seen]
+        }
+    }
+
+    /// Merges server terms and per-user overrides into local `vocabulary.json` without conflicts:
+    /// 1. Tombstone wins forever (`removed`/`rejected` locally or in server overrides).
+    /// 2. `manual` / `learned` terms are never downgraded to `auto` / `team`.
+    /// 3. `sounds_like` merges as a union; `hits` / `seen` take max.
+    /// 4. Server `auto` and `team` terms not tombstoned locally are added cleanly.
+    @discardableResult
+    public func mergeCloudSync(serverTerms: [TeamVocabTerm], serverOverrides: [TeamVocabOverride], now: Date = Date()) -> Bool {
+        edit { all in
+            let original = all
+            var byKey: [String: Int] = [:]
+            for (idx, item) in all.enumerated() {
+                byKey[Self.normalizeTermKey(item.term)] = idx
+            }
+            var serverTombstones: [String: VocabTerm.State] = [:]
+            for ov in serverOverrides {
+                let k = ov.termKey.isEmpty ? Self.normalizeTermKey(ov.term) : ov.termKey
+                guard !k.isEmpty else { continue }
+                if ov.state == "removed" || ov.state == "rejected" {
+                    let st: VocabTerm.State = ov.state == "rejected" ? .rejected : .removed
+                    serverTombstones[k] = st
+                    if let idx = byKey[k] {
+                        all[idx].state = st
+                    } else if !ov.term.isEmpty {
+                        byKey[k] = all.count
+                        all.append(VocabTerm(term: ov.term, soundsLike: ov.extraSoundsLike, source: .auto, state: st, added: now, hits: ov.hits, seen: 0))
+                    }
+                }
+            }
+            for st in serverTerms {
+                let t = st.term.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !t.isEmpty else { continue }
+                let k = st.termKey.isEmpty ? Self.normalizeTermKey(t) : st.termKey
+                guard !k.isEmpty else { continue }
+                if serverTombstones[k] != nil { continue }
+                let src: VocabTerm.Source = {
+                    if st.scope == "team" || st.source == "team" { return .team }
+                    return VocabTerm.Source(rawValue: st.source) ?? .auto
+                }()
+                let state: VocabTerm.State = st.state == "suggested" ? .suggested : .active
+                if let idx = byKey[k] {
+                    if all[idx].state == .removed || all[idx].state == .rejected {
+                        continue // local tombstone wins forever
+                    }
+                    // Merge sounds_like union and max hits/seen; never downgrade manual/learned
+                    for s in st.soundsLike where !s.isEmpty && s != all[idx].term && !all[idx].soundsLike.contains(s) {
+                        all[idx].soundsLike.append(s)
+                    }
+                    all[idx].hits = max(all[idx].hits, st.hits)
+                    all[idx].seen = max(all[idx].seen, st.seen)
+                    if all[idx].state == .suggested && state == .active {
+                        all[idx].state = .active
+                    }
+                } else {
+                    byKey[k] = all.count
+                    all.append(VocabTerm(term: t, soundsLike: st.soundsLike.filter { $0 != t }, source: src, state: state, added: now, hits: st.hits, seen: st.seen))
+                }
+            }
+            return all != original
         }
     }
 

@@ -808,3 +808,17 @@
 "main.project.delete_confirm.message" = "项目中的事项会移到未归类，项目共享也会随之停止。此操作无法撤销。";
 "main.project.delete_confirm.action" = "删除项目";
 "main.project.deleted" = "已删除「%@」";
+
+/* 云端听写历史、录音播放与团队可见性 */
+"main.dictation.team_status.included" = "已纳入团队动态";
+"main.dictation.team_status.pending" = "待纳入团队动态";
+"main.dictation.team_status.excluded" = "未纳入团队动态";
+"main.dictation.from_cloud" = "来自其他设备";
+"main.dictation.team.remove" = "移出团队动态";
+"main.dictation.team.make_private" = "不纳入团队动态";
+"main.dictation.team.share" = "纳入团队动态";
+"main.dictation.team.exclude_app" = "不将「%@」的听写纳入团队动态";
+"main.dictation.audio.play" = "播放录音";
+"main.dictation.audio.stop" = "停止";
+"main.dictation.audio.loading" = "正在加载录音…";
+"main.dictation.retry_delete" = "重试";

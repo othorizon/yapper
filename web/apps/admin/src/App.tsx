@@ -236,13 +236,13 @@ export default function App() {
             概览与额度
           </button>
           <button className={tab === 'items' ? 'active' : ''} onClick={() => setTab('items')}>
-            项目与待办
+            项目与事项
           </button>
           <button className={tab === 'reports' ? 'active' : ''} onClick={() => setTab('reports')}>
             团队日报
           </button>
           <button className={tab === 'mcp' ? 'active' : ''} onClick={() => setTab('mcp')}>
-            MCP 接入
+            MCP 访问
           </button>
           <button
             className={`nav-item-row ${tab === 'downloads' ? 'active' : ''}`}

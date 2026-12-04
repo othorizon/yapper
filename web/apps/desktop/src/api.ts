@@ -419,7 +419,32 @@ export interface DictationEntry {
   terms_applied?: string[];
   item?: string | null;
   item_uid?: string | null;
+  /** synthesized from Team Cloud (recorded on another device) */
+  from_cloud?: boolean;
+  cloud_has_audio?: boolean;
+  team_memory_status?: 'pending' | 'processing' | 'included' | 'excluded' | 'filtered_non_work' | 'failed' | string;
+  team_exclude_reason?: string;
+  team_summary?: string;
   [k: string]: unknown;
+}
+
+export interface ExcludedApp {
+  platform: 'macos' | 'windows' | 'linux' | string;
+  id: string;
+  name: string;
+}
+
+export interface MemoryPrefs {
+  share_dictation_to_team: boolean;
+  excluded_apps: ExcludedApp[];
+  updated_at?: string;
+}
+
+export interface RecentDictationApp {
+  platform: string;
+  id: string;
+  name: string;
+  exe_path: string;
 }
 /** A word in $BLURT_HOME/dictation/vocabulary.json (dictation_vocab.py; the Mac's VocabTerm) */
 export interface VocabTerm {
@@ -543,7 +568,17 @@ export const api = {
   /** the dictation key pressed in Blurt's own window: the key hook doesn't hear those (engine.rs `forward_key`) */
   dictationKey: (code: string, down: boolean) => invoke<void>('dictation_key_forward', { code, down }),
   dictationHistory: () => invoke<DictationHistory>('dictation_history'),
+  dictationHistorySync: () => invoke<{ ok: boolean; synced: number }>('dictation_history_sync'),
   dictationEdit: (edit: DictationEdit) => invoke<{ ok: boolean; deleted?: DictationEntry[] }>('dictation_history_edit', { edit }),
+  dictationCommitDelete: (ids: string[]) =>
+    invoke<{ ok: boolean; deleted?: number; error_kind?: 'offline' | 'timeout' | 'server'; error?: string }>(
+      'dictation_history_commit_delete',
+      { ids },
+    ),
+  dictationSetTeamVisibility: (takeId: string, teamEligible: boolean) =>
+    invoke<{ ok: boolean; asset?: Record<string, unknown> }>('dictation_history_set_team_visibility', { takeId, teamEligible }),
+  dictationAudioUrl: (takeId: string) =>
+    invoke<{ ok: boolean; download_url: string; expires_in_seconds: number }>('dictation_history_audio_url', { takeId }),
   dictationItem: (id: string, project: string | null, lang: string) =>
     invoke<{ item: { id: string; uid: string; title?: string; already?: boolean } }>('dictation_history_item', { id, project, lang }),
   dictationRetry: (id: string) => invoke<{ entry: DictationEntry }>('dictation_retry', { id }),
@@ -652,6 +687,11 @@ export const api = {
   dictationWords: () => invoke<{ terms: VocabTerm[] }>('dictation_words'),
   dictationWordsEdit: (op: 'add' | 'remove' | 'rename' | 'accept' | 'reject' | 'restore' | 'suggest', term: string, to?: string) =>
     invoke<Record<string, unknown>>('dictation_words_edit', { op, term, to: to ?? null }),
+  dictationWordsSync: () => invoke<{ ok: boolean; changed?: boolean; terms: VocabTerm[] }>('dictation_words_sync'),
+  dictationRecentApps: () => invoke<{ apps: RecentDictationApp[] }>('dictation_recent_apps'),
+  memoryPrefsGet: () => invoke<{ ok: boolean; prefs: MemoryPrefs }>('team_memory_prefs_get'),
+  memoryPrefsUpdate: (payload: Partial<MemoryPrefs>) =>
+    invoke<{ ok: boolean; prefs: MemoryPrefs }>('team_memory_prefs_update', { payload }),
   feedbackSend: (ids: string[], context: boolean, preview = false) => invoke<Record<string, any>>('feedback_send', { ids, context, preview }),
   /** Volcengine Speech: App ID + Access Token, tested on a short clip, kept as one Credential Manager item */
   cloudConnectSpeech: (appId: string, token: string) =>

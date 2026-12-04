@@ -20,6 +20,7 @@ pub mod words;
 pub mod cloud;
 pub mod commands;
 pub mod history;
+pub mod memory_prefs;
 #[cfg(dict)]
 pub mod engine;
 #[cfg(windows)]

@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -601,9 +602,20 @@ func headerAny(r *http.Request, names ...string) string {
 	return ""
 }
 
+func decodeHeaderValue(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || !strings.Contains(v, "%") {
+		return v
+	}
+	if decoded, err := url.PathUnescape(v); err == nil {
+		return strings.TrimSpace(decoded)
+	}
+	return v
+}
+
 func extractPrivacyHeaders(r *http.Request) (appName, appBundle string, teamEligible *bool, excludeReason string) {
-	appName = headerAny(r, "X-Blurt-App-Name", "X-Yapper-App-Name")
-	appBundle = headerAny(r, "X-Blurt-App-Bundle", "X-Yapper-App-Bundle")
+	appName = decodeHeaderValue(headerAny(r, "X-Blurt-App-Name", "X-Yapper-App-Name"))
+	appBundle = decodeHeaderValue(headerAny(r, "X-Blurt-App-Bundle", "X-Yapper-App-Bundle"))
 	excludeReason = headerAny(r, "X-Blurt-Team-Exclude-Reason", "X-Yapper-Team-Exclude-Reason")
 	raw := strings.ToLower(headerAny(r, "X-Blurt-Team-Eligible", "X-Yapper-Team-Eligible"))
 	if raw == "false" || raw == "0" || raw == "no" {

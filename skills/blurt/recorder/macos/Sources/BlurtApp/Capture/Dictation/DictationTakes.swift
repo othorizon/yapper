@@ -591,6 +591,27 @@ extension Dictation {
             }
             if !r.voiceDropped.isEmpty { entry.voiceDropped = r.voiceDropped }
             DictationHistory.shared.append(entry, always: labKeep)
+            if TeamAuthStore.currentCredentials() != nil {
+                let appDisplay = AppNames.name(for: bundle, running: app) ?? ""
+                let privacy = TeamMemoryStore.evaluateDictation(bundle: bundle, appName: appDisplay)
+                var finalizePayload: [String: Any] = [
+                    "take_id": id,
+                    "source_type": "dictation",
+                    "raw_text": r.asrText,
+                    "polished_text": text,
+                    "duration_ms": Int((take.duration * 1000).rounded()),
+                    "app_name": appDisplay,
+                    "app_bundle": bundle ?? "",
+                    "team_eligible": privacy.eligible,
+                    "timestamp": ISO8601DateFormatter().string(from: take.started),
+                ]
+                if let reason = privacy.reason, !reason.isEmpty { finalizePayload["exclude_reason"] = reason }
+                if let m = r.asrModel, !m.isEmpty { finalizePayload["asr_model"] = m }
+                if let m = r.model, !m.isEmpty { finalizePayload["polish_model"] = m }
+                Task.detached(priority: .utility) {
+                    _ = try? await TeamAPI.finalizeVoiceAsset(payload: finalizePayload)
+                }
+            }
             Task { @MainActor in OSSStore.shared.scheduleSync() }
             if !terms.isEmpty { DispatchQueue.global(qos: .utility).async { DictationVocabulary.shared.recordHits(terms) } }
             if result == .pasted, let f = field, let loc = at { DictationWatch.shared.start(field: f, inserted: text, location: loc) }

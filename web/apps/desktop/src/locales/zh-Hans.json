@@ -1283,5 +1283,21 @@
   "settings.account.mcp.last_used": "上次使用：{a}",
   "settings.account.mcp.revoke": "移除",
   "main.toast.downloaded": "已保存到「下载」：{name}",
-  "main.toast.download_failed": "无法保存到「下载」"
+  "main.toast.download_failed": "无法保存到「下载」",
+  "dictation_page.play_audio": "播放录音",
+  "dictation_page.delete_failed_offline": "离线时无法删除，请检查网络后重试。",
+  "dictation_page.delete_failed_timeout": "删除超时，请检查网络后重试。",
+  "dictation_page.retry_delete": "重试",
+  "dictation_page.team.status.private": "未纳入团队动态",
+  "dictation_page.team.status.pending": "待纳入团队动态",
+  "dictation_page.team.status.included": "已纳入团队动态",
+  "dictation_page.team.make_private": "不纳入团队动态",
+  "dictation_page.team.remove": "移出团队动态",
+  "dictation_page.team.made_private": "已移出团队动态",
+  "dictation_page.team.restored": "已纳入团队动态",
+  "dictation_page.team.exclude_app": "不将「{app}」的听写纳入团队动态",
+  "dictation_page.team.app_excluded": "「{app}」的听写不再纳入团队动态",
+  "dictation_words.team": "团队词库",
+  "dictation_words.source.auto": "来自你的听写",
+  "dictation_words.source.team": "团队词库"
 }

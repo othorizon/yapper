@@ -205,6 +205,8 @@ export const ENTRIES: Entry[] = (() => {
     row('dictation.translate_model', 'dictation.translation', 'models.uses.translate'),
     row('dictation.history_saved', 'dictation.data', 'dictation.history.saved', { detail: 'dictation.history.saved.detail' }),
     row('dictation.keep_audio', 'dictation.data', 'dictation.history.keep_audio', { detail: 'dictation.history.keep_audio.detail' }),
+    row('dictation.share_work_activity', 'dictation.data', 'dictation.team_activity.title', { detail: 'dictation.team_activity.detail' }),
+    row('dictation.excluded_apps', 'dictation.data', 'dictation.excluded_apps.title', { detail: 'dictation.excluded_apps.detail' }),
     row('dictation.models', 'dictation.data', 'dictation.models.section', { detail: 'dictation.models.detail' }),
     // Text & Translation
     row('screentext.allow', 'screentext.copy', 'screentext.allow', { detail: 'screentext.allow.detail' }),

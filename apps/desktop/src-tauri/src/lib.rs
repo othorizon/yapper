@@ -1463,6 +1463,13 @@ pub fn run() {
             if matches!(ev, WindowEvent::Focused(true)) && w.label() == "main" {
                 team_auth::on_window_focus(w.app_handle());
                 team_sync::pull_if_stale(w.app_handle(), 5);
+                if team_auth::is_signed_in() && !team_auth::gate_bypassed() {
+                    let h = w.app_handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = team_cloud::memory_prefs_get().await;
+                        let _ = dictation::commands::dictation_words_sync(h).await;
+                    });
+                }
             }
             if matches!(ev, WindowEvent::ThemeChanged(_)) {
                 tray::retint(w.app_handle());
@@ -1503,6 +1510,8 @@ pub fn run() {
             dictation::commands::dictation_key_forward,
             dictation::commands::dictation_words,
             dictation::commands::dictation_words_edit,
+            dictation::commands::dictation_words_sync,
+            dictation::commands::dictation_recent_apps,
             dictation::commands::dictation_mics,
             dictation::commands::app_icon,
             dictation::commands::cloud_summary,
@@ -1511,6 +1520,10 @@ pub fn run() {
             dictation::commands::cloud_disconnect,
             dictation::history::dictation_history,
             dictation::history::dictation_history_edit,
+            dictation::history::dictation_history_sync,
+            dictation::history::dictation_history_commit_delete,
+            dictation::history::dictation_history_set_team_visibility,
+            dictation::history::dictation_history_audio_url,
             dictation::history::dictation_history_item,
             dictation::history::dictation_retry,
             onboarding::onboarding_get,
@@ -1710,6 +1723,10 @@ pub fn run() {
             team_cloud::team_mcp_tokens_create,
             team_cloud::team_mcp_tokens_revoke,
             team_cloud::team_voice_finalize,
+            team_cloud::team_memory_prefs_get,
+            team_cloud::team_memory_prefs_update,
+            team_cloud::team_voice_audio_url,
+            team_cloud::team_voice_set_visibility,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Blurt");

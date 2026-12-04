@@ -10,8 +10,8 @@ function todayLocalISO(): string {
 }
 
 const STATUS_TEXT: Record<string, string> = {
-  updating: '更新中',
-  finalized: '已定稿',
+  updating: '持续更新',
+  finalized: '已生成',
   empty: '暂无记录',
 };
 
@@ -114,7 +114,7 @@ export function DailyReportsSection({
             className="btn-secondary small"
             onClick={() => setShowMarkdown((v) => !v)}
           >
-            {showMarkdown ? '结构视图' : 'Markdown 原文'}
+            {showMarkdown ? '预览' : 'Markdown 原文'}
           </button>
           <button
             type="button"
@@ -154,7 +154,7 @@ export function DailyReportsSection({
             />
           </label>
           <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-            <option value="">全部可见项目与动态</option>
+            <option value="">全部项目</option>
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name} ({p.key})
@@ -188,14 +188,14 @@ export function DailyReportsSection({
             {showMarkdown ? (
               <pre className="code-block mt">{report.content_md}</pre>
             ) : !hasAny ? (
-              <p className="muted mt">所选范围内暂无已纳入团队动态的工作记录。</p>
+              <p className="muted mt">所选范围内暂无团队动态。</p>
             ) : (
               <div className="mt">
-                <SectionBlock title="核心完成与交付" entries={report.sections.completed} />
-                <SectionBlock title="推进中工作" entries={report.sections.in_progress} />
-                <SectionBlock title="关键技术决策与讨论" entries={report.sections.decisions} />
-                <SectionBlock title="风险与阻塞项" entries={report.sections.risks} />
-                <SectionBlock title="工作动态明细" entries={report.sections.activity} />
+                <SectionBlock title="已完成" entries={report.sections.completed} />
+                <SectionBlock title="进行中" entries={report.sections.in_progress} />
+                <SectionBlock title="决策与讨论" entries={report.sections.decisions} />
+                <SectionBlock title="风险与问题" entries={report.sections.risks} />
+                <SectionBlock title="工作动态" entries={report.sections.activity} />
               </div>
             )}
           </div>
