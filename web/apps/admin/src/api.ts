@@ -129,6 +129,8 @@ export interface VoiceAssetRow {
   id: string;
   take_id: string;
   user_id: string;
+  user_email?: string;
+  user_display_name?: string;
   timestamp: string;
   source_type: string;
   audio_path: string;
@@ -137,17 +139,113 @@ export interface VoiceAssetRow {
   corrected_text?: string;
   duration_ms: number;
   memory_status: string;
+  app_name?: string;
+  app_bundle?: string;
+  personal_memory_status?: string;
+  team_memory_status?: string;
+  team_exclude_reason?: string;
+  team_summary?: string;
 }
 
 export interface UsageLedgerRow {
   id: string;
+  user_id?: string | null;
   user_email: string;
   user_display_name: string;
   model: string;
   job_type: string;
+  prompt_tokens?: number;
+  completion_tokens?: number;
   total_tokens: number;
   asr_seconds: number;
+  take_id?: string;
   created_at: string;
+}
+
+export interface PagedResponse<T> {
+  ok: boolean;
+  total: number;
+  page: number;
+  page_size: number;
+  items?: T[];
+}
+
+export interface VoiceAssetQuery {
+  page?: number;
+  page_size?: number;
+  user_id?: string;
+  source_type?: string;
+  personal_memory_status?: string;
+  team_memory_status?: string;
+  q?: string;
+  from?: string;
+  to?: string;
+}
+
+export interface UsageLedgerQuery {
+  page?: number;
+  page_size?: number;
+  user_id?: string;
+  job_type?: string;
+  model?: string;
+  from?: string;
+  to?: string;
+}
+
+export interface ReportEntry {
+  text: string;
+  author_id?: string;
+  author_name?: string;
+  project_id?: string;
+  project_name?: string;
+  source_ref?: string;
+  timestamp?: string;
+}
+
+export interface ReportSections {
+  completed: ReportEntry[];
+  in_progress: ReportEntry[];
+  decisions: ReportEntry[];
+  risks: ReportEntry[];
+  activity: ReportEntry[];
+}
+
+export interface DailyReportData {
+  start_date: string;
+  end_date: string;
+  timezone: string;
+  status: string;
+  project_id?: string;
+  member?: string;
+  content_md: string;
+  sections: ReportSections;
+  generated_at: string;
+}
+
+export interface TeamVocabRow {
+  id: string;
+  scope: 'team' | 'user';
+  term: string;
+  term_key: string;
+  sounds_like: string[];
+  source: 'manual' | 'learned' | 'auto' | 'team';
+  state: 'active' | 'suggested';
+  hits: number;
+  seen: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export function buildQueryString(params?: Record<string, string | number | undefined | null>): string {
+  if (!params) return '';
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null) continue;
+    const s = String(v).trim();
+    if (s !== '') qs.set(k, s);
+  }
+  const str = qs.toString();
+  return str ? `?${str}` : '';
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -231,8 +329,43 @@ export const api = {
     default_text: string;
     default_vision: string;
   }) => request<{ provider: ProviderSettings }>('/api/v1/admin/provider', { method: 'PUT', body: JSON.stringify(payload) }),
-  adminUsageLedger: () => request<{ entries: UsageLedgerRow[] }>('/api/v1/admin/usage/ledger'),
-  adminVoiceAssets: () => request<{ assets: VoiceAssetRow[] }>('/api/v1/admin/assets/voice'),
+  adminUsageLedger: (params?: UsageLedgerQuery) =>
+    request<{ entries: UsageLedgerRow[]; total: number; page: number; page_size: number }>(
+      `/api/v1/admin/usage/ledger${buildQueryString(params as Record<string, string | number | undefined>)}`,
+    ),
+  adminVoiceAssets: (params?: VoiceAssetQuery) =>
+    request<{ assets: VoiceAssetRow[]; total: number; page: number; page_size: number }>(
+      `/api/v1/admin/assets/voice${buildQueryString(params as Record<string, string | number | undefined>)}`,
+    ),
+
+  getDailyReport: (params?: { date?: string; start_date?: string; end_date?: string; project_id?: string; member?: string }) =>
+    request<{ report: DailyReportData }>(
+      `/api/v1/reports/daily${buildQueryString(params)}`,
+    ),
+  refreshDailyReport: (payload?: { date?: string; project_id?: string; member?: string }) =>
+    request<{ report: DailyReportData }>('/api/v1/reports/daily/refresh', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
+
+  adminListTeamVocab: (params?: { page?: number; page_size?: number; q?: string; source?: string }) =>
+    request<{ terms: TeamVocabRow[]; total: number; page: number; page_size: number }>(
+      `/api/v1/admin/vocab/team${buildQueryString(params)}`,
+    ),
+  adminCreateTeamVocab: (payload: { term: string; sounds_like?: string[] }) =>
+    request<{ term: TeamVocabRow }>('/api/v1/admin/vocab/team', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  adminUpdateTeamVocab: (id: string, payload: { term?: string; sounds_like?: string[]; state?: string }) =>
+    request<{ term: TeamVocabRow }>(`/api/v1/admin/vocab/team/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  adminDeleteTeamVocab: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/admin/vocab/team/${id}`, {
+      method: 'DELETE',
+    }),
 };
 
 export function buildMCPClientConfig(endpoint: string, tokenPlaceholder = '<YOUR_MCP_TOKEN>'): string {

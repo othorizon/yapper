@@ -13,6 +13,8 @@ import (
 	"github.com/blurt/team-server/internal/auth"
 	"github.com/blurt/team-server/internal/collab"
 	"github.com/blurt/team-server/internal/httpx"
+	"github.com/blurt/team-server/internal/memory"
+	"github.com/blurt/team-server/internal/reports"
 	"github.com/blurt/team-server/internal/storage"
 )
 
@@ -22,11 +24,19 @@ const ProtocolVersion = "2025-03-26"
 type Server struct {
 	collab  *collab.Service
 	storage *storage.Service
+	memory  *memory.Service
+	reports *reports.Service
 }
 
 // NewServer constructs the Streamable HTTP MCP handler.
 func NewServer(collabSvc *collab.Service, storeSvc *storage.Service) *Server {
 	return &Server{collab: collabSvc, storage: storeSvc}
+}
+
+// SetMemoryAndReports attaches the Hindsight memory and daily reports services for memory MCP tools.
+func (s *Server) SetMemoryAndReports(memSvc *memory.Service, reportSvc *reports.Service) {
+	s.memory = memSvc
+	s.reports = reportSvc
 }
 
 // RegisterRoutes mounts the Streamable HTTP MCP endpoint (caller wraps with auth.RequireMCPToken).
@@ -345,6 +355,48 @@ func (s *Server) callTool(ctx context.Context, u *auth.Principal, name string, r
 		}
 		return map[string]any{"count": len(items), "markdown": md.String()}, false
 
+	case "recall_memory":
+		if s.memory == nil {
+			return map[string]any{"error": "memory service is not configured"}, true
+		}
+		var args memory.RecallParams
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]any{"error": "invalid arguments: " + err.Error()}, true
+		}
+		res, err := s.memory.RecallMemory(ctx, u.UserID, args)
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		return res, false
+
+	case "get_team_daily_report":
+		if s.reports == nil {
+			return map[string]any{"error": "daily report service is not configured"}, true
+		}
+		var args reports.QueryParams
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]any{"error": "invalid arguments: " + err.Error()}, true
+		}
+		res, err := s.reports.QueryReport(ctx, u.UserID, args)
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		return res, false
+
+	case "save_memory_note":
+		if s.memory == nil {
+			return map[string]any{"error": "memory service is not configured"}, true
+		}
+		var args memory.SaveNoteParams
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]any{"error": "invalid arguments: " + err.Error()}, true
+		}
+		res, err := s.memory.SaveMemoryNote(ctx, u.UserID, args)
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		return res, false
+
 	default:
 		return map[string]any{"error": errors.New("unknown tool: " + name).Error()}, true
 	}
@@ -441,6 +493,52 @@ func toolDefinitions() []map[string]any {
 					"uids":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"project_id": map[string]any{"type": "string"},
 					"state":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				},
+			},
+		},
+		{
+			"name":        "recall_memory",
+			"description": "Recall personal or ACL-authorized team historical memories (facts or multi-hop reflect synthesis) across dictations, voice memos, and items.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"query"},
+				"properties": map[string]any{
+					"query":      map[string]any{"type": "string"},
+					"scope":      map[string]any{"type": "string", "enum": []string{"mine", "team", "all"}},
+					"project_id": map[string]any{"type": "string"},
+					"member":     map[string]any{"type": "string"},
+					"start_date": map[string]any{"type": "string"},
+					"end_date":   map[string]any{"type": "string"},
+					"mode":       map[string]any{"type": "string", "enum": []string{"facts", "reflect"}},
+					"limit":      map[string]any{"type": "integer"},
+				},
+			},
+		},
+		{
+			"name":        "get_team_daily_report",
+			"description": "Query pre-aggregated team, project, or member daily/multi-day work progress reports with ACL filtering.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"date":       map[string]any{"type": "string"},
+					"start_date": map[string]any{"type": "string"},
+					"end_date":   map[string]any{"type": "string"},
+					"project_id": map[string]any{"type": "string"},
+					"member":     map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			"name":        "save_memory_note",
+			"description": "Save a curated finding or decision into personal memory (scope=mine) or a writable shared project memory (scope=project).",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"content"},
+				"properties": map[string]any{
+					"content":    map[string]any{"type": "string"},
+					"scope":      map[string]any{"type": "string", "enum": []string{"mine", "project"}},
+					"project_id": map[string]any{"type": "string"},
+					"title":      map[string]any{"type": "string"},
 				},
 			},
 		},

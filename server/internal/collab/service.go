@@ -104,6 +104,12 @@ type Item struct {
 	UpdatedAt   time.Time       `json:"updated_at"`
 }
 
+// ItemChangeHook is notified asynchronously when an item is created, updated, deleted, or its visibility changes.
+type ItemChangeHook func(itemID string, deleted bool)
+
+// ProjectChangeHook is notified asynchronously when a project's sharing visibility changes.
+type ProjectChangeHook func(projectID string)
+
 // Service manages cloud projects, items, and two-level ACL sharing.
 type Service struct {
 	pool            *pgxpool.Pool
@@ -111,6 +117,8 @@ type Service struct {
 	auth            *auth.Service
 	publicBaseURL   string
 	handoffTokenTTL time.Duration
+	onItemChange    ItemChangeHook
+	onProjectChange ProjectChangeHook
 }
 
 // NewService constructs a collaboration service.
@@ -128,6 +136,24 @@ func (s *Service) SetHandoffConfig(authSvc *auth.Service, publicBaseURL string, 
 	s.auth = authSvc
 	s.publicBaseURL = strings.TrimRight(strings.TrimSpace(publicBaseURL), "/")
 	s.handoffTokenTTL = tokenTTL
+}
+
+// SetMemoryHooks registers callbacks invoked when items or project shares mutate.
+func (s *Service) SetMemoryHooks(onItem ItemChangeHook, onProject ProjectChangeHook) {
+	s.onItemChange = onItem
+	s.onProjectChange = onProject
+}
+
+func (s *Service) notifyItem(itemID string, deleted bool) {
+	if s.onItemChange != nil && itemID != "" {
+		s.onItemChange(itemID, deleted)
+	}
+}
+
+func (s *Service) notifyProject(projectID string) {
+	if s.onProjectChange != nil && projectID != "" {
+		s.onProjectChange(projectID)
+	}
 }
 
 // CreateProjectInput creates a private cloud project.
@@ -289,7 +315,11 @@ func (s *Service) UpsertProjectShare(ctx context.Context, ownerID uuid.UUID, pro
 	if _, err := tx.Exec(ctx, `UPDATE projects SET visibility = 'shared', updated_at = now() WHERE id = $1`, projectID); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.notifyProject(projectID)
+	return nil
 }
 
 // RemoveProjectShare revokes a member's share on a project and reverts visibility to private if no shares remain.
@@ -317,7 +347,11 @@ func (s *Service) RemoveProjectShare(ctx context.Context, ownerID uuid.UUID, pro
 	`, projectID); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.notifyProject(projectID)
+	return nil
 }
 
 // ListProjectShares returns all shares on a project (owner or member with read access).
@@ -428,6 +462,7 @@ func (s *Service) CreateItem(ctx context.Context, userID uuid.UUID, in CreateIte
 	if err != nil {
 		return nil, err
 	}
+	s.notifyItem(id, false)
 	return s.GetItem(ctx, userID, id)
 }
 
@@ -670,6 +705,7 @@ func (s *Service) UpdateItem(ctx context.Context, userID uuid.UUID, itemID strin
 	if tag.RowsAffected() == 0 {
 		return nil, ErrVersionConflict
 	}
+	s.notifyItem(itemID, state == "discarded")
 	return s.GetItem(ctx, userID, itemID)
 }
 
@@ -683,6 +719,9 @@ func (s *Service) DeleteItem(ctx context.Context, userID uuid.UUID, itemID strin
 		return ErrForbidden
 	}
 	_, err = s.pool.Exec(ctx, `UPDATE items SET deleted_at = now(), updated_at = now() WHERE id = $1`, itemID)
+	if err == nil {
+		s.notifyItem(itemID, true)
+	}
 	return err
 }
 
@@ -717,7 +756,11 @@ func (s *Service) UpsertItemShare(ctx context.Context, ownerID uuid.UUID, itemID
 	if _, err := tx.Exec(ctx, `UPDATE items SET visibility = 'shared', updated_at = now() WHERE id = $1`, itemID); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.notifyItem(itemID, false)
+	return nil
 }
 
 // RemoveItemShare revokes a member's share on an item.
@@ -745,7 +788,11 @@ func (s *Service) RemoveItemShare(ctx context.Context, ownerID uuid.UUID, itemID
 	`, itemID); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.notifyItem(itemID, false)
+	return nil
 }
 
 // ListItemShares returns all direct shares on an item.

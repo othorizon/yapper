@@ -1,6 +1,9 @@
 package config
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"strconv"
@@ -38,11 +41,12 @@ type Config struct {
 	DefaultASRSecondsLimit int64
 
 	// Bailian (DashScope) provider defaults
-	DashScopeBaseURL   string
-	DashScopeAPIKey    string
-	DefaultASRModel    string
-	DefaultTextModel   string
-	DefaultVisionModel string
+	DashScopeBaseURL      string
+	DashScopeAPIKey       string
+	DefaultASRModel       string
+	DefaultTextModel      string
+	DefaultVisionModel    string
+	DefaultEmbeddingModel string
 
 	// Alibaba Cloud OSS (server-exclusive credentials for presigning & voice asset archival)
 	OSSRegion          string
@@ -52,6 +56,15 @@ type Config struct {
 	OSSAccessKeySecret string
 	OSSPresignTTL      time.Duration
 	OSSPrefix          string
+
+	// Hindsight memory sidecar, daily reports & background workers
+	HindsightBaseURL        string
+	HindsightInternalToken  string
+	TeamTimezone            string
+	DailyReportFinalizeHour int
+	MemoryWindowIdle        time.Duration
+	MemoryWindowMaxSpan     time.Duration
+	MemoryWorkerEnabled     bool
 
 	// Worker tuning
 	AssetWorkers    int
@@ -81,18 +94,41 @@ func Load() (*Config, error) {
 		DefaultASRSecondsLimit: envInt64("DEFAULT_ASR_SECONDS_LIMIT", 360_000),
 		DashScopeBaseURL:       strings.TrimRight(envStr("DASHSCOPE_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"), "/"),
 		DashScopeAPIKey:        envStr("DASHSCOPE_API_KEY", ""),
-		DefaultASRModel:        envStr("DEFAULT_ASR_MODEL", "qwen3-asr-flash"),
-		DefaultTextModel:       envStr("DEFAULT_TEXT_MODEL", "deepseek-v4.1-flash"),
-		DefaultVisionModel:     envStr("DEFAULT_VISION_MODEL", "qwen3.6-flash"),
-		OSSRegion:              envStr("OSS_REGION", "cn-hangzhou"),
-		OSSEndpoint:            strings.TrimRight(envStr("OSS_ENDPOINT", "https://oss-cn-hangzhou.aliyuncs.com"), "/"),
-		OSSBucket:              envStr("OSS_BUCKET", ""),
-		OSSAccessKeyID:         envStr("OSS_ACCESS_KEY_ID", ""),
-		OSSAccessKeySecret:     envStr("OSS_ACCESS_KEY_SECRET", ""),
-		OSSPresignTTL:          time.Duration(envInt("OSS_PRESIGN_TTL_SECONDS", 600)) * time.Second,
-		OSSPrefix:              strings.Trim(envStr("OSS_PREFIX", ""), "/"),
-		AssetWorkers:           envInt("ASSET_WORKERS", 4),
-		OrganizeWorkers:        envInt("ORGANIZE_WORKERS", 2),
+		DefaultASRModel:         envStr("DEFAULT_ASR_MODEL", "qwen3-asr-flash"),
+		DefaultTextModel:        envStr("DEFAULT_TEXT_MODEL", "deepseek-v4.1-flash"),
+		DefaultVisionModel:      envStr("DEFAULT_VISION_MODEL", "qwen3.6-flash"),
+		DefaultEmbeddingModel:   envStr("DEFAULT_EMBEDDING_MODEL", "text-embedding-v3"),
+		OSSRegion:               envStr("OSS_REGION", "cn-hangzhou"),
+		OSSEndpoint:             strings.TrimRight(envStr("OSS_ENDPOINT", "https://oss-cn-hangzhou.aliyuncs.com"), "/"),
+		OSSBucket:               envStr("OSS_BUCKET", ""),
+		OSSAccessKeyID:          envStr("OSS_ACCESS_KEY_ID", ""),
+		OSSAccessKeySecret:      envStr("OSS_ACCESS_KEY_SECRET", ""),
+		OSSPresignTTL:           time.Duration(envInt("OSS_PRESIGN_TTL_SECONDS", 600)) * time.Second,
+		OSSPrefix:               strings.Trim(envStr("OSS_PREFIX", ""), "/"),
+		HindsightBaseURL:        strings.TrimRight(envStr("HINDSIGHT_BASE_URL", ""), "/"),
+		HindsightInternalToken:  envStr("HINDSIGHT_INTERNAL_TOKEN", ""),
+		TeamTimezone:            envStr("TEAM_TIMEZONE", "Asia/Shanghai"),
+		DailyReportFinalizeHour: envInt("DAILY_REPORT_FINALIZE_HOUR", 2),
+		MemoryWindowIdle:        time.Duration(envInt("MEMORY_WINDOW_IDLE_MINUTES", 10)) * time.Minute,
+		MemoryWindowMaxSpan:     time.Duration(envInt("MEMORY_WINDOW_MAX_SPAN_MINUTES", 15)) * time.Minute,
+		MemoryWorkerEnabled:     envBool("MEMORY_WORKER_ENABLED", true),
+		AssetWorkers:            envInt("ASSET_WORKERS", 4),
+		OrganizeWorkers:         envInt("ORGANIZE_WORKERS", 2),
+	}
+
+	if cfg.HindsightInternalToken == "" {
+		mac := hmac.New(sha256.New, []byte(cfg.EncryptionKey))
+		mac.Write([]byte("yapper-hindsight-internal-llm-v1"))
+		cfg.HindsightInternalToken = "blt_int_" + hex.EncodeToString(mac.Sum(nil))[:32]
+	}
+	if cfg.DailyReportFinalizeHour < 0 || cfg.DailyReportFinalizeHour > 23 {
+		cfg.DailyReportFinalizeHour = 2
+	}
+	if cfg.MemoryWindowIdle < time.Second {
+		cfg.MemoryWindowIdle = 10 * time.Minute
+	}
+	if cfg.MemoryWindowMaxSpan < cfg.MemoryWindowIdle {
+		cfg.MemoryWindowMaxSpan = 15 * time.Minute
 	}
 
 	if cfg.Port <= 0 || cfg.Port > 65535 {

@@ -82,6 +82,13 @@ func (m *memOSS) GetObject(ctx context.Context, key string) ([]byte, string, err
 	return d, "image/png", nil
 }
 
+func (m *memOSS) DeleteObject(ctx context.Context, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.objects, key)
+	return nil
+}
+
 func (m *memOSS) HasKey(key string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()

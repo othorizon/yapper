@@ -145,3 +145,51 @@ func (s *Service) CanUserAccessSharedFile(ctx context.Context, userID uuid.UUID,
 	}
 	return false, rows.Err()
 }
+
+// ListAccessibleProjectIDs returns all non-deleted project IDs owned by or shared with userID.
+func (s *Service) ListAccessibleProjectIDs(ctx context.Context, userID uuid.UUID) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.id
+		FROM projects p
+		WHERE p.deleted_at IS NULL
+		  AND (p.owner_id = $1 OR EXISTS (
+		      SELECT 1 FROM project_shares ps WHERE ps.project_id = p.id AND ps.target_user_id = $1
+		  ))
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// ListDirectlySharedItemIDs returns non-deleted item IDs directly shared with userID via item_shares.
+func (s *Service) ListDirectlySharedItemIDs(ctx context.Context, userID uuid.UUID) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT i.id
+		FROM items i
+		JOIN item_shares s ON s.item_id = i.id
+		WHERE i.deleted_at IS NULL AND s.target_user_id = $1
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}

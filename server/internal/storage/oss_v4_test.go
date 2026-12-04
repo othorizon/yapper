@@ -2,7 +2,9 @@ package storage
 
 import (
 	"bytes"
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -176,3 +178,44 @@ func TestUserPrefixIsolation(t *testing.T) {
 		t.Fatalf("expected sanitized extension, got %q", key2)
 	}
 }
+
+func TestOSSV4DeleteObjectIdempotent(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Method != http.MethodDelete {
+			t.Errorf("expected DELETE, got %s", r.Method)
+		}
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "OSS4-HMAC-SHA256 Credential=LTAI5tTestKey/") {
+			t.Errorf("missing OSS4 auth header: %q", r.Header.Get("Authorization"))
+		}
+		if calls == 1 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	// Point HTTPClient transport to the httptest server regardless of virtual host.
+	c := NewOSSV4Client("cn-hangzhou", "http://oss-cn-hangzhou.aliyuncs.com", "my-team-bucket", "LTAI5tTestKey", "TestSecret123")
+	srvURL, _ := url.Parse(srv.URL)
+	c.HTTPClient = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			req2 := req.Clone(req.Context())
+			req2.URL.Scheme = srvURL.Scheme
+			req2.URL.Host = srvURL.Host
+			return http.DefaultTransport.RoundTrip(req2)
+		}),
+	}
+	if err := c.DeleteObject(context.Background(), "users/u1/asr-audio/2026/12/04/take-1.wav"); err != nil {
+		t.Fatalf("first DeleteObject failed: %v", err)
+	}
+	if err := c.DeleteObject(context.Background(), "users/u1/asr-audio/2026/12/04/take-1.wav"); err != nil {
+		t.Fatalf("404 DeleteObject should be idempotent, got: %v", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

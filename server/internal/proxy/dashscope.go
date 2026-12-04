@@ -159,6 +159,64 @@ func (s *Service) ChatCompletion(ctx context.Context, userID uuid.UUID, model, j
 	return text, usage, nil
 }
 
+// SystemChatCompletion invokes DashScope for background system workers (memory/vocab/report).
+// Consumption is recorded to usage_ledger with user_id=NULL and never deducts member personal quota.
+func (s *Service) SystemChatCompletion(ctx context.Context, model, jobType string, messages any, maxTokens int, jsonMode bool) (string, UsageMetrics, error) {
+	prov, err := s.users.GetProviderSettings(ctx)
+	if err != nil {
+		return "", UsageMetrics{}, err
+	}
+	if prov.APIKey == "" {
+		return "", UsageMetrics{}, ErrProviderNotConfigured
+	}
+	if strings.TrimSpace(model) == "" {
+		model = prov.DefaultText
+	}
+	if maxTokens <= 0 {
+		maxTokens = 2048
+	}
+	if strings.TrimSpace(jobType) == "" {
+		jobType = "memory"
+	}
+	payload := map[string]any{
+		"model":           model,
+		"messages":        messages,
+		"stream":          false,
+		"max_tokens":      maxTokens,
+		"temperature":     0.1,
+		"enable_thinking": false,
+	}
+	if jsonMode {
+		payload["response_format"] = map[string]any{"type": "json_object"}
+	}
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return "", UsageMetrics{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, prov.BaseURL+"/chat/completions", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return "", UsageMetrics{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+prov.APIKey)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return "", UsageMetrics{}, err
+	}
+	defer resp.Body.Close()
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return "", UsageMetrics{}, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", UsageMetrics{}, fmt.Errorf("upstream dashscope HTTP %d: %s", resp.StatusCode, truncate(string(respBytes), 400))
+	}
+	text, usage := parseChatResponse(respBytes)
+	_ = s.users.RecordSystemUsage(ctx, nil, model, jobType, "", usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens)
+	return text, usage, nil
+}
+
 // DashScopeNativeURL maps https://host/compatible-mode/v1 -> https://host/api/v1/services/aigc/multimodal-generation/generation.
 func DashScopeNativeURL(baseURL string) string {
 	b := strings.TrimRight(baseURL, "/")

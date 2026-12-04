@@ -1,0 +1,583 @@
+package server_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/blurt/team-server/internal/config"
+	"github.com/blurt/team-server/internal/db"
+	"github.com/blurt/team-server/internal/memory"
+	"github.com/blurt/team-server/internal/server"
+)
+
+type mockHindsightServer struct {
+	mu           sync.Mutex
+	docs         map[string]map[string]memory.DocumentItem // bank -> docID -> doc
+	deletedCalls []string
+	lastTags     []string
+	lastMatch    string
+	srv          *httptest.Server
+}
+
+func newMockHindsightServer() *mockHindsightServer {
+	m := &mockHindsightServer{
+		docs: map[string]map[string]memory.DocumentItem{},
+	}
+	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		path := strings.TrimPrefix(r.URL.Path, "/v1/default/banks/")
+		parts := strings.Split(path, "/")
+		if len(parts) < 2 {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		bank := parts[0]
+		if m.docs[bank] == nil {
+			m.docs[bank] = map[string]memory.DocumentItem{}
+		}
+		switch {
+		case r.Method == http.MethodPost && len(parts) == 2 && parts[1] == "memories":
+			var body struct {
+				Items []memory.DocumentItem `json:"items"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			for _, it := range body.Items {
+				m.docs[bank][it.DocumentID] = it
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"success":true}`))
+
+		case r.Method == http.MethodDelete && len(parts) == 3 && parts[1] == "documents":
+			docID := parts[2]
+			delete(m.docs[bank], docID)
+			m.deletedCalls = append(m.deletedCalls, bank+"/"+docID)
+			w.WriteHeader(http.StatusNoContent)
+
+		case r.Method == http.MethodPost && len(parts) == 3 && parts[1] == "memories" && parts[2] == "recall":
+			var req struct {
+				Query     string   `json:"query"`
+				Tags      []string `json:"tags"`
+				TagsMatch string   `json:"tags_match"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			m.lastTags = append([]string{}, req.Tags...)
+			m.lastMatch = req.TagsMatch
+			allowed := map[string]bool{}
+			for _, tg := range req.Tags {
+				allowed[tg] = true
+			}
+			results := make([]map[string]any, 0)
+			for _, doc := range m.docs[bank] {
+				if len(allowed) > 0 {
+					hit := false
+					for _, dt := range doc.Tags {
+						if allowed[dt] {
+							hit = true
+							break
+						}
+					}
+					if !hit {
+						continue
+					}
+				}
+				results = append(results, map[string]any{
+					"id":             "fact_" + doc.DocumentID,
+					"text":           doc.Content,
+					"document_id":    doc.DocumentID,
+					"occurred_start": doc.Timestamp,
+					"tags":           doc.Tags,
+					"score":          0.92,
+					"metadata":       doc.Metadata,
+				})
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": results})
+
+		case r.Method == http.MethodPost && len(parts) == 2 && parts[1] == "reflect":
+			var req struct {
+				Query     string   `json:"query"`
+				Tags      []string `json:"tags"`
+				TagsMatch string   `json:"tags_match"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			m.lastTags = append([]string{}, req.Tags...)
+			m.lastMatch = req.TagsMatch
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"text":     fmt.Sprintf("Reflect synthesis for %q across %d docs in %s", req.Query, len(m.docs[bank]), bank),
+				"based_on": []any{},
+			})
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	return m
+}
+
+func (m *mockHindsightServer) Close() { m.srv.Close() }
+
+func (m *mockHindsightServer) HasDoc(bank, docID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.docs[bank] == nil {
+		return false
+	}
+	_, ok := m.docs[bank][docID]
+	return ok
+}
+
+func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
+	dbURL := os.Getenv("TEST_DATABASE_URL")
+	if dbURL == "" {
+		dbURL = "postgres://blurt:blurt_dev_password@127.0.0.1:54329/blurt_team?sslmode=disable"
+	}
+	ctx := context.Background()
+	pool, err := db.Connect(ctx, dbURL)
+	if err != nil {
+		t.Skipf("PostgreSQL not reachable at %s (%v); start via `docker compose up -d postgres`", dbURL, err)
+	}
+	defer pool.Close()
+
+	// Fresh schema + migration
+	_, _ = pool.Exec(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`)
+	if err := db.Migrate(ctx, pool); err != nil {
+		t.Fatalf("Migrate failed: %v", err)
+	}
+
+	// Verify pre-feature isolation rule directly: insert an older row & simulate migration update logic
+	mockHS := newMockHindsightServer()
+	defer mockHS.Close()
+
+	mockDashScope := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sk-hindsight-test" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/embeddings") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data":  []map[string]any{{"embedding": []float64{0.1, 0.2, 0.3}, "index": 0}},
+				"usage": map[string]any{"prompt_tokens": 18, "total_tokens": 18},
+			})
+			return
+		}
+		// Work signal extraction prompt
+		if strings.Contains(string(raw), "work_items") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{"message": map[string]any{
+						"content": `{"work_items":[{"take_id":"take-work-1","summary":"Alice 调整了 OSS 分片上传阈值为 16MB 并补充了超时重试"}],"vocab":[{"term":"Hindsight","sounds_like":["handinsight"]}]}`,
+					}},
+				},
+				"usage": map[string]any{"prompt_tokens": 120, "completion_tokens": 45, "total_tokens": 165},
+			})
+			return
+		}
+		// Daily report polish or generic chat
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": "## 2026-12-04 团队日报\n- Alice 调整了 OSS 分片上传阈值为 16MB"}},
+			},
+			"usage": map[string]any{"prompt_tokens": 90, "completion_tokens": 30, "total_tokens": 120},
+		})
+	}))
+	defer mockDashScope.Close()
+
+	cfg := &config.Config{
+		Port:                    8080,
+		PublicBaseURL:           "http://127.0.0.1:8080",
+		JWTSigningKey:           "test-jwt-secret-hindsight",
+		EncryptionKey:           "test-enc-secret-hindsight",
+		InitialAdminEmails:      map[string]struct{}{"alice@company.com": {}},
+		DevLocalAuth:            true,
+		AccessTokenTTL:          15 * time.Minute,
+		RefreshTokenTTL:         30 * 24 * time.Hour,
+		DesktopCodeTTL:          60 * time.Second,
+		HandoffTokenTTL:         24 * time.Hour,
+		DefaultTokenLimit:       50_000_000,
+		DefaultASRSecondsLimit:  360_000,
+		DashScopeBaseURL:        mockDashScope.URL,
+		DashScopeAPIKey:         "sk-hindsight-test",
+		DefaultASRModel:         "qwen3-asr-flash",
+		DefaultTextModel:        "deepseek-v4.1-flash",
+		DefaultVisionModel:      "qwen3.6-flash",
+		DefaultEmbeddingModel:   "text-embedding-v3",
+		HindsightBaseURL:        mockHS.srv.URL,
+		HindsightInternalToken:  "blt_int_test_token_123",
+		TeamTimezone:            "Asia/Shanghai",
+		DailyReportFinalizeHour: 2,
+		MemoryWindowIdle:        10 * time.Minute,
+		MemoryWindowMaxSpan:     15 * time.Minute,
+		MemoryWorkerEnabled:     false, // deterministic manual triggers in tests
+		OSSPresignTTL:           10 * time.Minute,
+		AssetWorkers:            2,
+		OrganizeWorkers:         1,
+	}
+
+	ossMock := newMemOSS()
+	app := server.NewApp(cfg, pool, ossMock, nil)
+	defer app.Close()
+
+	ts := httptest.NewServer(app.Router)
+	defer ts.Close()
+
+	doJSON := func(method, path, token string, body any) (int, map[string]any) {
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequest(method, ts.URL+path, rdr)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// 1. Login Alice (admin) & Bob (member)
+	code, aliceLogin := doJSON("POST", "/api/v1/auth/dev-login", "", map[string]any{"email": "alice@company.com", "display_name": "Alice"})
+	if code != 200 {
+		t.Fatalf("alice login failed: %d %v", code, aliceLogin)
+	}
+	aliceToken := aliceLogin["tokens"].(map[string]any)["access_token"].(string)
+	aliceID := aliceLogin["user"].(map[string]any)["id"].(string)
+
+	code, bobLogin := doJSON("POST", "/api/v1/auth/dev-login", "", map[string]any{"email": "bob@company.com", "display_name": "Bob"})
+	if code != 200 {
+		t.Fatalf("bob login failed: %d %v", code, bobLogin)
+	}
+	bobToken := bobLogin["tokens"].(map[string]any)["access_token"].(string)
+	bobID := bobLogin["user"].(map[string]any)["id"].(string)
+
+	// 2. Test Internal Metered LLM & Embedding Proxy (rejects bad token, accepts valid token, logs user_id=NULL, zero user quota deduction)
+	code, _ = doJSON("POST", "/internal/llm/v1/chat/completions", "wrong-token", map[string]any{
+		"messages": []map[string]string{{"role": "user", "content": "hi"}},
+	})
+	if code != 401 {
+		t.Fatalf("expected 401 for bad internal token, got %d", code)
+	}
+	code, _ = doJSON("POST", "/internal/llm/v1/chat/completions", cfg.HindsightInternalToken, map[string]any{
+		"messages": []map[string]string{{"role": "user", "content": "extract entities"}},
+	})
+	if code != 200 {
+		t.Fatalf("internal chat proxy failed: %d", code)
+	}
+	code, _ = doJSON("POST", "/internal/llm/v1/embeddings", cfg.HindsightInternalToken, map[string]any{
+		"input": "OSS multipart threshold",
+	})
+	if code != 200 {
+		t.Fatalf("internal embeddings proxy failed: %d", code)
+	}
+	// Verify Alice's personal token_used is still 0
+	_, aliceBoot := doJSON("GET", "/api/v1/bootstrap", aliceToken, nil)
+	if aliceBoot["quota"].(map[string]any)["token_used"].(float64) != 0 {
+		t.Fatalf("expected system internal calls NOT to deduct Alice quota, got %v", aliceBoot["quota"])
+	}
+	// Verify admin usage ledger shows system entries with user_id=system & job_type=memory
+	code, sysLedger := doJSON("GET", "/api/v1/admin/usage/ledger?user_id=system&job_type=memory&page=1&page_size=20", aliceToken, nil)
+	if code != 200 || sysLedger["total"].(float64) < 2 {
+		t.Fatalf("expected >=2 system memory ledger entries, got %d %v", code, sysLedger)
+	}
+
+	// 3. Test Memory Privacy Prefs (default empty blacklist, then add WeChat)
+	code, prefsResp := doJSON("GET", "/api/v1/memory/prefs", aliceToken, nil)
+	if code != 200 {
+		t.Fatalf("get prefs failed: %d %v", code, prefsResp)
+	}
+	prefsObj := prefsResp["prefs"].(map[string]any)
+	if prefsObj["share_dictation_to_team"] != true || len(prefsObj["excluded_apps"].([]any)) != 0 {
+		t.Fatalf("unexpected default prefs: %v", prefsObj)
+	}
+	code, prefsResp = doJSON("PUT", "/api/v1/memory/prefs", aliceToken, map[string]any{
+		"share_dictation_to_team": true,
+		"excluded_apps": []map[string]string{
+			{"platform": "macos", "id": "com.tencent.xinWeChat", "name": "微信"},
+		},
+	})
+	if code != 200 || len(prefsResp["prefs"].(map[string]any)["excluded_apps"].([]any)) != 1 {
+		t.Fatalf("update prefs failed: %d %v", code, prefsResp)
+	}
+
+	// 4. Ingest 3 dictations for Alice:
+	//    a) blacklisted app (WeChat) -> immediately team_memory_status=excluded
+	//    b) private chat in Notes -> team_memory_status=filtered_non_work after episode worker
+	//    c) work progress in Cursor -> team_memory_status=included + team_summary + Hindsight team doc
+	now := time.Now().UTC()
+	_, _ = doJSON("POST", "/api/v1/assets/voice/finalize", aliceToken, map[string]any{
+		"take_id":       "take-wechat-1",
+		"source_type":   "dictation",
+		"raw_text":      "周末去超市买菜",
+		"polished_text": "周末去超市买菜。",
+		"app_name":      "微信",
+		"app_bundle":    "com.tencent.xinWeChat",
+		"timestamp":     now.Format(time.RFC3339),
+	})
+	_, _ = doJSON("POST", "/api/v1/assets/voice/finalize", aliceToken, map[string]any{
+		"take_id":       "take-personal-1",
+		"source_type":   "dictation",
+		"raw_text":      "今晚吃什么好呢",
+		"polished_text": "今晚吃什么好呢？",
+		"app_name":      "Notes",
+		"app_bundle":    "com.apple.Notes",
+		"timestamp":     now.Add(10 * time.Second).Format(time.RFC3339),
+	})
+	// Archive WAV audio for take-work-1 so we can also test OSS deletion & presigned playback URL
+	wavKey := fmt.Sprintf("users/%s/asr-audio/%s/take-work-1.wav", aliceID, now.Format("2006/01/02"))
+	_, _ = ossMock.PutObject(ctx, wavKey, "audio/wav", testWAVBytes())
+	_, _ = doJSON("POST", "/api/v1/assets/voice/finalize", aliceToken, map[string]any{
+		"take_id":       "take-work-1",
+		"source_type":   "dictation",
+		"raw_text":      "把 OSS 分片上传阈值调成了 16MB 并集成了 handinsight",
+		"polished_text": "把 OSS 分片上传阈值调成了 16MB 并集成了 handinsight。",
+		"audio_path":    wavKey,
+		"app_name":      "Cursor",
+		"app_bundle":    "com.todesktop.cursor",
+		"timestamp":     now.Add(20 * time.Second).Format(time.RFC3339),
+	})
+
+	// Run episode processing immediately (forceFlush=true)
+	if err := app.Memory.ProcessPendingEpisodes(ctx, true); err != nil {
+		t.Fatalf("ProcessPendingEpisodes failed: %v", err)
+	}
+
+	// Verify states via member sync API
+	code, syncResp := doJSON("GET", "/api/v1/assets/voice?source_type=dictation", aliceToken, nil)
+	if code != 200 || syncResp["total"].(float64) != 3 {
+		t.Fatalf("expected 3 dictations in member sync, got %d %v", code, syncResp)
+	}
+	byTake := map[string]map[string]any{}
+	for _, raw := range syncResp["assets"].([]any) {
+		row := raw.(map[string]any)
+		byTake[row["take_id"].(string)] = row
+	}
+	if byTake["take-wechat-1"]["team_memory_status"] != "excluded" || byTake["take-wechat-1"]["team_exclude_reason"] != "app_excluded" {
+		t.Fatalf("expected wechat excluded, got %v", byTake["take-wechat-1"])
+	}
+	if byTake["take-personal-1"]["team_memory_status"] != "filtered_non_work" {
+		t.Fatalf("expected personal chat filtered_non_work, got %v", byTake["take-personal-1"])
+	}
+	if byTake["take-work-1"]["team_memory_status"] != "included" || byTake["take-work-1"]["team_summary"] == "" {
+		t.Fatalf("expected work dictation included with summary, got %v", byTake["take-work-1"])
+	}
+	workTeamDoc := byTake["take-work-1"]["team_doc_id"].(string)
+	if !mockHS.HasDoc(memory.TeamBankID, workTeamDoc) {
+		t.Fatalf("expected Hindsight team_workspace to contain %s", workTeamDoc)
+	}
+
+	// Test presigned audio playback URL (owner succeeds, Bob gets 404)
+	code, audioResp := doJSON("GET", "/api/v1/assets/voice/take-work-1/audio-url", aliceToken, nil)
+	if code != 200 || !strings.Contains(audioResp["download_url"].(string), "take-work-1.wav") {
+		t.Fatalf("expected owner presigned audio url, got %d %v", code, audioResp)
+	}
+	code, _ = doJSON("GET", "/api/v1/assets/voice/take-work-1/audio-url", bobToken, nil)
+	if code != 404 {
+		t.Fatalf("expected Bob to be denied Alice's dictation audio (404), got %d", code)
+	}
+
+	// 5. Create Alice's private project + shared project with Bob, sync items & test MCP ACL!
+	_, privProj := doJSON("POST", "/api/v1/projects", aliceToken, map[string]any{"name": "SecretRoadmap", "key": "SEC"})
+	privProjID := privProj["project"].(map[string]any)["id"].(string)
+	_, privItem := doJSON("POST", "/api/v1/items", aliceToken, map[string]any{
+		"project_id": privProjID,
+		"title":      "Private M&A negotiation notes",
+		"kind":       "task",
+		"body_md":    "Confidential details only for Alice",
+	})
+	privItemID := privItem["item"].(map[string]any)["id"].(string)
+	_ = app.Memory.SyncItem(ctx, privItemID)
+
+	_, sharedProj := doJSON("POST", "/api/v1/projects", aliceToken, map[string]any{"name": "YapperCore", "key": "CORE"})
+	sharedProjID := sharedProj["project"].(map[string]any)["id"].(string)
+	_, _ = doJSON("PUT", "/api/v1/projects/"+sharedProjID+"/shares", aliceToken, map[string]any{
+		"target_user_id": bobID,
+		"permission":     "read",
+	})
+	_, sharedItem := doJSON("POST", "/api/v1/items", aliceToken, map[string]any{
+		"project_id": sharedProjID,
+		"title":      "Upgrade pgvector index",
+		"kind":       "feature",
+		"state":      "done",
+		"body_md":    "Switched docker-compose to pgvector:pg17",
+	})
+	sharedItemID := sharedItem["item"].(map[string]any)["id"].(string)
+	_ = app.Memory.SyncItem(ctx, sharedItemID)
+
+	// Mint MCP token for Bob
+	_, bobMCPResp := doJSON("POST", "/api/v1/auth/mcp-tokens", bobToken, map[string]any{"name": "bob-cli"})
+	bobMCPToken := bobMCPResp["token"].(string)
+
+	callMCP := func(mcpTok, tool string, args map[string]any) (int, map[string]any) {
+		code, resp := doJSON("POST", "/mcp", mcpTok, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": tool, "arguments": args},
+		})
+		return code, resp
+	}
+
+	// Bob recalls team memory -> sees public work dictation & shared project item, NEVER Alice's private project
+	code, mcpRecall := callMCP(bobMCPToken, "recall_memory", map[string]any{"query": "OSS pgvector", "scope": "team"})
+	if code != 200 {
+		t.Fatalf("MCP recall_memory failed: %d %v", code, mcpRecall)
+	}
+	recallText := mcpRecall["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if strings.Contains(recallText, "Private M&A") || !strings.Contains(recallText, "OSS") {
+		t.Fatalf("unexpected Bob recall_memory output (ACL check failed): %s", recallText)
+	}
+	if mockHS.lastMatch != "any_strict" {
+		t.Fatalf("expected Hindsight recall tags_match=any_strict, got %q", mockHS.lastMatch)
+	}
+
+	// Bob explicitly requesting Alice's private project_id must fail (isError: true)
+	_, privRecall := callMCP(bobMCPToken, "recall_memory", map[string]any{"query": "secret", "scope": "team", "project_id": privProjID})
+	if privRecall["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("expected Bob accessing Alice private project via recall_memory to error, got %v", privRecall)
+	}
+
+	// Bob has only READ permission on sharedProj -> save_memory_note(scope=project) must fail; scope=mine succeeds
+	_, saveDenied := callMCP(bobMCPToken, "save_memory_note", map[string]any{
+		"content": "Attempted write to read-only project", "scope": "project", "project_id": sharedProjID,
+	})
+	if saveDenied["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("expected read-only member save_memory_note to fail, got %v", saveDenied)
+	}
+	_, saveMine := callMCP(bobMCPToken, "save_memory_note", map[string]any{
+		"title": "Personal tip", "content": "Remember to test pgvector", "scope": "mine",
+	})
+	if saveMine["result"].(map[string]any)["isError"] != false {
+		t.Fatalf("expected personal save_memory_note to succeed, got %v", saveMine)
+	}
+
+	// 6. Daily report generation, finalization, HTTP query & MCP get_team_daily_report
+	today := app.Reports.TodayDate()
+	if err := app.Reports.GenerateDailyReport(ctx, today, true); err != nil {
+		t.Fatalf("GenerateDailyReport failed: %v", err)
+	}
+	if !mockHS.HasDoc(memory.TeamBankID, "daily_report:"+today) {
+		t.Fatalf("expected finalized daily report doc in Hindsight")
+	}
+	code, rptHTTP := doJSON("GET", "/api/v1/reports/daily?date="+today, bobToken, nil)
+	if code != 200 {
+		t.Fatalf("GET /api/v1/reports/daily failed: %d %v", code, rptHTTP)
+	}
+	rptMD := rptHTTP["report"].(map[string]any)["content_md"].(string)
+	if !strings.Contains(rptMD, "16MB") || !strings.Contains(rptMD, "Upgrade pgvector index") || strings.Contains(rptMD, "Private M&A") {
+		t.Fatalf("unexpected Bob daily report content:\n%s", rptMD)
+	}
+	_, rptMCP := callMCP(bobMCPToken, "get_team_daily_report", map[string]any{"date": today})
+	if rptMCP["result"].(map[string]any)["isError"] != false {
+		t.Fatalf("MCP get_team_daily_report failed: %v", rptMCP)
+	}
+
+	// 7. Single-item team removal (PATCH) & Idempotent Delete (DELETE + OSS cleanup + tombstone)
+	code, patchResp := doJSON("PATCH", "/api/v1/assets/voice/take-work-1", aliceToken, map[string]any{"team_eligible": false})
+	if code != 200 || patchResp["asset"].(map[string]any)["team_memory_status"] != "excluded" {
+		t.Fatalf("PATCH team_eligible=false failed: %d %v", code, patchResp)
+	}
+	// Give async retract goroutine a moment and verify team doc deleted from Hindsight
+	time.Sleep(100 * time.Millisecond)
+	if mockHS.HasDoc(memory.TeamBankID, workTeamDoc) {
+		t.Fatalf("expected team doc %s retracted from Hindsight after PATCH", workTeamDoc)
+	}
+
+	// Delete take-work-1 -> deletes OSS audio, writes tombstone, idempotent on second call
+	code, del1 := doJSON("DELETE", "/api/v1/assets/voice/take-work-1", aliceToken, nil)
+	if code != 200 || del1["ok"] != true {
+		t.Fatalf("first DELETE failed: %d %v", code, del1)
+	}
+	if ossMock.HasKey(wavKey) {
+		t.Fatalf("expected OSS key %s to be deleted", wavKey)
+	}
+	code, del2 := doJSON("DELETE", "/api/v1/assets/voice/take-work-1", aliceToken, nil)
+	if code != 200 || del2["ok"] != true {
+		t.Fatalf("duplicate DELETE must be idempotent 200, got %d %v", code, del2)
+	}
+	code, delMissing := doJSON("DELETE", "/api/v1/assets/voice/non-existent-take", aliceToken, nil)
+	if code != 200 || delMissing["ok"] != true {
+		t.Fatalf("missing take DELETE must be idempotent 200, got %d %v", code, delMissing)
+	}
+	// Multi-device tombstone check
+	code, tombResp := doJSON("GET", "/api/v1/assets/voice?source_type=dictation&include_deleted=true", aliceToken, nil)
+	if code != 200 {
+		t.Fatalf("sync with include_deleted failed: %d", code)
+	}
+	foundTombstone := false
+	for _, raw := range tombResp["assets"].([]any) {
+		row := raw.(map[string]any)
+		if row["take_id"] == "take-work-1" && row["deleted_at"] != nil && row["raw_text"] == "" {
+			foundTombstone = true
+		}
+	}
+	if !foundTombstone {
+		t.Fatalf("expected tombstoned take-work-1 with wiped text in include_deleted sync")
+	}
+
+	// 8. Two-tier Auto-Vocabulary & Tombstone isolation (Admin CRUD + Sync)
+	code, teamVocabCreated := doJSON("POST", "/api/v1/admin/vocab/team", aliceToken, map[string]any{
+		"term":        "Hindsight",
+		"sounds_like": []string{"handinsight", "handsight"},
+	})
+	if code != 201 {
+		t.Fatalf("admin create team vocab failed: %d %v", code, teamVocabCreated)
+	}
+	// Alice deletes Hindsight (removed tombstone) and adds a manual term
+	code, aliceSync := doJSON("POST", "/api/v1/vocab/sync", aliceToken, map[string]any{
+		"terms": []map[string]any{
+			{"term": "Hindsight", "source": "team", "state": "removed"},
+			{"term": "BlurtCore", "source": "manual", "state": "active", "sounds_like": []string{"blurt core"}},
+		},
+	})
+	if code != 200 {
+		t.Fatalf("alice vocab sync failed: %d %v", code, aliceSync)
+	}
+	for _, raw := range aliceSync["terms"].([]any) {
+		if raw.(map[string]any)["term"] == "Hindsight" {
+			t.Fatalf("tombstoned team term Hindsight must NOT appear in Alice's merged vocab")
+		}
+	}
+	// Run mining cycle -> Hindsight must still stay hidden for Alice, while Bob still gets it!
+	_ = app.Vocab.RunMiningCycle(ctx)
+	code, bobSync := doJSON("POST", "/api/v1/vocab/sync", bobToken, map[string]any{"terms": []any{}})
+	if code != 200 {
+		t.Fatalf("bob vocab sync failed: %d %v", code, bobSync)
+	}
+	bobSawHindsight := false
+	for _, raw := range bobSync["terms"].([]any) {
+		if raw.(map[string]any)["term"] == "Hindsight" {
+			bobSawHindsight = true
+		}
+	}
+	if !bobSawHindsight {
+		t.Fatalf("Bob should still receive team vocab Hindsight after Alice muted it")
+	}
+
+	// 9. Admin voice assets independent pagination & filters
+	code, adminAssets := doJSON("GET", "/api/v1/admin/assets/voice?page=1&page_size=1&team_memory_status=excluded", aliceToken, nil)
+	if code != 200 || adminAssets["total"].(float64) < 1 || len(adminAssets["assets"].([]any)) != 1 {
+		t.Fatalf("expected paged admin voice assets, got %d %v", code, adminAssets)
+	}
+}

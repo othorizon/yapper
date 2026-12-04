@@ -11,13 +11,23 @@ import {
   type ProviderSettings,
   type ShareEntry,
   type TeamMember,
-  type UsageLedgerRow,
   type UserRow,
-  type VoiceAssetRow,
 } from './api';
+import { AdminAssetsSection } from './AdminAssetsSection';
+import { AdminVocabSection } from './AdminVocabSection';
 import { ClientDownloadsSection, LoginDownloadCard, useLatestClientRelease } from './ClientDownloads';
+import { DailyReportsSection } from './DailyReportsSection';
 
-type Tab = 'overview' | 'items' | 'mcp' | 'downloads' | 'admin-users' | 'admin-provider' | 'admin-assets';
+type Tab =
+  | 'overview'
+  | 'items'
+  | 'reports'
+  | 'mcp'
+  | 'downloads'
+  | 'admin-users'
+  | 'admin-provider'
+  | 'admin-assets'
+  | 'admin-vocab';
 
 export default function App() {
   const [providers, setProviders] = useState<AuthProviders | null>(null);
@@ -55,8 +65,6 @@ export default function App() {
   const [adminUsers, setAdminUsers] = useState<UserRow[]>([]);
   const [providerCfg, setProviderCfg] = useState<ProviderSettings | null>(null);
   const [providerKeyInput, setProviderKeyInput] = useState('');
-  const [usageRows, setUsageRows] = useState<UsageLedgerRow[]>([]);
-  const [voiceAssets, setVoiceAssets] = useState<VoiceAssetRow[]>([]);
   const [notice, setNotice] = useState('');
 
   async function loadSession() {
@@ -86,6 +94,11 @@ export default function App() {
     if (!boot) return;
     if (tab === 'items') {
       void refreshItems();
+    } else if (tab === 'reports') {
+      void Promise.all([api.listProjects(), api.teamMembers()]).then(([pr, mr]) => {
+        setProjects(pr.projects);
+        setMembers(mr.members);
+      });
     } else if (tab === 'mcp') {
       void refreshMCP();
     } else if (tab === 'admin-users' && boot.user.role === 'admin') {
@@ -93,10 +106,7 @@ export default function App() {
     } else if (tab === 'admin-provider' && boot.user.role === 'admin') {
       void api.adminGetProvider().then((r) => setProviderCfg(r.provider));
     } else if (tab === 'admin-assets' && boot.user.role === 'admin') {
-      void Promise.all([api.adminUsageLedger(), api.adminVoiceAssets()]).then(([u, v]) => {
-        setUsageRows(u.entries);
-        setVoiceAssets(v.assets);
-      });
+      void api.teamMembers().then((r) => setMembers(r.members));
     }
   }, [boot, tab, itemScope, selectedProject]);
 
@@ -228,6 +238,9 @@ export default function App() {
           <button className={tab === 'items' ? 'active' : ''} onClick={() => setTab('items')}>
             项目与待办
           </button>
+          <button className={tab === 'reports' ? 'active' : ''} onClick={() => setTab('reports')}>
+            团队日报
+          </button>
           <button className={tab === 'mcp' ? 'active' : ''} onClick={() => setTab('mcp')}>
             MCP 接入
           </button>
@@ -248,7 +261,10 @@ export default function App() {
                 百炼模型配置
               </button>
               <button className={tab === 'admin-assets' ? 'active' : ''} onClick={() => setTab('admin-assets')}>
-                用量与语音资产
+                用量与语音记录
+              </button>
+              <button className={tab === 'admin-vocab' ? 'active' : ''} onClick={() => setTab('admin-vocab')}>
+                团队词库
               </button>
             </>
           )}
@@ -715,71 +731,11 @@ export default function App() {
           </section>
         )}
 
-        {tab === 'admin-assets' && isAdmin && (
-          <section>
-            <h2>用量流水与企业语音资产</h2>
-            <div className="card">
-              <h3>企业语音资产（Hindsight 待消费）</h3>
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>时间</th>
-                    <th>来源</th>
-                    <th>音频路径</th>
-                    <th>ASR 原文</th>
-                    <th>润色文本</th>
-                    <th>状态</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {voiceAssets.map((v) => (
-                    <tr key={v.id}>
-                      <td>{new Date(v.timestamp).toLocaleString()}</td>
-                      <td>{v.source_type}</td>
-                      <td>
-                        <code>{v.audio_path || '—'}</code>
-                      </td>
-                      <td>{v.raw_text}</td>
-                      <td>{v.corrected_text || v.polished_text}</td>
-                      <td>
-                        <span className="badge">{v.memory_status}</span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="card mt">
-              <h3>最近模型调用流水</h3>
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>时间</th>
-                    <th>成员</th>
-                    <th>模型</th>
-                    <th>任务</th>
-                    <th>Tokens</th>
-                    <th>ASR 秒数</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {usageRows.map((u) => (
-                    <tr key={u.id}>
-                      <td>{new Date(u.created_at).toLocaleString()}</td>
-                      <td>{u.user_display_name || u.user_email}</td>
-                      <td>
-                        <code>{u.model}</code>
-                      </td>
-                      <td>{u.job_type}</td>
-                      <td>{u.total_tokens}</td>
-                      <td>{u.asr_seconds}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
+        {tab === 'reports' && <DailyReportsSection projects={projects} members={members} />}
+
+        {tab === 'admin-assets' && isAdmin && <AdminAssetsSection members={members} />}
+
+        {tab === 'admin-vocab' && isAdmin && <AdminVocabSection onNotice={setNotice} />}
       </main>
     </div>
   );

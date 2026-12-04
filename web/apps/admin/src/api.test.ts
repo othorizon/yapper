@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildMCPClientConfig, formatQuotaPercent } from './api';
+import { buildMCPClientConfig, buildQueryString, formatQuotaPercent } from './api';
 
 describe('admin portal helpers', () => {
   it('formats Streamable HTTP MCP client config', () => {
@@ -16,5 +16,12 @@ describe('admin portal helpers', () => {
     expect(formatQuotaPercent(0, 0)).toBe(0);
     expect(formatQuotaPercent(25, 100)).toBe(25);
     expect(formatQuotaPercent(150, 100)).toBe(100);
+  });
+
+  it('builds query strings omitting blank values', () => {
+    expect(buildQueryString({ page: 2, page_size: 50, q: '  OSS  ', user_id: '', job_type: undefined })).toBe(
+      '?page=2&page_size=50&q=OSS',
+    );
+    expect(buildQueryString({ q: '   ' })).toBe('');
   });
 });

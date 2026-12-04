@@ -15,10 +15,13 @@ import (
 	"github.com/blurt/team-server/internal/config"
 	"github.com/blurt/team-server/internal/httpx"
 	"github.com/blurt/team-server/internal/mcp"
+	"github.com/blurt/team-server/internal/memory"
 	"github.com/blurt/team-server/internal/organize"
 	"github.com/blurt/team-server/internal/proxy"
+	"github.com/blurt/team-server/internal/reports"
 	"github.com/blurt/team-server/internal/storage"
 	"github.com/blurt/team-server/internal/users"
+	"github.com/blurt/team-server/internal/vocab"
 	"github.com/blurt/team-server/internal/webui"
 )
 
@@ -33,6 +36,9 @@ type App struct {
 	Proxy    *proxy.Service
 	Collab   *collab.Service
 	Organize *organize.Service
+	Memory   *memory.Service
+	Reports  *reports.Service
+	Vocab    *vocab.Service
 	MCP      *mcp.Server
 	Router   chi.Router
 }
@@ -52,7 +58,26 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 	collabSvc.SetHandoffConfig(authSvc, cfg.PublicBaseURL, cfg.HandoffTokenTTL)
 	storeSvc.SetSharedFileChecker(collabSvc.CanUserAccessSharedFile)
 	orgSvc := organize.NewService(pool, proxySvc, collabSvc, storeSvc, cfg.OrganizeWorkers, logger)
+
+	hsClient := memory.NewHTTPClient(cfg.HindsightBaseURL)
+	memSvc := memory.NewService(pool, hsClient, proxySvc, assetPipe, collabSvc, memory.Options{
+		WindowIdle:    cfg.MemoryWindowIdle,
+		WindowMaxSpan: cfg.MemoryWindowMaxSpan,
+		StartWorkers:  cfg.MemoryWorkerEnabled,
+	}, logger)
+	reportSvc := reports.NewService(pool, proxySvc, collabSvc, memSvc, reports.Options{
+		Timezone:     cfg.TeamTimezone,
+		FinalizeHour: cfg.DailyReportFinalizeHour,
+		StartWorkers: cfg.MemoryWorkerEnabled,
+	}, logger)
+	vocabSvc := vocab.NewService(pool, cfg.MemoryWorkerEnabled, logger)
+
+	memSvc.SetVocabHook(vocabSvc.IngestCandidates)
+	assetPipe.SetRetractHook(memSvc.RetractOrReindexDoc)
+	collabSvc.SetMemoryHooks(memSvc.EnqueueItemSync, memSvc.EnqueueProjectSync)
+
 	mcpSrv := mcp.NewServer(collabSvc, storeSvc)
+	mcpSrv.SetMemoryAndReports(memSvc, reportSvc)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
@@ -62,10 +87,14 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{
-			"ok":   true,
-			"time": time.Now().UTC().Format(time.RFC3339),
+			"ok":                true,
+			"hindsight_enabled": memSvc.Enabled(),
+			"time":              time.Now().UTC().Format(time.RFC3339),
 		})
 	})
+
+	// Internal metered LLM/Embedding proxy for Hindsight Sidecar (authenticated via HINDSIGHT_INTERNAL_TOKEN)
+	proxySvc.RegisterInternalRoutes(r, cfg.HindsightInternalToken, cfg.DefaultEmbeddingModel)
 
 	// Public OIDC & auth endpoints
 	authSvc.RegisterPublicRoutes(r)
@@ -80,12 +109,15 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 		storeSvc.RegisterRoutes(pr)
 		collabSvc.RegisterRoutes(pr)
 		orgSvc.RegisterRoutes(pr)
+		reportSvc.RegisterRoutes(pr)
+		vocabSvc.RegisterMemberRoutes(pr)
 
 		// Admin-only routes
 		pr.Group(func(ar chi.Router) {
 			ar.Use(auth.RequireAdmin)
 			userSvc.RegisterAdminRoutes(ar)
 			assetPipe.RegisterAdminRoutes(ar)
+			vocabSvc.RegisterAdminRoutes(ar)
 		})
 	})
 
@@ -114,6 +146,9 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 		Proxy:    proxySvc,
 		Collab:   collabSvc,
 		Organize: orgSvc,
+		Memory:   memSvc,
+		Reports:  reportSvc,
+		Vocab:    vocabSvc,
 		MCP:      mcpSrv,
 		Router:   r,
 	}
@@ -121,6 +156,15 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 
 // Close gracefully stops background workers.
 func (a *App) Close() {
+	if a.Reports != nil {
+		a.Reports.Stop()
+	}
+	if a.Vocab != nil {
+		a.Vocab.Stop()
+	}
+	if a.Memory != nil {
+		a.Memory.Stop()
+	}
 	if a.Organize != nil {
 		a.Organize.Stop()
 	}
@@ -135,7 +179,7 @@ func corsMiddleware(next http.Handler) http.Handler {
 		if origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Blurt-Take-Id, X-Blurt-Source-Type, X-Blurt-Stage, X-Blurt-Job, X-Yapper-Take-Id, X-Yapper-Source-Type, X-Yapper-Stage, X-Yapper-Job")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Blurt-Take-Id, X-Blurt-Source-Type, X-Blurt-Stage, X-Blurt-Job, X-Blurt-Team-Eligible, X-Blurt-Team-Exclude-Reason, X-Blurt-App-Name, X-Blurt-App-Bundle, X-Yapper-Take-Id, X-Yapper-Source-Type, X-Yapper-Stage, X-Yapper-Job, X-Yapper-Team-Eligible, X-Yapper-Team-Exclude-Reason, X-Yapper-App-Name, X-Yapper-App-Bundle")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		}
 		if r.Method == http.MethodOptions {

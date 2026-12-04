@@ -14,6 +14,7 @@ import (
 
 	"github.com/blurt/team-server/internal/config"
 	icrypto "github.com/blurt/team-server/internal/crypto"
+	"github.com/blurt/team-server/internal/httpx"
 )
 
 // UserRow is the full user record including quota usage.
@@ -71,20 +72,32 @@ type storedModelsJSON struct {
 	Models        []ModelOption `json:"models"`
 }
 
-// UsageLedgerRow represents one metered model invocation.
+// UsageLedgerRow represents one metered model invocation (user_id is nil for background system jobs).
 type UsageLedgerRow struct {
-	ID               string    `json:"id"`
-	UserID           uuid.UUID `json:"user_id"`
-	UserEmail        string    `json:"user_email,omitempty"`
-	UserDisplayName  string    `json:"user_display_name,omitempty"`
-	Model            string    `json:"model"`
-	JobType          string    `json:"job_type"`
-	PromptTokens     int64     `json:"prompt_tokens"`
-	CompletionTokens int64     `json:"completion_tokens"`
-	TotalTokens      int64     `json:"total_tokens"`
-	ASRSeconds       int64     `json:"asr_seconds"`
-	TakeID           string    `json:"take_id"`
-	CreatedAt        time.Time `json:"created_at"`
+	ID               string     `json:"id"`
+	UserID           *uuid.UUID `json:"user_id,omitempty"`
+	UserEmail        string     `json:"user_email,omitempty"`
+	UserDisplayName  string     `json:"user_display_name,omitempty"`
+	Model            string     `json:"model"`
+	JobType          string     `json:"job_type"`
+	PromptTokens     int64      `json:"prompt_tokens"`
+	CompletionTokens int64      `json:"completion_tokens"`
+	TotalTokens      int64      `json:"total_tokens"`
+	ASRSeconds       int64      `json:"asr_seconds"`
+	TakeID           string     `json:"take_id"`
+	CreatedAt        time.Time  `json:"created_at"`
+}
+
+// UsageLedgerFilter defines pagination and filtering parameters for admin usage queries.
+type UsageLedgerFilter struct {
+	Page       int
+	PageSize   int
+	UserID     *uuid.UUID
+	SystemOnly bool
+	JobType    string
+	Model      string
+	From       *time.Time
+	To         *time.Time
 }
 
 // Service manages users, quotas, Bailian provider settings, and usage reporting.
@@ -370,31 +383,94 @@ func (p *ProviderSettings) IsModelAllowed(model string) bool {
 	return false
 }
 
+// RecordSystemUsage logs background system model consumption without deducting any member's personal quota.
+func (s *Service) RecordSystemUsage(ctx context.Context, userID *uuid.UUID, model, jobType, takeID string, promptTokens, completionTokens, totalTokens int64) error {
+	if totalTokens == 0 && (promptTokens > 0 || completionTokens > 0) {
+		totalTokens = promptTokens + completionTokens
+	}
+	if strings.TrimSpace(jobType) == "" {
+		jobType = "memory"
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO usage_ledger (id, user_id, model, job_type, prompt_tokens, completion_tokens, total_tokens, asr_seconds, take_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8)
+	`, httpx.NewULID(), userID, strings.TrimSpace(model), jobType, promptTokens, completionTokens, totalTokens, strings.TrimSpace(takeID))
+	return err
+}
+
 // ListUsageLedger returns recent usage ledger entries.
 func (s *Service) ListUsageLedger(ctx context.Context, userID *uuid.UUID, limit int) ([]UsageLedgerRow, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	var rows pgx.Rows
-	var err error
-	if userID != nil {
-		rows, err = s.pool.Query(ctx, `
-			SELECT l.id, l.user_id, u.email, u.display_name, l.model, l.job_type,
-			       l.prompt_tokens, l.completion_tokens, l.total_tokens, l.asr_seconds, l.take_id, l.created_at
-			FROM usage_ledger l JOIN users u ON u.id = l.user_id
-			WHERE l.user_id = $1
-			ORDER BY l.created_at DESC LIMIT $2
-		`, *userID, limit)
-	} else {
-		rows, err = s.pool.Query(ctx, `
-			SELECT l.id, l.user_id, u.email, u.display_name, l.model, l.job_type,
-			       l.prompt_tokens, l.completion_tokens, l.total_tokens, l.asr_seconds, l.take_id, l.created_at
-			FROM usage_ledger l JOIN users u ON u.id = l.user_id
-			ORDER BY l.created_at DESC LIMIT $1
-		`, limit)
+	rows, _, err := s.ListUsageLedgerPaged(ctx, UsageLedgerFilter{
+		Page:     1,
+		PageSize: limit,
+		UserID:   userID,
+	})
+	return rows, err
+}
+
+// ListUsageLedgerPaged returns paginated usage ledger rows and the total matching count.
+func (s *Service) ListUsageLedgerPaged(ctx context.Context, f UsageLedgerFilter) ([]UsageLedgerRow, int64, error) {
+	page := f.Page
+	if page <= 0 {
+		page = 1
 	}
+	pageSize := f.PageSize
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if pageSize > 500 {
+		pageSize = 500
+	}
+
+	args := make([]any, 0, 8)
+	conds := []string{"1=1"}
+	if f.SystemOnly {
+		conds = append(conds, "l.user_id IS NULL")
+	} else if f.UserID != nil {
+		args = append(args, *f.UserID)
+		conds = append(conds, fmt.Sprintf("l.user_id = $%d", len(args)))
+	}
+	if jt := strings.TrimSpace(f.JobType); jt != "" {
+		args = append(args, jt)
+		conds = append(conds, fmt.Sprintf("l.job_type = $%d", len(args)))
+	}
+	if m := strings.TrimSpace(f.Model); m != "" {
+		args = append(args, "%"+m+"%")
+		conds = append(conds, fmt.Sprintf("l.model ILIKE $%d", len(args)))
+	}
+	if f.From != nil {
+		args = append(args, *f.From)
+		conds = append(conds, fmt.Sprintf("l.created_at >= $%d", len(args)))
+	}
+	if f.To != nil {
+		args = append(args, *f.To)
+		conds = append(conds, fmt.Sprintf("l.created_at <= $%d", len(args)))
+	}
+	whereClause := strings.Join(conds, " AND ")
+
+	var total int64
+	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM usage_ledger l WHERE `+whereClause, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	offset := (page - 1) * pageSize
+	queryArgs := append(append([]any{}, args...), pageSize, offset)
+	query := fmt.Sprintf(`
+		SELECT l.id, l.user_id, COALESCE(u.email, ''), COALESCE(u.display_name, ''), l.model, l.job_type,
+		       l.prompt_tokens, l.completion_tokens, l.total_tokens, l.asr_seconds, l.take_id, l.created_at
+		FROM usage_ledger l
+		LEFT JOIN users u ON u.id = l.user_id
+		WHERE %s
+		ORDER BY l.created_at DESC
+		LIMIT $%d OFFSET $%d
+	`, whereClause, len(args)+1, len(args)+2)
+
+	rows, err := s.pool.Query(ctx, query, queryArgs...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	out := make([]UsageLedgerRow, 0)
@@ -404,11 +480,11 @@ func (s *Service) ListUsageLedger(ctx context.Context, userID *uuid.UUID, limit 
 			&r.ID, &r.UserID, &r.UserEmail, &r.UserDisplayName, &r.Model, &r.JobType,
 			&r.PromptTokens, &r.CompletionTokens, &r.TotalTokens, &r.ASRSeconds, &r.TakeID, &r.CreatedAt,
 		); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	return out, total, rows.Err()
 }
 
 func firstOr(v, fallback string) string {
