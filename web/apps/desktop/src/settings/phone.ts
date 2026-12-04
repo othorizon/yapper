@@ -126,6 +126,6 @@ export function useNow(on: boolean): number {
 
 /** Where to get the phone app: its build steps until it is in the stores. */
 export const APP_PAGES = {
-  ios: 'https://github.com/AGIHunt/blurt/tree/main/apps/ios#build-it-yourself',
-  android: 'https://github.com/AGIHunt/blurt/tree/main/apps/android#build-it-yourself',
+  ios: 'https://github.com/othorizon/yapper/tree/main/apps/ios#build-it-yourself',
+  android: 'https://github.com/othorizon/yapper/tree/main/apps/android#build-it-yourself',
 };

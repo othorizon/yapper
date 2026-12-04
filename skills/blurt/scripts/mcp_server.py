@@ -391,26 +391,16 @@ def bundle_items(uids: list[str] | None = None, project: str | None = None, stat
 
 
 # ------------------------------------------------------------------ model setup (agent-setup.md §5)
-SETUP_RULE = ("Blurt (the app) must be running; a change needs the user's consent, which Blurt asks for itself "
-              "(code \"denied\": they said no). Answers are {\"ok\": true, …} or {\"ok\": false, \"code\", \"error\"}. "
-              "The flow to follow: the blurt skill's reference/setup-models.md.")
+SETUP_RULE = ("Personal setup is only available on standalone Blurt clients. "
+              "On Yapper, use setup_status to read the team's models. No setup changes are needed.")
 
 
-@mcp.tool(description=(
-    "Blurt's model setup as it is now: the Mac (chip, memory, macOS, languages, region), dictation's recogniser, the "
-    "recommended one for this Mac, every dictation choice with its measured level (3–5 stars), delay, cost and what "
-    "it uploads, the local models (installed or not), the connected cloud services (never their keys), each job's "
-    "model (polish, translate, vision = Copy Text from Screen), the curated options per job, and where each "
-    "service's API key is made. Works without the app from config (\"source\": \"config\"). " + SETUP_RULE))
+@mcp.tool(description="Read the signed-in team's speech, polish, translation and vision models from the running desktop app.")
 def setup_status() -> dict:
     return setup_cli.status()
 
 
-@mcp.tool(description=(
-    "The setup to propose for this Mac and the user's answers — ask them first: may the voice leave the Mac (audio: "
-    "local | cloud), may the text go to a cloud model (text: local | cloud), budget (free | paid), main languages. "
-    "→ what to connect (with the key page), which model per job, what to download, options worth mentioning, and "
-    "the commands in order. Default: this Mac's recogniser + DeepSeek V4.1 Flash for polish. " + SETUP_RULE))
+@mcp.tool(description="Read the assigned models on Yapper, or get a setup plan for a standalone client.")
 def setup_recommend(audio: str = "local", text: str = "cloud", budget: str = "paid",
                     languages: list[str] | None = None) -> dict:
     if audio not in ("local", "cloud") or text not in ("local", "cloud") or budget not in ("free", "paid"):

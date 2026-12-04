@@ -191,24 +191,23 @@ def test_download_wait_follows_it_to_the_end(home, app):
 # ------------------------------------------------------------------ without the app
 
 
-def test_without_the_app_changes_say_open_blurt_and_status_reads_config(home):
-    (home / "config.json").write_text(json.dumps({"record": {
-        "cloud": {"v": 2, "services": [{"id": "deepseek", "preset": "deepseek"}], "jobs": {"translate": "local"}},
-        "dictation": {"asr_model": "qwen3-asr-0.6b-mlx"}}}))
-    for args in (["use", "polish", "deepseek"], ["test", "deepseek"], ["verify"], ["download"]):
+def test_offline_setup_leaves_old_personal_settings_unused(home):
+    (home / "config.json").write_text(json.dumps({"record": {"cloud": {"jobs": {"translate": "local"}}}}))
+    for args in (["status"], ["recommend"], ["use", "polish", "deepseek"], ["test", "deepseek"],
+                 ["verify"], ["download"], ["connect", "deepseek"]):
         code, out, _ = cli(home, *args)
-        assert code == 1 and out["code"] == "app_not_running" and out["fix"] == "open -a Blurt"
-    code, out, _ = cli(home, "connect", "deepseek", stdin=KEY)
-    assert code == 1 and out["code"] == "app_not_running"
-    code, out, _ = cli(home, "status")
-    assert code == 0 and out["source"] == "config"
-    assert out["services"] == [{"id": "deepseek", "preset": "deepseek", "region": None, "key": None}]
-    assert out["jobs"]["translate"] == {"choice": "local"} and out["jobs"]["polish"] == {"choice": "auto"}
-    assert out["dictation"]["configured"] == "qwen3-asr-0.6b-mlx"
-    assert [o["option"] for o in out["options"]["polish"]] == ["dashscope:deepseek-v4.1-flash", "deepseek:deepseek-flash"]
-    assert {p["preset"] for p in out["providers"]} == {"deepseek", "dashscope", "volcengine-speech"}
+        assert code == 1 and out["code"] == "app_not_running" and out["fix"] == setup_cli.OPEN_APP
+
+
+def test_team_recommendation_uses_active_models_and_connect_skips_key_prompt(home, app):
+    team = {"ok": True, "team_managed": True, "dictation": {"recognizer": "team-asr"},
+            "jobs": {"polish": {"choice": "team", "route": {"service": "team", "model": "team-text"}}}}
+    app.answer("status", team, team)
     code, out, _ = cli(home, "recommend")
-    assert code == 0 and out["source"] == "config" and out["steps"][-1] == "setup.py verify"
+    assert code == 0 and out["steps"] == [] and out["dictation"] == "team-asr" and out["jobs"] == team["jobs"]
+    code, out, _ = cli(home, "connect", "deepseek", stdin="")
+    assert code == 1 and out["code"] == "team_managed"
+    assert app.requests == [{"op": "status"}, {"op": "status"}]
 
 
 def test_a_stale_socket_file_is_not_running(home):
@@ -344,7 +343,7 @@ def test_the_mcp_setup_tools_share_setup_py(home, app, tmp_path):
             "setup_verify"} <= set(r["_tools"])
     assert r["_tools"]["setup_connect"] == ["access_token", "app_id", "key", "preset", "region"]
     ops = [q["op"] for q in app.requests]
-    assert ops[:2] == ["status", "connect"] and {"test", "use", "download", "verify"} <= set(ops)
+    assert ops[:3] == ["status", "status", "connect"] and {"test", "use", "download", "verify"} <= set(ops)
     assert {"op": "connect", "preset": "deepseek", "key": KEY} in app.requests
     # the key goes to the app once, and nowhere else: not in any answer, not in the server's output
     assert KEY not in json.dumps({k: v for k, v in r.items() if k != "_tools"})

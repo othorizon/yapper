@@ -20,6 +20,7 @@ import (
 	"github.com/blurt/team-server/internal/config"
 	icrypto "github.com/blurt/team-server/internal/crypto"
 	"github.com/blurt/team-server/internal/db"
+	"github.com/blurt/team-server/internal/httpx"
 	"github.com/blurt/team-server/internal/server"
 	"github.com/blurt/team-server/internal/storage"
 )
@@ -685,7 +686,7 @@ func TestEndToEndTeamServer(t *testing.T) {
 
 	// 7. Cloud Organize async worker (Vision + DeepSeek -> creates structured item)
 	resp, orgResp := doJSON("POST", "/api/v1/organize/jobs", adminJWT, map[string]any{
-		"job_type":  "cards",
+		"job_type":   "cards",
 		"project_id": projID,
 		"cards": []map[string]any{
 			{"type": "shot", "text": "checkout broken", "file_id": fileID},
@@ -710,6 +711,25 @@ func TestEndToEndTeamServer(t *testing.T) {
 	}
 	if orgDone == nil || len(orgDone["result_item_ids"].([]any)) != 1 {
 		t.Fatalf("expected organize job done with 1 item, got %v", orgDone)
+	}
+
+	// A recording keeps its annotated frame and time. Retrying an interrupted POST
+	// reuses exactly one remote job, and other accounts cannot submit its media.
+	recRequest := map[string]any{
+		"request_id": httpx.NewULID(), "job_type": "recording", "session_id": "local-take", "split_items": false,
+		"cards": []map[string]any{{"type": "shot", "file_id": fileID, "t": 3.5, "text": "typed", "said": "spoken"}},
+	}
+	resp, rec := doJSON("POST", "/api/v1/organize/jobs", adminJWT, recRequest, nil)
+	if resp.StatusCode != 202 {
+		t.Fatalf("recording submit: %d %v", resp.StatusCode, rec)
+	}
+	resp, repeated := doJSON("POST", "/api/v1/organize/jobs", adminJWT, recRequest, nil)
+	if resp.StatusCode != 202 || repeated["job"].(map[string]any)["id"] != recRequest["request_id"] {
+		t.Fatalf("recording retry: %d %v", resp.StatusCode, repeated)
+	}
+	resp, _ = doJSON("POST", "/api/v1/organize/jobs", bobJWT, recRequest, nil)
+	if resp.StatusCode != 403 {
+		t.Fatalf("foreign recording attachment: %d", resp.StatusCode)
 	}
 
 	// 8. Admin quota enforcement -> set Bob token_limit to 1 -> next polish returns 402 quota_exceeded

@@ -386,7 +386,7 @@ export function HomePage({ status, hotkeys, summary, cardsWaiting, onGo, onRevea
                       const recFailed = rec.state.kind === 'failed';
                       return (
                         <button key={feedId(e)} className={`hm-entry ${act ? 'failed' : ''}`} onClick={() => primary(e)} data-testid={`home-entry-recording-${rec.state.kind}`}
-                          title={recTip(rec, agentReady) || undefined}
+                          title={recTip(rec, agentReady, teamManaged) || undefined}
                           onContextMenu={(ev) => {
                             ev.preventDefault();
                             menu.open(entryMenu(e), { x: ev.clientX, y: ev.clientY });

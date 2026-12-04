@@ -82,17 +82,13 @@ fn remember_models(v: &Value) {
 
 /// Pure Team Cloud `dictation_models` payload built directly in Rust (no `uv` / `transcribe.py` required).
 pub fn team_dictation_models(defaults: &crate::team_auth::TeamModelDefaults) -> Value {
-    let asr_model = if defaults.asr.trim().is_empty() {
-        "qwen3-asr-flash"
-    } else {
-        defaults.asr.trim()
-    };
+    let asr_model = cloud::team_model_for("asr", defaults);
     json!({
         "ok": true,
         "configured": Value::Null,
         "configured_installed": false,
-        "recommended": "qwen3-asr-flash",
-        "selected": "qwen3-asr-flash",
+        "recommended": asr_model,
+        "selected": asr_model,
         "selected_installed": true,
         "selected_cloud": true,
         "weak": false,
@@ -102,7 +98,7 @@ pub fn team_dictation_models(defaults: &crate::team_auth::TeamModelDefaults) -> 
         "vad": true,
         "models": [
             {
-                "id": "qwen3-asr-flash",
+                "id": asr_model,
                 "name": asr_model,
                 "backend": "dashscope",
                 "size_mb": 0,
@@ -142,6 +138,7 @@ pub fn refresh_ready(runner: &crate::scripts::Runner) {
         remember_models(&v);
         return;
     }
+    if cloud::team_managed() { return; }
     if let Ok(v) = runner.run_env(
         "transcribe.py",
         &["dictation-models".into()],
@@ -210,6 +207,7 @@ pub fn dictation_models(state: tauri::State<'_, AppState>) -> R<Value> {
         remember_models(&v);
         return Ok(v);
     }
+    if cloud::team_managed() { return Err("Sign in to Yapper first".into()); }
     let mut v = state
         .runner()
         .run_env(
@@ -232,7 +230,7 @@ pub fn dictation_models(state: tauri::State<'_, AppState>) -> R<Value> {
 /// it; the Mac's CloudSpeech.saveDashScope. The speech server holds the model it started with: it restarts.
 #[tauri::command]
 pub fn dictation_dashscope_model(model: Option<String>) -> R<()> {
-    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+    if cloud::team_managed() {
         return Ok(());
     }
     let m = model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty() && m != "qwen3-asr-flash");
@@ -259,7 +257,7 @@ pub fn dictation_dashscope_model(model: Option<String>) -> R<()> {
 /// Start downloading a speech model; progress arrives as `model-download` events {id, done_mb, total_mb, state}.
 #[tauri::command]
 pub fn model_download(app: AppHandle, id: String) -> R<()> {
-    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+    if cloud::team_managed() {
         return Err("Models are managed by your team".into());
     }
     // the size Download… promised (the catalogue's size_mb): the bar counts up to it even when the archive itself is
@@ -393,7 +391,7 @@ pub fn model_download(app: AppHandle, id: String) -> R<()> {
 /// Use this model for dictation (None: Automatic).
 #[tauri::command]
 pub fn dictation_use(id: Option<String>) -> R<()> {
-    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+    if cloud::team_managed() {
         return Ok(());
     }
     // the merge is two levels deep: record.dictation as a whole, or its other settings (key, mode, …) would go

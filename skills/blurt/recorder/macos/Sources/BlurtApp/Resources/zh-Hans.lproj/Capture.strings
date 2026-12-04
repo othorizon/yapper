@@ -432,3 +432,5 @@
 "capture.rec.split_items" = "拆成多条事项";
 "capture.rec.split_items_tip" = "打开后，本次录屏会按内容拆成多条事项";
 "capture.rec.split_badge" = "拆分";
+"capture.text.translate_team_auth" = "团队登录已过期 · 已复制原文";
+"capture.text.translate_team_quota" = "你的模型额度已用完 · 已复制原文";

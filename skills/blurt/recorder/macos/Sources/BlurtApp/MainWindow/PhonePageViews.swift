@@ -252,8 +252,8 @@ struct PhonePageView: View {
 
 enum PhoneLinks {
     /// The build steps, until the apps are in the stores.
-    static let ios = URL(string: "https://github.com/AGIHunt/blurt/blob/main/apps/ios/README.md#build-it-yourself")!
-    static let android = URL(string: "https://github.com/AGIHunt/blurt/blob/main/apps/android/README.md#build-it-yourself")!
+    static let ios = URL(string: "https://github.com/othorizon/yapper/blob/main/apps/ios/README.md#build-it-yourself")!
+    static let android = URL(string: "https://github.com/othorizon/yapper/blob/main/apps/android/README.md#build-it-yourself")!
 
     /// Settings → Phone, at the relay's address.
     static func relaySettings() { AppEnvironment.settings?.show(pane: "remote/remote.relay.address") }

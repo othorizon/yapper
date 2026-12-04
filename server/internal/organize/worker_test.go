@@ -64,3 +64,20 @@ func TestCoalesceSingleItem(t *testing.T) {
 		t.Fatalf("expected 3 deduplicated attachments, got %v", got.AttachFileIDs)
 	}
 }
+
+func TestRecordingKeepsFrameRemarksAndOnlySubmittedFiles(t *testing.T) {
+	in := JobInput{
+		JobType:     "recording",
+		Cards:       []CardInput{{MarkedID: "marked", FileID: "plain", Text: "typed", Said: "spoken", VoiceID: "audio", TimeSec: 3.2}},
+		Keyframes:   []KeyframeInput{{FileID: "screen", TimeSec: 12.5}},
+		VideoFileID: "original",
+	}
+	got := draftAttachments(in, organizedDraftItem{AttachFileIDs: []string{"original", "foreign"}, Time: &TimeRange{Start: 3, End: 4}}, false)
+	if len(got) != 1 || got[0].FileID != "marked" || got[0].Text != "typed" || got[0].Note != "spoken" || got[0].VoiceFileID != "audio" || got[0].TimeSec != 3.2 {
+		t.Fatalf("unexpected recording attachments: %+v", got)
+	}
+	got = draftAttachments(in, organizedDraftItem{}, true)
+	if len(got) != 2 || got[1].FileID != "screen" || got[1].TimeSec != 12.5 {
+		t.Fatalf("unexpected single-item recording: %+v", got)
+	}
+}

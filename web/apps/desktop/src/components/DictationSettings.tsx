@@ -236,7 +236,7 @@ export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalK
                   ...(typeof d.mic === 'string' && d.mic && !(mics?.devices ?? []).includes(d.mic) ? [[d.mic, d.mic] as [string, string]] : [])]}
                 onChange={(v) => set({ mic: v || undefined })} />
             </Row>
-            <OnlyMyVoiceRow on={d.only_my_voice === true} set={(v) => set({ only_my_voice: v ? true : undefined })} />
+            {!teamManaged && <OnlyMyVoiceRow on={d.only_my_voice === true} set={(v) => set({ only_my_voice: v ? true : undefined })} />}
             <Toggle id="dictation.sounds" on={d.sounds !== false} set={(v) => set({ sounds: v ? undefined : false })} />
             <Toggle id="dictation.stop_sound" on={d.stop_sound === true} set={(v) => set({ stop_sound: v ? true : undefined })} />
           </div>

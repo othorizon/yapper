@@ -1,36 +1,11 @@
 # /// script
 # requires-python = ">=3.10"
 # ///
-"""Set up Blurt's models from an agent (docs/design/agent-setup.md; the flow: reference/setup-models.md). The running
-Blurt app does the work — it tests each key, keeps it in the login Keychain and changes Settings → Models as the user
-would — over its local control endpoint (macOS: the Unix socket $BLURT_HOME/run/control.sock, this user only; Windows and
-Linux: 127.0.0.1 on the port and with the secret in $BLURT_HOME/run/control.json, a file only this user can read). This
-CLI never writes a key to a file, never takes one as an argument and never prints one.
+"""Read the speech and AI models assigned to the signed-in Yapper account.
 
-  setup.py status                       the Mac (chip, memory, macOS, languages), dictation's models (installed,
-                                        recommended) and choices with their measured levels, the connected services
-                                        (never a key), each job's model, the curated options, where keys are made.
-                                        Works without the app (from config.json: "source": "config", less detail).
-  setup.py recommend [--audio local|cloud] [--text local|cloud] [--budget free|paid] [--languages zh,en]
-                                        the plan for this Mac and the user's answers: what to connect, which model per
-                                        job, what to download, the options worth mentioning (works without the app)
-  setup.py connect PRESET [--region china|global]
-                                        the key on stdin (Volcengine Speech: {"app_id": …, "access_token": …} on stdin);
-                                        a terminal asks for it without echoing. Blurt tests it and stores it.
-  setup.py test SERVICE                 one small request with the key Blurt holds
-  setup.py use JOB OPTION [--custom]    JOB: polish | translate | vision | dictation. OPTION: auto | local | a service
-                                        (its measured model) | service:model; dictation: auto or a choice id from
-                                        `status` (dictation.choices[].option). --custom: a model Blurt didn't measure,
-                                        saved only after the job's own test passes
-  setup.py download MODEL [--wait]      a dictation or polish model (or "recommended"); --wait follows it to the end
-  setup.py verify [--language zh|en]    a short spoken clip through the recogniser and polish dictation uses:
-                                        what was said, what it heard, the polished text, the timings
-
-Every command prints one JSON line: {"ok": true, …} or {"ok": false, "code", "error"} (exit 1). The app must be running
-for every command but status and recommend: "code": "app_not_running" says so ("open -a Blurt"); "code": "sandboxed"
-means the agent's sandbox blocked the socket (run setup.py outside it, with the user's approval). Changes need the
-user's consent in Blurt: Blurt asks the user (Allow / Don't Allow) the first time, and "code": "denied" means they
-said no. ($BLURT_SETUP_TOKEN, when set, is passed along as the request's token.)
+Run setup.py status to see the active models or setup.py recommend to check whether
+anything needs setting up. Yapper uses the team's settings for all four jobs.
+Both commands require the desktop app. Older clients can also accept setup changes.
 """
 from __future__ import annotations
 
@@ -40,7 +15,6 @@ import hashlib
 import json
 import os
 import socket
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -65,12 +39,12 @@ LOCAL_RECOGNIZERS = ("qwen3-asr-0.6b-mlx", "fun-asr-nano-mlx", "qwen3-asr-1.7b-m
 CLOUD_RECOGNIZERS = {"qwen3-asr-flash": "dashscope", "volcengine-seedasr": "volcengine-speech"}
 DICTATION_CHOICES = ("apple-speech", *LOCAL_RECOGNIZERS, "cloud-polish", *CLOUD_RECOGNIZERS)
 
-OPEN_APP = "open -a Blurt" if sys.platform == "darwin" else "start Blurt (Start menu)" if os.name == "nt" else "start Blurt"
+OPEN_APP = "open -a Yapper" if sys.platform == "darwin" else "start Yapper (Start menu)" if os.name == "nt" else "start Yapper"
 NOT_RUNNING = {"ok": False, "code": "app_not_running",
-               "error": f"Blurt isn't running. Open it ({OPEN_APP}), then run this again.", "fix": OPEN_APP}
+               "error": f"Yapper isn't running. Open it ({OPEN_APP}), then run this again.", "fix": OPEN_APP}
 
 
-SANDBOXED = ("this command's sandbox blocks the connection to Blurt; run setup.py outside the sandbox (ask the user "
+SANDBOXED = ("this command's sandbox blocks the connection to Yapper; run setup.py outside the sandbox (ask the user "
              "to approve it)")
 
 
@@ -145,7 +119,7 @@ def _connect(timeout: float) -> tuple[socket.socket, str | None]:
         raise SetupError("sandboxed", SANDBOXED) from None
     except OSError as e:
         s.close()
-        raise SetupError("app_not_running", f"couldn't talk to Blurt: {e.strerror or e}") from None
+        raise SetupError("app_not_running", f"couldn't talk to Yapper: {e.strerror or e}") from None
     return s, None
 
 
@@ -163,18 +137,18 @@ def call(req: dict, timeout: float = 30) -> dict:
                 break
             buf += chunk
     except socket.timeout:
-        raise SetupError("timeout", f"Blurt didn't answer within {int(timeout)} s") from None
+        raise SetupError("timeout", f"Yapper didn't answer within {int(timeout)} s") from None
     except OSError as e:
-        raise SetupError("app_not_running", f"couldn't talk to Blurt: {e.strerror or e}") from None
+        raise SetupError("app_not_running", f"couldn't talk to Yapper: {e.strerror or e}") from None
     finally:
         s.close()
     line = buf.split(b"\n", 1)[0]
     try:
         out = json.loads(line)
     except ValueError:
-        raise SetupError("bad_response", "Blurt's answer wasn't JSON") from None
+        raise SetupError("bad_response", "Yapper's answer wasn't JSON") from None
     if not isinstance(out, dict):
-        raise SetupError("bad_response", "Blurt's answer wasn't an object")
+        raise SetupError("bad_response", "Yapper's answer wasn't an object")
     return out
 
 
@@ -195,128 +169,10 @@ def request(op: str, timeout: float = 30, **fields) -> dict:
 
 # ------------------------------------------------------------------ status
 def status() -> dict:
-    """The app's status when it runs, else what config.json and this Mac say (source "config")."""
     r = request("status", timeout=60)
     if r.get("ok"):
         r["source"] = "app"
-        return r
-    if r.get("code") != "app_not_running":
-        return r
-    return offline_status()
-
-
-def _config() -> dict:
-    sys.path.insert(0, str(SCRIPTS))
-    from _common import parse_config_text  # noqa: PLC0415
-    try:
-        return parse_config_text((home() / "config.json").read_text(encoding="utf-8-sig")) or {}
-    except OSError:
-        return {}
-
-
-def curated() -> dict:
-    """scripts/curated_models.json (the list the app bundles; it may hold a newer one fetched from blurt.work)."""
-    try:
-        return json.loads((SCRIPTS / "curated_models.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"jobs": {}}
-
-
-def dictation_models() -> dict | None:
-    """`transcribe.py dictation-models` (the Mac, the recommended recogniser, what is installed), as the app reads it.
-    None when it can't run (no uv yet)."""
-    if os.environ.get("BLURT_SETUP_NO_PROBE") == "1":
-        return None
-    uv = os.environ.get("BLURT_UV") or "uv"
-    try:
-        p = subprocess.run([uv, "run", "-q", str(SCRIPTS / "transcribe.py"), "dictation-models"], capture_output=True,
-                           text=True, timeout=180)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    for line in reversed(p.stdout.splitlines()):
-        if line.startswith("{"):
-            try:
-                o = json.loads(line)
-            except ValueError:
-                continue
-            return o if o.get("ok") else None
-    return None
-
-
-def _mac() -> dict:
-    def sysctl(name: str) -> str | None:
-        try:
-            return subprocess.run(["sysctl", "-n", name], capture_output=True, text=True, timeout=5).stdout.strip() or None
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-    mem = sysctl("hw.memsize")
-    try:
-        ver = subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True, timeout=5).stdout.strip()
-    except (OSError, subprocess.TimeoutExpired):
-        ver = None
-    try:
-        langs = subprocess.run(["defaults", "read", "-g", "AppleLanguages"], capture_output=True, text=True,
-                               timeout=5).stdout
-        langs = [x.strip().strip('",') for x in langs.strip("()\n ").split("\n") if x.strip().strip('",')]
-    except (OSError, subprocess.TimeoutExpired):
-        langs = []
-    try:
-        loc = subprocess.run(["defaults", "read", "-g", "AppleLocale"], capture_output=True, text=True,
-                             timeout=5).stdout.strip()      # "zh_CN", "en_US@rg=cnzzzz"
-    except (OSError, subprocess.TimeoutExpired):
-        loc = ""
-    rg = loc.split("@rg=")[1][:2].upper() if "@rg=" in loc else (loc.split("_")[1][:2].upper() if "_" in loc else None)
-    chip = sysctl("machdep.cpu.brand_string")
-    return {"chip": chip, "ram_gb": round(int(mem) / 2**30, 1) if mem and mem.isdigit() else None,
-            "apple_silicon": bool(chip and chip.startswith("Apple")), "macos": ver, "languages": langs,
-            "region": rg or None}
-
-
-def offline_status() -> dict:
-    """What can be said without the app: the Mac, config.json's services and jobs (whether a key is in the Keychain
-    is the app's to say: "key": null), dictation's models (transcribe.py), the curated options."""
-    cfg = _config()
-    rec = cfg.get("record") or {}
-    cloud = rec.get("cloud") if isinstance(rec.get("cloud"), dict) else {}
-    dm = dictation_models()
-    mac = _mac()
-    if dm and isinstance(dm.get("plan"), dict):
-        mac["tier"] = dm["plan"].get("tier")
-    langs = ((cfg.get("asr") or {}).get("languages")) or mac.get("languages") or []
-    if isinstance(langs, str):
-        langs = [x.strip() for x in langs.split(",") if x.strip()]
-    mac["languages"] = langs
-    rec_local = None
-    if dm:
-        r = dm.get("recommended")
-        rec_local = r if r in LOCAL_RECOGNIZERS else "apple-speech" if not (dm.get("plan") or {}).get("recognizer") else r
-    services = []
-    for s in (cloud.get("services") or []):
-        if isinstance(s, dict) and s.get("id"):
-            services.append({"id": s["id"], "preset": s.get("preset"), "region": s.get("region"), "key": None})
-    jobs = {}
-    for j in TEXT_JOBS:
-        c = (cloud.get("jobs") or {}).get(j)
-        jobs[j] = {"choice": c if c is not None else "auto"}
-    options = {}
-    for j, rows in (curated().get("jobs") or {}).items():
-        options[j] = [{"option": f"{o['service']}:{o['model']}", "service": o["service"], "model": o["model"],
-                       "name": o.get("name"), "regions": o.get("regions"), "note": o.get("note"),
-                       "measured": o.get("measured")} for o in rows if isinstance(o, dict)]
-    dict_cfg = rec.get("dictation") or {}
-    out = {"ok": True, "source": "config", "app": "not_running", "protocol": PROTOCOL, "mac": mac,
-           "dictation": {"recognizer": (dm or {}).get("selected"), "configured": dict_cfg.get("asr_model"),
-                         "recommended_local": rec_local, "ready": (dm or {}).get("ready"),
-                         "models": [{"id": m["id"], "name": m.get("name"), "installed": m.get("installed"),
-                                     "size_mb": m.get("size_mb"), "fits": m.get("fits"),
-                                     "recommended": m.get("recommended")} for m in (dm or {}).get("models") or []]},
-           "services": services, "jobs": jobs, "options": options,
-           "providers": [{"preset": p, "name": PROVIDER_NAMES[p], "key_pages": KEY_PAGES[p]} for p in KEY_PAGES],
-           "note": "Blurt isn't running: which services have a key, the measured levels and the live progress come "
-                   f"from the app. Open it ({OPEN_APP}) for those and for every change."}
-    if dm is None:
-        out["note"] += " This Mac's models couldn't be read (transcribe.py needs uv)."
-    return out
+    return r
 
 
 # ------------------------------------------------------------------ recommend
@@ -332,6 +188,10 @@ def plan(st: dict, audio: str = "local", text: str = "cloud", budget: str = "pai
     (polish, translate, Copy Text from Screen); budget: free = nothing paid. The defaults are the eval's option A
     (dictation-eval-2026-10-31.md §6.3): this Mac's recogniser + DeepSeek V4.1 Flash for polish — as accurate as cloud
     recognition, no audio upload, works offline."""
+    if st.get("team_managed"):
+        return {"ok": True, "team_managed": True, "source": st.get("source"),
+                "dictation": st.get("dictation", {}).get("recognizer"), "jobs": st.get("jobs", {}),
+                "connect": [], "use": [], "download": [], "alternatives": [], "notes": [], "steps": []}
     mac = st.get("mac") or {}
     langs = [_base(x) for x in (languages or mac.get("languages") or []) if x]
     chinese = any(x in ("zh", "yue") for x in langs)
@@ -434,8 +294,15 @@ def recommend(audio: str = "local", text: str = "cloud", budget: str = "paid", l
 
 
 # ------------------------------------------------------------------ changes
-def connect(preset: str, secret: dict, region: str | None = None) -> dict:
+def connect(preset: str, secret: dict | None = None, region: str | None = None) -> dict:
     """secret: {"key": …} or, for Volcengine Speech, {"app_id": …, "access_token": …}. Sent to the app once."""
+    current = status()
+    if not current.get("ok"):
+        return current
+    if current.get("team_managed"):
+        return {"ok": False, "code": "team_managed", "error": "Models and speech are managed by your team"}
+    if secret is None:
+        secret = _read_secret(preset)
     fields = {k: secret[k].strip() for k in ("key", "app_id", "access_token")
               if isinstance(secret.get(k), str) and secret[k].strip()}
     if not fields:
@@ -546,7 +413,7 @@ def main(argv: list[str] | None = None) -> int:
             langs = [x.strip() for x in a.languages.split(",") if x.strip()] if a.languages else None
             out = recommend(a.audio, a.text, a.budget, langs)
         elif a.cmd == "connect":
-            out = connect(a.preset, _read_secret(a.preset), a.region)
+            out = connect(a.preset, region=a.region)
         elif a.cmd == "test":
             out = test(a.service)
         elif a.cmd == "use":

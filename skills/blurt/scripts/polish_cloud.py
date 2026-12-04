@@ -262,11 +262,11 @@ def complete(cfg: dict, msgs: list[dict], timeout: float, max_tokens: int, allow
             try:
                 j = _send(url, {k: v for k, v in body.items() if k not in OPTIONAL}, headers, timeout)
             except urllib.error.HTTPError as e2:
-                raise _http_error(e2) from None
+                raise _http_error(e2, cfg) from None
             except Exception as e2:  # noqa: BLE001 — the same mapping as the first try
                 raise _error(e2) from None
         else:
-            raise _http_error(e) from None
+            raise _http_error(e, cfg) from None
     except Exception as e:  # noqa: BLE001
         raise _error(e) from None
     if cfg["protocol"] == "anthropic":
@@ -285,7 +285,12 @@ def _send(url: str, body: dict, headers: dict, timeout: float) -> dict:
         return json.load(r)
 
 
-def _http_error(e: urllib.error.HTTPError) -> CloudError:
+def _http_error(e: urllib.error.HTTPError, cfg: dict | None = None) -> CloudError:
+    if cfg and cfg.get("provider") == "team":
+        from team_client import proxy_refusal
+        code = proxy_refusal(e.code, e.read(8192))
+        if code is not None:
+            return CloudError(f"HTTP {e.code}", code)
     code = {401: "auth", 403: "auth", 402: "quota_exceeded", 429: "rate_limited"}.get(e.code, "server")
     return CloudError(f"HTTP {e.code}", code)
 

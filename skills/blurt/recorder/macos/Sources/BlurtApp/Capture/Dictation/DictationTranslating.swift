@@ -41,7 +41,8 @@ extension Dictation {
 
     /// What would translate a take now.
     var translateEngine: DictationTranslateRoute.Engine {
-        DictationTranslateRoute.engine(cloudReady: CloudStore.route(.translate) != .local, useCloud: true, localModel: polishModel != nil)
+        if TeamAuthStore.requiresTeam { return TeamAuthStore.currentCredentials() == nil ? .none : .cloud }
+        return DictationTranslateRoute.engine(cloudReady: CloudStore.route(.translate) != .local, useCloud: true, localModel: polishModel != nil)
     }
 
     /// While listening: the take will be translated (the island's ear shows it).
@@ -61,15 +62,7 @@ extension Dictation {
         if !translating.on, engine == .none {
             // nothing on this Mac can translate: say what it takes, with the way there — and stay as said
             emit(["event": "dictation_translate", "action": "unavailable", "via": via, "id": entryID])
-            var t = Island.Toast(text: Loc.t("dictation.translate.toast.unavailable", table: "Dictation"),
-                                 actionTitle: Loc.t("dictation.translate.toast.setup", table: "Dictation"), action: {
-                AppEnvironment.settings?.show(pane: "speech")
-            })
-            t.key = Dictation.styleToastKey
-            t.seconds = 6
-            t.icon = .warning
-            island.toast(t)
-            return
+            return showTeamSignIn(key: Dictation.styleToastKey)
         }
         translating.on.toggle()
         translating.toggles += 1
@@ -154,43 +147,20 @@ extension Dictation {
 
     // MARK: after the paste
 
-    /// The take was translated by the local model while no cloud is set up: once ever, the island says the cloud does
-    /// it better. The take went in as said (a refusal, a failure): said, every time.
+    /// The recorded outcome determines the message even if the session expired while the request was in flight.
     func afterTranslate(_ rec: DictationTranslateRecord) {
-        if rec.fellBack {
-            emit(["event": "dictation_translate", "action": "fell_back", "reason": rec.reason ?? ""])
-            // why, when the user can do something about it: the cloud's key (Settings), its quota, the network, no model
-            let why = TranslateFailure(rec.cloudError ?? rec.reason)
-            guard why != .other else { return toast("dictation.translate.toast.failed", key: Dictation.toastKey, seconds: 4) }
-            let key = [TranslateFailure.key: "dictation.translate.toast.key", .quota: "dictation.translate.toast.quota",
-                       .offline: "dictation.translate.toast.offline"][why] ?? "dictation.translate.toast.unavailable"
-            if why.needsSettings {
-                var t = Island.Toast(text: Loc.t(key, table: "Dictation"),
-                                     actionTitle: Loc.t("dictation.translate.toast.setup", table: "Dictation"), action: {
-                    AppEnvironment.settings?.show(pane: "speech/speech.services")
-                })
-                t.key = Dictation.toastKey
-                t.seconds = 6
-                t.icon = .warning
-                return island.toast(t)
-            }
-            return toast(key, key: Dictation.toastKey, seconds: 4)
+        guard rec.fellBack else { return }
+        emit(["event": "dictation_translate", "action": "fell_back", "reason": rec.reason ?? ""])
+        let why = TranslateFailure(rec.cloudError ?? rec.reason)
+        if why == .key || why == .quota {
+            let key = why == .key ? "dictation.translate.toast.team_auth" : "dictation.translate.toast.team_quota"
+            let recovery: CaptureAccountAction = why == .key ? .signIn : .account
+            island.toast(Loc.t(key, table: "Dictation"), key: Dictation.toastKey, icon: .warning, seconds: 6,
+                         actionTitle: T(recovery.titleKey), action: recovery.open)
+        } else {
+            toast(why == .offline ? "dictation.translate.toast.offline" : "dictation.translate.toast.failed",
+                  key: Dictation.toastKey, seconds: 4)
         }
-        let said = Dictation.settings["translate_cloud_hint"] as? Bool ?? false
-        let engine = DictationTranslateRoute.Engine(rawValue: rec.engine) ?? .none
-        // a Translate job set to this Mac on purpose is never second-guessed
-        guard CloudStore.setup.choice(.translate) == .auto,
-              DictationTranslateRoute.suggestsCloud(engine: engine, cloudReady: CloudStore.route(.translate) != .local,
-                                                    useCloud: true, alreadySaid: said) else { return }
-        Dictation.set("translate_cloud_hint", true)
-        var t = Island.Toast(text: Loc.t("dictation.translate.toast.cloud_hint", table: "Dictation"),
-                             actionTitle: Loc.t("dictation.translate.toast.setup", table: "Dictation"), action: {
-            AppEnvironment.settings?.show(pane: "speech/speech.services")
-        })
-        t.key = Dictation.noticeToastKey
-        t.passive = true
-        t.seconds = 8
-        island.toast(t)
     }
 
     /// An app the user keeps translating by hand: asked once whether to translate there from now on.

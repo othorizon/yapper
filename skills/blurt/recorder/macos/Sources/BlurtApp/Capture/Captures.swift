@@ -483,7 +483,9 @@ final class Snapper {
         let vocab = DictationVocabulary.shared.payload()
         let t0 = CACurrentMediaTime()
         // nothing here could structure it: no cloud model, no local polish model downloaded
-        let noModel = !DictationCloud.ready && Dictation.shared.polishModel == nil
+        let cloud = DictationCloud.payload(takeID: Self.voiceTakeID(for: s), sourceType: "voice_memo", stage: "final")
+        let signedOut = TeamAuthStore.requiresTeam && cloud?["provider"] as? String != "team"
+        let noModel = signedOut || (cloud == nil && Dictation.shared.polishModel == nil)
         s.transcription = .pending
         hanging.update(s)
         var working = Island.Toast(text: Loc.t("capture.voice.structuring", table: "Capture"), actionTitle: nil, action: nil)
@@ -491,14 +493,13 @@ final class Snapper {
         working.working = true
         working.seconds = Dictation.loadBudget + Dictation.structureTimeout + 60
         if !noModel { island.toast(working) }
-        let takeID = Self.voiceTakeID(for: s)
         DispatchQueue.global(qos: .userInitiated).async {
             var viaCLI = false
             var r = Snapper.testStructure.map { t -> [String: Any]? in t == "-" ? nil : ["ok": true, "text": t, "list": true] }
-                ?? Dictation.structure(raw, timeout: Dictation.structureTimeout, loadBudget: Dictation.loadBudget, vocab: vocab,
-                                       cloud: DictationCloud.payload(takeID: takeID, sourceType: "voice_memo", stage: "final"))
+                ?? (signedOut ? ["ok": false, "code": "auth"] : Dictation.structure(raw, timeout: Dictation.structureTimeout,
+                                        loadBudget: Dictation.loadBudget, vocab: vocab, cloud: cloud))
             // no server to ask (it never came up): the CLI loads the model itself
-            if r == nil, !noModel, Snapper.testStructure == nil, !WarmServer.running("polish-serve") {
+            if r == nil, cloud == nil, !noModel, Snapper.testStructure == nil, !WarmServer.running("polish-serve") {
                 viaCLI = true
                 let sem = DispatchSemaphore(value: 0)
                 Task {
@@ -522,12 +523,11 @@ final class Snapper {
                       "list": r?["list"] as? Bool ?? false, "fell_back": fellBack, "reason": r?["reason"] ?? r?["code"] ?? NSNull(),
                       "changed": k.raw != nil, "cli": viaCLI])
                 s.saidRaw = k.raw
-                if r?["reason"] as? String == "model_missing" || r?["code"] as? String == "model_missing" || (r == nil && noModel) {
-                    // say what it takes, with the way there (a bare "couldn't" would fail the same way every note)
-                    island.toast(Loc.t("capture.voice.structure_needs_model", table: "Capture"), key: "voice-style", seconds: 8,
-                                 actionTitle: Loc.t("dictation.toast.asr_cloud_key.action", table: "Dictation"), action: {
-                        AppEnvironment.settings?.show(pane: "speech/speech.polish")
-                    })
+                let why = TranslateFailure(r?["reason"] as? String ?? r?["code"] as? String)
+                if fellBack, why == .key || why == .quota {
+                    let recovery: CaptureAccountAction = why == .key ? .signIn : .account
+                    island.toast(Loc.t("capture.voice.structure_failed", table: "Capture"), key: "voice-style", icon: .warning,
+                                 seconds: 8, actionTitle: T(recovery.titleKey), action: recovery.open)
                 } else if fellBack {
                     // why, and Try Again on the same words (the Structured choice isn't lost for this note)
                     island.toast(Loc.t(serverDown ? "capture.voice.structure_no_server" : "capture.voice.structure_failed", table: "Capture"),
@@ -557,31 +557,17 @@ final class Snapper {
         t.key = Snapper.wordsToastKey(s)
         island.toast(t)
     }
-    /// Words that didn't come, and why when the speech tools said (DictationASRFailure: dictation's lines): no model →
-    /// where to get one; a cloud key refused → Settings (Retry would fail the same way); offline / out of quota → that,
-    /// with Retry; else "Couldn't transcribe · Retry".
+    /// Recognition errors use the same team account and retry actions as dictation.
     private func failedToast(_ s: Shot, _ why: String?) {
-        if why == "model_missing" {
-            var t = Island.Toast(text: Loc.t("capture.voice.needs_model", table: "Capture"),
-                                 actionTitle: Loc.t("dictation.toast.asr_cloud_key.action", table: "Dictation")) {
-                AppEnvironment.settings?.show(pane: "speech/speech.download")
-            }
-            t.seconds = 8
-            t.key = Snapper.wordsToastKey(s)
-            return island.toast(t)
-        }
-        let line = DictationASRFailure.failed(why ?? "").line
-        switch line {
-        case .cloudKey, .cloudModel:
-            var t = Island.Toast(text: Loc.t(line.key, table: "Dictation"),
-                                 actionTitle: Loc.t("dictation.toast.asr_cloud_key.action", table: "Dictation")) {
-                AppEnvironment.settings?.show(pane: "speech/speech.services")
-            }
-            t.seconds = 8
-            t.key = Snapper.wordsToastKey(s)
-            island.toast(t)
-        case .cloudOffline, .cloudQuota: wordsToast(s, line.key, table: "Dictation")
-        default: wordsToast(s, "capture.voice.words_failed")
+        let line = DictationASRFailure(code: why).line
+        if let key = line.teamAccountNotice {
+            let recovery: CaptureAccountAction = line == .cloudKey ? .signIn : .account
+            island.toast(Loc.t(key, table: "Dictation"), key: Snapper.wordsToastKey(s), icon: .warning, seconds: 8,
+                         actionTitle: T(recovery.titleKey), action: recovery.open)
+        } else if line == .cloudOffline {
+            wordsToast(s, line.key, table: "Dictation")
+        } else {
+            wordsToast(s, "capture.voice.words_failed")
         }
     }
     static func wordsToastKey(_ s: Shot) -> String { "capture.words.\(ObjectIdentifier(s).hashValue)" }
@@ -891,7 +877,11 @@ final class Snapper {
             return MissingFolder.warn(p)
         }
         NoteBubble.shared.commit()
-        if TeamAuthStore.currentCredentials() != nil {
+        if TeamAuthStore.requiresTeam {
+            guard TeamAuthStore.currentCredentials() != nil else {
+                return island.toast(T("team.login.sign_in_required"), key: "organize", icon: .warning,
+                                    actionTitle: T("team.menu.sign_in"), action: CaptureAccountAction.signIn.open)
+            }
             return organizeInCloud(all, project: project)
         }
         // the cards come off the notch only once an agent can take them: none usable → they stay, and the island says why

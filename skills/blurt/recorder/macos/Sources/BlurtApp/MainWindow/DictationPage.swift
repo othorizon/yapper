@@ -400,7 +400,7 @@ final class DictationHistoryModel: ObservableObject {
     /// A dictation whose speech recognition failed (its audio kept): again, the text copied when it is in.
     func retry(_ e: DictationEntry) {
         emit(["event": "dictation_history", "action": "retry", "id": e.id])
-        Dictation.shared.retry(e.id, via: "history")
+        Dictation.shared.retry(e.id, via: "history", copy: true)
     }
 
     /// It failed and can be tried again (its audio is still there).
@@ -413,7 +413,6 @@ final class DictationHistoryModel: ObservableObject {
     /// What the list shows for a dictation that wasn't recognised.
     static func failedText(_ e: DictationEntry) -> String {
         switch e.reason {
-        case "asr_failed:model_missing": return T("dictation.history.failed.no_model")
         case DictationHistory.interruptedReason: return T("dictation.history.failed.interrupted")
         case DictationHistory.cancelledReason: return T("dictation.history.failed.cancelled")
         default: return T("dictation.history.failed")
@@ -428,6 +427,7 @@ final class DictationHistoryModel: ObservableObject {
     /// The one step in the way of a dictation, for the empty state and the header (DictationPageStatus): the speech
     /// model counts as much as the key's permission.
     @MainActor static func pageStatus(enabled: Bool, needsSetup: Bool) -> DictationPageStatus {
+        if TeamAuthStore.requiresTeam { return .of(enabled: enabled, needsSetup: needsSetup, modelReady: true, download: nil) }
         let models = DictationModels.shared, dl = ModelDownloads.shared
         let download = models.queuedJob.map { j in dl.progress(j.id) ?? (0, j.sizeMB) }
         return .of(enabled: enabled, needsSetup: needsSetup, modelReady: models.dictationReady, download: download)
@@ -1860,9 +1860,6 @@ struct DictationDetailView: View {
             Text(DictationHistoryModel.failedText(e)).font(.system(size: 13)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
-            if e.reason == "asr_failed:model_missing" {
-                Button(T("dictation.toast.no_model.action")) { Dictation.getSpeechModel(from: "page") }     // starts it in the download manager
-            }
             if DictationHistoryModel.canRetry(e) {
                 Button(T("dictation.history.retry")) { m.retry(e) }.keyboardShortcut("r", modifiers: .command)
             }
@@ -2094,42 +2091,29 @@ struct DictationDetailView: View {
         }
     }
 
-    /// A model by name; one this Mac no longer has says so (the page may be saying "no speech model" above).
     func asrName(_ id: String) -> String {
-        let name = models.asrName(id)
-        if let r = models.asr?.models.first(where: { $0.id == id }), !r.installed { return T("main.dictation.info.model.gone", name) }
-        return name
+        TeamAuthStore.currentCredentials()?.availableModels.first { $0.id == id }?.name ?? models.asrName(id)
     }
 
-    /// What polish did, with the model's name; a model that isn't here any more, or none at all, links to the models.
+    /// Cloud model IDs in recordings are provider-qualified. A retired team model keeps its recorded name.
+    func polishName(_ id: String) -> String {
+        if id.hasPrefix("team:") {
+            let model = String(id.dropFirst("team:".count))
+            return TeamAuthStore.currentCredentials()?.availableModels.first { $0.id == model }?.name ?? model
+        }
+        return models.polishName(id)
+    }
+
     @ViewBuilder func polishRow(_ e: DictationEntry) -> some View {
-        switch DictationEntryReport.polish(e, hasModel: models.polish == nil || models.selectedPolish != nil) {
+        switch DictationEntryReport.polish(e) {
         case .model(let id):
-            if !id.isEmpty, let p = models.polish, !p.models.contains(where: { $0.id == id }) {
-                GridRow {
-                    label(T("main.dictation.info.polish"))
-                    HStack(spacing: 8) {
-                        Text(T("main.dictation.info.polish.gone"))
-                        LinkButton(title: T("main.dictation.info.model.choose")) { SpeechPane.showDictationModels() }
-                    }
-                }
-            } else {
-                let name = id.isEmpty ? T("dictation.history.badge.polished") : models.polishName(id)
-                row(T("main.dictation.info.polish"), DictationHistoryModel.differs(e) || e.corrected != nil ? name : name + " · " + T("main.dictation.same"))
-            }
-        // the model and the outcome ("Gemma 4 E2B · not used"); why is the line under the text
-        case .fellBack(let id): row(T("main.dictation.info.polish"), id.map { models.polishName($0) + " · " + T("main.dictation.info.polish.not_used") }
+            let name = id.isEmpty ? T("dictation.history.badge.polished") : polishName(id)
+            row(T("main.dictation.info.polish"), DictationHistoryModel.differs(e) || e.corrected != nil ? name : name + " · " + T("main.dictation.same"))
+        case .fellBack(let id): row(T("main.dictation.info.polish"), id.map { polishName($0) + " · " + T("main.dictation.info.polish.not_used") }
                                     ?? T("dictation.history.badge.fell_back"))
         case .short: row(T("main.dictation.info.polish"), T("main.dictation.info.polish.short"))
         case .off: row(T("main.dictation.info.polish"), T("main.dictation.info.polish.off"))
-        case .noModel:
-            GridRow {
-                label(T("main.dictation.info.polish"))
-                HStack(spacing: 8) {
-                    Text(T("main.dictation.info.polish.no_model"))
-                    LinkButton(title: T("main.dictation.info.polish.get")) { SpeechPane.showDictationModels() }
-                }
-            }
+        case .unpolished: row(T("main.dictation.info.polish"), T("dictation.history.badge.fell_back"))
         }
     }
 

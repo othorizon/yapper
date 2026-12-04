@@ -97,16 +97,21 @@ extension Dictation {
 
     /// Polish is on but nothing can run it — no local polish model downloaded, no cloud model: every style would read
     /// the same (the words as said), so a style change says what it takes instead of pretending.
-    var stylesNeedModel: Bool { Dictation.polishOn && polishModel == nil && !DictationCloud.ready }
+    var stylesNeedModel: Bool {
+        if TeamAuthStore.requiresTeam { return TeamAuthStore.currentCredentials() == nil }
+        return Dictation.polishOn && polishModel == nil && !DictationCloud.ready
+    }
 
-    /// "Changing styles needs a polish model" with Download…, each time a style is asked for (⇧, ⌥L) while there is none.
+    /// A style was requested after the team session ended.
     func sayStylesNeedModel(via: String) {
         emit(["event": "dictation_style", "action": "needs_model", "via": via])
-        var t = Island.Toast(text: Loc.t("dictation.style.needs_polish", table: "Dictation"),
-                             actionTitle: Loc.t("dictation.toast.no_model.get", table: "Dictation"), action: {
-            Dictation.getPolishModel(from: "island")
-        })
-        t.key = Dictation.styleToastKey
+        showTeamSignIn(key: Dictation.styleToastKey)
+    }
+
+    func showTeamSignIn(key: String) {
+        var t = Island.Toast(text: T("team.login.sign_in_required"),
+                             actionTitle: T("team.menu.sign_in"), action: CaptureAccountAction.signIn.open)
+        t.key = key
         t.seconds = 6
         t.icon = .warning
         island.toast(t)
@@ -222,38 +227,6 @@ extension Dictation {
             }
         }
         checkStyleSuggestion(bundle: lp.bundle)
-    }
-
-    /// The cloud-polish reminder (DictationCloudReminder): once ever, after 10 dictations, a timed line into a quiet
-    /// island with Set Up…; afterwards the setting lives only in Settings. Called by afterPaste when the take has no
-    /// other line; `inBlurt`: the take went into Blurt's own window (the setup assistant's Try it).
-    func remindCloudPolish(takes: Int, inBlurt: Bool) {
-        guard TeamAuthStore.currentCredentials() == nil else { return }
-        // a second later, when the take's own lines (the list chip, its Undo) would be up
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-            guard let self = self else { return }
-            let idle = island.currentToast == nil && island.waitingToasts.isEmpty && !self.listening && self.queue.isEmpty
-            let shown = Dictation.settings["cloud_hint_shown"] as? Bool == true || Dictation.settings["cloud_hint"] as? Bool == false
-            // a connected service counts, whatever Polish runs on (set to this Mac on purpose: no reminder)
-            let cloud = DictationCloud.ready || !CloudStore.connected.isEmpty
-            guard DictationCloudReminder.due(takes: takes, shown: shown, cloudReady: cloud, inBlurt: inBlurt,
-                                             otherLine: false, islandIdle: idle) else { return }
-            emit(["event": "dictation_cloud", "action": "hint", "takes": takes])
-            var t = Island.Toast(text: Loc.t("dictation.cloud.hint", table: "Dictation"),
-                                 actionTitle: Loc.t("dictation.cloud.hint.setup", table: "Dictation"), action: {
-                emit(["event": "dictation_cloud", "action": "hint_setup"])
-                // straight to the setting: Models with Cloud services in view, and Add Service open
-                SettingsController.shared.show(pane: "speech/speech.services")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                    NotificationCenter.default.post(name: CloudServicesSection.addRequest, object: nil)
-                }
-            })
-            t.seconds = DictationCloudReminder.seconds
-            t.passive = true
-            // once ever, counted when it is seen
-            t.onShown = { Dictation.set("cloud_hint_shown", true) }
-            island.toast(t)
-        }
     }
 
     // MARK: reformat-last

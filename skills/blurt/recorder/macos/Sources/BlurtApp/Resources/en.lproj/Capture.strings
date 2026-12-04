@@ -432,3 +432,5 @@
 "capture.rec.split_items" = "Split into multiple items";
 "capture.rec.split_items_tip" = "When on, this recording is split by topic";
 "capture.rec.split_badge" = "Split";
+"capture.text.translate_team_auth" = "Team sign-in expired · original copied";
+"capture.text.translate_team_quota" = "You’ve used your model quota · original copied";

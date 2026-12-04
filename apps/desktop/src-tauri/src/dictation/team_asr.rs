@@ -243,19 +243,39 @@ pub fn extract_transcript(v: &Value) -> Result<String, String> {
 }
 
 /// Map an HTTP error status code from the Team Server ASR proxy to `AsrFailure` error codes.
-pub fn status_to_code(status: u16) -> &'static str {
+fn status_to_code(status: u16, body: &str) -> &'static str {
     match status {
-        401 | 403 => "auth",
-        402 | 429 => "quota",
+        401 | 402 => {
+            let body = serde_json::from_str::<Value>(body).unwrap_or(Value::Null);
+            if body["ok"].as_bool() != Some(false) {
+                return "bad_response";
+            }
+            match (status, body["code"].as_str()) {
+                (401, Some("unauthorized" | "auth_expired")) => "auth",
+                (402, Some("quota_exceeded")) => "quota",
+                _ => "bad_response", // The proxy forwards the provider's own errors as well.
+            }
+        }
+        429 => "rate_limited",
         408 | 504 => "timeout",
         500..=599 => "network",
         _ => "bad_response",
     }
 }
 
-fn is_network_token_err(err: &str) -> bool {
+pub(super) fn token_error_code(err: &str) -> &'static str {
     let low = err.to_ascii_lowercase();
-    low.contains("refresh failed") || low.contains("request failed") || low.contains("timed out") || low.contains("dns") || low.contains("connect")
+    if ["refresh failed", "request failed", "timed out", "dns", "connect"]
+        .iter().any(|s| low.contains(s))
+    {
+        return "network";
+    }
+    if crate::team_auth::current_credentials().is_none()
+        || low.contains("unauthorized") || low.contains("authentication required")
+    {
+        return "auth";
+    }
+    "server"
 }
 
 async fn post_chunk(
@@ -267,7 +287,7 @@ async fn post_chunk(
 ) -> Result<String, String> {
     let mut creds = team_auth::ensure_access_token().await.map_err(|e| {
         app_log::error("team-asr", &format!("token unavailable: {e}"));
-        if is_network_token_err(&e) { "network" } else { "auth" }.to_string()
+        token_error_code(&e).to_string()
     })?;
     let audio = format!("data:audio/wav;base64,{}", BASE64.encode(wav_bytes));
     let mut asr_options = json!({ "enable_itn": true });
@@ -313,26 +333,24 @@ async fn post_chunk(
             }
         };
         let status = resp.status();
-        if status.as_u16() == 401 && !refreshed_401 {
+        let body = resp.text().await.unwrap_or_default();
+        let code = status_to_code(status.as_u16(), &body);
+        if code == "auth" && !refreshed_401 {
             refreshed_401 = true;
-            if let Ok(fresh) = team_auth::ensure_access_token_with(true).await {
-                creds = fresh;
-                continue;
-            }
-            return Err("auth".into());
+            creds = team_auth::ensure_access_token_with(true).await.map_err(|e| token_error_code(&e).to_string())?;
+            continue;
         }
         if matches!(status.as_u16(), 502 | 503 | 504) && !retried_5xx {
             retried_5xx = true;
             tokio::time::sleep(Duration::from_millis(400)).await;
             continue;
         }
-        let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
             app_log::error(
                 "team-asr",
                 &format!("HTTP {} from {}: {}", status.as_u16(), url, body.chars().take(300).collect::<String>()),
             );
-            return Err(status_to_code(status.as_u16()).into());
+            return Err(code.into());
         }
         let parsed: Value = serde_json::from_str(&body).map_err(|e| {
             app_log::error("team-asr", &format!("invalid JSON response: {e}"));
@@ -496,12 +514,16 @@ mod tests {
 
     #[test]
     fn maps_http_status_codes() {
-        assert_eq!(status_to_code(401), "auth");
-        assert_eq!(status_to_code(403), "auth");
-        assert_eq!(status_to_code(402), "quota");
-        assert_eq!(status_to_code(429), "quota");
-        assert_eq!(status_to_code(504), "timeout");
-        assert_eq!(status_to_code(502), "network");
-        assert_eq!(status_to_code(400), "bad_response");
+        assert_eq!(status_to_code(401, r#"{"ok":false,"code":"auth_expired"}"#), "auth");
+        assert_eq!(status_to_code(401, r#"{"ok":false,"code":"unauthorized"}"#), "auth");
+        assert_eq!(status_to_code(401, r#"{"error":{"code":"invalid_api_key"}}"#), "bad_response");
+        assert_eq!(status_to_code(403, r#"{"ok":false,"code":"model_not_allowed"}"#), "bad_response");
+        assert_eq!(status_to_code(403, r#"{"ok":false,"code":"account_disabled"}"#), "bad_response");
+        assert_eq!(status_to_code(402, r#"{"ok":false,"code":"quota_exceeded"}"#), "quota");
+        assert_eq!(status_to_code(402, r#"{"error":{"code":"insufficient_balance"}}"#), "bad_response");
+        assert_eq!(status_to_code(429, ""), "rate_limited");
+        assert_eq!(status_to_code(504, ""), "timeout");
+        assert_eq!(status_to_code(502, ""), "network");
+        assert_eq!(status_to_code(400, ""), "bad_response");
     }
 }

@@ -103,6 +103,7 @@ final class ModelDownloads: ObservableObject {
     /// Queue these models (the ones already queued or running are not asked for twice) and start if idle — only when
     /// what is still to fetch, with 2 GB to spare, fits on the disk (else the line says so and nothing is queued).
     func download(_ jobs: [Job], via source: String) {
+        guard !TeamAuthStore.requiresTeam else { return }
         let new = jobs.filter { !queue.contains($0.id) }
         if !new.isEmpty, let short = ModelDownloadNotice.diskShort(remainingMB: Self.toFetchMB(queue.pending + new), freeBytes: Self.freeBytes()) {
             for j in new { failed[j.id] = "disk_full" }
@@ -208,6 +209,7 @@ final class ModelDownloads: ObservableObject {
 
     /// At launch: what a quit, a relaunch or a crash left carries on, quietly, with one launch line.
     func resumeAtLaunch() {
+        guard !TeamAuthStore.requiresTeam else { return }
         guard proc == nil, let q = ModelDownloadQueue.load() else { return }
         // no room for what is left: it waits (the file stays for a launch with room, or the user's own Download)
         if let short = ModelDownloadNotice.diskShort(remainingMB: Self.toFetchMB(q.pending), freeBytes: Self.freeBytes()) {

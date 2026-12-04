@@ -17,12 +17,37 @@
 //    and goes with it when it is cancelled, fails or heard nothing;
 //  • the once-a-day notices (a polish or speech model fell back), the quiet tips of the first takes, what a skipped
 //    Return or a press the mode doesn't use means.
-// `Dictation.getSpeechModel` / `getPolishModel` are the one way dictation asks for a model download — through the
-// app's one download manager (App/ModelDownloads.swift): the speech model's starts in place (the island says so, with
-// Show), the polish model's opens Settings → Speech → Dictation with its download started.
+// The team account manages the models. The standalone UI harness can also exercise local speech downloads.
 import AppKit
 import BlurtCore
 import Combine
+
+/// Recovery actions shared by speech recognition, polish, and translation.
+enum CaptureAccountAction {
+    case signIn, account
+
+    var titleKey: String { self == .signIn ? "dictation.toast.team_auth.action" : "dictation.toast.team_quota.action" }
+
+    func open() {
+        Task { @MainActor in
+            if self == .account {
+                AppEnvironment.settings?.show(pane: "account")
+                return
+            }
+            AppEnvironment.mainWindow?.show()
+            let auth = TeamAuthStore.shared
+            guard !auth.signingIn, !auth.serverURL.isEmpty else { return }
+            do {
+                try await auth.signInWithOIDC(serverURL: auth.serverURL)
+            } catch is CancellationError {
+                return
+            } catch {
+                island.toast(error.localizedDescription, key: "team.sign_in", icon: .warning,
+                             actionTitle: T(titleKey), action: open)
+            }
+        }
+    }
+}
 
 /// A take that stopped listening, on its way to the cursor.
 final class DictationTake {
@@ -329,10 +354,11 @@ extension Dictation {
         if failedTakes.count > 5, let old = failedTakes.values.min(by: { $0.started < $1.started }) { failedTakes[old.id] = nil }
         leave(take)
         emit(["event": "dictation_text", "id": take.id, "ok": false, "asr_error": f.code])
-        guard f == .noModel else { return toastFailed(take.id, f) }
+        guard f == .noModel, !TeamAuthStore.requiresTeam else { return toastFailed(take.id, f) }
         // what is missing, asked again (never assumed): the key-down then refuses only while it really is missing
         refreshSpeechModels { [weak self] in
             guard let self = self else { return }
+            if TeamAuthStore.requiresTeam { return self.toastFailed(take.id, f) }
             if let m = self.speechModels, m.ready {
                 // there now (a download finished meanwhile, a race): just Retry
                 return self.toastFailed(take.id, .failed("model_missing"))
@@ -344,19 +370,21 @@ extension Dictation {
     /// "Recognition failed · recording kept" (or "too slow"), with Retry.
     func toastFailed(_ id: String, _ f: DictationASRFailure) {
         MenuGlyph.shared.error()          // Peep shakes its head in the menu bar: a real failure (the audio is kept)
-        // the plain reason (DictationASRFailure.line): a cloud key that didn't work opens Settings — Retry would only
-        // fail the same way (the take stays in the history for a Retry once the key is fixed)
         let line = f.line
+        if let key = line.teamAccountNotice {
+            let recovery: CaptureAccountAction = line == .cloudKey ? .signIn : .account
+            return island.toast(Loc.t(key, table: "Dictation"), key: Dictation.failedToastKey(id), icon: .warning, seconds: 8,
+                                actionTitle: T(recovery.titleKey), action: recovery.open)
+        }
         // the first failure of a run says where Retry is once this line has gone (Retry Last Dictation, Home)
-        var text = Loc.t(line.key, table: "Dictation")
-        if line.retryHelps, !Dictation.retryLaterSaid {
+        var text = Loc.t(line == .cloudModel ? "dictation.toast.asr_failed" : line.key, table: "Dictation")
+        if !Dictation.retryLaterSaid {
             Dictation.retryLaterSaid = true
             text += "\n" + Loc.t("dictation.toast.retry_later", table: "Dictation")
         }
         island.toast(text, key: Dictation.failedToastKey(id), icon: .warning, seconds: 8,
-                     actionTitle: Loc.t(line.retryHelps ? "dictation.toast.retry" : "dictation.toast.asr_cloud_key.action", table: "Dictation"),
-                     action: { [weak self] in
-            if line.retryHelps { self?.retry(id, via: "island") } else { AppEnvironment.settings?.show(pane: "speech/speech.services") }
+                     actionTitle: Loc.t("dictation.toast.retry", table: "Dictation"), action: { [weak self] in
+            self?.retry(id, via: "island")
         })
     }
 
@@ -365,6 +393,7 @@ extension Dictation {
     /// it is, with Show. `kept`: a take failed for it, and its recording was kept (Retry comes once it is in:
     /// modelArrived). The list not read (or unreadable): no size to offer — the models' page instead.
     func noSpeechModel(kept: Bool = false) {
+        guard !TeamAuthStore.requiresTeam else { return }
         emit(["event": "dictation_no_model", "missing": speechModels?.missing ?? [], "kept": kept])
         MainActor.assumeIsolated {
             let dl = ModelDownloads.shared
@@ -445,6 +474,10 @@ extension Dictation {
     /// clipboard, also when the take is still in memory (the menu bar's Retry Last Dictation, Home's row: by then the
     /// user may be anywhere).
     func retry(_ id: String, via: String, copy: Bool = false) {
+        guard takes[id] == nil else { return }
+        if TeamAuthStore.requiresTeam, TeamAuthStore.currentCredentials() == nil {
+            return showTeamSignIn(key: Dictation.failedToastKey(id))
+        }
         let live = copy ? nil : (failedTakes[id] ?? cancelledTakes[id])
         failedTakes[id] = nil
         cancelledTakes[id] = nil
@@ -461,7 +494,7 @@ extension Dictation {
         queue.add(id)
         updatePhase()
         emit(["event": "dictation_retry", "id": id, "via": via])
-        take.stream.retry(structure: take.structure, translate: take.translate) { [weak self] r in self?.landed(take, r) }
+        take.stream.retry(structure: take.structure, onlyForLists: take.style?.style == .auto, translate: take.translate) { [weak self] r in self?.landed(take, r) }
     }
 
     /// The first failure of this run said where Retry is afterwards.
@@ -478,11 +511,14 @@ extension Dictation {
         opt.structureTimeout = Dictation.structureTimeout
         opt.loadBudget = Dictation.loadBudget
         opt.vocab = DictationVocabulary.shared.payload()
-        opt.polish = Dictation.polishOn && polishModel != nil
+        let style = DictationStyleRouter.decide(config: Dictation.styleConfig, bundle: e.bundle)
+        opt.cloud = DictationCloud.payload(takeID: e.id, sourceType: "dictation", stage: "final")
+        opt.polish = Dictation.polishOn && style.style.polishes && (opt.cloud != nil || polishModel != nil)
+        if opt.polish { warmPolish() }
         let s = DictationStream(id: id, dir: DictationHistory.shared.audioDir, wholeWav: wav, options: opt)
         return DictationTake(id: id, front: nil, frontKey: DictationTake.historyKey, started: e.time, duration: e.duration, wav: wav,
-                             context: nil, polishTried: opt.polish, keyUp: CACurrentMediaTime(), style: nil, explicit: nil,
-                             toggles: 0, bundle: e.bundle, liveSession: -1, stream: s, structure: false)
+                             context: nil, polishTried: opt.polish, keyUp: CACurrentMediaTime(), style: style, explicit: nil,
+                             toggles: 0, bundle: e.bundle, liveSession: -1, stream: s, structure: opt.polish && style.style.structures)
     }
 
     // MARK: the paste
@@ -581,6 +617,12 @@ extension Dictation {
                                        context: Dictation.keepAudio && r.contextUsed ? take.context?.debugText : nil,
                                        timing: timing.filter { DictationEntry.timingKeys.contains($0.key) },
                                        repaired: r.repaired.isEmpty ? nil : r.repaired, fitted: fitted.isEmpty ? nil : fitted)
+            if let model = r.structureModel, let structured = r.structured, styleRecord.rendered || styleRecord.style == DictationStyle.structured.rawValue {
+                entry.polished = structured
+                entry.model = model
+                entry.fellBack = false
+                entry.reason = nil
+            }
             entry.style = styleRecord
             entry.fellBackParts = r.fellBackParts
             entry.translate = r.translation
@@ -645,7 +687,7 @@ extension Dictation {
                     emit(["event": "dictation_no_list", "id": id, "reason": r.structureReason ?? ""])
                 }
             }
-            if result == .pasted { self.afterPaste(take, r, category: styleRecord.category, sent: sent) }
+            if result == .pasted { self.afterPaste(take, entry, polishError: r.polishCloudError, category: styleRecord.category, sent: sent) }
             if let t = r.translation, t.target != nil, result == .pasted {
                 self.afterTranslate(t)
                 if !t.fellBack, t.source != "app" { self.checkTranslateSuggestion(bundle: bundle) }
@@ -743,7 +785,7 @@ extension Dictation {
     }
 
     /// After a take went in: a model that fell back (once a day), else one of the first takes' tips.
-    private func afterPaste(_ take: DictationTake, _ r: DictationStream.Result, category: String, sent: Bool) {
+    private func afterPaste(_ take: DictationTake, _ entry: DictationEntry, polishError: String?, category: String, sent: Bool) {
         var tips = Config.shared["app.dictation_tips"] as? [String: Int] ?? [:]
         tips["takes", default: 0] += 1
         Config.shared.set("app.dictation_tips", tips)
@@ -751,36 +793,24 @@ extension Dictation {
         // way to change it — first, so a take heard in the wrong language is never put down to polish (dogfood 1.1.0:
         // a Chinese take on an English Mac came out as pinyin-like English under "No polish model downloaded"). The
         // polish line waits for a later take. Once a day for each language, so a change of language is said too.
-        if r.asrModel == AppleSpeech.modelID, let code = r.language, !code.isEmpty, Dictation.onceADay("apple_language.\(code)") {
+        if entry.asrModel == AppleSpeech.modelID, let code = entry.language, !code.isEmpty, Dictation.onceADay("apple_language.\(code)") {
             emit(["event": "dictation_notice", "notice": "apple_language", "language": code])
             let name = Loc.locale.localizedString(forLanguageCode: code) ?? code
             return notice("dictation.toast.apple_language", name, button: "dictation.toast.apple_language.change", icon: .languages,
                           action: { AppEnvironment.settings?.show(pane: "speech/speech.language") })
         }
-        // the polish model isn't there: the words went in as said, and the style control isn't what ran
-        if Dictation.polishOn, polishModel == nil, take.style?.base.polishes ?? true, Dictation.onceADay("polish_missing") {
-            emit(["event": "dictation_notice", "notice": "polish_missing"])
-            return notice("dictation.toast.no_polish", button: "dictation.toast.no_model.get", action: { Dictation.getPolishModel(from: "island") })
-        }
-        // cloud polish's key was refused (expired, revoked, out of credit): the local model polished instead, or
-        // nothing did — every take quietly worse until the key is fixed
-        if let e = r.polishCloudError, e == "auth", Dictation.onceADay("polish_cloud_key") {
-            emit(["event": "dictation_notice", "notice": "polish_cloud_key"])
-            return notice("dictation.toast.polish_cloud_key", button: "dictation.translate.toast.setup",
-                          action: { AppEnvironment.settings?.show(pane: "speech/speech.services") })
-        }
-        // the recommended speech model isn't there: a weaker one ran (it may not know the user's words)
-        // (not when the model that ran is the one the user chose)
-        if let m = speechModels, m.weakerModelRan(r.asrModel), let used = r.asrModel, Dictation.onceADay("asr_fallback") {
-            emit(["event": "dictation_notice", "notice": "asr_fallback", "model": used])
-            return notice("dictation.toast.weaker_asr", button: "dictation.toast.no_model.action", action: { Dictation.getSpeechModel(from: "island") })
+        if entry.fellBack, entry.translate?.target == nil, let failure = polishError {
+            let why = TranslateFailure(failure)
+            if (why == .key || why == .quota), Dictation.onceADay("team_polish_\(why)") {
+                let key = why == .key ? "dictation.toast.team_polish_auth" : "dictation.toast.team_polish_quota"
+                let recovery: CaptureAccountAction = why == .key ? .signIn : .account
+                return notice(key, button: recovery.titleKey, action: recovery.open)
+            }
         }
         let chat = category == DictationAppCategory.chat.rawValue
         guard let tip = DictationTip.next(chat: chat, sendOn: Dictation.doubleTapSend, sent: sent || take.sendAfterPaste, shown: tips),
               tip != .reformat || !hk(.reformat).isEmpty else {
-            // no notice, no tip on this take: the one cloud-polish reminder may come (DictationCloudReminder)
-            let inBlurt = take.front?.processIdentifier == ProcessInfo.processInfo.processIdentifier || Onboarding.needed
-            return remindCloudPolish(takes: tips["takes"] ?? 0, inBlurt: inBlurt)
+            return
         }
         // after the double-tap window (a send then makes the tip moot), never over a result toast
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
@@ -797,7 +827,6 @@ extension Dictation {
         }
     }
 
-    /// `button`: "Download…" when it opens Settings, "Download" when the download just starts (the speech model).
     /// `icon`: the line's mark (every dictation line has one: the attention triangle for what was missing or refused).
     private func notice(_ key: String, _ args: CVarArg..., button: String, icon: BlurtIcon = .warning, action: @escaping () -> Void) {
         // not a reply to what the user just did: it waits behind any reply (ToastQueue's passive lines)
@@ -830,10 +859,12 @@ extension Dictation {
     /// take that failed for it is offered again (modelArrived). Nothing known to get: the models' page.
     /// `job`: a model the island offered (the first, small one); nil: what `dictationJob` says.
     static func getSpeechModel(from source: String, job: ModelDownloadQueue.Job? = nil) {
+        guard !TeamAuthStore.requiresTeam else { return }
         MainActor.assumeIsolated {
             let m = DictationModels.shared
             Task { @MainActor in
                 if m.asr == nil { await m.load() }
+                guard !TeamAuthStore.requiresTeam else { return }
                 guard let j = job ?? m.offerJob else {
                     emit(["event": "dictation_get_model", "kind": "asr", "from": source, "model": NSNull()])
                     return SpeechPane.showDictationModels()
@@ -846,19 +877,6 @@ extension Dictation {
                              actionTitle: Loc.t("dictation.toast.model_downloading.action", table: "Dictation")) {
                     ModelDownloads.showProgress()
                 }
-            }
-        }
-    }
-
-    /// The same for the polish model.
-    static func getPolishModel(from source: String) {
-        emit(["event": "dictation_get_model", "kind": "polish", "from": source])
-        MainActor.assumeIsolated {
-            SpeechPane.showDictationModels()
-            let m = DictationModels.shared
-            Task { @MainActor in
-                await m.load()
-                if let p = m.recommendedPolish, !p.installed { m.install(p) }
             }
         }
     }

@@ -464,6 +464,10 @@ extension App {
             }
             return job.id
         }
+        if TeamAuthStore.requiresTeam {
+            organizeTeamSession(dir, captures: captures, project: pid, job: job)
+            return job.id
+        }
         // tests: BLURT_TEST_AGENTS=none — no agent is usable, whichever way Organize came (the cards, a failed take's
         // toast, the main window, the menu): it ends as "no agent" and starts nothing (the take toast's Organize used
         // to skip the cards' gate and start real Codex runs in a test session)
@@ -494,6 +498,66 @@ extension App {
             }
         }
         return job.id
+    }
+
+    private func organizeTeamSession(_ dir: URL, captures: [Int]?, project: String?, job: JobWriter) {
+        let run = ScriptCancellation()
+        teamRecordingRuns[job.id] = run
+        Task { @MainActor in
+            defer {
+                teamRecordingRuns.removeValue(forKey: job.id)
+                processing.removeAll { $0 == dir.path }
+                refreshStatus()
+            }
+            guard let initial = TeamAuthStore.currentCredentials() else {
+                job.finish(.failed, error: JobError(code: "not_signed_in", message: "", hintKey: "team.login.sign_in_required"))
+                return
+            }
+            do {
+                let team = try await TeamAuthStore.shared.ensureFreshCredentials()
+                guard team.userPrefix == initial.userPrefix, team.serverURL == initial.serverURL else { throw CancellationError() }
+                // A retry from an older job may select cards from a recording, or a standalone screenshot batch.
+                if captures?.isEmpty == false || dir.lastPathComponent.hasSuffix("-shots") {
+                    guard let batch = ShotBatch.load(dir) else { throw Scripts.Failure(code: "media", message: "") }
+                    let wanted = Set(captures ?? [])
+                    let shots = batch.live.filter { wanted.isEmpty || wanted.contains($0.n) }
+                    guard !shots.isEmpty else { throw Scripts.Failure(code: "media", message: "") }
+                    let ids = try await TeamSyncStore.shared.organizeCards(shots: shots, projectID: project)
+                    job.setItems(ids)
+                    job.step("prepare", .done)
+                    job.finish(.done)
+                    return
+                }
+                var args = [dir.path, "--language", Loc.isChinese ? "zh" : "en"]
+                if let project { args += ["--project-id", project] }
+                if let videoID = TeamSyncStore.archivedVideoFileID(for: dir) { args += ["--video-file-id", videoID] }
+                let environment = ["YAPPER_TEAM_SERVER_URL": team.serverURL, "YAPPER_TEAM_TOKEN": team.accessToken]
+                let data = try await ScriptRunner.shared.run("team_recording.py", args, timeout: 3600,
+                                                             cancellation: run, environment: environment)
+                guard let result = Scripts.json(data), result["ok"] as? Bool == true,
+                      let ids = result["item_ids"] as? [String] else { throw Scripts.Failure(code: "cloud", message: "") }
+                let current = TeamAuthStore.currentCredentials()
+                guard current?.serverURL == team.serverURL, current?.userPrefix == team.userPrefix else { throw CancellationError() }
+                job.setItems(ids)
+                job.step("prepare", .done)
+                await TeamSyncStore.shared.pullAndWait()
+                job.finish(.done)
+            } catch {
+                var code = "cloud"
+                if case ScriptError.failed(_, let output, _) = error {
+                    code = Scripts.json(output)?["code"] as? String ?? code
+                }
+                let hint: String
+                switch code {
+                case "unauthorized", "auth_expired": hint = "team.login.sign_in_required"
+                case "network": hint = "main.job.error.network"
+                default: hint = "team.organize.failed"
+                }
+                job.step("prepare", .failed)
+                job.finish(.failed, error: JobError(code: code, message: code, hintKey:
+                    TeamAuthStore.currentCredentials() == nil ? "team.login.sign_in_required" : hint))
+            }
+        }
     }
 
     /// `projects.py candidates` → its prompt text, when the capture has no project (OrganizerPrompt.wantsCandidates);

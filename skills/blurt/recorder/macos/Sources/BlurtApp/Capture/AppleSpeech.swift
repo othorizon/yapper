@@ -113,13 +113,13 @@ enum AppleSpeech {
 
     /// Dictation runs on it: `transcribe.py dictation-models` selected it (no local model is installed), or — before
     /// that list can be read (no speech tools yet) — the app put it in (`dictationModels`).
-    static var forDictation: Bool { Dictation.shared.speechModels?.selected == modelID }
+    static var forDictation: Bool { !TeamAuthStore.requiresTeam && Dictation.shared.speechModels?.selected == modelID }
     /// Voice notes too: dictation falls back to the voice-note model, so dictation on macOS's recogniser means the
     /// voice-note pick is it as well.
     static var forNotes: Bool { forDictation }
     /// Recognition goes to a cloud service (a key the user set, every job on it): the live text while talking comes
     /// from macOS's recogniser instead — free and local — and only the finished pieces are sent (each pass is billed).
-    static var cloudSelected: Bool { Dictation.shared.speechModels?.selectedCloud == true }
+    static var cloudSelected: Bool { TeamAuthStore.requiresTeam || Dictation.shared.speechModels?.selectedCloud == true }
     /// A local model that can't give live text (Whisper: its decode can't stop halfway — `interim_unsupported`) gets
     /// it from macOS's recogniser too; the final text is still the selected model's.
     static var forLiveText: Bool { forDictation || ((cloudSelected || Dictation.selectedHasNoLiveText) && ready()) }

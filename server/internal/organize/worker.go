@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/oklog/ulid/v2"
 
 	"github.com/blurt/team-server/internal/collab"
 	"github.com/blurt/team-server/internal/httpx"
@@ -29,6 +30,7 @@ type CardInput struct {
 	Kind     string  `json:"kind,omitempty"`
 	FileID   string  `json:"file_id,omitempty"`
 	MarkedID string  `json:"marked_file_id,omitempty"`
+	VoiceID  string  `json:"voice_file_id,omitempty"`
 	TimeSec  float64 `json:"t,omitempty"`
 }
 
@@ -46,6 +48,7 @@ type TimeRange struct {
 
 // JobInput is sent by clients to POST /api/v1/organize/jobs.
 type JobInput struct {
+	RequestID   string          `json:"request_id,omitempty"`
 	JobType     string          `json:"job_type"` // "cards" | "recording"
 	ProjectID   *string         `json:"project_id,omitempty"`
 	Language    string          `json:"language,omitempty"`
@@ -137,19 +140,47 @@ func (s *Service) Submit(ctx context.Context, userID uuid.UUID, in JobInput) (*J
 		}
 	}
 
+	// Validate files before they reach vision or a shared item's attachments. Full
+	// recordings are private and are only ever accepted in source metadata.
+	for _, att := range inputAttachments(in) {
+		for _, id := range []string{att.FileID, att.VoiceFileID} {
+			if id == "" {
+				continue
+			}
+			if s.storage == nil {
+				return nil, collab.ErrForbidden
+			}
+			rec, err := s.storage.GetFileByID(ctx, id)
+			if err != nil || rec.UserID != userID || rec.Status != "committed" || rec.Category == "recording" || strings.HasPrefix(rec.ContentType, "video/") {
+				return nil, collab.ErrForbidden
+			}
+		}
+	}
 	id := httpx.NewULID()
+	if in.RequestID != "" {
+		requestID, err := ulid.ParseStrict(in.RequestID)
+		if err != nil {
+			return nil, errors.New("invalid organize request ID")
+		}
+		id = requestID.String()
+	}
 	inBytes, _ := json.Marshal(in)
 	var projID *string
 	if in.ProjectID != nil && *in.ProjectID != "" && *in.ProjectID != "inbox" {
 		projID = in.ProjectID
 	}
 
-	_, err := s.pool.Exec(ctx, `
+	tag, err := s.pool.Exec(ctx, `
 		INSERT INTO organize_jobs (id, user_id, project_id, job_type, input_refs, status)
 		VALUES ($1, $2, $3, $4, $5, 'queued')
+		ON CONFLICT (id) DO NOTHING
 	`, id, userID, projID, in.JobType, inBytes)
 	if err != nil {
 		return nil, err
+	}
+
+	if tag.RowsAffected() == 0 {
+		return s.GetJob(ctx, userID, id)
 	}
 
 	task := queuedTask{jobID: id, userID: userID, input: in}
@@ -311,24 +342,15 @@ For screen recordings, always populate "time" (start/end seconds). Follow any si
 	// Verify ownership of VideoFileID before storing it in private source_meta (never in shared attachments).
 	var verifiedVideoFileID string
 	if vid := strings.TrimSpace(task.input.VideoFileID); vid != "" && s.storage != nil {
-		if rec, err := s.storage.GetFileByID(ctx, vid); err == nil && rec != nil && rec.UserID == task.userID {
+		if rec, err := s.storage.GetFileByID(ctx, vid); err == nil && rec != nil && rec.UserID == task.userID && rec.Category == "recording" && rec.Status == "committed" {
 			verifiedVideoFileID = vid
 		}
 	}
 
 	createdIDs := make([]string, 0, len(draft.Items))
+	var createErr error
 	for _, d := range draft.Items {
-		atts := make([]collab.AttachmentRef, 0, len(d.AttachFileIDs))
-		for _, fid := range d.AttachFileIDs {
-			if strings.TrimSpace(fid) != "" {
-				atts = append(atts, collab.AttachmentRef{FileID: strings.TrimSpace(fid), Kind: "frame"})
-			}
-		}
-		if len(atts) == 0 && len(task.input.Cards) == 1 {
-			if fid := firstNonEmpty(task.input.Cards[0].MarkedID, task.input.Cards[0].FileID); fid != "" {
-				atts = append(atts, collab.AttachmentRef{FileID: fid, Kind: "frame"})
-			}
-		}
+		atts := draftAttachments(task.input, d, len(draft.Items) == 1)
 		srcMeta := map[string]any{
 			"organize_job_id": task.jobID,
 			"job_type":        task.input.JobType,
@@ -361,18 +383,58 @@ For screen recordings, always populate "time" (start/end seconds). Follow any si
 			SourceMeta:  srcMeta,
 		})
 		if err != nil {
+			createErr = err
 			s.logger.Error("failed creating organized item", "job_id", task.jobID, "err", err)
 			continue
 		}
 		createdIDs = append(createdIDs, it.ID)
 	}
 
+	if len(createdIDs) == 0 && createErr != nil {
+		s.failJob(ctx, task.jobID, createErr.Error())
+		return
+	}
 	idsBytes, _ := json.Marshal(createdIDs)
 	_, _ = s.pool.Exec(ctx, `
 		UPDATE organize_jobs
 		SET status = 'done', result_item_ids = $2, summary = $3, finished_at = now()
 		WHERE id = $1
 	`, task.jobID, idsBytes, draft.Summary)
+}
+
+func inputAttachments(in JobInput) []collab.AttachmentRef {
+	var atts []collab.AttachmentRef
+	for _, c := range in.Cards {
+		id := firstNonEmpty(c.MarkedID, c.FileID)
+		a := collab.AttachmentRef{FileID: id, Kind: "frame", Text: c.Text, Note: c.Said, VoiceFileID: c.VoiceID, TimeSec: c.TimeSec}
+		if id == "" || c.Type == "voice" {
+			a.FileID, a.Kind, a.VoiceFileID = firstNonEmpty(c.VoiceID, id), "voice", ""
+		}
+		if a.FileID != "" {
+			atts = append(atts, a)
+		}
+	}
+	for _, k := range in.Keyframes {
+		if k.FileID != "" {
+			atts = append(atts, collab.AttachmentRef{FileID: k.FileID, Kind: "frame", TimeSec: k.TimeSec})
+		}
+	}
+	return atts
+}
+
+func draftAttachments(in JobInput, item organizedDraftItem, single bool) []collab.AttachmentRef {
+	wanted := make(map[string]bool)
+	for _, id := range item.AttachFileIDs {
+		wanted[strings.TrimSpace(id)] = true
+	}
+	var out []collab.AttachmentRef
+	for _, a := range inputAttachments(in) {
+		inRange := item.Time != nil && a.TimeSec >= item.Time.Start && a.TimeSec <= item.Time.End
+		if wanted[a.FileID] || (in.JobType == "recording" && (single || inRange)) || (len(in.Cards) == 1 && len(item.AttachFileIDs) == 0) {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 func (s *Service) describeImages(ctx context.Context, userID uuid.UUID, in JobInput) map[string]string {
@@ -444,8 +506,8 @@ func buildOrganizePrompt(in JobInput, visualNotes map[string]string) string {
 	if len(in.Cards) > 0 {
 		b.WriteString("\nCaptured Cards:\n")
 		for i, c := range in.Cards {
-			fid := firstNonEmpty(c.MarkedID, c.FileID)
-			fmt.Fprintf(&b, "- Card %d (type=%s, kind_hint=%s, file_id=%s): text=%q said=%q\n", i+1, c.Type, c.Kind, fid, c.Text, c.Said)
+			fid := firstNonEmpty(c.MarkedID, c.FileID, c.VoiceID)
+			fmt.Fprintf(&b, "- Card %d (type=%s, kind_hint=%s, t=%.1fs, file_id=%s): text=%q said=%q\n", i+1, c.Type, c.Kind, c.TimeSec, fid, c.Text, c.Said)
 			if note, ok := visualNotes[fid]; ok {
 				fmt.Fprintf(&b, "  Visual summary: %s\n", note)
 			}

@@ -787,12 +787,12 @@ pub fn remote_relay_instructions() -> String {
     RELAY_PROMPT.to_string()
 }
 
-const RELAY_PROMPT: &str = "Set up a relay I own for Blurt's Remote Control, then give me its address to paste into Blurt.
+const RELAY_PROMPT: &str = "Set up a relay I own for Yapper's Remote Control, then give me its address to paste into Yapper.
 
-Blurt lets my phones and computers show and control my computers. When two of them can't connect directly (other networks, a strict firewall) they go through a small WebSocket relay. It passes sealed bytes it can't read and stores nothing.
+Yapper lets my phones and computers show and control my computers. When two of them can't connect directly (other networks, a strict firewall) they go through a small WebSocket relay. It passes sealed bytes it can't read and stores nothing.
 
 The code and the full steps are here; read README.md first:
-https://github.com/AGIHunt/blurt/tree/main/tools/remote-relay
+https://github.com/othorizon/yapper/tree/main/tools/remote-relay
 
 Ask me which of these I have, then do that one:
 A. A domain on Cloudflare: deploy the Worker on a subdomain such as relay.example.com. The free plan is enough for one person.
@@ -807,7 +807,7 @@ Where it runs decides how quick it feels: every move goes there and back. Don't 
 
 Don't change anything else on the server or the domain, and ask before opening a port or spending money. Keep credentials out of anything you print.
 
-When it's up, run `node test.mjs <address>` from that folder and check it passes. Then tell me the one address with its secret, like wss://relay.example.com/<secret>, and that it goes in Blurt → Settings → Remote Control → Relay Address. Reply in the language I'm writing in.";
+When it's up, run `node test.mjs <address>` from that folder and check it passes. Then tell me the one address with its secret, like wss://relay.example.com/<secret>, and that it goes in Yapper → Settings → Remote Control → Relay Address. Reply in the language I'm writing in.";
 
 // ------------------------------------------------------------------ what the host asks of the app
 

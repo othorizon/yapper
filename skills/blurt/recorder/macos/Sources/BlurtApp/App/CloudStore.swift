@@ -199,6 +199,7 @@ enum CloudStore {
     /// At launch and when Settings → Models opens: record.cloud read (its one-time moves) and the keys looked up off
     /// the main thread, and the curated list fetched again when a day old.
     static func refreshStale() {
+        guard !TeamAuthStore.requiresTeam else { return }
         Task.detached(priority: .utility) { _ = connected }
         CuratedModels.refreshIfDue()
     }
@@ -224,7 +225,7 @@ enum CloudStore {
 
     /// A model Blurt didn't measure on a job: the curated option to switch to (CuratedRouting.recommendation).
     static func recommendation(_ job: CloudJob) -> CuratedRouting.Pick? {
-        if TeamAuthStore.currentCredentials() != nil { return nil }
+        if TeamAuthStore.requiresTeam { return nil }
         return CuratedRouting.recommendation(job, route: route(job), connected: connected, list: CuratedModels.list)
     }
 
@@ -255,7 +256,8 @@ enum CloudStore {
             if let stage, !stage.isEmpty { out["stage"] = stage }
             return out
         }
-        guard case .cloud(let id, let model) = route(job), let s = setup.service(id), let k = key(s), !model.isEmpty else { return nil }
+        guard !TeamAuthStore.requiresTeam, case .cloud(let id, let model) = route(job),
+              let s = setup.service(id), let k = key(s), !model.isEmpty else { return nil }
         return payload(s, model: model, key: k)
     }
 

@@ -36,8 +36,8 @@ const reasonText = (r: string | null | undefined) => {
   const k = `dictation_page.reason.${r ?? 'error'}`;
   return i18n().has(k) ? t(k) : t('dictation_page.reason.error');
 };
-const failedText = (e: DictationEntry) =>
-  e.reason === 'asr_failed:model_missing'
+const failedText = (e: DictationEntry, teamManaged: boolean) =>
+  !teamManaged && e.reason === 'asr_failed:model_missing'
     ? t('dictation_page.failed.no_model')
     : e.reason === 'asr_failed:cancelled'
       ? t('dictation_page.failed.cancelled')
@@ -724,7 +724,7 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
     // the Polish row says only which model polished it (or Off): why it didn't is the line under the text
     const polishInfo = failed ? null : e.polished == null && !e.fell_back ? t('dictation_page.info.polish.off') : e.model ? modelName(e.model) : t('dictation_page.info.polished');
     // a speech model the list knows and this PC no longer has
-    const asrGone = !!(e.asr_model && installed && modelNames[e.asr_model] !== undefined && !installed.has(e.asr_model));
+    const asrGone = !teamManaged && !!(e.asr_model && installed && modelNames[e.asr_model] !== undefined && !installed.has(e.asr_model));
     let language: string | null = null;
     try {
       language = e.language ? new Intl.DisplayNames([i18n().locale], { type: 'language' }).of(e.language) ?? e.language : null;
@@ -767,7 +767,7 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
           <div className="dict-failed">
             <Icon name="warning" size={16} />
             <div>
-              <div className="dict-failed-t">{failedText(e)}</div>
+              <div className="dict-failed-t">{failedText(e, teamManaged)}</div>
               {e.audio_path && <div className="dim small">{t('dictation_page.failed.kept', { len: length(e.duration) })}</div>}
             </div>
           </div>

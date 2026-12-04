@@ -132,7 +132,7 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
     }
     emit(json!({"op": "voice", "state": "listening"}));
     let runner = app.state::<AppState>().runner();
-    let team_cloud = crate::team_auth::current_credentials().is_some();
+    let team_cloud = super::cloud::team_managed();
     // its words come from the warm server (local/BYOK mode only; Team Cloud calls the proxy directly)
     if !team_cloud {
         let runner = runner.clone();

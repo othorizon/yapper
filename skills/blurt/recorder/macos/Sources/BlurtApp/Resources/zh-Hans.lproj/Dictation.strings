@@ -805,3 +805,11 @@
 "dictation.menu.retry_last" = "重试上一条听写";
 "dictation.menu.retry_last.subtitle" = "未识别 · %1$@ · %2$@";
 "dictation.toast.retry_later" = "之后可在菜单栏重试";
+"dictation.toast.team_auth" = "团队登录已过期 · 录音已保留";
+"dictation.toast.team_auth.action" = "重新登录…";
+"dictation.toast.team_asr_quota" = "你的语音识别额度已用完 · 录音已保留";
+"dictation.toast.team_quota.action" = "账号…";
+"dictation.toast.team_polish_auth" = "团队登录已过期，已输入原文";
+"dictation.toast.team_polish_quota" = "你的模型额度已用完，已输入原文";
+"dictation.translate.toast.team_auth" = "团队登录已过期，已输入原文";
+"dictation.translate.toast.team_quota" = "你的模型额度已用完，已输入原文";

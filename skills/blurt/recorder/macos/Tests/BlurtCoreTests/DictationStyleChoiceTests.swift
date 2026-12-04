@@ -52,12 +52,19 @@ final class DictationStyleChoiceTests: XCTestCase {
         XCTAssertNil(DictationEntryReport.styleRan(entry(style: nil, polished: "你好。")))
     }
 
+    func testOlderStructuredTakeWithNoSeparateLightPass() {
+        let list = entry(style: "structured", polished: nil, rendered: true)
+        XCTAssertEqual(DictationEntryReport.polish(list), .model(""))
+        XCTAssertEqual(DictationEntryReport.styleRan(list), .structured)
+    }
+
     func testWhatPolishDid() {
-        XCTAssertEqual(DictationEntryReport.polish(entry(style: "light", polished: "你好。", model: "gemma4-e2b"), hasModel: true), .model("gemma4-e2b"))
-        XCTAssertEqual(DictationEntryReport.polish(entry(style: "light", polished: "x", fellBack: true, reason: "timeout", model: "g"), hasModel: true), .fellBack("g"))
-        XCTAssertEqual(DictationEntryReport.polish(entry(style: "light", polished: nil, reason: "short"), hasModel: true), .short)
-        XCTAssertEqual(DictationEntryReport.polish(entry(style: "verbatim", polished: nil), hasModel: false), .off)
-        XCTAssertEqual(DictationEntryReport.polish(entry(style: "light", polished: nil), hasModel: false), .noModel)
-        XCTAssertEqual(DictationEntryReport.polish(entry(style: "light", polished: nil), hasModel: true), .off)
+        XCTAssertEqual(DictationEntryReport.polish(entry(style: "light", polished: "Done.", model: "team:writer")), .model("team:writer"))
+        XCTAssertEqual(DictationEntryReport.polish(entry(style: "light", polished: "你好。", model: "gemma4-e2b")), .model("gemma4-e2b"))
+        XCTAssertEqual(DictationEntryReport.polish(entry(style: "light", polished: "x", fellBack: true, reason: "timeout", model: "g")), .fellBack("g"))
+        XCTAssertEqual(DictationEntryReport.polish(entry(style: "light", polished: nil, reason: "short")), .short)
+        XCTAssertEqual(DictationEntryReport.polish(entry(style: "verbatim", polished: nil)), .off)
+        XCTAssertEqual(DictationEntryReport.polish(entry(style: "light", polished: nil)), .unpolished)
+        XCTAssertEqual(DictationEntryReport.polish(entry(style: nil, polished: nil)), .unpolished)
     }
 }
