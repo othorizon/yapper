@@ -224,6 +224,10 @@ fn copy(app: &AppHandle, draft: &str, grab: &Grab) {
     let refine_on = crate::settings::read_config()
         .pointer("/record/screen_text/refine")
         .is_some_and(|v| v == &json!("on") || v == &json!(true));
+    let team_cloud = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
+    if team_cloud {
+        let _ = crate::team_auth::ensure_access_token_blocking(false);
+    }
     let Some(c) = refine_on.then(|| cloud::payload("vision")).flatten() else { return };
     let seq = ins::sequence();
     let png = std::env::temp_dir().join(format!("blurt-screen-{}-{}.png", std::process::id(), seq));
@@ -232,7 +236,20 @@ fn copy(app: &AppHandle, draft: &str, grab: &Grab) {
     }
     let runner = app.state::<AppState>().runner();
     let body = json!({"draft": draft, "cloud": c}).to_string();
-    let r = runner.run("screen_text.py", &["read".into(), "--image".into(), png.to_string_lossy().into_owned(), "--stdin".into()], Some(body.as_bytes()), Duration::from_secs(30));
+    let png_str = png.to_string_lossy().into_owned();
+    let mut r = runner.run("screen_text.py", &["read".into(), "--image".into(), png_str.clone(), "--stdin".into()], Some(body.as_bytes()), Duration::from_secs(30));
+    if team_cloud {
+        let is_auth = r.as_ref().is_err_and(|e| {
+            let code = serde_json::from_str::<Value>(&e.stdout).ok().and_then(|v| v["code"].as_str().map(String::from));
+            code.as_deref() == Some("auth") || e.message.contains("401")
+        });
+        if is_auth && crate::team_auth::ensure_access_token_blocking(true).is_ok() {
+            if let Some(c2) = cloud::payload("vision") {
+                let body2 = json!({"draft": draft, "cloud": c2}).to_string();
+                r = runner.run("screen_text.py", &["read".into(), "--image".into(), png_str, "--stdin".into()], Some(body2.as_bytes()), Duration::from_secs(30));
+            }
+        }
+    }
     let _ = std::fs::remove_file(&png);
     let Some(t) = r.ok().and_then(|v| v["text"].as_str().map(str::to_owned)).filter(|t| !t.trim().is_empty() && t != draft) else { return };
     if ins::sequence() == seq {
@@ -319,6 +336,10 @@ fn translate_text(app: &AppHandle, text: &str) {
         direction::Plan::Send(t) => t,
     };
     line(app, "capture.text.translating", json!({}), 30_000, None);
+    let team_cloud = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
+    if team_cloud {
+        let _ = crate::team_auth::ensure_access_token_blocking(false);
+    }
     // Windows polishes and translates in the cloud only (no local polish model here): without one, say what it takes
     let Some(c) = cloud::payload("translate").or_else(|| cloud::payload("polish")) else {
         ins::set_text(text);
@@ -329,10 +350,19 @@ fn translate_text(app: &AppHandle, text: &str) {
         return failed(app, text, "");
     }
     let req = json!({"cmd": "translate", "text": text, "target": target, "cloud": c});
-    let r = server::call(server::POLISH, &req, Duration::from_secs(40), None);
+    let mut r = server::call(server::POLISH, &req, Duration::from_secs(40), None);
+    let mut code = r.as_ref().and_then(|v| v["code"].as_str()).unwrap_or("").to_string();
+    if team_cloud && r.as_ref().is_none_or(|v| v["ok"] != json!(true)) && (code == "auth" || code == "cloud_auth") {
+        if crate::team_auth::ensure_access_token_blocking(true).is_ok() {
+            if let Some(c2) = cloud::payload("translate").or_else(|| cloud::payload("polish")) {
+                let req2 = json!({"cmd": "translate", "text": text, "target": target, "cloud": c2});
+                r = server::call(server::POLISH, &req2, Duration::from_secs(40), None);
+                code = r.as_ref().and_then(|v| v["code"].as_str()).unwrap_or("").to_string();
+            }
+        }
+    }
     let out = r.as_ref().filter(|v| v["ok"] == json!(true)).and_then(|v| v["text"].as_str()).map(str::trim).unwrap_or("").to_string();
     if out.is_empty() {
-        let code = r.as_ref().and_then(|v| v["code"].as_str()).unwrap_or("").to_string();
         return failed(app, text, &code);
     }
     // a fixed language the text was in already, which the identifier wasn't sure of ("X|keep" given back as it was)
@@ -369,14 +399,29 @@ fn remember(app: &AppHandle, mut e: Entry) -> Option<String> {
 /// The translation failed: the original is copied (never pasted), the line says why, with Try Again.
 fn failed(app: &AppHandle, text: &str, code: &str) {
     deliver(text, false);
-    let key = match code {
-        c if c.contains("auth") || c.contains("key") => "capture.text.translate_key",
-        c if c.contains("rate") || c.contains("quota") => "capture.text.translate_quota",
-        c if c.contains("network") || c.contains("timeout") || c.contains("offline") => "capture.text.translate_offline",
+    let team_cloud = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
+    let (key, action) = match code {
+        c if c.contains("auth") || c.contains("key") => {
+            if team_cloud {
+                ("capture.text.translate_team_auth", Some(("team.sign_in", "dictation.toast.team_auth.action")))
+            } else {
+                ("capture.text.translate_key", Some(("text.retry", "capture.text.try_again")))
+            }
+        }
+        c if c.contains("rate") || c.contains("quota") => {
+            if team_cloud {
+                ("capture.text.translate_team_quota", Some(("team.account", "dictation.toast.team_quota.action")))
+            } else {
+                ("capture.text.translate_quota", Some(("text.retry", "capture.text.try_again")))
+            }
+        }
+        c if c.contains("network") || c.contains("timeout") || c.contains("offline") => {
+            ("capture.text.translate_offline", Some(("text.retry", "capture.text.try_again")))
+        }
         c if c.contains("no_model") => return line(app, "capture.text.translate_needs_model", json!({}), 8000, None),
-        _ => "capture.text.translate_failed",
+        _ => ("capture.text.translate_failed", Some(("text.retry", "capture.text.try_again"))),
     };
-    line(app, key, json!({}), 8000, Some(("text.retry", "capture.text.try_again")));
+    line(app, key, json!({}), 8000, action);
 }
 
 /// A target language's name in the UI language ("Already in English · original copied").

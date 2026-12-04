@@ -23,9 +23,29 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
-from _common import global_config, use_system_certs  # noqa: E402
+from _common import global_config, read_stdin_utf8, use_system_certs  # noqa: E402
 
 use_system_certs()
+
+_MIME_BY_EXT = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg",
+    ".json": "application/json",
+    ".jsonl": "application/json",
+    ".md": "text/markdown",
+    ".txt": "text/plain",
+    ".pdf": "application/pdf",
+}
 
 
 class TeamError(Exception):
@@ -161,7 +181,7 @@ class TeamClient:
         st = path.stat()
         size_bytes = st.st_size
         sha = _file_sha256(path)
-        ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        ctype = _MIME_BY_EXT.get(path.suffix.lower()) or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
 
         pre = self.presign_upload(
             category=category,
@@ -334,7 +354,7 @@ def main(argv: list[str] | None = None) -> None:
         elif args.cmd == "upload":
             out = client.upload_file_direct(Path(args.file), args.category)
         elif args.cmd == "finalize-voice":
-            body = json.loads(sys.stdin.read() or "{}") if args.stdin else {}
+            body = json.loads(read_stdin_utf8() or "{}") if args.stdin else {}
             out = client.finalize_voice_asset(body)
         else:
             raise TeamError(f"unknown command {args.cmd}", "bad_args")

@@ -155,9 +155,13 @@ jobs:
             crates/blurt-remote
 
       - name: Install JS deps and build frontend
+        env:
+          YAPPER_DEFAULT_SERVER_URL: ${{ vars.YAPPER_DEFAULT_SERVER_URL }}
+          VITE_YAPPER_SERVER_URL: ${{ vars.YAPPER_DEFAULT_SERVER_URL }}
         run: |
           pnpm -C web install --no-frozen-lockfile
           pnpm -C apps/desktop install --no-frozen-lockfile
+          pnpm -C web --filter @blurt/review build
           pnpm -C web --filter @blurt/overlays build
           pnpm -C web --filter @blurt/desktop build
 
@@ -170,6 +174,9 @@ jobs:
 
       - name: Build Windows installers (NSIS + MSI)
         working-directory: apps/desktop
+        env:
+          YAPPER_DEFAULT_SERVER_URL: ${{ vars.YAPPER_DEFAULT_SERVER_URL }}
+          VITE_YAPPER_SERVER_URL: ${{ vars.YAPPER_DEFAULT_SERVER_URL }}
         run: pnpm tauri build --bundles nsis,msi
 
       - name: Collect installers and SHA-256 checksums

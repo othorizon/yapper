@@ -130,6 +130,8 @@ pub fn sync_team_ready() {
         *READY.lock().unwrap() = None;
         *MODELS.lock().unwrap() = None;
     }
+    #[cfg(dict)]
+    super::engine::sync_keys_active();
 }
 
 /// Ask `dictation-models` (a `uv run`, ~1 s) and remember whether a dictation can run. In Team Cloud mode,
@@ -230,6 +232,9 @@ pub fn dictation_models(state: tauri::State<'_, AppState>) -> R<Value> {
 /// it; the Mac's CloudSpeech.saveDashScope. The speech server holds the model it started with: it restarts.
 #[tauri::command]
 pub fn dictation_dashscope_model(model: Option<String>) -> R<()> {
+    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+        return Ok(());
+    }
     let m = model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty() && m != "qwen3-asr-flash");
     settings::update(|cfg| {
         if cfg.get("asr").and_then(Value::as_object).is_none() {
@@ -254,6 +259,9 @@ pub fn dictation_dashscope_model(model: Option<String>) -> R<()> {
 /// Start downloading a speech model; progress arrives as `model-download` events {id, done_mb, total_mb, state}.
 #[tauri::command]
 pub fn model_download(app: AppHandle, id: String) -> R<()> {
+    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+        return Err("Models are managed by your team".into());
+    }
     // the size Download… promised (the catalogue's size_mb): the bar counts up to it even when the archive itself is
     // smaller, so "x / y" never names a second size (the Mac's max(p.total, sizeMB))
     let promised = MODELS
@@ -385,6 +393,9 @@ pub fn model_download(app: AppHandle, id: String) -> R<()> {
 /// Use this model for dictation (None: Automatic).
 #[tauri::command]
 pub fn dictation_use(id: Option<String>) -> R<()> {
+    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+        return Ok(());
+    }
     // the merge is two levels deep: record.dictation as a whole, or its other settings (key, mode, …) would go
     let mut d = settings::read_config()
         .pointer("/record/dictation")

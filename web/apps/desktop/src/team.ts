@@ -52,6 +52,7 @@ export interface TeamBootstrap {
 
 export interface TeamSessionStatus {
   signed_in: boolean;
+  restoring?: boolean;
   server_url: string;
   bootstrap: TeamBootstrap | null;
 }

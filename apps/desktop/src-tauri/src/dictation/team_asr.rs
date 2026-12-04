@@ -22,6 +22,8 @@ const MAX_CHUNK_SECS: usize = 50;
 const SR: usize = 16_000;
 /// Standard PCM WAV header size in bytes (matching `mic::write_wav`).
 const WAV_HEADER_BYTES: usize = 44;
+/// Minimum PCM data bytes required (~0.1 s at 16 kHz mono 16-bit PCM).
+const MIN_PCM_BYTES: usize = 3200;
 
 fn rt() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -42,14 +44,19 @@ pub struct Context {
     pub hint: String,
     pub app: String,
     pub prior: String,
+    pub take_id: Option<String>,
 }
 
-/// Build the system context string sent alongside the audio (active vocabulary terms, app name, prior text, field text).
+/// Build the system context string sent alongside the audio (active vocabulary terms, app name, hint, prior text, field text).
 pub fn build_context(ctx: &Context, vocab_terms: &[String]) -> String {
     let mut parts: Vec<String> = Vec::new();
     let app = ctx.app.trim();
     if !app.is_empty() {
         parts.push(app.to_string());
+    }
+    let hint = ctx.hint.trim();
+    if !hint.is_empty() {
+        parts.push(hint.to_string());
     }
     if !vocab_terms.is_empty() {
         parts.push(vocab_terms.join(", "));
@@ -63,6 +70,76 @@ pub fn build_context(ctx: &Context, vocab_terms: &[String]) -> String {
         parts.push(before.to_string());
     }
     parts.join("\n")
+}
+
+fn is_cjk_or_fullwidth(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3000}'..='\u{303F}'
+            | '\u{3040}'..='\u{30FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{AC00}'..='\u{D7AF}'
+            | '\u{FF00}'..='\u{FFEF}'
+    )
+}
+
+fn is_cjk_punct(c: char) -> bool {
+    matches!(c, '\u{3000}'..='\u{303F}' | '\u{FF00}'..='\u{FFEF}')
+}
+
+/// Join multi-chunk ASR transcripts cleanly (no spaces inside CJK spans; spaces between Latin/mixed spans).
+pub fn join_chunks(chunks: &[String]) -> String {
+    let mut out = String::new();
+    for piece in chunks {
+        let t = piece.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if let (Some(prev), Some(next)) = (out.chars().last(), t.chars().next()) {
+            let need_space = !prev.is_whitespace()
+                && !next.is_whitespace()
+                && !is_cjk_punct(prev)
+                && !is_cjk_punct(next)
+                && !(is_cjk_or_fullwidth(prev) && is_cjk_or_fullwidth(next))
+                && !matches!(next, '.' | ',' | '!' | '?' | ';' | ':' | ')' | ']');
+            if need_space {
+                out.push(' ');
+            }
+        }
+        out.push_str(t);
+    }
+    out
+}
+
+pub fn wav_pcm_bytes(wav_bytes: &[u8]) -> usize {
+    if wav_bytes.len() < WAV_HEADER_BYTES || &wav_bytes[0..4] != b"RIFF" || &wav_bytes[8..12] != b"WAVE" {
+        return wav_bytes.len().saturating_sub(WAV_HEADER_BYTES);
+    }
+    let mut pos = 12usize;
+    while pos + 8 <= wav_bytes.len() {
+        let id = &wav_bytes[pos..pos + 4];
+        let size = u32::from_le_bytes(wav_bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let start = pos + 8;
+        let end = start.saturating_add(size).min(wav_bytes.len());
+        if id == b"data" {
+            return end.saturating_sub(start);
+        }
+        pos = start.saturating_add(size + (size % 2));
+    }
+    wav_bytes.len().saturating_sub(WAV_HEADER_BYTES)
+}
+
+pub fn extract_take_id(wav: &Path, override_id: Option<&str>) -> Option<String> {
+    if let Some(tid) = override_id.map(str::trim).filter(|s| s.starts_with("d-") || s.starts_with("v-") || s.starts_with("n-")) {
+        return Some(tid.to_string());
+    }
+    wav.file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| s.starts_with("d-") || s.starts_with("v-") || s.starts_with("n-"))
+        .map(String::from)
 }
 
 /// Read active vocabulary terms from `$BLURT_HOME/dictation/vocabulary.json` (mirrors `engine::vocab()`).
@@ -169,11 +246,16 @@ pub fn extract_transcript(v: &Value) -> Result<String, String> {
 pub fn status_to_code(status: u16) -> &'static str {
     match status {
         401 | 403 => "auth",
-        429 => "quota",
+        402 | 429 => "quota",
         408 | 504 => "timeout",
         500..=599 => "network",
         _ => "bad_response",
     }
+}
+
+fn is_network_token_err(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    low.contains("refresh failed") || low.contains("request failed") || low.contains("timed out") || low.contains("dns") || low.contains("connect")
 }
 
 async fn post_chunk(
@@ -185,7 +267,7 @@ async fn post_chunk(
 ) -> Result<String, String> {
     let mut creds = team_auth::ensure_access_token().await.map_err(|e| {
         app_log::error("team-asr", &format!("token unavailable: {e}"));
-        "auth".to_string()
+        if is_network_token_err(&e) { "network" } else { "auth" }.to_string()
     })?;
     let audio = format!("data:audio/wav;base64,{}", BASE64.encode(wav_bytes));
     let mut asr_options = json!({ "enable_itn": true });
@@ -193,7 +275,16 @@ async fn post_chunk(
         asr_options["language"] = json!(lang);
     }
 
-    for attempt in 0..2 {
+    let ctx_trimmed = context.trim();
+    let mut messages = Vec::with_capacity(2);
+    if !ctx_trimmed.is_empty() {
+        messages.push(json!({ "role": "system", "content": [{ "type": "text", "text": ctx_trimmed }] }));
+    }
+    messages.push(json!({ "role": "user", "content": [{ "type": "input_audio", "input_audio": { "data": audio } }] }));
+
+    let mut refreshed_401 = false;
+    let mut retried_5xx = false;
+    loop {
         let model = team_auth::current_credentials()
             .map(|(_, _, d, _)| d.asr)
             .filter(|m| !m.trim().is_empty())
@@ -201,10 +292,7 @@ async fn post_chunk(
         let payload = json!({
             "model": model.trim(),
             "stream": false,
-            "messages": [
-                { "role": "system", "content": [{ "type": "text", "text": context }] },
-                { "role": "user", "content": [{ "type": "input_audio", "input_audio": { "data": audio } }] }
-            ],
+            "messages": messages,
             "asr_options": asr_options,
         });
         let url = format!("{}/api/v1/proxy/asr/chat/completions", creds.0);
@@ -225,12 +313,18 @@ async fn post_chunk(
             }
         };
         let status = resp.status();
-        if status.as_u16() == 401 && attempt == 0 {
+        if status.as_u16() == 401 && !refreshed_401 {
+            refreshed_401 = true;
             if let Ok(fresh) = team_auth::ensure_access_token_with(true).await {
                 creds = fresh;
                 continue;
             }
             return Err("auth".into());
+        }
+        if matches!(status.as_u16(), 502 | 503 | 504) && !retried_5xx {
+            retried_5xx = true;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            continue;
         }
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
@@ -244,9 +338,12 @@ async fn post_chunk(
             app_log::error("team-asr", &format!("invalid JSON response: {e}"));
             "bad_response".to_string()
         })?;
-        return extract_transcript(&parsed);
+        let text = extract_transcript(&parsed)?;
+        if !ctx_trimmed.is_empty() && text == ctx_trimmed {
+            return Ok(String::new());
+        }
+        return Ok(text);
     }
-    Err("auth".into())
 }
 
 /// Transcribe `wav` synchronously via the Team Server ASR proxy, polling `give_up` so Esc cancels immediately.
@@ -263,23 +360,20 @@ pub fn transcribe(
         app_log::error("team-asr", &format!("failed to read {}: {e}", wav.display()));
         "error".to_string()
     })?;
+    if wav_pcm_bytes(&wav_bytes) < MIN_PCM_BYTES {
+        return Ok(String::new());
+    }
     let chunks = split_wav_chunks(&wav_bytes);
-    let language = settings::read_config()
-        .pointer("/record/dictation/language")
+    let cfg = settings::read_config();
+    let language = cfg
+        .pointer("/asr/language")
+        .or_else(|| cfg.pointer("/record/dictation/language"))
         .and_then(Value::as_str)
         .filter(|l| !l.is_empty() && *l != "auto")
         .map(String::from);
-    let vocab_terms = if purpose == Some("dictation") {
-        active_vocab_terms()
-    } else {
-        vec![]
-    };
+    let vocab_terms = active_vocab_terms();
     let context_str = build_context(ctx, &vocab_terms);
-    let take_id = wav
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| s.starts_with("d-"))
-        .map(String::from);
+    let take_id = extract_take_id(wav, ctx.take_id.as_deref());
     let source_type = if purpose == Some("dictation") {
         "dictation"
     } else {
@@ -287,12 +381,20 @@ pub fn transcribe(
     }
     .to_string();
 
-    let timeout = Duration::from_secs(60u64.saturating_mul(chunks.len().max(1) as u64).min(180));
+    let total_chunks = chunks.len();
+    let timeout = Duration::from_secs(60u64.saturating_mul(total_chunks.max(1) as u64).min(180));
     let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
     let handle = rt().spawn(async move {
-        let mut texts = Vec::with_capacity(chunks.len());
-        for chunk in chunks {
-            match post_chunk(&chunk, language.as_deref(), &context_str, take_id.as_deref(), &source_type).await {
+        let mut texts = Vec::with_capacity(total_chunks);
+        for (idx, chunk) in chunks.into_iter().enumerate() {
+            let chunk_tid = take_id.as_ref().map(|tid| {
+                if total_chunks > 1 {
+                    format!("{tid}-p{idx}")
+                } else {
+                    tid.clone()
+                }
+            });
+            match post_chunk(&chunk, language.as_deref(), &context_str, chunk_tid.as_deref(), &source_type).await {
                 Ok(t) => {
                     if !t.is_empty() {
                         texts.push(t);
@@ -304,7 +406,7 @@ pub fn transcribe(
                 }
             }
         }
-        let _ = tx.send(Ok(texts.join(" ").trim().to_string()));
+        let _ = tx.send(Ok(join_chunks(&texts)));
     });
 
     let deadline = Instant::now() + timeout;
@@ -335,13 +437,35 @@ mod tests {
         let ctx = Context {
             app: "Feishu".into(),
             before: "hello ".into(),
-            hint: "".into(),
+            hint: "Deploy note".into(),
             prior: "".into(),
+            take_id: None,
         };
         assert_eq!(
             build_context(&ctx, &["Yapper".into(), "DashScope".into()]),
-            "Feishu\nYapper, DashScope\nhello"
+            "Feishu\nDeploy note\nYapper, DashScope\nhello"
         );
+    }
+
+    #[test]
+    fn join_chunks_respects_cjk_and_latin_spacing() {
+        assert_eq!(join_chunks(&["你好".into(), "世界".into()]), "你好世界");
+        assert_eq!(join_chunks(&["hello".into(), "world".into()]), "hello world");
+        assert_eq!(join_chunks(&["用".into(), "Yapper".into(), "听写".into()]), "用 Yapper 听写");
+    }
+
+    #[test]
+    fn short_wav_guard_and_take_id_prefixes() {
+        let tiny = encode_pcm_wav(&[0u8; 1000], SR as u32, 1, 16);
+        assert!(wav_pcm_bytes(&tiny) < MIN_PCM_BYTES);
+        let normal = encode_pcm_wav(&[0u8; 4000], SR as u32, 1, 16);
+        assert!(wav_pcm_bytes(&normal) >= MIN_PCM_BYTES);
+
+        assert_eq!(extract_take_id(Path::new("/tmp/d-123.wav"), None).as_deref(), Some("d-123"));
+        assert_eq!(extract_take_id(Path::new("/tmp/v-456.wav"), None).as_deref(), Some("v-456"));
+        assert_eq!(extract_take_id(Path::new("/tmp/n-789.wav"), None).as_deref(), Some("n-789"));
+        assert_eq!(extract_take_id(Path::new("/tmp/001.wav"), Some("v-999")).as_deref(), Some("v-999"));
+        assert_eq!(extract_take_id(Path::new("/tmp/001.wav"), None), None);
     }
 
     #[test]
@@ -374,6 +498,7 @@ mod tests {
     fn maps_http_status_codes() {
         assert_eq!(status_to_code(401), "auth");
         assert_eq!(status_to_code(403), "auth");
+        assert_eq!(status_to_code(402), "quota");
         assert_eq!(status_to_code(429), "quota");
         assert_eq!(status_to_code(504), "timeout");
         assert_eq!(status_to_code(502), "network");

@@ -699,7 +699,7 @@
 "dictation.feedback.sent" = "已发送，谢谢。";
 "dictation.feedback.id" = "编号";
 "dictation.feedback.copy_id" = "复制";
-"dictation.feedback.id.detail" = "如需删除此反馈，请在 GitHub 的 AGIHunt/blurt 中提交 issue 并附上编号。";
+"dictation.feedback.id.detail" = "如需删除此反馈，请在 GitHub 的 othorizon/yapper 中提交 issue 并附上编号。";
 "dictation.feedback.done" = "完成";
 "dictation.feedback.error.network" = "无法连接服务器，请检查网络后重试。";
 "dictation.feedback.error.rate" = "发送过于频繁，请一分钟后重试。";

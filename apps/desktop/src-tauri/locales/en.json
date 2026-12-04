@@ -103,5 +103,10 @@
   "remote.public.limit": "Files over the public connection service are limited to 50 MB a day.",
   "remote.public.not_sent": "Not sent: files over the public connection service are limited to 50 MB a day.",
   "remote.public.send": "Send",
-  "remote.public.cancel": "Cancel"
+  "remote.public.cancel": "Cancel",
+  "team.handoff.blocked.syncing": "Syncing to the cloud. You can copy once it finishes.",
+  "team.oidc.ok.title": "Signed in to Yapper",
+  "team.oidc.ok.body": "You can close this window and return to Yapper.",
+  "team.oidc.failed.title": "Couldn’t finish signing in",
+  "team.oidc.failed.body": "Return to Yapper and try signing in again."
 }

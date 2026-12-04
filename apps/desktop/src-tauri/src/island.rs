@@ -82,6 +82,10 @@ fn launch_nudge(app: &AppHandle) {
     const EVERY: f64 = 20.0 * 3600.0;
     let app = app.clone();
     std::thread::spawn(move || {
+        // Pure Team Cloud mode handles speech on the Team Server — never nudge multi-GB local downloads.
+        if !crate::team_auth::gate_bypassed() {
+            return;
+        }
         std::thread::sleep(std::time::Duration::from_millis(4500)); // the hello is 0.5 + 2.8 s
         for _ in 0..60 {
             if READY.lock().unwrap().is_some() {
@@ -234,6 +238,10 @@ fn collect_system_shots(app: &AppHandle) {
         let mut sizes: HashMap<PathBuf, u64> = HashMap::new();
         loop {
             std::thread::sleep(Duration::from_millis(1500));
+            if !crate::team_auth::is_signed_in() {
+                seen = None;
+                continue;
+            }
             let Some(folder) = system_screenshot_folder().filter(|_| record_flag("collect_system_shots", false)) else {
                 seen = None;
                 continue;
@@ -334,9 +342,11 @@ pub fn state(app: &AppHandle) -> Value {
     let recording_on = !off.contains(&crate::capabilities::Capability::Recording);
     let active = if recording_on { jobs::list(true, 40) } else { vec![] };
     let short = |p: &Value| {
-        let exists = p["path"].as_str().is_some_and(|x| std::path::Path::new(x).is_dir());
+        let is_cloud = p["cloud"].as_bool().unwrap_or(false);
+        let exists = is_cloud || p["path"].as_str().is_some_and(|x| std::path::Path::new(x).is_dir());
         json!({"id": p["id"], "name": p["name"], "key": p["key"], "exists": exists})
     };
+    let writable = |p: &&Value| p["permission"].as_str() != Some("read");
     let jobs_view: Vec<Value> = active
         .iter()
         .filter(|j| !matches!(j["type"].as_str(), Some("agent" | "record" | "voice")))
@@ -345,9 +355,9 @@ pub fn state(app: &AppHandle) -> Value {
         .collect();
     let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
     json!({"op": "state", "state": {
-        "project": if recording_on { reg.current_project().map(short) } else { None },
-        // every project, a missing folder's too (said so, dimmed; choosing it asks where it is now: MissingFolder)
-        "projects": if recording_on { reg.projects.iter().map(short).collect::<Vec<_>>() } else { vec![] },
+        "project": if recording_on { reg.current_project().filter(writable).map(short) } else { None },
+        // every writable project, a missing folder's too (said so, dimmed; choosing it asks where it is now: MissingFolder)
+        "projects": if recording_on { reg.projects.iter().filter(writable).map(short).collect::<Vec<_>>() } else { vec![] },
         "toReview": if recording_on { summary["inbox"].as_i64().unwrap_or(0) } else { 0 }, // K3 "needs you": new + to verify
         // the capabilities that are off: their buttons and hints don't show
         "off": crate::capabilities::ids(&off),
@@ -427,9 +437,13 @@ pub fn toggle_cards_panel(app: &AppHandle) {
 }
 
 pub(crate) fn update_tray(app: &AppHandle) {
-    let n = app.state::<AppState>().index().summary().ok().and_then(|s| s["inbox"].as_i64()).unwrap_or(0);
     if let Some(t) = app.tray_by_id("main") {
-        let tip = if n > 0 { l10n::plural("tray.tooltip.review", n, &[]) } else { l10n::t("tray.tooltip") };
+        let tip = if !crate::team_auth::is_signed_in() {
+            l10n::t("tray.tooltip")
+        } else {
+            let n = app.state::<AppState>().index().summary().ok().and_then(|s| s["inbox"].as_i64()).unwrap_or(0);
+            if n > 0 { l10n::plural("tray.tooltip.review", n, &[]) } else { l10n::t("tray.tooltip") }
+        };
         let _ = t.set_tooltip(Some(tip));
     }
 }
@@ -510,6 +524,11 @@ fn file_cards(app: &AppHandle, batches: Vec<(PathBuf, Vec<u64>)>, project: Optio
         for (session, ns) in batches {
             capture::file_now(app, &session, ns, p, by);
         }
+        return;
+    }
+    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+        let batches = batches.into_iter().map(|(s, ns)| (s, Some(ns))).collect();
+        crate::organize_cards_in_cloud(app, batches, None);
         return;
     }
     let app = app.clone();
@@ -664,6 +683,14 @@ fn copy_cards(app: &AppHandle, cards: &[(PathBuf, u64)]) {
 pub fn on_action(app: &AppHandle, v: &Value) {
     let st = app.state::<AppState>();
     let action = v["action"].as_str().unwrap_or("");
+    if !crate::team_auth::is_signed_in() {
+        if matches!(action, "record" | "snap" | "voice" | "open.inbox" | "open.job" | "open.main" | "project.open" | "project.new" | "team.sign_in" | "team.account")
+            || action.starts_with("app.")
+        {
+            crate::show_main(app);
+        }
+        return;
+    }
     // the island's own capture buttons and switcher follow the capabilities as the keys do
     let gate = match action {
         "voice" => Some("voice"),
@@ -721,7 +748,18 @@ pub fn on_action(app: &AppHandle, v: &Value) {
                 refresh(&app);
             });
         }
-        "project.open" => open_folder(app, true),
+        "project.new" => {
+            crate::show_main(app);
+            let _ = app.emit("nav", json!({"action": "new_project"}));
+        }
+        "project.open" => {
+            if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+                crate::show_main(app);
+                let _ = app.emit("nav", json!({"action": "new_project"}));
+            } else {
+                open_folder(app, true);
+            }
+        }
         "project.locate" => locate(app, v["id"].as_str().unwrap_or(""), v["use"] == true),
         "cards.history" => refresh_history(app),
         // the cards came down: a file card's file may have moved or gone since (its "Original file not found")
@@ -769,23 +807,28 @@ pub fn on_action(app: &AppHandle, v: &Value) {
             // every card: into the current project when there is one (the Mac's Organize with a project), else into
             // Unassigned with a suggested project each — one agent run for all
             let project = v["project"].as_str().map(str::to_owned);
-            let app = app.clone();
-            std::thread::spawn(move || {
-                let mut by_session: HashMap<PathBuf, Vec<u64>> = HashMap::new();
-                for c in capture::load_cards() {
-                    if let Some(s) = c.session.as_ref() {
-                        by_session.entry(PathBuf::from(s)).or_default().push(u64::from(c.n));
-                    }
+            let mut by_session: HashMap<PathBuf, Vec<u64>> = HashMap::new();
+            for c in capture::load_cards() {
+                if let Some(s) = c.session.as_ref() {
+                    by_session.entry(PathBuf::from(s)).or_default().push(u64::from(c.n));
                 }
-                for (s, ns) in by_session {
-                    if let Err(code) = agents::process(&app, &s, Some(ns), project.clone(), None, None) {
-                        send(&app, json!({"op": "toast", "kind": "error", "code": code}));
-                        break;
+            }
+            if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+                let batches = by_session.into_iter().map(|(s, ns)| (s, Some(ns))).collect();
+                crate::organize_cards_in_cloud(app, batches, project);
+            } else {
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    for (s, ns) in by_session {
+                        if let Err(code) = agents::process(&app, &s, Some(ns), project.clone(), None, None) {
+                            send(&app, json!({"op": "toast", "kind": "error", "code": code}));
+                            break;
+                        }
                     }
-                }
-                refresh_cards(&app);
-                refresh(&app);
-            });
+                    refresh_cards(&app);
+                    refresh(&app);
+                });
+            }
         }
         // Delete never asks: the island says "Deleted · Undo" for 5 s (the files stay)
         "card.remove" => {
@@ -929,6 +972,14 @@ pub fn on_action(app: &AppHandle, v: &Value) {
         // the voice note's Structured chip (as Shift double-tapped)
         #[cfg(dict)]
         "voice.structured" => crate::dictation::voice::toggle_structured(),
+        "team.sign_in" => {
+            crate::team_auth::clear_expired_session(app);
+            crate::show_main(app);
+        }
+        "team.account" => {
+            crate::show_main(app);
+            let _ = app.emit("nav", json!({"view": "settings", "pane": "account"}));
+        }
         _ => {}
     }
 }

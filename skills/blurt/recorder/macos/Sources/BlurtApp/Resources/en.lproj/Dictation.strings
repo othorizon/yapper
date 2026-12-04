@@ -699,7 +699,7 @@
 "dictation.feedback.sent" = "Sent. Thank you.";
 "dictation.feedback.id" = "Report";
 "dictation.feedback.copy_id" = "Copy";
-"dictation.feedback.id.detail" = "To have it deleted, open an issue on AGIHunt/blurt on GitHub with this report number.";
+"dictation.feedback.id.detail" = "To have it deleted, open an issue on othorizon/yapper on GitHub with this report number.";
 "dictation.feedback.done" = "Done";
 "dictation.feedback.error.network" = "Couldn’t reach the server. Check your connection and try again.";
 "dictation.feedback.error.rate" = "Too many reports at once. Try again in a minute.";

@@ -127,7 +127,10 @@ fn flow(app: &AppHandle, take: Option<TakeSnap>) {
     let (project, session, shoot_in_take) = match take {
         Some(t) => (t.project, t.session, Some(t.shoot)),
         None => {
-            let (p, s) = projects::shots_session(&reg);
+            let (mut p, s) = projects::shots_session(&reg);
+            if p.is_none() && crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+                p = Some("inbox".into());
+            }
             (p, s, None)
         }
     };
@@ -795,9 +798,13 @@ fn projects_json(reg: &Registry) -> String {
     let v: Vec<Value> = reg
         .projects
         .iter()
-        .filter(|p| p["id"].as_str().is_some_and(|id| id != "inbox"))
+        .filter(|p| {
+            p["id"].as_str().is_some_and(|id| id != "inbox")
+                && p["permission"].as_str() != Some("read")
+        })
         .map(|p| {
-            let missing = !p["path"].as_str().is_some_and(|x| Path::new(x).is_dir());
+            let is_cloud = p["cloud"].as_bool().unwrap_or(false);
+            let missing = !(is_cloud || p["path"].as_str().is_some_and(|x| Path::new(x).is_dir()));
             json!({"id": p["id"], "name": p["name"], "key": p["key"], "missing": missing})
         })
         .collect();

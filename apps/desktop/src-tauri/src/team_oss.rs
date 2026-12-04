@@ -2,6 +2,7 @@
 //! Pipes `{server_url, access_token, user_prefix}` over stdin to `skills/blurt/scripts/oss_sync.py --team-stdin`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -10,13 +11,43 @@ use tauri::{AppHandle, Manager, State};
 use crate::{team_auth, team_sync, AppState};
 
 static OSS_SYNCING: AtomicBool = AtomicBool::new(false);
+static TRIGGER_PENDING: AtomicBool = AtomicBool::new(false);
+
+fn trigger_slot() -> &'static tokio::sync::Notify {
+    static N: OnceLock<tokio::sync::Notify> = OnceLock::new();
+    N.get_or_init(tokio::sync::Notify::new)
+}
+
+/// Schedule a debounced (3 s) OSS archival run (after sign-in, recording stop, etc.).
+pub fn trigger_sync(app: &AppHandle) {
+    if !team_auth::is_signed_in() || team_auth::gate_bypassed() {
+        return;
+    }
+    if TRIGGER_PENDING.swap(true, Ordering::SeqCst) {
+        trigger_slot().notify_one();
+        return;
+    }
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            TRIGGER_PENDING.store(false, Ordering::SeqCst);
+            if team_auth::is_signed_in() && !team_auth::gate_bypassed() {
+                let _ = run_sync(&app_handle, false).await;
+            }
+            if !TRIGGER_PENDING.load(Ordering::SeqCst) {
+                break;
+            }
+        }
+    });
+}
 
 pub fn start(app: &AppHandle) {
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(12)).await;
         loop {
-            if team_auth::is_signed_in() {
+            if team_auth::is_signed_in() && !team_auth::gate_bypassed() {
                 let _ = run_sync(&app_handle, false).await;
             }
             tokio::time::sleep(Duration::from_secs(300)).await;

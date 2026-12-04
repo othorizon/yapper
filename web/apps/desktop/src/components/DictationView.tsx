@@ -136,12 +136,13 @@ export function openWordsTab() {
   window.dispatchEvent(new Event('blurt:words'));
 }
 
-export function DictationView({ project, onShowItem, onSettings, onToast }: {
+export function DictationView({ project, onShowItem, onSettings, onToast, teamManaged = false }: {
   /** the current project (items go there), "auto" or null: Unassigned */
   project: string | null;
   onShowItem: (uid: string) => void;
   onSettings: () => void;
   onToast: (msg: string) => void;
+  teamManaged?: boolean;
 }) {
   const [data, setData] = useState<DictationHistory | null>(null);
   // 历史 / 词库 (the Mac's two tabs in the list header)
@@ -441,7 +442,7 @@ export function DictationView({ project, onShowItem, onSettings, onToast }: {
   });
 
   const keyName = cfg.record?.dictation?.key === 'either_option' ? t('dictation.key.either_alt') : t('dictation.key.right_alt');
-  const blocked = data ? (!data.enabled ? 'off' : data.ready === false ? 'no_model' : null) : null;
+  const blocked = data ? (!data.enabled ? 'off' : !teamManaged && data.ready === false ? 'no_model' : null) : null;
 
   // what stands in dictation's way, in one line: the fact, then the one way out (off: neutral, a ring; no model: the
   // attention tint and its "!" — a shape twin, never colour alone)
@@ -822,7 +823,7 @@ export function DictationView({ project, onShowItem, onSettings, onToast }: {
         {!isEditing && (
           <div className="dict-acts dict-main-acts">
             {failed ? (
-              e.reason === 'asr_failed:model_missing' ? (
+              !teamManaged && e.reason === 'asr_failed:model_missing' ? (
                 <button className="primary" onClick={onSettings}>{t('dictation_page.banner.choose')}</button>
               ) : data?.can_retry && e.audio_path ? (
                 <button className="primary" disabled={retrying.has(e.id)} title={t('dictation_page.retry.tip')} onClick={() => retry(e)}>

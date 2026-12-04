@@ -357,7 +357,10 @@ export class ReviewStore {
       void this.handoff(ok, "instruction");
       return 0;
     }
-    const moves = items.map((i) => ({ i, from: this.stateOf(i), to: targetOf(action, i) })).filter((m): m is { i: Item; from: State; to: State } => !!m.to);
+    const moves = items
+      .filter((i) => !this.readOnly(i))
+      .map((i) => ({ i, from: this.stateOf(i), to: targetOf(action, i) }))
+      .filter((m): m is { i: Item; from: State; to: State } => !!m.to);
     if (!moves.length) return 0;
     const snap = this.snapString();
     const steps = moves.map(({ i }): StateStep => ({ k: this.key(i), from: this.stateAt(i), to: this.stateAt(i) }));
@@ -773,7 +776,7 @@ export class ReviewStore {
       that is already past new just moves on. */
   decide = (kind: "keep" | "discard") => {
     const i = this.item;
-    if (!i) return;
+    if (!i || this.readOnly(i)) return;
     const s = this.stateOf(i);
     if (s === "discarded") return; // R restores it
     if (kind === "discard" || s === "new") this.act([i], kind);
@@ -787,7 +790,7 @@ export class ReviewStore {
   /** A chip's pick (kind, severity, type) on the current item: one undoable step. Nothing when it is the value already. */
   private setChip(k: "kind" | "severity" | "type", v: string) {
     const i = this.item;
-    if (!i || (k !== "kind" && kindOf(i) !== "issue") || (k === "kind" ? kindOf(i) : String(i[k] ?? "")) === v) return;
+    if (!i || this.readOnly(i) || (k !== "kind" && kindOf(i) !== "issue") || (k === "kind" ? kindOf(i) : String(i[k] ?? "")) === v) return;
     this.snapshot(k === "kind" ? "undo.kind" : k === "severity" ? "undo.severity" : "undo.type");
     if (v) i[k] = v;
     else delete i[k];
@@ -797,10 +800,10 @@ export class ReviewStore {
   setSev = (v: string) => this.setChip("severity", v);
   setType = (v: string) => this.setChip("type", v);
   mergePrev = () => {
-    if (this.mode === "item") return;
+    if (this.mode === "item" || !this.item || this.readOnly(this.item)) return;
     let j = this.cur - 1;
     while (j >= 0 && this.st(this.data.items[j]) === "drop") j--;
-    if (j < 0) return;
+    if (j < 0 || this.readOnly(this.data.items[j])) return;
     this.snapshot("undo.merge");
     const p = this.data.items[j];
     const i = this.data.items[this.cur];
@@ -814,6 +817,7 @@ export class ReviewStore {
   };
   /** a field edit from the inspector (value already parsed); false (nothing changed or sent) for an empty title */
   setField = (i: Item, k: string, v: unknown): boolean => {
+    if (this.readOnly(i)) return false;
     if (k === "title" && !isTitle(v)) return false;
     if (k === "source") i.source = { ...(i.source || {}), url: String(v).trim() };
     else i[k] = v;
@@ -1079,6 +1083,7 @@ export class ReviewStore {
   }
   /** E: the title, all of it selected; `atEnd` (the host's Return from its list): the caret after the last character */
   editTitle = (atEnd = false) => {
+    if (this.item && this.readOnly(this.item)) return;
     const ta = document.querySelector<HTMLTextAreaElement>(".insp .title");
     if (!ta) return;
     ta.focus();
@@ -1170,35 +1175,44 @@ export class ReviewStore {
       if (this.view !== "focus") return;
     }
     const review = this.mode === "review";
+    const ro = !this.item || this.readOnly(this.item);
     const map: Record<string, (() => void) | undefined> = {
       ArrowLeft: () => this.stepMedia(-1),
       ArrowRight: () => this.stepMedia(1),
       " ": this.togglePlay,
       o: this.playOrig,
-      e: () => this.editTitle(),
-      s: () => this.item && this.setMenuOpen(true),
-      // 1–4 set the kind, as in the Mac app's list (severity is the chip's menu)
-      ...Object.fromEntries(KINDS.map((kd, n) => [String(n + 1), () => this.setKind(kd)])),
+      ...(!ro
+        ? {
+            e: () => this.editTitle(),
+            s: () => this.item && this.setMenuOpen(true),
+            // 1–4 set the kind, as in the Mac app's list (severity is the chip's menu)
+            ...Object.fromEntries(KINDS.map((kd, n) => [String(n + 1), () => this.setKind(kd)])),
+          }
+        : {}),
       ...(review
         ? {
             j: () => this.go(this.cur + 1, "up"),
             ArrowDown: () => this.go(this.cur + 1, "up"),
             k: () => this.go(this.cur - 1, "down"),
             ArrowUp: () => this.go(this.cur - 1, "down"),
-            // the review's own keep / discard go on to the next new item
-            a: () => this.decide("keep"),
-            Enter: () => this.decide("keep"),
-            x: () => this.decide("discard"),
-            Backspace: () => this.decide("discard"),
-            Delete: () => this.decide("discard"),
             z: this.undoLast,
             u: this.undoLast,
-            m: this.mergePrev,
+            ...(!ro
+              ? {
+                  // the review's own keep / discard go on to the next new item
+                  a: () => this.decide("keep"),
+                  Enter: () => this.decide("keep"),
+                  x: () => this.decide("discard"),
+                  Backspace: () => this.decide("discard"),
+                  Delete: () => this.decide("discard"),
+                  m: this.mergePrev,
+                }
+              : {}),
           }
         : {}),
     };
     // the rest of K3's keys (D done, R back, W won't do; A and X in item mode): whatever is valid for the state
-    const action = this.item ? actionForKey(this.stateOf(this.item), k) : null;
+    const action = !ro && this.item ? actionForKey(this.stateOf(this.item), k) : null;
     const f = map[k] || map[k.toLowerCase?.()] || (action && action !== "hand_off" ? () => this.actOnCurrent(action) : undefined);
     if (f) {
       e.preventDefault();
@@ -1244,7 +1258,7 @@ export class ReviewStore {
       case "x":
       case "Backspace":
       case "Delete": {
-        const items = this.selected.size ? this.selectedItems() : n >= 0 ? [vis[n].i] : [];
+        const items = (this.selected.size ? this.selectedItems() : n >= 0 ? [vis[n].i] : []).filter((i) => !this.readOnly(i));
         if (items.length) this.act(items, k === "a" ? "keep" : "discard");
         return items.length > 0;
       }

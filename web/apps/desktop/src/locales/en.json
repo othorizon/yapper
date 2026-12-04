@@ -451,7 +451,7 @@
   "main.empty.no_results": "No results for “{a}”",
   "main.empty.no_results_in": "No results for “{a}” in {b}",
   "main.empty.no_scripts": "Yapper isn’t fully installed",
-  "main.empty.no_scripts.detail": "Reinstall Yapper from blurt.work, then reopen this window.",
+  "main.empty.no_scripts.detail": "Reinstall Yapper, then reopen this window.",
   "main.empty.nothing_in_progress": "Nothing in progress",
   "main.empty.nothing_in_progress.detail": "Items marked to do or handed off appear here until they’re done.",
   "main.empty.project": "Nothing in this project yet",
@@ -1213,6 +1213,7 @@
   "team.server_url": "Server Address",
   "team.login.title": "Sign In to Your Team",
   "team.login.subtitle": "Use your team’s models, cloud storage and shared items.",
+  "team.login.restoring": "Signing in…",
   "team.login.oidc_button": "Continue in Browser",
   "team.login.waiting": "Finish in your browser…",
   "team.login.dev_title": "Email Sign-In",
@@ -1278,7 +1279,7 @@
   "main.banner.sync_failed": "Cloud sync failed.",
   "main.banner.sync_failed_detail": "Cloud sync failed: {a}",
   "main.banner.retry_sync": "Try Again",
-  "main.handoff.syncing": "Wait for cloud sync to finish before copying.",
+  "main.handoff.syncing": "Syncing to the cloud. You can copy once it finishes.",
   "main.handoff.sync_failed": "Cloud sync failed. Sync again before copying.",
   "main.handoff.sync_failed_detail": "Cloud sync failed: {a}",
   "settings.general.projects.hint": "Projects and items sync to your team’s cloud storage and can be shared with teammates.",
@@ -1306,5 +1307,7 @@
   "settings.account.mcp.empty": "No MCP tokens yet.",
   "settings.account.mcp.created": "Created {a}",
   "settings.account.mcp.last_used": "Last used {a}",
-  "settings.account.mcp.revoke": "Remove"
+  "settings.account.mcp.revoke": "Remove",
+  "main.toast.downloaded": "Saved to Downloads: {name}",
+  "main.toast.download_failed": "Couldn’t save to Downloads"
 }

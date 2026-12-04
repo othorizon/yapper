@@ -22,9 +22,34 @@ from __future__ import annotations
 
 import json
 import socket
+import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
+
+_CERTS_INJECTED = False
+
+
+def _ensure_system_certs() -> None:
+    global _CERTS_INJECTED
+    if _CERTS_INJECTED:
+        return
+    _CERTS_INJECTED = True
+    try:
+        here = str(Path(__file__).parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        from _common import use_system_certs  # noqa: PLC0415
+        use_system_certs()
+        return
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import truststore  # noqa: PLC0415
+        truststore.inject_into_ssl()
+    except Exception:  # noqa: BLE001
+        pass
 
 PRESETS = {
     # DeepSeek's Flash with thinking off: the measured default (median 0.95 s, p90 2.1 s from Beijing)
@@ -225,6 +250,7 @@ def request(cfg: dict, msgs: list[dict], max_tokens: int) -> tuple[str, dict, di
 def complete(cfg: dict, msgs: list[dict], timeout: float, max_tokens: int, allow_empty: bool = False) -> dict:
     """One request → {"text", "usage", "ms"}. Raises CloudError. The key goes in a header only. `allow_empty`: an
     answer with no text still counts (Test: a model that only thought within the few tokens it was given)."""
+    _ensure_system_certs()
     url, body, headers = request(cfg, msgs, max_tokens)
     t0 = time.perf_counter()
     try:
@@ -342,12 +368,14 @@ def check(cloud: dict, timeout: float = 15, job: str | None = None) -> dict:
 
 
 def main() -> None:
-    import sys
+    _ensure_system_certs()
     if sys.argv[1:] != ["check"]:
         print(json.dumps({"ok": False, "code": "usage", "error": "usage: polish_cloud.py check < {\"cloud\": {...}}"}))
         sys.exit(2)
     try:
-        req = json.loads(sys.stdin.read() or "{}")
+        from _common import read_stdin_utf8  # noqa: PLC0415
+
+        req = json.loads(read_stdin_utf8() or "{}")
     except ValueError:
         req = {}
     r = check(req.get("cloud") or {}, job=req.get("job"))

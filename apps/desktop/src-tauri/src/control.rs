@@ -180,6 +180,15 @@ pub fn handle(app: &AppHandle, o: &Value) -> Value {
         return err("bad_auth", "the request didn't carry Blurt's run/control.json token");
     }
     let op = o["op"].as_str().unwrap_or("");
+    if !crate::team_auth::is_signed_in() {
+        return err("not_signed_in", "Sign in to Yapper first");
+    }
+    if crate::team_auth::is_signed_in()
+        && !crate::team_auth::gate_bypassed()
+        && matches!(op, "connect" | "test" | "use" | "download" | "verify")
+    {
+        return err("team_managed", "Models and speech are managed by your team");
+    }
     // what was asked, never what was sent with it
     eprintln!("blurt agent-setup: {op}{}", o["preset"].as_str().map(|p| format!(" {p}")).unwrap_or_default());
     let needs_grant = matches!(op, "connect" | "test" | "use" | "download" | "verify");
@@ -734,7 +743,13 @@ fn verify(app: &AppHandle, o: &Value) -> Value {
     if !server::wait_ready(server::ASR, Duration::from_secs(60)) {
         return done(false, err("asr_slow", "the recogniser didn't start"));
     }
-    let language = settings::read_config().pointer("/record/dictation/language").and_then(Value::as_str).unwrap_or("auto").to_string();
+    let cfg = settings::read_config();
+    let language = cfg
+        .pointer("/asr/language")
+        .or_else(|| cfg.pointer("/record/dictation/language"))
+        .and_then(Value::as_str)
+        .unwrap_or("auto")
+        .to_string();
     let t0 = Instant::now();
     let heard = server::call(server::ASR, &json!({"cmd": "note", "wav": wav.to_string_lossy(), "language": language, "purpose": "dictation",
                                                    "vocab": true, "no_download": true, "prior": ""}), Duration::from_secs(90), None);

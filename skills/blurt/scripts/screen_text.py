@@ -45,8 +45,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from _common import uv_bin  # noqa: E402
-from _common import (BLURT_HOME, MODELS_DIR, SERVE_IDLE, download_lock, load_json, save_json,  # noqa: E402
-                     server_exit, serve_exit_reason, serve_said, watch_parent, disk_full)
+from _common import (BLURT_HOME, MODELS_DIR, SERVE_IDLE, download_lock, load_json, read_stdin_utf8, save_json,  # noqa: E402
+                     server_exit, serve_exit_reason, serve_said, use_system_certs, watch_parent, disk_full)
 
 HERE = Path(__file__).parent
 RUN_DIR = BLURT_HOME / "run"
@@ -433,7 +433,7 @@ def cmd_read(a):
     image = str(Path(a.image).resolve())
     cloud = _cloud_arg(a)
     if a.stdin:     # the app: {"draft", "cloud": {…, "key"}} — the key never on a command line or in the environment
-        o = json.loads(sys.stdin.read() or "{}")
+        o = json.loads(read_stdin_utf8() or "{}")
         draft, cloud = o.get("draft", draft), o.get("cloud") or cloud
     if cloud:
         import polish_cloud
@@ -524,6 +524,7 @@ def main():
     e = sub.add_parser("eval")
     e.add_argument("--set", default=str(HERE.parent.parent.parent / "tests" / "fixtures" / "screen_text"))
     a = p.parse_args()
+    use_system_certs()
     try:
         {"models": cmd_models, "setup": cmd_setup, "serve": cmd_serve, "read": cmd_read, "merge": cmd_merge,
          "eval": cmd_eval}[a.cmd](a)

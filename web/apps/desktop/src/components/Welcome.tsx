@@ -157,7 +157,7 @@ export function Welcome({ onb: initial, firstRun, onDone, onToast, onSettings }:
       // the first time: on (dictation needs Blurt running); opened again later: as it is now
       setOpenAtLogin(firstRun ? true : l.enabled);
     }, () => {});
-    if (win) api.cloudSummary().then(setCloud, () => {});
+    if (win && !onb.team_cloud) api.cloudSummary().then(setCloud, () => {});
     readMic();
     const t0 = setTimeout(() => setWaited(true), 60_000);
     const offs = [
@@ -302,8 +302,8 @@ export function Welcome({ onb: initial, firstRun, onDone, onToast, onSettings }:
     }
     if (step === 'try') {
       if (tryBlock === 'mic' && mic?.device) return openMic;
-      if (tryBlock === 'no_model' && rec) return { title: t('welcome.models.download', { size: mb(rec.size_mb) }), run: () => download(rec.id) };
-      if (tryBlock === 'tools') {
+      if (!onb.team_cloud && tryBlock === 'no_model' && rec) return { title: t('welcome.models.download', { size: mb(rec.size_mb) }), run: () => download(rec.id) };
+      if (!onb.team_cloud && tryBlock === 'tools') {
         const modelsIx = steps.indexOf('models');
         return {
           title: t('welcome.models.retry'),

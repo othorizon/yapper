@@ -329,7 +329,8 @@ final class TeamSyncStore: ObservableObject {
                 return
             }
 
-            let attachments = try await uploadLocalAttachments(for: item)
+            let localAttachments = try await uploadLocalAttachments(for: item)
+            let attachments = Self.mergeAttachmentsForPush(local: localAttachments, remote: existing?.remoteAttachments ?? [])
             let projectIDRaw = item["project"] as? String ?? "inbox"
             let projectID: String? = (projectIDRaw == "inbox" || projectIDRaw.isEmpty || projectsByID[projectIDRaw] == nil) ? nil : projectIDRaw
             let title = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -342,11 +343,12 @@ final class TeamSyncStore: ObservableObject {
 
             let syncedItem: TeamItem
             if let ver = existing?.cloudVersion {
+                let patchProjectID = existing?.permission == .owner ? (projectID ?? "inbox") : nil
                 do {
                     syncedItem = try await TeamAPI.updateItem(
                         itemID: uid,
                         expectedVersion: ver,
-                        projectID: projectID ?? "inbox",
+                        projectID: patchProjectID,
                         kind: kind,
                         state: state,
                         title: effectiveTitle,
@@ -381,7 +383,7 @@ final class TeamSyncStore: ObservableObject {
                     syncedItem = try await TeamAPI.updateItem(
                         itemID: uid,
                         expectedVersion: latest.version,
-                        projectID: projectID ?? "inbox",
+                        projectID: patchProjectID,
                         kind: kind,
                         state: state,
                         title: effectiveTitle,
@@ -509,6 +511,22 @@ final class TeamSyncStore: ObservableObject {
             }
         }
         return result
+    }
+
+    /// Preserve remote non-preview (`voice`/`file`) attachments that are not mirrored to local disk on pull
+    /// so collaborator or multi-device PATCH updates never wipe them on the server.
+    static func mergeAttachmentsForPush(local: [TeamAttachment], remote: [TeamAttachment]) -> [TeamAttachment] {
+        var merged = local
+        var seen = Set(local.map(\.fileID))
+        for att in remote {
+            let k = (att.kind ?? "").lowercased()
+            if k == "frame" || k == "clip" { continue }
+            if !seen.contains(att.fileID) {
+                seen.insert(att.fileID)
+                merged.append(att)
+            }
+        }
+        return merged
     }
 
     private func buildCloudContent(from item: [String: Any]) -> (bodyMD: String, sourceMeta: [String: Any]) {

@@ -24,14 +24,14 @@ import { ProjectGlyph } from './glyphs';
 import { OkMark } from './Welcome';
 import '../settings/settings.css';
 import { AgentsPane } from './AgentsSettings';
-import { DictationPane, ScreenTextPane } from './DictationSettings';
+import { DictationPane, ScreenTextPane, SPEECH_LANGS } from './DictationSettings';
 import { StoragePane } from './StorageSettings';
 import { AccountPane } from './AccountPane';
 import { NewCloudProjectSheet } from './NewCloudProjectSheet';
 import { PhonePane } from '../settings/PhonePane';
 import type { TeamBootstrap, TeamSessionStatus, TeamSyncSnapshot } from '../team';
 
-const REPO = 'https://github.com/AGIHunt/blurt';
+const REPO = 'https://github.com/othorizon/yapper';
 const guideURL = () => `${REPO}/blob/main/docs/guide.md#${lang() === 'zh-Hans' ? encodeURIComponent('中文') : 'english'}`;
 
 // a tray / deep-link "nav" to a pane can arrive before this page is mounted: kept until it is
@@ -180,11 +180,20 @@ export function SettingsView({
   const win = status.platform === 'win';
   const { dictation, screenText, portalKey } = builds(status);
   const portal = portalKey !== null;
+  const teamManaged = !!teamSession?.signed_in;
+  const teamDefaults = teamSession?.bootstrap?.models?.defaults;
+  const teamAvailable = teamSession?.bootstrap?.models?.available ?? [];
+  const teamModelName = (id: string | undefined, fallback: string) => {
+    const v = id || fallback;
+    return teamAvailable.find((m) => m.id === v)?.name || v;
+  };
+  const teamTranslateModel = teamModelName(teamDefaults?.translate, 'deepseek-v4.1-flash');
   const shown = useCallback(
     (e: Entry) => {
       const p = paneOf(e.id);
       if (!dictation && (p === 'dictation' || e.id === 'shortcuts.dictation_key' || e.id === 'speech.dictation' || e.id === 'speech.polish' || e.id === 'speech.translate')) return false;
       if (!screenText && (p === 'screentext' || e.id === 'shortcuts.text' || e.id === 'shortcuts.translate' || e.id === 'speech.vision')) return false;
+      if (teamManaged && (e.id === 'speech.services' || e.id === 'speech.batch' || e.id === 'speech.note' || e.id === 'speech.models' || e.id === 'dictation.models' || e.id === 'screentext.precise' || e.id === 'agents.list' || e.id === 'agents.organize')) return false;
       // the screenshot cards' and the card drag's settings are Windows' (island_drop_win, card_drag_win)
       if (!win && (e.section === 'cards.snaps' || e.section === 'cards.drag')) return false;
       if (portal && (e.id === 'dictation.cancel_key' || e.id === 'dictation.modifier_tap')) return false;
@@ -194,7 +203,7 @@ export function SettingsView({
       // a capability that is off: its pane, its rows elsewhere (its shortcuts) and its results go with it
       return rowShown(e.id, off) && (e.kind !== 'section' || rowShown(e.section ?? e.id, off));
     },
-    [win, dictation, screenText, portal, status.platform, off],
+    [win, dictation, screenText, portal, status.platform, off, teamManaged],
   );
   const panes = PANES.filter((p) => (dictation || p.id !== 'dictation') && (screenText || p.id !== 'screentext') && paneShown(p.id, off));
   const groups = useMemo(() => (query.trim() ? results(query, lang(), shown) : []), [query, shown]);
@@ -287,11 +296,11 @@ export function SettingsView({
       ) : cur === 'recording' ? (
         <RecordingPane cfg={cfg} save={save} />
       ) : cur === 'dictation' ? (
-        <DictationPane cfg={cfg} save={save} goModels={() => go('speech', 'speech.dictation')} goTranslate={() => go('speech', 'speech.translate')} keyOf={hk} portalKey={portalKey} />
+        <DictationPane cfg={cfg} save={save} goModels={() => go('speech', 'speech.dictation')} goTranslate={() => go('speech', 'speech.translate')} keyOf={hk} portalKey={portalKey} teamManaged={teamManaged} teamTranslateModel={teamTranslateModel} />
       ) : cur === 'screentext' ? (
-        <ScreenTextPane cfg={cfg} save={save} goTranslate={() => go('speech', 'speech.translate')} openHistory={onGo && (() => onGo('screen_text'))} linux={status.platform === 'gnome'} />
+        <ScreenTextPane cfg={cfg} save={save} goTranslate={() => go('speech', 'speech.translate')} openHistory={onGo && (() => onGo('screen_text'))} linux={status.platform === 'gnome'} teamManaged={teamManaged} teamTranslateModel={teamTranslateModel} />
       ) : cur === 'speech' ? (
-        <TeamModelsPane session={teamSession} />
+        <TeamModelsPane session={teamSession} cfg={cfg} save={save} />
       ) : cur === 'shortcuts' ? (
         <ShortcutsPane s={s} status={status} reload={reload} goDictation={() => go('dictation', 'dictation.key')} off={off} />
       ) : cur === 'phone' ? (
@@ -299,9 +308,9 @@ export function SettingsView({
       ) : cur === 'projects' ? (
         <ProjectsPane onToast={onToast} />
       ) : cur === 'agents' ? (
-        <AgentsPane cfg={cfg} save={save} onToast={onToast} />
+        <AgentsPane cfg={cfg} save={save} onToast={onToast} teamManaged={teamManaged} />
       ) : cur === 'privacy' ? (
-        <PrivacyPane go={go} />
+        <PrivacyPane go={go} teamManaged={teamManaged} />
       ) : (
         <StoragePane status={status} s={s} save={save} onToast={onToast} teamSession={teamSession} teamSync={teamSync} />
       )}
@@ -837,16 +846,35 @@ function ShortcutsPane({ s, status, reload, goDictation, off }: { s: Settings; s
 
 // ------------------------------------------------------------------ Team-Managed Models (Pure Cloud)
 
-function TeamModelsPane({ session }: { session: TeamSessionStatus | null }) {
+function TeamModelsPane({ session, cfg, save }: { session: TeamSessionStatus | null; cfg: Record<string, any>; save: (patch: Record<string, unknown>) => Promise<void> }) {
   const defaults = session?.bootstrap?.models?.defaults;
   const available = session?.bootstrap?.models?.available ?? [];
+  const modelName = (id: string | undefined, fallback: string) => {
+    const v = id || fallback;
+    return available.find((m) => m.id === v)?.name || v;
+  };
+  const asrLang = typeof cfg.asr?.language === 'string' && cfg.asr.language ? cfg.asr.language : 'auto';
+  const langChoices: [string, string][] = [
+    ['auto', S('speech.advanced.language.auto')],
+    ...SPEECH_LANGS,
+    ...(asrLang !== 'auto' && !SPEECH_LANGS.some(([c]) => c === asrLang) ? [[asrLang, asrLang] as [string, string]] : []),
+  ];
   return (
     <Page id="speech" lead={t('settings.models.team_managed.lead')}>
       <Group id="speech.jobs" title={S('speech.section.jobs')}>
-        <Line icon="waveform" title={S('speech.purpose.dictation')} detail={defaults?.asr || 'qwen3-asr-flash'} />
-        <Line icon="spark" title={S('speech.purpose.polish')} detail={defaults?.polish || 'deepseek-v4.1-flash'} />
-        <Line icon="languages" title={S('models.job.translate')} detail={defaults?.translate || 'deepseek-v4.1-flash'} />
-        <Line icon="eye" title={S('models.job.vision')} detail={defaults?.vision || 'qwen3.6-flash'} />
+        <Row id="speech.dictation" icon="waveform" detail={modelName(defaults?.asr, 'qwen3-asr-flash')} />
+        <Row id="speech.polish" icon="spark" detail={modelName(defaults?.polish, 'deepseek-v4.1-flash')} />
+        <Row id="speech.translate" icon="languages" detail={modelName(defaults?.translate, 'deepseek-v4.1-flash')} />
+        <Row id="speech.vision" icon="eye" detail={modelName(defaults?.vision, 'qwen3.6-flash')} />
+        <Row id="speech.language" icon="languages">
+          <Popup
+            label={S('speech.advanced.language')}
+            value={asrLang}
+            dividers={[1]}
+            choices={langChoices}
+            onChange={(v) => void save({ asr: { language: v === 'auto' ? null : v } })}
+          />
+        </Row>
       </Group>
       {available.length > 0 && (
         <Group id="speech.services" title={t('team.account.models')}>
@@ -874,8 +902,9 @@ function ProjectsPane({ onToast }: { onToast: (m: string) => void }) {
   const current = list.current === 'auto' || !list.current ? 'inbox' : list.current;
   const use = (id: string) => api.useProject(id === 'inbox' ? 'auto' : id).then(load, (e) => onToast(String(e)));
   const projects = [...list.projects].sort((a, b) => (b.last_used ?? '').localeCompare(a.last_used ?? ''));
+  const writableProjects = projects.filter((p) => p.permission !== 'read');
   const rowMenu = (p: ProjectList['projects'][number]): MenuEntry[] => [
-    { label: S('settings.projects.make_current'), checked: current === p.id, disabled: current === p.id, run: () => use(p.id) },
+    { label: S('settings.projects.make_current'), checked: current === p.id, disabled: current === p.id || p.permission === 'read', run: () => use(p.id) },
   ];
   return (
     <Page id="projects">
@@ -904,8 +933,8 @@ function ProjectsPane({ onToast }: { onToast: (m: string) => void }) {
       </Group>
       <Group id="projects.capture">
         <Row id="projects.capture_into">
-          <Popup label={S('settings.general.capture_into')} value={current} wide dividers={projects.length ? [1] : []}
-            choices={[['inbox', S('settings.general.none')], ...projects.map((p) => [p.id, p.name] as [string, string])]}
+          <Popup label={S('settings.general.capture_into')} value={current} wide dividers={writableProjects.length ? [1] : []}
+            choices={[['inbox', S('settings.general.none')], ...writableProjects.map((p) => [p.id, p.name] as [string, string])]}
             onChange={use} />
         </Row>
       </Group>
@@ -928,7 +957,7 @@ function ProjectsPane({ onToast }: { onToast: (m: string) => void }) {
 /** Settings → Privacy (the Mac's PrivacyPane): the lead with its two ways on (Models, where the files are), then the
  *  microphone as the Mac's permission row — what it's for (or the device), and at its end the state: a check and
  *  "Allowed", or the attention mark and "Off" with Windows Settings… only then. */
-function PrivacyPane({ go }: { go: (p: PaneId, row?: string | null) => void }) {
+function PrivacyPane({ go, teamManaged = false }: { go: (p: PaneId, row?: string | null) => void; teamManaged?: boolean }) {
   const [mic, setMic] = useState<MicState | null>(null);
   const load = () => api.mic().then(setMic, () => setMic(null));
   useEffect(() => {
@@ -942,7 +971,7 @@ function PrivacyPane({ go }: { go: (p: PaneId, row?: string | null) => void }) {
   const none = !!mic && !mic.device;
   return (
     <Page id="privacy" lead={<span className="st-privacy-lead">
-      <span>{S('win.privacy.lead_short')}</span>{' '}
+      <span>{S(teamManaged ? 'win.privacy.lead_team' : 'win.privacy.lead_short')}</span>{' '}
       <TextLink ink onClick={() => go('speech')}>{S('win.privacy.models_link')}</TextLink>
       <span aria-hidden> · </span>
       <TextLink ink onClick={() => go('storage')}>{S('win.privacy.files_link')}</TextLink>

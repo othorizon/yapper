@@ -1115,7 +1115,7 @@ function choose(id: string) {
     return render();
   }
   if (id === 'add') {
-    void host.emit(EV.action, { action: 'project.open' });
+    void host.emit(EV.action, { action: 'project.new' });
     closeSwitcher();
     open = false;
     return render();
@@ -1273,7 +1273,7 @@ island.addEventListener('click', (e) => {
     default:
       void host.emit(EV.action, { action });
   }
-  if (['open.inbox', 'open.job', 'record', 'snap', 'voice', 'project.open'].includes(action)) {
+  if (['open.inbox', 'open.job', 'record', 'snap', 'voice', 'project.new', 'project.open'].includes(action)) {
     toastNow = null;
     open = false;
     closeSwitcher();

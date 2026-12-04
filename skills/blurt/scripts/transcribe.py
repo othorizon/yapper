@@ -110,7 +110,7 @@ from _common import (BLURT_HOME, CPU_SERVE_IDLE, IS_MAC, IS_WIN, MODELS_DIR, SER
                      landed_in, load_json, probe_duration, progress_line, save_config_if_readable, save_json,
                      server_exit, serve_exit_reason, serve_said, use_system_certs, disk_full)
 from _common import (begin_download, download_lock, download_path, end_download, fetch, folder_complete,  # noqa: E402
-                     safetensors_complete, watch_parent, write_text_atomic)
+                     read_stdin_utf8, replace_atomic, safetensors_complete, watch_parent, write_text_atomic)
 
 use_system_certs()
 
@@ -569,8 +569,9 @@ def is_auto(cfg: dict) -> bool:
 
 def team_mode() -> bool:
     """Blurt Cloud Team Edition: signed in with Team Server URL and access token."""
-    return bool((os.environ.get("BLURT_TEAM_SERVER_URL") or "").strip()
-                and (os.environ.get("BLURT_TEAM_TOKEN") or "").strip())
+    url = (os.environ.get("YAPPER_TEAM_SERVER_URL") or os.environ.get("BLURT_TEAM_SERVER_URL") or "").strip()
+    tok = (os.environ.get("YAPPER_TEAM_TOKEN") or os.environ.get("BLURT_TEAM_TOKEN") or "").strip()
+    return bool(url and tok)
 
 
 def local_only() -> bool:
@@ -847,7 +848,7 @@ def _download_url(urls: list[str], dest: Path, label: str, aux: str | None = Non
                     serve_said(progress_line(done, total, aux))
                     t0[0] = time.time()
             fetch(url, tmp, progress=progress, timeout=30)
-            os.replace(tmp, dest)
+            replace_atomic(tmp, dest)
             return dest
         except Exception as e:  # noqa: BLE001 — try the next mirror
             last = e
@@ -1237,7 +1238,7 @@ def _modelscope(repo: str, total_mb: float, *, dest: Path | None = None,
             tmp.unlink(missing_ok=True)
             raise Fail(f"could not download {repo} from ModelScope: SHA-256 mismatch for {local}", "network")
         done += got / 2**20
-        os.replace(tmp, p)
+        replace_atomic(tmp, p)
     end_download(dest)
     return dest
 
@@ -1267,7 +1268,7 @@ def _install_archive(m: dict) -> None:
         print(f"unpacking {m['id']}", file=sys.stderr, flush=True)
         tar.extractall(staging, members=members, **({"filter": "data"} if sys.version_info >= (3, 12) else {}))
     shutil.rmtree(dest, ignore_errors=True)
-    os.replace(staging, dest)
+    replace_atomic(staging, dest)
     tmp.unlink(missing_ok=True)
 
 
@@ -2270,8 +2271,16 @@ class DashScope:
     retries, timeout = 4, 120.0
 
     def __init__(self, args):
-        team_url = (os.environ.get("BLURT_TEAM_SERVER_URL") or "").strip().rstrip("/")
-        team_token = (os.environ.get("BLURT_TEAM_TOKEN") or "").strip()
+        team_url = (
+            os.environ.get("YAPPER_TEAM_SERVER_URL")
+            or os.environ.get("BLURT_TEAM_SERVER_URL")
+            or ""
+        ).strip().rstrip("/")
+        team_token = (
+            os.environ.get("YAPPER_TEAM_TOKEN")
+            or os.environ.get("BLURT_TEAM_TOKEN")
+            or ""
+        ).strip()
         self.team_mode = bool(team_url and team_token)
         self.key = team_token if self.team_mode else api_key("DASHSCOPE_API_KEY")
         if not self.key:
@@ -4778,7 +4787,7 @@ def cmd_check_cloud(a):
     given = {}
     if not sys.stdin.isatty():
         try:
-            given = json.loads(sys.stdin.read() or "{}")
+            given = json.loads(read_stdin_utf8() or "{}")
         except ValueError:
             given = {}
     r = cloud_check(a.model_id, given if isinstance(given, dict) else {})

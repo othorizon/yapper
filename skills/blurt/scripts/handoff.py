@@ -30,7 +30,7 @@ sys.path.insert(0, str(SCRIPTS))
 import items as item_storage
 import jobs  # noqa: E402
 import oss_sync  # noqa: E402
-from _common import real  # noqa: E402
+from _common import read_stdin_utf8, real, replace_atomic  # noqa: E402
 
 ITEMS_PY = SCRIPTS / "items.py"
 PROJECTS_PY = SCRIPTS / "projects.py"
@@ -129,7 +129,7 @@ T = {
     "en": {
         "title_one": "{id} for {project}", "title_many": "{n} items for {project}", "title_bare": "{n} items",
         "folder": "Project folder: {path}",
-        "mcp": "Report on each item in Blurt as you go: call the blurt MCP tool `mark_fixed` with its uid, state "
+        "mcp": "Report on each item in Yapper as you go: call the blurt MCP tool `mark_fixed` with its uid, state "
                "\"fixing\" when you start, then state \"fixed\" or \"wontfix\" with a one-line note when you finish.",
         "nomcp": "If that tool isn't there or a call fails (for example because it needs approval), run these instead. "
                  "When you start: `{start}`. When you finish: `{end}` (`--claim wontfix` if you won't fix it). Put your own "
@@ -164,7 +164,7 @@ T = {
     "zh": {
         "title_one": "{project} · {id}", "title_many": "{project} 的 {n} 个事项", "title_bare": "{n} 个事项",
         "folder": "项目文件夹：{path}",
-        "mcp": "边做边在口喷鸡里报告每一条：用它的 uid 调用 blurt MCP 工具 `mark_fixed`，开始时 state 填 \"fixing\"，"
+        "mcp": "边做边在 Yapper 里报告每一条：用它的 uid 调用 blurt MCP 工具 `mark_fixed`，开始时 state 填 \"fixing\"，"
                "做完时填 \"fixed\" 或 \"wontfix\"，附一句说明。",
         "nomcp": "如果没有这个工具，或者调用失败（比如需要批准），改为运行下面的命令。开始时：`{start}`。做完时：`{end}`"
                  "（不修就用 `--claim wontfix`）。--agent 后面填你自己的名字（codex、claude…）。",
@@ -404,7 +404,7 @@ def next_id() -> str:
             n += 1
         tmp = d / f".seq.{os.getpid()}.tmp"
         tmp.write_text(str(n), encoding="utf-8")
-        os.replace(tmp, d / ".seq")
+        replace_atomic(tmp, d / ".seq")
     return f"H-{n:04d}"
 
 
@@ -492,7 +492,7 @@ def create(refs: list[str], lang: str | None = None, to: str = "external", mark:
     text = render(hid, created_iso, uniq, proj, lang, to)
     tmp = note.with_name(f".{note.name}.tmp")
     tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, note)
+    replace_atomic(tmp, note)
 
     mark_uids = [it["uid"] for it in uniq if mark and it.get("state") in ("new", "todo", "handed_off")]
     try:
@@ -681,7 +681,7 @@ def main(argv: list[str] | None = None) -> None:
     try:
         if a.cmd == "create":
             if a.team_stdin:
-                raw = sys.stdin.read().strip()
+                raw = read_stdin_utf8().strip()
                 team_in = {}
                 if raw:
                     try:
@@ -692,7 +692,7 @@ def main(argv: list[str] | None = None) -> None:
                 return
             oss_override = None
             if a.oss_stdin:
-                raw = sys.stdin.read().strip()
+                raw = read_stdin_utf8().strip()
                 if raw:
                     try:
                         oss_override = json.loads(raw)

@@ -22,11 +22,12 @@
 //!   feedback          feedback.py send (the Dictation page's Send Feedback…).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Listener, Manager};
 
 use crate::projects::Registry;
 use crate::{island, jobs, paths, scripts, settings, AppState};
@@ -152,11 +153,10 @@ fn set_at(cfg: &mut Value, pointer: &[&str], v: Option<Value>) {
 
 // ------------------------------------------------------------------ at launch
 
-/// Called once from setup.
-pub fn start(app: &AppHandle) {
-    app.manage(Moments::default());
-    if std::env::var_os("BLURT_NO_HOUSEKEEPING").is_some() {
-        *app.state::<Moments>().collecting.lock().unwrap() = false;
+static SIGNED_IN_LAUNCH_DONE: AtomicBool = AtomicBool::new(false);
+
+fn run_signed_in_launch(app: &AppHandle) {
+    if !crate::team_auth::is_signed_in() || SIGNED_IN_LAUNCH_DONE.swap(true, Ordering::SeqCst) {
         return;
     }
     {
@@ -182,13 +182,31 @@ pub fn start(app: &AppHandle) {
         let h = app.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(24 * 3600));
-            delete_old_videos(&h);
+            if crate::team_auth::is_signed_in() {
+                delete_old_videos(&h);
+            }
         });
         std::thread::spawn(|| loop {
             std::thread::sleep(Duration::from_secs(3600));
-            expire_taken();
+            if crate::team_auth::is_signed_in() {
+                expire_taken();
+            }
         });
     });
+}
+
+/// Called once from setup.
+pub fn start(app: &AppHandle) {
+    app.manage(Moments::default());
+    if std::env::var_os("BLURT_NO_HOUSEKEEPING").is_some() {
+        *app.state::<Moments>().collecting.lock().unwrap() = false;
+        return;
+    }
+    let h = app.clone();
+    app.listen_any("team://auth-changed", move |_| {
+        run_signed_in_launch(&h);
+    });
+    run_signed_in_launch(app);
 }
 
 /// Cards dragged out into another app ("taken": the Cards panel's History keeps them 7 days) go to the Recycle Bin
@@ -355,6 +373,9 @@ fn shortcuts_that_wont_work(app: &AppHandle) {
 /// suggested once (it stays pending in app.model_suggest_pending until its line was seen). Not before the Welcome
 /// is done (it downloads the first model). A model only recordings would use waits for the first recording.
 fn speech_models(app: &AppHandle) {
+    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+        return;
+    }
     let cfg = settings::read_config();
     if cfg.pointer("/app/onboarded").and_then(Value::as_bool) != Some(true) {
         return;
@@ -434,36 +455,41 @@ pub fn contract_help(app: &AppHandle) {
         return;
     }
     let zh = crate::l10n::lang() == "zh-Hans";
-    let anchor = if zh { "9-%E6%9B%B4%E6%96%B0" } else { "9-updating" };
-    let _ = app.opener().open_url(format!("https://github.com/AGIHunt/blurt/blob/main/docs/guide.md#{anchor}"), None::<&str>);
+    let readme = if zh { "README.zh-CN.md" } else { "README.md" };
+    let _ = app.opener().open_url(format!("https://github.com/othorizon/yapper/blob/main/{readme}"), None::<&str>);
 }
 
 // ------------------------------------------------------------------ updates
 
-/// GitHub's latest release (where the Mac's Sparkle feed lives: …/releases/latest/download/appcast.xml) carries the
-/// Tauri feed `latest.json` beside it; tauri.conf's endpoint (blurt.work) is its copy, which the mainland reaches
-/// where github.com often doesn't — tried first there (setup.rs's mirror rule), last elsewhere.
-pub const GITHUB_FEED: &str = "https://github.com/AGIHunt/blurt/releases/latest/download/latest.json";
+pub fn updater_config_valid(updater: Option<&Value>) -> bool {
+    let Some(u) = updater else { return false };
+    let has_pubkey = u.get("pubkey").and_then(Value::as_str).is_some_and(|k| !k.trim().is_empty());
+    let has_endpoint = u
+        .get("endpoints")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .any(|s| (s.starts_with("https://") || s.starts_with("http://")) && tauri::Url::parse(s).is_ok())
+        });
+    has_pubkey && has_endpoint
+}
 
 pub fn updates_configured(app: &AppHandle) -> bool {
-    app.config().plugins.0.get("updater").and_then(|u| u.get("pubkey")).and_then(Value::as_str).is_some_and(|k| !k.is_empty())
+    updater_config_valid(app.config().plugins.0.get("updater"))
 }
 
 fn feed_urls(app: &AppHandle) -> Vec<tauri::Url> {
-    let configured: Vec<String> = app
+    let mut all: Vec<String> = app
         .config()
         .plugins
         .0
         .get("updater")
         .and_then(|u| u.get("endpoints"))
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|e| e.as_str().map(str::to_owned)).collect())
+        .map(|a| a.iter().filter_map(|e| e.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect())
         .unwrap_or_default();
-    let mut all: Vec<String> = if crate::setup::mirror() {
-        configured.into_iter().chain([GITHUB_FEED.to_string()]).collect()
-    } else {
-        std::iter::once(GITHUB_FEED.to_string()).chain(configured).collect()
-    };
     all.dedup();
     all.iter().filter_map(|u| tauri::Url::parse(u).ok()).collect()
 }
@@ -697,7 +723,16 @@ pub fn auto_days() -> Option<u32> {
 /// is never touched.
 pub fn delete_old_videos(app: &AppHandle) {
     let Some(days) = auto_days() else { return };
-    let c = videos(&session_roots(), Some(days), current_session(app).as_deref());
+    let mut c = videos(&session_roots(), Some(days), current_session(app).as_deref());
+    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+        let archive_on = settings::read_config()
+            .pointer("/storage/oss/archive_original_video")
+            .and_then(Value::as_bool)
+            != Some(false);
+        if archive_on {
+            c.retain(|v| crate::team_sync::archived_video_file_id(&v.session).is_some());
+        }
+    }
     if !c.is_empty() {
         let _ = trash_videos(&c);
         crate::watcher::initial_scan(app); // the index learns the recordings lost their videos
@@ -1306,5 +1341,13 @@ mod tests {
         let m = settings::read_json(&s.join("meta.json")).unwrap();
         assert_eq!(m["mode"], "video");
         assert!(m["video_removed"].is_string());
+    }
+
+    #[test]
+    fn updater_requires_both_pubkey_and_endpoints() {
+        assert!(!updater_config_valid(None));
+        assert!(!updater_config_valid(Some(&json!({"pubkey": "abc", "endpoints": []}))));
+        assert!(!updater_config_valid(Some(&json!({"pubkey": "", "endpoints": ["https://example.com/latest.json"]}))));
+        assert!(updater_config_valid(Some(&json!({"pubkey": "abc", "endpoints": ["https://example.com/latest.json"]}))));
     }
 }

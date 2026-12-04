@@ -202,7 +202,10 @@ export function handOffBlock(
   if (syncMap) {
     for (const it of live) {
       const rec = syncMap[it.uid];
-      if (!rec) continue;
+      if (!rec) {
+        if (/^[0-9A-HJKMNP-TV-Z]{26}$/i.test(it.uid)) return { why: 'syncing' };
+        continue;
+      }
       if (rec.syncStatus === 'failed') return { why: 'sync_failed', error: rec.syncError ?? undefined };
       if (rec.syncStatus === 'syncing') return { why: 'syncing' };
     }

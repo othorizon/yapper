@@ -516,7 +516,18 @@ pub mod toast_keys {
         const WORKING: [&str; 2] = ["dictation.toast.model_downloading", "dictation.toast.model_started"];
         if WARN.iter().any(|w| msg.starts_with(w))
             || msg == "dictation.toast.mic"
-            || matches!(msg, "dictation.translate.toast.key" | "dictation.translate.toast.quota" | "dictation.translate.toast.offline")
+            || matches!(
+                msg,
+                "dictation.toast.team_auth"
+                    | "dictation.toast.team_asr_quota"
+                    | "dictation.toast.team_polish_auth"
+                    | "dictation.toast.team_polish_quota"
+                    | "dictation.translate.toast.key"
+                    | "dictation.translate.toast.quota"
+                    | "dictation.translate.toast.offline"
+                    | "dictation.translate.toast.team_auth"
+                    | "dictation.translate.toast.team_quota"
+            )
         {
             Some("warning")
         } else if CHECK.iter().any(|c| if c.ends_with('.') { msg.starts_with(c) } else { msg == *c }) {

@@ -134,7 +134,7 @@ pub fn refile(app: &AppHandle, session: &Path, to: &str) {
             .unwrap_or_default();
         if !uids.is_empty() {
             let mut args = vec!["move".to_string()];
-            args.extend(uids);
+            args.extend(uids.iter().cloned());
             args.extend(["--project".into(), to.clone(), "--from".into(), from.clone()]);
             let runner = app.state::<AppState>().runner();
             if runner.run("items.py", &args, None, Duration::from_secs(60)).is_err() {
@@ -142,6 +142,7 @@ pub fn refile(app: &AppHandle, session: &Path, to: &str) {
                 return;
             }
             crate::items::bump();
+            crate::team_sync::enqueue_sync(&app, &uids);
         }
         island::send(&app, json!({"op": "toast", "kind": "capture", "msg": "rec.moved", "vars": {"project": name(Some(&to))},
             "key": format!("refile.{s}"), "ms": 6000, "mark": "check", "project": to,

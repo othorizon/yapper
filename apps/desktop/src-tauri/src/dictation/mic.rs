@@ -50,6 +50,16 @@ impl Mic {
         Self::open_named(tx, None)
     }
 
+    /// Start capturing from the configured microphone (`record.dictation.mic`), falling back to the system default.
+    pub fn open_configured(tx: Sender<Vec<f32>>) -> Result<Mic, String> {
+        let name = crate::settings::read_config()
+            .pointer("/record/dictation/mic")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        Self::open_named(tx, name.as_deref())
+    }
+
     /// `open` with the input device chosen by name (`record.dictation.mic`); one that isn't there any more (a headset
     /// unplugged): the system's default input.
     pub fn open_named(tx: Sender<Vec<f32>>, name: Option<&str>) -> Result<Mic, String> {
@@ -122,7 +132,7 @@ impl Mic {
         if let Some((device, stop)) = crate::remote::phone_mic(tx.clone(), true) {
             return Ok(Mic { stream: None, device, _stop: Some(stop) });
         }
-        Self::open(tx)
+        Self::open_configured(tx)
     }
 
     /// Tests (machines without a mic, the VM): a 16 kHz mono 16-bit wav played as the mic in real time, then silence,

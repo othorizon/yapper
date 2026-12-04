@@ -177,7 +177,7 @@ export function Sidebar({
           onProjectMenu(p, { x: e.clientX, y: Math.max(e.clientY, box.bottom + 2) });
         }}
         data-testid={`nav-project-${p.id}`}
-        {...drop(p.id)}
+        {...(p.permission !== 'read' ? drop(p.id) : {})}
         draggable={!!onReorder && isOwner && renaming !== p.id}
         onDragStart={(e) => {
           e.dataTransfer.setData(PROJECT_DRAG, p.id);

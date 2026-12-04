@@ -45,8 +45,8 @@ use super::apps;
 use super::context::Context;
 use super::cue_eraser::{self, CueEraser};
 use super::flow::{
-    self, nothing_heard, toast_keys as keys, AsrFailure, Clash, ClashMoment, CopiedGuard, DeliveredLine, KeptText,
-    Runaway, RunawayNotice, SendRule, SendVerdict, TakeDeadline, Tip,
+    self, nothing_heard, toast_keys as keys, AsrFailure, AsrLine, Clash, ClashMoment, CopiedGuard, DeliveredLine,
+    KeptText, Runaway, RunawayNotice, SendRule, SendVerdict, TakeDeadline, Tip,
 };
 use super::insert::{self as ins, Front};
 use super::keys::{self as keys_win, KeyEvent};
@@ -98,6 +98,8 @@ enum Msg {
     Reformat,
     /// Blurt on the phone (remote.rs): its talk key and its dictation commands
     Remote(Remote),
+    /// Sign-out / shutdown cleanup: cancel any listening or pending take quietly.
+    CancelActive,
 }
 
 // ---- Blurt on the phone (remote.rs; the Mac's Dictation.remoteKey / remoteToggleStyle / remoteSend) ----
@@ -147,6 +149,18 @@ pub fn model_failed() {
 pub fn reformat_last() {
     if let Some(tx) = INBOX.get() {
         let _ = tx.send(Msg::Reformat);
+    }
+}
+
+pub fn sync_keys_active() {
+    keys_win::set_active(crate::team_auth::is_signed_in() && enabled());
+}
+
+pub fn cancel_if_active() {
+    super::voice::stop(true);
+    sync_keys_active();
+    if let Some(tx) = INBOX.get() {
+        let _ = tx.send(Msg::CancelActive);
     }
 }
 
@@ -784,6 +798,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     let t = make_trigger(&prefs);
     keys_win::CANCEL_MODS.store(cancel_mods(&prefs), SeqCst);
     keys_win::EITHER_ALT.store(prefs.key == Key::EitherAlt, SeqCst);
+    sync_keys_active();
     let mut e = Engine {
         app: app.clone(),
         tx: tx.clone(),
@@ -824,8 +839,10 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     {
         let runner = app.state::<AppState>().runner();
         std::thread::spawn(move || {
-            super::commands::refresh_ready(&runner);
-            prewarm(&runner);
+            if crate::team_auth::is_signed_in() {
+                super::commands::refresh_ready(&runner);
+                prewarm(&runner);
+            }
         });
     }
     // the other dictation apps, a moment after launch (and at each take's start)
@@ -833,7 +850,9 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         let tx = tx.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(8));
-            let _ = tx.send(Msg::Clash(apps::clash_apps(&ins::running_exes())));
+            if crate::team_auth::is_signed_in() {
+                let _ = tx.send(Msg::Clash(apps::clash_apps(&ins::running_exes())));
+            }
         });
     }
     std::thread::Builder::new()
@@ -900,6 +919,9 @@ impl Engine {
                 .min(Duration::from_millis(250));
             match rx.recv_timeout(wait) {
                 Ok(Msg::Key(k)) => {
+                    if !crate::team_auth::is_signed_in() {
+                        continue;
+                    }
                     if std::env::var_os("BLURT_DEBUG_KEYS").is_some() {
                         eprintln!("dictation: key {:#x} {} (enabled {})", k.code, if k.down { "down" } else { "up" }, enabled());
                     }
@@ -916,7 +938,7 @@ impl Engine {
                         self.last_key = k.code;
                         self.key_after_copy = true;
                     }
-                    if !self.prefs.enabled || !crate::team_auth::is_signed_in() {
+                    if !self.prefs.enabled {
                         continue;
                     }
                     // Ctrl+Esc / Shift+Esc chosen as the cancel key: a plain Esc is any other key to the trigger
@@ -963,8 +985,16 @@ impl Engine {
                         t.context = c;
                     }
                 }
-                Ok(Msg::Clash(apps)) => self.clash(apps),
-                Ok(Msg::Action(a)) => self.action(&a),
+                Ok(Msg::Clash(apps)) => {
+                    if crate::team_auth::is_signed_in() {
+                        self.clash(apps);
+                    }
+                }
+                Ok(Msg::Action(a)) => {
+                    if crate::team_auth::is_signed_in() {
+                        self.action(&a);
+                    }
+                }
                 Ok(Msg::Delivered(d)) => self.delivered(d),
                 Ok(Msg::ModelArrived) => {
                     if let Some(id) = self.no_model_take.take().filter(|id| self.failed.iter().any(|m| &m.id == id)) {
@@ -975,8 +1005,21 @@ impl Engine {
                 }
                 Ok(Msg::ModelFailed) => say(&self.app, "dictation.toast.model_failed", json!({}), keys::MODEL, 8000,
                     Some(("dictation.download".to_string(), "dictation.toast.retry")), false),
-                Ok(Msg::Reformat) => self.reformat_last(),
-                Ok(Msg::Remote(r)) => self.remote(r),
+                Ok(Msg::Reformat) => {
+                    if crate::team_auth::is_signed_in() {
+                        self.reformat_last();
+                    }
+                }
+                Ok(Msg::Remote(r)) => {
+                    if crate::team_auth::is_signed_in() {
+                        self.remote(r);
+                    }
+                }
+                Ok(Msg::CancelActive) => {
+                    self.trigger.reset(false, false);
+                    self.key_down = false;
+                    self.cancel(true);
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -1012,6 +1055,7 @@ impl Engine {
         self.prefs = new;
         keys_win::CANCEL_MODS.store(cancel_mods(&self.prefs), SeqCst);
         keys_win::EITHER_ALT.store(self.prefs.key == Key::EitherAlt, SeqCst);
+        sync_keys_active();
         if rebuild {
             if self.take.is_some() && key_changed {
                 self.trigger.reset(false, false);
@@ -1388,7 +1432,15 @@ impl Engine {
         let stream = streams.then(|| {
             let (tx, rx) = channel::<StreamMsg>();
             let _ = tx.send(StreamMsg::Pcm(self.pre.iter().copied().collect()));
-            stream_take(self.app.clone(), self.tx.clone(), n, rx, json!({"model_id": model, "language": cfg().get("language").and_then(Value::as_str).unwrap_or("auto"),
+            let raw_cfg = settings::read_config();
+            let dict_cfg = cfg();
+            let language = raw_cfg
+                .pointer("/asr/language")
+                .or_else(|| dict_cfg.get("language"))
+                .and_then(Value::as_str)
+                .unwrap_or("auto")
+                .to_string();
+            stream_take(self.app.clone(), self.tx.clone(), n, rx, json!({"model_id": model, "language": language,
                 "vocab": true, "app": front.as_ref().map(display_name).unwrap_or_default(), "purpose": "dictation"}));
             tx
         });
@@ -1990,6 +2042,17 @@ impl Engine {
             return;
         }
         let l = f.line();
+        let team_cloud = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
+        if team_cloud && l == AsrLine::CloudKey {
+            say(&self.app, "dictation.toast.team_auth", json!({}), &keys::failed(&t.id), 8000,
+                Some(("team.sign_in".to_string(), "dictation.toast.team_auth.action")), false);
+            return;
+        }
+        if team_cloud && l == AsrLine::CloudQuota {
+            say(&self.app, "dictation.toast.team_asr_quota", json!({}), &keys::failed(&t.id), 8000,
+                Some(("team.account".to_string(), "dictation.toast.team_quota.action")), false);
+            return;
+        }
         let action = if l.retry_helps() {
             (format!("dictation.retry:{}", t.id), "dictation.toast.retry")
         } else {
@@ -2036,7 +2099,7 @@ impl Engine {
             translate: m.translate,
             style_toggles: 0,
             translate_toggles: 0,
-            cloud: false,
+            cloud: crate::team_auth::current_credentials().is_some(),
             spoke: true,
             stream: None,
             peak: 1.0,
@@ -2143,7 +2206,13 @@ impl Engine {
                     None => self.open_settings("speech/speech.models"),
                 }
             }
-            "dictation.models" => self.open_settings("speech/speech.models"),
+            "dictation.models" => {
+                if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+                    self.open_settings("speech");
+                } else {
+                    self.open_settings("speech/speech.models");
+                }
+            }
             // reformat-last's Undo: back to the style it was typed in
             "dictation.reformat_undo" => {
                 let original = LAST.lock().unwrap().as_ref().map(|l| l.original);
@@ -2187,8 +2256,18 @@ impl Engine {
                 say_learned(&self.app, &terms);
             }
             "dictation.mic" => self.open_settings("dictation/mic"),
-            "dictation.cloud" => self.open_settings("speech/speech.services"),
-            "dictation.settings" => self.open_settings("speech/speech.services"),
+            "team.sign_in" => {
+                crate::team_auth::clear_expired_session(&self.app);
+                crate::show_main(&self.app);
+            }
+            "team.account" => self.open_settings("account"),
+            "dictation.cloud" | "dictation.settings" => {
+                if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+                    self.open_settings("account");
+                } else {
+                    self.open_settings("speech/speech.services");
+                }
+            }
             // "Typeless is also running · Settings…": where the dictation key is chosen
             "dictation.keys" => self.open_settings("dictation/dictation.key"),
             _ => {}
@@ -2367,47 +2446,68 @@ impl Engine {
     /// The once-a-day notices after a typed take: cloud polish's key refused, a weaker speech model than the
     /// recommended one ran. → whether one was said.
     fn notice_after(&mut self, d: &Delivered) -> bool {
+        let team_cloud = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
         if d.polish_cloud_error.as_deref() == Some("auth") && !said_today("polish_cloud_key") {
             mark_said("polish_cloud_key");
-            say(&self.app, "dictation.toast.polish_cloud_key", json!({}), keys::NOTICE, 6000,
-                Some(("dictation.cloud".to_string(), "dictation.translate.toast.setup")), true);
+            if team_cloud {
+                say(&self.app, "dictation.toast.team_polish_auth", json!({}), keys::NOTICE, 6000,
+                    Some(("team.sign_in".to_string(), "dictation.toast.team_auth.action")), true);
+            } else {
+                say(&self.app, "dictation.toast.polish_cloud_key", json!({}), keys::NOTICE, 6000,
+                    Some(("dictation.cloud".to_string(), "dictation.translate.toast.setup")), true);
+            }
             return true;
         }
         // cloud polish unreachable (offline, a proxy refusing, out of quota): the words went in as said — once an hour,
         // so a whole afternoon offline isn't one line per take
-        let offline = matches!(d.polish_cloud_error.as_deref(), Some("network" | "timeout" | "rate_limited" | "server"));
+        let offline = matches!(
+            d.polish_cloud_error.as_deref(),
+            Some("network" | "timeout" | "rate_limited" | "quota_exceeded" | "quota" | "server")
+        );
         if offline {
             static SAID: Mutex<Option<Instant>> = Mutex::new(None);
             let mut at = SAID.lock().unwrap();
             if at.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
                 *at = Some(Instant::now());
-                let msg = if d.polish_cloud_error.as_deref() == Some("rate_limited") { "dictation.toast.polish_quota" } else { "dictation.toast.polish_offline" };
-                say(&self.app, msg, json!({}), keys::NOTICE, 6000,
-                    Some(("dictation.cloud".to_string(), "dictation.translate.toast.setup")), true);
+                let is_quota = matches!(
+                    d.polish_cloud_error.as_deref(),
+                    Some("rate_limited" | "quota_exceeded" | "quota")
+                );
+                if team_cloud {
+                    let msg = if is_quota { "dictation.toast.team_polish_quota" } else { "dictation.toast.polish_offline" };
+                    let action = is_quota.then(|| ("team.account".to_string(), "dictation.toast.team_quota.action"));
+                    say(&self.app, msg, json!({}), keys::NOTICE, 6000, action, true);
+                } else {
+                    let msg = if is_quota { "dictation.toast.polish_quota" } else { "dictation.toast.polish_offline" };
+                    say(&self.app, msg, json!({}), keys::NOTICE, 6000,
+                        Some(("dictation.cloud".to_string(), "dictation.translate.toast.setup")), true);
+                }
                 return true;
             }
         }
-        let weaker = super::commands::MODELS
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|v| super::flow::speech_models::weaker_model_ran(v, d.asr_model.as_deref()));
-        if weaker && !said_today("asr_fallback") {
-            mark_said("asr_fallback");
-            // the button says what it brings and what it costs ("Download (950 MB)"), as the no-model line's does
-            let size = super::commands::MODELS.lock().unwrap().as_ref().and_then(super::flow::speech_models::to_get).and_then(|(id, _)| model_size(&id));
-            let mut op = json!({"op": "toast", "kind": "dictation", "msg": "dictation.toast.weaker_asr", "vars": {}, "key": keys::NOTICE, "ms": 6000,
-                                "passive": true, "action": {"a": "dictation.download", "label": "dictation.toast.no_model.action"}});
-            if let Some(m) = keys::mark("dictation.toast.weaker_asr") {
-                op["mark"] = json!(m);
+        if !team_cloud {
+            let weaker = super::commands::MODELS
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|v| super::flow::speech_models::weaker_model_ran(v, d.asr_model.as_deref()));
+            if weaker && !said_today("asr_fallback") {
+                mark_said("asr_fallback");
+                // the button says what it brings and what it costs ("Download (950 MB)"), as the no-model line's does
+                let size = super::commands::MODELS.lock().unwrap().as_ref().and_then(super::flow::speech_models::to_get).and_then(|(id, _)| model_size(&id));
+                let mut op = json!({"op": "toast", "kind": "dictation", "msg": "dictation.toast.weaker_asr", "vars": {}, "key": keys::NOTICE, "ms": 6000,
+                                    "passive": true, "action": {"a": "dictation.download", "label": "dictation.toast.no_model.action"}});
+                if let Some(m) = keys::mark("dictation.toast.weaker_asr") {
+                    op["mark"] = json!(m);
+                }
+                if let Some(sz) = size {
+                    op["action"]["label"] = json!("dictation.toast.no_model.action_size");
+                    op["action"]["vars"] = json!({"size": sz});
+                }
+                *LAST_TOAST.lock().unwrap() = Some((Instant::now(), 6000));
+                island::send(&self.app, op);
+                return true;
             }
-            if let Some(sz) = size {
-                op["action"]["label"] = json!("dictation.toast.no_model.action_size");
-                op["action"]["vars"] = json!({"size": sz});
-            }
-            *LAST_TOAST.lock().unwrap() = Some((Instant::now(), 6000));
-            island::send(&self.app, op);
-            return true;
         }
         false
     }
@@ -2415,6 +2515,9 @@ impl Engine {
     /// The cloud-polish reminder: once ever, after 10 typed takes, with no cloud service connected (Windows has no
     /// polish of its own: without one the words go in as heard).
     fn remind_cloud(&mut self, takes: i64, d: &Delivered) {
+        if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+            return;
+        }
         let c = cfg();
         let shown = c.get("cloud_hint_shown").and_then(Value::as_bool) == Some(true) || c.get("cloud_hint").and_then(Value::as_bool) == Some(false);
         let cloud = super::cloud::payload("polish").is_some();
@@ -2667,6 +2770,7 @@ pub(super) fn recognise_with(
             hint: field.hint.clone(),
             app: field.app.clone(),
             prior: prior.to_string(),
+            take_id: None,
         };
         return super::team_asr::transcribe(wav, purpose, &ctx, give_up);
     }
@@ -2692,8 +2796,11 @@ pub(super) fn recognise_with(
     if !ready {
         return Err("asr_slow".into());
     }
-    let language = cfg()
-        .get("language")
+    let raw_cfg = settings::read_config();
+    let dict_cfg = cfg();
+    let language = raw_cfg
+        .pointer("/asr/language")
+        .or_else(|| dict_cfg.get("language"))
         .and_then(Value::as_str)
         .unwrap_or("auto")
         .to_string();
@@ -2836,7 +2943,7 @@ fn deliver(app: &AppHandle, d: Done) -> Delivered {
     let now = ins::front();
     let exe = now.as_ref().map(|f| f.exe.clone()).or_else(|| d.front.as_ref().map(|f| f.exe.clone()));
     let skip = || line().lock().unwrap().skip_polish;
-    let p = polish_full(&runner, &d.raw, exe.as_deref(), d.context.as_ref(), d.style, d.translate, Some(&skip));
+    let p = polish_full_with(&runner, &d.raw, exe.as_deref(), d.context.as_ref(), d.style, d.translate, Some(&skip), Some(&d.id), Some("dictation"), None);
     line().lock().unwrap().polishing = false;
     let mut text = p.text.clone();
     let polish_ms = t_polish.elapsed().as_millis() as u64;
@@ -2995,23 +3102,45 @@ fn deliver(app: &AppHandle, d: Done) -> Delivered {
             } else if asked.get() && skip_why.get().is_some() {
                 // typed, and a double tap asked for Return that didn't go (a looped take, a password field …): say so
                 send_skipped(app, skip_why.get());
-            } else if let Some(k) = d.translate.then_some(p.translate_error.as_deref()).flatten().map(translate_failed_key) {
-                // Ctrl asked for a translation and it didn't happen: the words went in as said — say why
-                let action = (k == "dictation.translate.toast.unavailable" || k == "dictation.translate.toast.key")
-                    .then(|| ("dictation.cloud".to_string(), "dictation.translate.toast.setup"));
-                say(app, k, json!({}), keys::TAKE, 5000, action, false);
+            } else if let Some(err) = d.translate.then_some(p.translate_error.as_deref()).flatten() {
+                let team_cloud = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
+                let clean = err.trim_start_matches("cloud_");
+                if team_cloud {
+                    let (k, action) = match clean {
+                        "auth" => ("dictation.translate.toast.team_auth", Some(("team.sign_in".to_string(), "dictation.toast.team_auth.action"))),
+                        "rate_limited" | "quota" | "quota_exceeded" => ("dictation.translate.toast.team_quota", Some(("team.account".to_string(), "dictation.toast.team_quota.action"))),
+                        _ => (translate_failed_key(err), None),
+                    };
+                    say(app, k, json!({}), keys::TAKE, 5000, action, false);
+                } else {
+                    let k = translate_failed_key(err);
+                    let action = (k == "dictation.translate.toast.unavailable" || k == "dictation.translate.toast.key")
+                        .then(|| ("dictation.cloud".to_string(), "dictation.translate.toast.setup"));
+                    say(app, k, json!({}), keys::TAKE, 5000, action, false);
+                }
             } else if d.style == Style::Structured && p.fell_back {
-                // Shift asked for a list and the structuring pass fell back: say so, or it looks as if Shift did nothing
-                // — and when the cloud couldn't be reached, that is the reason (not the words)
-                let msg = match p.cloud_error.as_deref() {
-                    Some("network" | "timeout" | "server") => "dictation.toast.polish_offline",
-                    Some("rate_limited") => "dictation.toast.polish_quota",
-                    Some("auth") => "dictation.toast.polish_cloud_key",
-                    _ => "dictation.toast.no_list",
-                };
-                // the same line and button as the once-an-hour cloud hint: a cloud failure always says where to fix it
-                let fix = (msg != "dictation.toast.no_list").then(|| ("dictation.cloud".to_string(), "dictation.translate.toast.setup"));
-                say(app, msg, json!({}), keys::TAKE, if msg == "dictation.toast.no_list" { 3000 } else { 5000 }, fix, false);
+                let team_cloud = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
+                if team_cloud {
+                    let (msg, fix) = match p.cloud_error.as_deref() {
+                        Some("network" | "timeout" | "server") => ("dictation.toast.polish_offline", None),
+                        Some("rate_limited" | "quota_exceeded" | "quota") => ("dictation.toast.team_polish_quota", Some(("team.account".to_string(), "dictation.toast.team_quota.action"))),
+                        Some("auth") => ("dictation.toast.team_polish_auth", Some(("team.sign_in".to_string(), "dictation.toast.team_auth.action"))),
+                        _ => ("dictation.toast.no_list", None),
+                    };
+                    say(app, msg, json!({}), keys::TAKE, if msg == "dictation.toast.no_list" { 3000 } else { 5000 }, fix, false);
+                } else {
+                    // Shift asked for a list and the structuring pass fell back: say so, or it looks as if Shift did nothing
+                    // — and when the cloud couldn't be reached, that is the reason (not the words)
+                    let msg = match p.cloud_error.as_deref() {
+                        Some("network" | "timeout" | "server") => "dictation.toast.polish_offline",
+                        Some("rate_limited" | "quota_exceeded" | "quota") => "dictation.toast.polish_quota",
+                        Some("auth") => "dictation.toast.polish_cloud_key",
+                        _ => "dictation.toast.no_list",
+                    };
+                    // the same line and button as the once-an-hour cloud hint: a cloud failure always says where to fix it
+                    let fix = (msg != "dictation.toast.no_list").then(|| ("dictation.cloud".to_string(), "dictation.translate.toast.setup"));
+                    say(app, msg, json!({}), keys::TAKE, if msg == "dictation.toast.no_list" { 3000 } else { 5000 }, fix, false);
+                }
             }
         }
     }
@@ -3072,7 +3201,7 @@ fn translate_failed_key(reason: &str) -> &'static str {
     match reason.trim_start_matches("cloud_") {
         "unavailable" => "dictation.translate.toast.unavailable",
         "auth" => "dictation.translate.toast.key",
-        "rate_limited" | "quota" => "dictation.translate.toast.quota",
+        "rate_limited" | "quota" | "quota_exceeded" => "dictation.translate.toast.quota",
         "network" | "timeout" | "offline" => "dictation.translate.toast.offline",
         _ => "dictation.translate.toast.failed",
     }
@@ -3080,6 +3209,16 @@ fn translate_failed_key(reason: &str) -> &'static str {
 
 /// The model the warm speech server has loaded (the history's `asr_model`, the weaker-model notice).
 fn current_asr_model() -> Option<String> {
+    if !crate::team_auth::gate_bypassed() {
+        if let Some((_, _, defaults, _)) = crate::team_auth::current_credentials() {
+            let m = defaults.asr.trim();
+            return Some(if m.is_empty() {
+                "qwen3-asr-flash".to_string()
+            } else {
+                m.to_string()
+            });
+        }
+    }
     server::call(server::ASR, &json!({"cmd": "ping"}), Duration::from_millis(500), None)
         .and_then(|v| v.get("model").and_then(Value::as_str).map(String::from))
 }
@@ -3224,7 +3363,7 @@ fn list_chip(app: &AppHandle, id: String, src: String, exe: Option<String>) {
     let app = app.clone();
     std::thread::spawn(move || {
         let runner = app.state::<AppState>().runner();
-        let r = polish_full(&runner, &src, exe.as_deref(), None, Style::Structured, false, None);
+        let r = polish_full_with(&runner, &src, exe.as_deref(), None, Style::Structured, false, None, Some(&id), Some("dictation"), Some("window"));
         if r.fell_back || r.polished.is_none() || stitch::list_lines(&r.text) < 2 {
             return;
         }
@@ -3283,7 +3422,7 @@ fn reformat(app: AppHandle, to: Option<Style>, undo: bool) {
         let runner = app.state::<AppState>().runner();
         // the versions not made yet: polish (Light), the structuring pass (Structured), off the dictation's path
         if lp.light.is_none() && !lp.raw.is_empty() {
-            let r = polish_full(&runner, &lp.raw, lp.exe.as_deref(), None, Style::Light, false, None);
+            let r = polish_full_with(&runner, &lp.raw, lp.exe.as_deref(), None, Style::Light, false, None, Some(&lp.id), Some("dictation"), None);
             if !r.fell_back && r.polished.is_some() {
                 lp.light = Some(r.text);
             }
@@ -3291,7 +3430,7 @@ fn reformat(app: AppHandle, to: Option<Style>, undo: bool) {
         if lp.structured.is_none() && !lp.structured_tried {
             lp.structured_tried = true;
             let src = lp.light.clone().unwrap_or_else(|| lp.raw.clone());
-            let r = polish_full(&runner, &src, lp.exe.as_deref(), None, Style::Structured, false, None);
+            let r = polish_full_with(&runner, &src, lp.exe.as_deref(), None, Style::Structured, false, None, Some(&lp.id), Some("dictation"), None);
             if !r.fell_back && r.polished.is_some() {
                 lp.structured = Some(r.text);
             }
@@ -3328,7 +3467,7 @@ fn reformat(app: AppHandle, to: Option<Style>, undo: bool) {
             Replace::Edited(edited) => {
                 let mut out = edited.clone();
                 if style != Style::Verbatim {
-                    let r = polish_full(&runner, &edited, lp.exe.as_deref(), None, style, false, None);
+                    let r = polish_full_with(&runner, &edited, lp.exe.as_deref(), None, style, false, None, Some(&lp.id), Some("dictation"), None);
                     if !r.fell_back && r.polished.is_some() {
                         out = r.text;
                     }
@@ -3513,22 +3652,31 @@ fn vocab() -> Value {
 }
 
 /// `polish` of a text heard (also the Dictation page's Retry, history.rs): `app` the exe it goes into, without ".exe".
-pub(super) fn polish_text(
+pub(super) fn polish_text_with(
     runner: &crate::scripts::Runner,
     raw: &str,
     app: Option<String>,
     structured: bool,
     translate: bool,
+    take_id: Option<&str>,
+    source_type: Option<&str>,
 ) -> Polished {
     let style = if structured { Style::Structured } else { Style::Light };
-    polish_full(runner, raw, app.as_deref(), None, style, translate, None)
+    polish_full_with(runner, raw, app.as_deref(), None, style, translate, None, take_id, source_type, None)
+}
+
+fn is_auth_reply(v: &Value) -> bool {
+    v["code"].as_str() == Some("auth")
+        || v["reason"].as_str().is_some_and(|r| r == "auth" || r == "cloud_auth")
+        || v["cloud_error"].as_str() == Some("auth")
 }
 
 /// Cloud polish (Light), the Structured pass and translation, through the warm polish server — only with a cloud
 /// service connected: Windows has no local polish model (docs/design/windows-models.md). Polish gets the app's variant
 /// (terminal, chat) and the field around the cursor. `give_up`: Esc while it polishes — the text goes in as heard.
 /// Any failure types the recogniser's text.
-fn polish_full(
+#[allow(clippy::too_many_arguments)]
+fn polish_full_with(
     runner: &crate::scripts::Runner,
     raw: &str,
     app: Option<&str>,
@@ -3536,6 +3684,9 @@ fn polish_full(
     style: Style,
     translate: bool,
     give_up: Option<&dyn Fn() -> bool>,
+    take_id: Option<&str>,
+    source_type: Option<&str>,
+    stage_override: Option<&str>,
 ) -> Polished {
     let variant = apps::polish_variant(app);
     let plain = Polished {
@@ -3552,14 +3703,20 @@ fn polish_full(
         cloud_error: None,
         translate_error: None,
     };
+    let team_cloud = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
+    if team_cloud {
+        let _ = crate::team_auth::ensure_access_token_blocking(false);
+    }
     // Verbatim types what the speech model wrote (record.dictation.polish off is Verbatim everywhere)
     let polish_on = cfg().get("polish").and_then(Value::as_str) != Some("off") && style.polishes();
-    let cloud = super::cloud::payload("polish");
-    let tcloud = super::cloud::payload("translate").or_else(|| cloud.clone());
-    if (cloud.is_none() || !polish_on) && !(translate && tcloud.is_some()) {
+    let final_stage = stage_override.unwrap_or("final");
+    let struct_stage = stage_override.unwrap_or(if style == Style::Auto { "window" } else { "final" });
+    let has_polish = super::cloud::payload("polish").is_some();
+    let has_translate = super::cloud::payload("translate").is_some() || has_polish;
+    if (!has_polish || !polish_on) && !(translate && has_translate) {
         // translate asked with no service to do it (Ctrl-Ctrl is refused then, but a remembered "translate" can start
         // a take): typed as said, and the island says why
-        let translate_error = (translate && tcloud.is_none()).then(|| "unavailable".to_string());
+        let translate_error = (translate && !has_translate).then(|| "unavailable".to_string());
         return Polished { translate_error, ..plain };
     }
     if server::ensure(runner, server::POLISH, "polish.py", &[]).is_err()
@@ -3589,19 +3746,38 @@ fn polish_full(
         context_used: context.is_some_and(|c| !c.is_empty()),
         ..plain
     };
-    if let (Some(c), true) = (&cloud, polish_on) {
+    if has_polish && polish_on {
         let ask = |structure: bool| -> Result<Value, String> {
-            let mut req = if structure {
-                json!({"cmd": "structure", "text": raw, "timeout": budget * 2.0, "vocab": vocab(), "context": ctx, "cloud": c, "local_fallback": false})
-            } else {
-                // no local model to fall back on (Windows): the cloud's failure is the reason (polish.py `local_fallback`)
-                json!({"cmd": "polish", "text": raw, "timeout": budget, "vocab": vocab(), "context": ctx, "cloud": c, "local_fallback": false})
+            let stage = if structure { struct_stage } else { final_stage };
+            let make_req = || -> Option<Value> {
+                let c = super::cloud::payload_with_meta("polish", take_id, source_type, Some(stage))?;
+                let mut req = if structure {
+                    json!({"cmd": "structure", "text": raw, "timeout": budget * 2.0, "vocab": vocab(), "context": ctx, "cloud": c, "local_fallback": false})
+                } else {
+                    // no local model to fall back on (Windows): the cloud's failure is the reason (polish.py `local_fallback`)
+                    json!({"cmd": "polish", "text": raw, "timeout": budget, "vocab": vocab(), "context": ctx, "cloud": c, "local_fallback": false})
+                };
+                if let (Some(v), false) = (variant, structure) {
+                    req["variant"] = json!(v);
+                }
+                Some(req)
             };
-            if let (Some(v), false) = (variant, structure) {
-                req["variant"] = json!(v);
-            }
             let wait = if structure { budget * 2.0 } else { budget } + 3.0;
-            match server::call(server::POLISH, &req, Duration::from_secs_f64(wait), give_up) {
+            let req = make_req().ok_or_else(|| "unavailable".to_string())?;
+            let first = server::call(server::POLISH, &req, Duration::from_secs_f64(wait), give_up);
+            let reply = if team_cloud
+                && first.as_ref().is_some_and(is_auth_reply)
+                && crate::team_auth::ensure_access_token_blocking(true).is_ok()
+            {
+                if let Some(req2) = make_req() {
+                    server::call(server::POLISH, &req2, Duration::from_secs_f64(wait), give_up)
+                } else {
+                    first
+                }
+            } else {
+                first
+            };
+            match reply {
                 Some(v) if v["ok"] == json!(true) && !v["text"].as_str().unwrap_or("").trim().is_empty() => Ok(v),
                 Some(v) => Err(v["code"].as_str().or(v["reason"].as_str()).unwrap_or("error").to_string()),
                 None => Err(if skipped() { "skipped" } else { "timeout" }.into()),
@@ -3657,7 +3833,11 @@ fn polish_full(
         }
     }
     if translate && !skipped() {
-        if let Some(c) = &tcloud {
+        let make_tcloud = || {
+            super::cloud::payload_with_meta("translate", take_id, source_type, Some("final"))
+                .or_else(|| super::cloud::payload_with_meta("polish", take_id, source_type, Some("final")))
+        };
+        if let Some(c) = make_tcloud() {
             // the setting ("auto", "en" …; an older build's "zh-Hans" or "X|Y": its first part), and the direction from what
             // was said (screen_text::direction, the same rules as Alt+Shift+T's and the Mac's): Auto = your language → the
             // other one, any other language → yours, not sure → the pair's request; a fixed X said in X is typed as said
@@ -3670,7 +3850,22 @@ fn polish_full(
             };
             // `check`: polish.py's guard looks at the answer and says why it fell back (the Mac's request)
             let req = json!({"cmd": "translate", "text": text, "target": target, "cloud": c, "spoken": true, "vocab": vocab(), "check": true});
-            match target.and_then(|_| server::call(server::POLISH, &req, Duration::from_secs(20), give_up)) {
+            let first = target.as_ref().and_then(|_| server::call(server::POLISH, &req, Duration::from_secs(20), give_up));
+            let reply = if team_cloud
+                && first.as_ref().is_some_and(|v| v["ok"] != json!(true) || v["fell_back"] == json!(true))
+                && first.as_ref().is_some_and(is_auth_reply)
+                && crate::team_auth::ensure_access_token_blocking(true).is_ok()
+            {
+                if let Some(c2) = make_tcloud() {
+                    let req2 = json!({"cmd": "translate", "text": text, "target": target, "cloud": c2, "spoken": true, "vocab": vocab(), "check": true});
+                    server::call(server::POLISH, &req2, Duration::from_secs(20), give_up)
+                } else {
+                    first
+                }
+            } else {
+                first
+            };
+            match reply {
                 Some(v) if v["ok"] == json!(true) && v["fell_back"] != json!(true) => {
                     if let Some(t) = v["text"].as_str().filter(|t| !t.trim().is_empty()) {
                         if t != text {
@@ -3683,7 +3878,7 @@ fn polish_full(
                     let why = v["cloud_error"].as_str().or(v["reason"].as_str()).or(v["code"].as_str()).unwrap_or("error");
                     out.translate_error = Some(why.trim_start_matches("cloud_").to_string());
                 }
-                None if skipped() || req["target"].is_null() => {}
+                None if skipped() || target.is_none() => {}
                 None => out.translate_error = Some("timeout".into()),
             }
         } else {
@@ -3702,13 +3897,7 @@ fn history(d: &Done, p: &Polished, text: &str, app: Option<&Front>, insert: &str
     }
     let dir = paths::blurt_home().join("dictation");
     let _ = std::fs::create_dir_all(&dir);
-    let model = server::call(
-        server::ASR,
-        &json!({"cmd": "ping"}),
-        Duration::from_millis(500),
-        None,
-    )
-    .and_then(|v| v.get("model").and_then(Value::as_str).map(String::from));
+    let model = current_asr_model();
     let row = json!({
         "id": d.id, "t": d.wall.to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
         "app": app.map(|f| f.exe.trim_end_matches(".exe").to_string()), "bundle": app.map(|f| f.exe.clone()),

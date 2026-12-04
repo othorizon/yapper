@@ -839,6 +839,10 @@ fn open_at(app: &AppHandle, nav: Value) {
 }
 
 fn chose(app: &AppHandle, id: &str) {
+    if !crate::team_auth::is_signed_in() && !matches!(id, "quit" | "sign_in") {
+        show_main(app);
+        return;
+    }
     match id {
         "quit" => app.exit(0),
         "sign_in" => show_main(app),

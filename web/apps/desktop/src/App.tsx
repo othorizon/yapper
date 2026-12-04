@@ -89,7 +89,7 @@ import { revealLabel } from './reveal';
 
 const LIMIT = 20_000;
 const KINDS = ['issue', 'idea', 'note', 'task'] as const;
-const GUIDE = 'https://github.com/AGIHunt/blurt/blob/main/docs/guide.md#';
+const GUIDE = 'https://github.com/othorizon/yapper/blob/main/docs/guide.md#';
 const STORE = 'blurt.main-window';
 
 interface Saved {
@@ -220,8 +220,11 @@ export default function App() {
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [shareTarget, setShareTarget] = useState<{ kind: 'project' | 'item'; id: string; title: string } | null>(null);
   const [deleteProjectTarget, setDeleteProjectTarget] = useState<ProjectRow | null>(null);
+  const onboardingChecked = useRef(false);
   useEffect(() => {
-    void teamApi.status().then(setTeamSession, () => setTeamSession({ signed_in: false, server_url: '', bootstrap: null }));
+    void teamApi
+      .status()
+      .then(setTeamSession, () => setTeamSession({ signed_in: false, restoring: false, server_url: '', bootstrap: null }));
     const offAuth = teamApi.onAuthChanged((st) => {
       setTeamSession(st);
       if (!st.signed_in) {
@@ -244,6 +247,25 @@ export default function App() {
       refresh();
     }
   }, [teamSession?.signed_in]);
+  useEffect(() => {
+    if (!teamSession) return;
+    if (teamSession.signed_in) {
+      if (!welcome) void api.loginWindow(false).catch(() => {});
+    } else {
+      void api.loginWindow(true).catch(() => {});
+    }
+  }, [teamSession?.signed_in, teamSession?.restoring, welcome]);
+  useEffect(() => {
+    if (!teamSession?.signed_in) {
+      onboardingChecked.current = false;
+      return;
+    }
+    if (!status || onboardingChecked.current) return;
+    if (!status.start_view || status.start_view === 'welcome') {
+      onboardingChecked.current = true;
+      api.onboarding().then((o) => (o.needed || status.start_view === 'welcome') && setWelcome({ onb: o, firstRun: o.needed }), () => {});
+    }
+  }, [teamSession?.signed_in, status]);
   const [toast, setToastState] = useState<Toast | null>(null);
   const [kindCounts, setKindCounts] = useState<Record<string, number>>({});
   const [scrollTo, setScrollTo] = useState<{ uid: string; n: number } | null>(null);
@@ -321,9 +343,6 @@ export default function App() {
       if (v.place) setPlace(v.place);
       if (v.screen) setScreen(v.screen);
       if (v.session) setDetail({ kind: 'session', dir: v.session, project: null });
-      // smoke runs that open on a view don't get the Welcome in front of it (BLURT_START_VIEW=welcome asks for it)
-      if (!s.start_view || s.start_view === 'welcome')
-        api.onboarding().then((o) => (o.needed || s.start_view === 'welcome') && setWelcome({ onb: o, firstRun: o.needed }), () => {});
     });
     api.settings().then((s) => {
       if (typeof s.config?.app?.editor === 'string') setEditor(s.config.app.editor);
@@ -333,6 +352,12 @@ export default function App() {
     api.cardsWaiting().then(setCardsWaiting, () => {});
     const offs = [
       listen<{ count: number }>('cards://changed', (p) => setCardsWaiting(p.count)),
+      listen<{ step?: string; state?: string }>('setup', (p) => {
+        if (p.step === 'uv' && p.state === 'done') {
+          void api.status().then(setStatus, () => {});
+          refresh();
+        }
+      }),
       listen<HotkeyRow[]>('hotkeys://changed', (rows) => setHotkeys(rows)),
       listen<{ paths: string[] }>('mainwin://folders-dropped', (p) => void live.current.openFolders(p.paths)),
       listen<{ token: string; files: { path: string; dir: boolean }[] }>('mainwin://files-dropped', (p) => {
@@ -397,6 +422,9 @@ export default function App() {
 
   // ---------------------------------------------------------------- projects
   const registered = useMemo(() => orderedProjects(projects?.projects ?? []), [projects]);
+  const writableProjects = useMemo(() => registered.filter((p) => p.permission !== 'read'), [registered]);
+  const signedIn = !!teamSession?.signed_in;
+  const canEditItem = useCallback((r: ItemRow) => teamSync.items[r.uid]?.canEdit !== false, [teamSync.items]);
   const current = projects?.current && projects.current !== 'auto' && projects.current !== 'inbox' ? projects.current : null;
   const projectRow = useCallback((id: string): ProjectRow | null => (id === 'inbox' ? projects?.inbox ?? null : projects?.projects.find((p) => p.id === id) ?? null), [projects]);
   const projectName = useCallback((id: string) => (id === 'inbox' ? t('project.inbox') : projectRow(id)?.name ?? t('main.project.removed_name')), [projectRow]);
@@ -566,7 +594,7 @@ export default function App() {
 
   /** A state action on the items it is valid for (the others are left alone). Hand off copies the hand-off note. */
   const apply = async (action: Action, items: ItemRow[], redoing = false): Promise<void> => {
-    const ok = validFor(action, items);
+    const ok = validFor(action, items).filter((i) => action === 'hand_off' || canEditItem(i));
     if (!ok.length) return;
     if (action === 'hand_off') {
       void handOff(ok.map((i) => i.uid));
@@ -592,7 +620,7 @@ export default function App() {
 
   /** A list key (A D R W X Delete) on the selection: each item gets what the key means from its own state. */
   const act = (key: string) => {
-    const sel = selectedRows;
+    const sel = selectedRows.filter(canEditItem);
     const by = new Map<Action, ItemRow[]>();
     for (const it of sel) {
       const a = actionForListKey(key, it.state);
@@ -612,7 +640,8 @@ export default function App() {
   const itemsOf = (uids: string[]) => known().filter((r) => uids.includes(r.uid));
 
   const moveItems = async (uids: string[], to: string, redoing = false) => {
-    const its = itemsOf(uids).filter((r) => r.project_id !== to);
+    if (projectRow(to)?.permission === 'read') return;
+    const its = itemsOf(uids).filter((r) => canEditItem(r) && r.project_id !== to);
     if (!its.length) return;
     const name = t('main.move.undo_name', { a: projectName(to) });
     try {
@@ -626,7 +655,9 @@ export default function App() {
   };
 
   const editItems = async (items: ItemRow[], set: Record<string, unknown>) => {
-    for (const it of items) {
+    const editable = items.filter(canEditItem);
+    if (!editable.length) return;
+    for (const it of editable) {
       const before: Record<string, unknown> = {};
       for (const k of Object.keys(set)) before[k] = (it as unknown as Record<string, unknown>)[k];
       try {
@@ -636,11 +667,11 @@ export default function App() {
         fail(e);
       }
     }
-    setRaw((rs) => rs.map((r) => (items.some((i) => i.uid === r.uid) ? { ...r, ...set } : r)));
+    setRaw((rs) => rs.map((r) => (editable.some((i) => i.uid === r.uid) ? { ...r, ...set } : r)));
     refresh();
   };
   const setKind = (k: string) => {
-    const its = selectedRows.filter((i) => i.kind !== k);
+    const its = selectedRows.filter((i) => canEditItem(i) && i.kind !== k);
     if (its.length) editItems(its, { kind: k });
   };
 
@@ -743,7 +774,7 @@ export default function App() {
   }
   const copyLines = (lines: string[], what: string) => api.copyText(lines.join('\n')).then(() => showToast(what), fail);
   const pathOf = (r: ItemRow) => r.primary_frame || r.path;
-  const revealItems = (its: ItemRow[]) => its[0] && api.reveal(pathOf(its[0])).catch(fail);
+  const revealItems = (its: ItemRow[]) => !signedIn && its[0] && api.reveal(pathOf(its[0])).catch(fail);
   const openPicture = (its: ItemRow[]) => {
     const f = its.find((i) => i.primary_frame)?.primary_frame;
     if (f) api.openPath(f).catch(fail);
@@ -816,7 +847,11 @@ export default function App() {
   // ---------------------------------------------------------------- drops (docs/design/drag-drop.md §4)
   /** where New Item puts what it makes, and where the list's own drops go: the project on show; Unassigned for the
       Inbox and Unassigned; else the current project */
-  const listTarget = isProject(place) ? place.slice(8) : place === 'inbox' || place === 'unassigned' ? 'inbox' : current ?? 'inbox';
+  const listTarget = isProject(place)
+    ? (projectRow(place.slice(8))?.permission === 'read' ? 'inbox' : place.slice(8))
+    : place === 'inbox' || place === 'unassigned'
+      ? 'inbox'
+      : current ?? 'inbox';
   const endDrag = () => {
     setDrop(null);
     lastOver.current = '';
@@ -961,6 +996,7 @@ export default function App() {
   /** Pictures, files, text added to an item (a drop on its row or the detail, a paste, Add Image or File…): the
       detail shows them at once, the toast says what with its Undo, and Ctrl+Z takes it back (attach --restore). */
   const addTo = async (zone: Extract<Zone, { kind: 'item' }>, images: string[], files: string[], text: string | null, skipped = 0) => {
+    if (teamSync.items[zone.uid]?.canEdit === false) return;
     try {
       added(zone, await api.attachItem(zone.uid, images, files, text), undefined, skipped);
     } catch (e) {
@@ -985,6 +1021,7 @@ export default function App() {
   const dropCards = async (cards: CardRef[], zone: Zone) => {
     if (!cards.length) return;
     if (zone.kind === 'item') {
+      if (teamSync.items[zone.uid]?.canEdit === false) return;
       try {
         const r = await api.cardsAttach(cards, zone.uid);
         added(zone, r, cards);
@@ -994,6 +1031,7 @@ export default function App() {
       return;
     }
     const project = zone.kind === 'project' || zone.kind === 'new' ? zone.project : listTarget;
+    if (project !== 'inbox' && projectRow(project)?.permission === 'read') return;
     try {
       await api.cardsFile(cards, project);
       showToast(plural('main.drop.filed', cards.length, { a: projectName(project) }), { mark: 'ok' });
@@ -1020,7 +1058,7 @@ export default function App() {
 
   /** M: the Move popover under the selection (or the button that asked). */
   function pickProject(uids?: string[], anchorEl?: HTMLElement | null) {
-    const its = uids ? itemsOf(uids) : selectedRows;
+    const its = (uids ? itemsOf(uids) : selectedRows).filter(canEditItem);
     if (!its.length) return;
     const here = new Set(its.map((i) => i.project_id));
     const el = anchorEl ?? document.querySelector<HTMLElement>(`[data-uid="${its[its.length - 1].uid}"] .mw-c-title`) ?? listRef.current;
@@ -1104,7 +1142,7 @@ export default function App() {
       // the M popover's rows (system.md "one mark per concept"): each project its coloured folder, a missing one the
       // question-mark folder and not a target, where the items are now faded with "Here now" at the trailing edge
       // (no check column for one row), Unassigned its dashed ring, then Open Folder… in the same group
-      ...registered.map((p): MenuEntry => {
+      ...writableProjects.map((p): MenuEntry => {
         const isHere = here.size === 1 && here.has(p.id);
         return {
           label: p.name,
@@ -1169,10 +1207,12 @@ export default function App() {
       that move it on, each with the state it leads to and its key; then the set-aside ones — only Discard says more
       ("You can restore it"); every other hint is the row's tooltip */
   const stateMenuFor = (items: ItemRow[]): MenuEntry[] => {
-    const states = actionsFor(items, true);
+    const editable = items.filter(canEditItem);
+    const states = editable.length ? actionsFor(editable, true) : items.length ? actionsFor(items, false).filter((a) => a === 'hand_off') : [];
     const one = items.length === 1 ? items[0] : null;
     const aside: Action[] = ['wontfix', 'discard'];
-    const entry = (a: Action): MenuItem => (a === 'hand_off' ? { ...(stateEntry(a, items) as MenuItem), label: t('main.menu.hand_off'), run: () => void handOff(items.map((i) => i.uid)) } : (stateEntry(a, items) as MenuItem));
+    const targetFor = (a: Action) => (a === 'hand_off' ? items : editable);
+    const entry = (a: Action): MenuItem => (a === 'hand_off' ? { ...(stateEntry(a, items) as MenuItem), label: t('main.menu.hand_off'), run: () => void handOff(items.map((i) => i.uid)) } : (stateEntry(a, targetFor(a)) as MenuItem));
     return tidy([
       one && { label: stateText(one), icon: <StatusRing state={one.state} size={14} />, checked: true, current: true },
       one && { kind: 'separator' },
@@ -1186,15 +1226,16 @@ export default function App() {
     menu.open(stateMenuFor(selected.has(r.uid) ? selectedRows : [r]), { x: 0, y: 0, anchor: el }, t('state.menu'));
   };
   const contextMenu = (items: ItemRow[]): MenuEntry[] => {
-    const states = actionsFor(items, false);
+    const editable = items.filter(canEditItem);
+    const states = editable.length ? actionsFor(editable, false) : [];
     return tidy([
       ...handOffEntries(items),
       { kind: 'separator' },
-      ...states.filter((a) => a !== 'discard').map((a) => stateEntry(a, items)),
+      ...states.filter((a) => a !== 'discard').map((a) => stateEntry(a, editable)),
       { kind: 'separator' },
       ...itemActions(items),
       { kind: 'separator' },
-      states.includes('discard') && stateEntry('discard', items),
+      states.includes('discard') && stateEntry('discard', editable),
     ]);
   };
   const projectMenu = (p: ProjectRow): MenuEntry[] => {
@@ -1280,17 +1321,18 @@ export default function App() {
   const plan = (() => {
     const items = selectedRows;
     if (items.length < 2) return null;
+    const editable = items.filter(canEditItem);
     const b = handOffBlock(items, teamSync.items);
     const n = items.length;
     const acts: PlanAction[] = [
       { id: 'hand_off', title: t('main.selection.hand_off'), tip: b ? blockText(b) : plural('main.selection.hand_off.tip', n), enabled: !b },
-      { id: 'move', title: t('main.selection.move'), tip: plural('main.selection.move.tip', n), enabled: true },
+      ...(editable.length ? [{ id: 'move', title: t('main.selection.move'), tip: plural('main.selection.move.tip', n), enabled: true }] : []),
     ];
-    const states = actionsFor(items, false);
+    const states = editable.length ? actionsFor(editable, false) : [];
     const way: Action | null = b?.why === 'finished' ? (states.includes('reopen') ? 'reopen' : null) : b?.why === 'discarded' ? (states.includes('restore') ? 'restore' : null) : null;
     const st = way ?? states.find((a) => a !== 'discard') ?? null;
     if (st) {
-      const valid = validFor(st, items).length;
+      const valid = validFor(st, editable).length;
       const key = actionKey(st, mac);
       acts.push({ id: st, title: menuCase(t(`action.${st}`)) + (valid < n ? ` (${i18n().formatNumber(valid)})` : ''), tip: t(`action.${st}.hint`) + (key ? ` (${key})` : ''), enabled: true });
     }
@@ -1301,11 +1343,11 @@ export default function App() {
     // (one row from Mark as Done it was easy to hit)
     const rest = states.filter((a) => !acts.some((x) => x.id === a));
     const more = tidy([
-      ...rest.filter((a) => a !== 'discard').map((a) => stateEntry(a, items)),
+      ...rest.filter((a) => a !== 'discard').map((a) => stateEntry(a, editable)),
       { kind: 'separator' },
       ...itemActions(items, true),
       { kind: 'separator' },
-      ...rest.filter((a) => a === 'discard').map((a) => ({ ...(stateEntry(a, items) as MenuItem), hint: t('action.discard.hint') })),
+      ...rest.filter((a) => a === 'discard').map((a) => ({ ...(stateEntry(a, editable) as MenuItem), hint: t('action.discard.hint') })),
     ]);
     return { acts, primary, blocked, more };
   })();
@@ -1380,7 +1422,7 @@ export default function App() {
     if (place === 'shared') return <EmptyState title={t('main.empty.shared')} body={t('main.empty.shared.detail')} testId="empty-shared" />;
     if (shownProject && !shownProject.exists)
       return (
-        <EmptyState tone="trouble" icon={<MissingFolderGlyph size={34} />} title={t('main.missing.title_named', { a: shownProject.name })} body={t(current === shownProject.id ? 'main.missing.detail_current' : 'main.missing.detail_named')} path={shownProject.path} testId="empty-missing">
+        <EmptyState tone="trouble" icon={<MissingFolderGlyph size={34} />} title={t('main.missing.title_named', { a: shownProject.name })} body={t(current === shownProject.id ? 'main.missing.detail_current' : 'main.missing.detail_named')} path={signedIn || shownProject.cloud ? undefined : shownProject.path} testId="empty-missing">
           <button className="primary" onClick={() => locate(shownProject)}>{t('main.missing.locate_folder')}</button>
           <button className="link" onClick={() => removeProject(shownProject.id)}>{t('main.missing.remove')}</button>
         </EmptyState>
@@ -1445,7 +1487,7 @@ export default function App() {
     },
   };
   const hostCb: HostCallbacks = useMemo(() => ({
-    onHandoff: (_r: unknown, what: 'instruction' | 'full') => showToast(t(what === 'full' ? 'main.handoff.copied_full' : 'main.handoff.copied'), { mark: 'ok' }),
+    onHandoff: () => refresh(),
     onError: (e: unknown) => showToast(errText(e)),
     onFocusList: () => live.current.focusList(),
     onToast: (x: { msg: string; undo: boolean; label?: string }) =>
@@ -1583,10 +1625,43 @@ export default function App() {
   const lang = i18n().lang;
   const platform = status?.platform ?? 'win';
 
+  useEffect(() => {
+    if (!teamSession || teamSession.signed_in) return;
+    setWelcome(null);
+    setNewProjectOpen(false);
+    setShareTarget(null);
+    setDeleteProjectTarget(null);
+    setNewItem(false);
+    setPalette(false);
+    setKeysOpen(false);
+    setSettingsFor(null);
+    setMovePop(null);
+    setStateMenu(null);
+    setRenaming(null);
+    setRenamingProject(null);
+    menu.close();
+    setDetail(null);
+    setExtra(null);
+    setDocItem(null);
+    setSelected(new Set());
+    setFocus(null);
+    setRaw([]);
+    setTotal(0);
+    setPlaceTotal(0);
+    setLoaded(false);
+    setProjects(null);
+    setSummary(null);
+    setJobs([]);
+    undo.current = [];
+    redo.current = [];
+  }, [teamSession?.signed_in]);
+
   // ---------------------------------------------------------------- keyboard (handleKeyEquivalent + ItemTableView.keyDown)
+  const signedInRef = useRef(signedIn);
+  signedInRef.current = signedIn;
   const overlay = palette || keysOpen || newItem || newProjectOpen || !!shareTarget || !!deleteProjectTarget || !!settingsFor || !!movePop || menu.isOpen;
   const onKey = (e: KeyboardEvent) => {
-    if (e.defaultPrevented || isImeKey(e) || welcome) return;
+    if (e.defaultPrevented || isImeKey(e) || !signedIn || welcome) return;
     const ctrl = e.ctrlKey || e.metaKey;
     const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
     const field = inField(e.target);
@@ -1600,9 +1675,8 @@ export default function App() {
       const n = /^[1-9]$/.test(key) ? Number(key) : 0;
       if (key === 'k') return stop(() => setPalette((p) => !p));
       if (key === 'f') return stop(focusSearch);
-      if (key === 'n' && e.shiftKey && recordingOn) return stop(openFolder);
       if (key === 'o' && recordingOn) return stop(openFolder);
-      if (key === 'n' && recordingOn && !isPage(place)) return stop(() => setNewItem(true));
+      if (key === 'n' && recordingOn && !isPage(place) && shownProject?.permission !== 'read') return stop(() => setNewItem(true));
       if (key === ',') return stop(() => setScreen({ kind: 'settings' }));
       if (key === '/') return stop(() => setKeysOpen(true));
       // the window's own close (Blurt stays in the notification area)
@@ -1615,8 +1689,9 @@ export default function App() {
     }
     if (ctrl && e.altKey && !e.shiftKey && !overlay && key === 'd' && !off.has('dictation')) return stop(() => go('dictation'));
     if (ctrl && e.altKey && !e.shiftKey && !overlay && key === 'i') return stop(() => setDetailHidden((h) => !h));
+    if (ctrl && e.shiftKey && !e.altKey && !overlay && key === 'n' && recordingOn) return stop(openFolder);
     if (ctrl && e.shiftKey && !e.altKey && !overlay && key === 's') return stop(toggleSide);
-    if (ctrl && e.shiftKey && !overlay && key === 'r' && selectedRows.length) return stop(() => revealItems(selectedRows));
+    if (ctrl && e.shiftKey && !overlay && key === 'r' && selectedRows.length && !signedIn) return stop(() => revealItems(selectedRows));
     // the window's undo, outside text fields and the detail page (which keeps its own)
     if (ctrl && !e.altKey && !field && !inDetail && !overlay && (key === 'z' || key === 'y')) return stop(key === 'y' || e.shiftKey ? doRedo : doUndo);
     if (e.key === 'Escape') {
@@ -1631,8 +1706,8 @@ export default function App() {
     // Hand Off: Ctrl+Enter, and Ctrl+Shift+C (Copy Instruction's key before it was the one hand-off)
     if (ctrl && e.key === 'Enter') return stop(() => sel.length && void handOff(sel.map((i) => i.uid), false));
     if (ctrl && e.shiftKey && key === 'c') return stop(() => sel.length && void handOff(sel.map((i) => i.uid), true));
-    if (ctrl && e.altKey && key === 'c') return stop(() => copyLines(sel.map(pathOf), t('mw.copied.path')));
-    if (ctrl && !e.shiftKey && !e.altKey && key === 'c' && sel.length && !window.getSelection()?.toString()) return stop(() => copyLines(sel.map(pathOf), t('mw.copied.path')));
+    if (ctrl && e.altKey && !signedIn && key === 'c') return stop(() => copyLines(sel.map(pathOf), t('mw.copied.path')));
+    if (ctrl && !e.shiftKey && !e.altKey && !signedIn && key === 'c' && sel.length && !window.getSelection()?.toString()) return stop(() => copyLines(sel.map(pathOf), t('mw.copied.path')));
     if (ctrl && key === 'a') return stop(() => setSelected(new Set(order)));
     if (ctrl && (e.key === 'Delete' || e.key === 'Backspace')) return stop(() => act('Delete'));
     if (ctrl || e.altKey) return;
@@ -1672,13 +1747,14 @@ export default function App() {
     if (key === ' ') return stop(() => openPicture(sel));
     if (key === '?' || (key === '/' && e.shiftKey)) return stop(() => setKeysOpen(true));
     if (key === '/') return stop(focusSearch);
-    if (key === 'e') return stop(() => sel.length === 1 && setRenaming(sel[0].uid));
+    if (key === 'e') return stop(() => sel.length === 1 && canEditItem(sel[0]) && setRenaming(sel[0].uid));
     // F2 (Windows' rename): the selected item while the list has the focus, else the project on show
     if (e.key === 'F2' && !e.defaultPrevented) {
       const inList = !!listRef.current?.contains(document.activeElement);
-      return stop(() => (inList && sel.length === 1 ? setRenaming(sel[0].uid) : isProject(place) && setRenamingProject(place.slice(8))));
+      const canRenameProj = !shownProject?.permission || shownProject.permission === 'owner';
+      return stop(() => (inList && sel.length === 1 ? canEditItem(sel[0]) && setRenaming(sel[0].uid) : isProject(place) && canRenameProj && setRenamingProject(place.slice(8))));
     }
-    if (key === 'm') return stop(() => pickProject());
+    if (key === 'm') return stop(() => sel.some(canEditItem) && pickProject());
     if (key === 's')
       return stop(() => {
         const el = sel.length ? document.querySelector<HTMLElement>(`.mw-row[data-uid="${CSS.escape(sel[0].uid)}"] .mw-c-ring button`) : null;
@@ -1697,7 +1773,7 @@ export default function App() {
 
   // Ctrl+V wherever the focus is, unless the page took it itself (pasteTarget, pasteInto)
   const onPaste = (e: ClipboardEvent) => {
-    if (e.defaultPrevented || welcome || overlay) return;
+    if (e.defaultPrevented || !signedIn || welcome || overlay) return;
     const el = e.target as HTMLElement | null;
     const field = inField(el);
     const item = detailZone();
@@ -1719,6 +1795,7 @@ export default function App() {
   // The dictation key while this window has the focus: Windows' key hook doesn't hear it then, so it is passed on.
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
+      if (!signedInRef.current) return;
       if (e.code !== 'AltRight' && e.code !== 'AltLeft') return;
       if (document.querySelector('.st-key.rec')) return; // a shortcut field is recording keys: Alt is part of the combo
       if (e.code === 'AltRight') e.preventDefault(); // a lone right Alt would put the window in menu mode (the next key lost)
@@ -1736,20 +1813,22 @@ export default function App() {
   // ---------------------------------------------------------------- palette entries (CommandPalette.entries)
   const paletteEntries = (): PaletteEntry[] => {
     const items = selectedRows;
+    const editable = items.filter(canEditItem);
     const out: PaletteEntry[] = [];
     const ic = (n: string) => <Icon name={n as never} size={15} />;
     if (items.length) {
+      const b = handOffBlock(items, teamSync.items);
       out.push(
-        { id: 'hand_off', title: t('main.menu.hand_off'), icon: <StatusRing state="handed_off" size={14} />, keys: 'Ctrl+Enter', hint: t('main.palette.hint.copy_instruction'), section: 'selected', pinned: true, run: () => void handOff(items.map((i) => i.uid)) },
-        { id: 'copy_full', title: t('main.cmd.copy_full'), icon: ic('align-left'), hint: t('main.palette.hint.copy_full'), section: 'selected', run: () => void handOff(items.map((i) => i.uid), true) },
-        ...actionsFor(items, false).map((a): PaletteEntry => ({ id: `state:${a}`, title: menuCase(t(`action.${a}`)), icon: <StatusRing state={stateTarget(a, items)} size={14} />, keys: actionKey(a, mac), hint: t(`action.${a}.hint`), section: 'selected', pinned: true, run: () => apply(a, items) })),
-        { id: 'move_pick', title: t('main.palette.move_pick'), icon: ic('move'), keys: 'M', hint: plural('main.selection.move.tip', items.length), section: 'selected', pinned: true, run: () => setTimeout(() => pickProject(items.map((i) => i.uid))) },
+        { id: 'hand_off', title: t('main.menu.hand_off'), icon: <StatusRing state="handed_off" size={14} />, keys: 'Ctrl+Enter', disabled: !!b, hint: b ? blockText(b) : t('main.palette.hint.copy_instruction'), section: 'selected', pinned: true, run: () => void handOff(items.map((i) => i.uid)) },
+        { id: 'copy_full', title: t('main.cmd.copy_full'), icon: ic('align-left'), disabled: !!b, hint: b ? blockText(b) : t('main.palette.hint.copy_full'), section: 'selected', run: () => void handOff(items.map((i) => i.uid), true) },
+        ...(editable.length ? actionsFor(editable, false).map((a): PaletteEntry => ({ id: `state:${a}`, title: menuCase(t(`action.${a}`)), icon: <StatusRing state={stateTarget(a, editable)} size={14} />, keys: actionKey(a, mac), hint: t(`action.${a}.hint`), section: 'selected', pinned: true, run: () => apply(a, editable) })) : []),
+        ...(editable.length ? [{ id: 'move_pick', title: t('main.palette.move_pick'), icon: ic('move'), keys: 'M', hint: plural('main.selection.move.tip', editable.length), section: 'selected', pinned: true, run: () => setTimeout(() => pickProject(editable.map((i) => i.uid))) } as PaletteEntry] : []),
         { id: 'export', title: t('main.menu.export_bundle'), icon: ic('archive'), section: 'selected', run: () => exportBundle(items) },
         { id: 'picture', title: t('mw.open_picture'), icon: ic('eye'), keys: t('main.keys.space'), section: 'selected', run: () => openPicture(items) },
-        { id: 'reveal', title: revealLabel(), icon: ic('reveal'), keys: 'Ctrl+Shift+R', section: 'selected', run: () => revealItems(items) },
-        { id: 'copy_path', title: t('action.copy_path'), icon: ic('copy'), keys: 'Ctrl+Alt+C', section: 'selected', run: () => copyLines(items.map(pathOf), t('mw.copied.path')) },
-        { id: 'rename', title: t('main.menu.rename'), icon: ic('pencil'), keys: 'E', section: 'selected', run: () => items.length === 1 && setRenaming(items[0].uid) },
-        { id: 'enrich', title: t('main.menu.enrich'), icon: ic('text-plus'), section: 'selected', run: () => enrich(items) },
+        { id: 'reveal', title: revealLabel(), icon: ic('reveal'), keys: 'Ctrl+Shift+R', disabled: signedIn, section: 'selected', run: () => revealItems(items) },
+        { id: 'copy_path', title: t('action.copy_path'), icon: ic('copy'), keys: 'Ctrl+Alt+C', disabled: signedIn, section: 'selected', run: () => copyLines(items.map(pathOf), t('mw.copied.path')) },
+        ...(items.length === 1 && canEditItem(items[0]) ? [{ id: 'rename', title: t('main.menu.rename'), icon: ic('pencil'), keys: 'E', section: 'selected', run: () => setRenaming(items[0].uid) } as PaletteEntry] : []),
+        ...(editable.length ? [{ id: 'enrich', title: t('main.menu.enrich'), icon: ic('text-plus'), section: 'selected', run: () => enrich(editable) } as PaletteEntry] : []),
       );
     }
     // only what the capabilities that are on can do (an off one's places and actions aren't offered)
@@ -1769,7 +1848,7 @@ export default function App() {
             { id: 'go:progress', title: t('main.place.progress'), icon: <ProgressGlyph size={15} />, keys: 'Ctrl+2', section: 'go', pinned: true, run: () => go('progress') },
             { id: 'go:unassigned', title: t('project.inbox'), icon: <Icon name="tray-2" size={15} />, keys: 'Ctrl+3', section: 'go', run: () => go('unassigned') },
             { id: 'go:all', title: t('main.place.all'), icon: ic('list-box'), keys: 'Ctrl+4', section: 'go', pinned: true, run: () => go('all') },
-            { id: 'new_item', title: t('main.new_item.menu'), icon: ic('plus'), keys: 'Ctrl+N', run: () => setNewItem(true) },
+            ...(shownProject?.permission !== 'read' ? [{ id: 'new_item', title: t('main.new_item.menu'), icon: ic('plus'), keys: 'Ctrl+N', run: () => setNewItem(true) } as PaletteEntry] : []),
             { id: 'new_project', title: t('main.new_project.button'), icon: ic('folder-plus'), keys: 'Ctrl+Shift+N', run: openFolder },
             ...(kindsOn ? [{ id: 'clear_filters', title: t('main.empty.clear_filters'), icon: <FilterGlyph size={15} />, run: () => setFilter(NO_FILTER) }] : []),
             { id: 'rescan', title: t('menu.rescan'), icon: ic('refresh'), run: () => api.rescan().catch(fail) },
@@ -1781,11 +1860,14 @@ export default function App() {
       { id: 'settings', title: t('mw.settings_menu'), icon: ic('settings'), keys: 'Ctrl+,', run: () => setScreen({ kind: 'settings' }) },
     );
     for (const p of rec ? registered : []) {
-      out.push({ id: `project:${p.id}`, title: p.name, icon: <ProjectGlyph id={p.id} size={15} />, hint: p.id === current ? t('main.project.current_count', { a: p.path }) : t('main.palette.project', { a: p.path }), run: () => go(`project:${p.id}`) });
-      // a move target is a project the items aren't all in already, whose folder is there; it carries its own folder
-      if (items.length && p.exists && !items.every((i) => i.project_id === p.id))
-        out.push({ id: `move:${p.id}`, title: t('main.palette.move_to', { a: p.name }), icon: <ProjectGlyph id={p.id} size={15} />, hint: t('main.list.move.tip', { a: p.name }), section: 'selected', run: () => moveItems(items.map((i) => i.uid), p.id) });
-      if (p.id !== current) out.push({ id: `use:${p.id}`, title: t('main.palette.use_project', { a: p.name }), icon: <ScopeGlyph size={14} />, hint: t('main.project.use.tip'), run: () => useProject(p.id) });
+      const hint = signedIn || p.cloud
+        ? (p.id === current ? t('main.project.current_mark') : p.key || undefined)
+        : (p.id === current ? t('main.project.current_count', { a: p.path }) : t('main.palette.project', { a: p.path }));
+      out.push({ id: `project:${p.id}`, title: p.name, icon: <ProjectGlyph id={p.id} size={15} />, hint, run: () => go(`project:${p.id}`) });
+      // a move target is a writable project the items aren't all in already, whose folder is there
+      if (editable.length && p.permission !== 'read' && p.exists && !editable.every((i) => i.project_id === p.id))
+        out.push({ id: `move:${p.id}`, title: t('main.palette.move_to', { a: p.name }), icon: <ProjectGlyph id={p.id} size={15} />, hint: t('main.list.move.tip', { a: p.name }), section: 'selected', run: () => moveItems(editable.map((i) => i.uid), p.id) });
+      if (p.id !== current && p.permission !== 'read') out.push({ id: `use:${p.id}`, title: t('main.palette.use_project', { a: p.name }), icon: <ScopeGlyph size={14} />, hint: t('main.project.use.tip'), run: () => useProject(p.id) });
     }
     if (current) out.push({ id: 'use:none', title: t('main.palette.use_none'), icon: <Icon name="tray-2" size={15} />, run: () => useProject(null) });
     return out;
@@ -1812,7 +1894,26 @@ export default function App() {
   };
 
   // ---------------------------------------------------------------- render
-  if (teamSession && !teamSession.signed_in)
+  if (!teamSession || (!teamSession.signed_in && teamSession.restoring))
+    return (
+      <div className="app" data-platform={platform} lang={lang}>
+        <div className="team-login-gate" data-testid="team-session-restoring">
+          <div className="team-login-card">
+            <div className="team-login-brand">
+              <img src="/yapper-logo.png" alt="Yapper" width={48} height={48} style={{ borderRadius: 12 }} />
+              <div>
+                <h1>Yapper</h1>
+                <p className="team-login-slogan">{t('team.slogan')}</p>
+              </div>
+            </div>
+            <p className="team-login-sub" role="status">{t('team.login.restoring')}</p>
+          </div>
+        </div>
+        {toast && <div className="shell-toast" role="status">{toast.msg}</div>}
+      </div>
+    );
+
+  if (!teamSession.signed_in)
     return (
       <div className="app" data-platform={platform} lang={lang}>
         <TeamLoginGate initialUrl={teamSession.server_url} onSignedIn={(st) => setTeamSession(st)} />
@@ -1943,7 +2044,7 @@ export default function App() {
       )}
       {dictationPage && (
         <main className="mw-wide content">
-          <DictationView project={projects?.current ?? null} onShowItem={(uid) => reveal(uid)} onSettings={() => setScreen({ kind: 'settings' })} onToast={(m) => showToast(m)} />
+          <DictationView project={projects?.current ?? null} onShowItem={(uid) => reveal(uid)} onSettings={() => setScreen({ kind: 'settings' })} onToast={(m) => showToast(m)} teamManaged={signedIn} />
         </main>
       )}
 
@@ -1951,7 +2052,7 @@ export default function App() {
         <main className="mw-wide content">
           <HomePage status={status} hotkeys={hotkeys} summary={summary} cardsWaiting={cardsWaiting} onGo={go} onReveal={(uid) => void reveal(uid)} onToast={(m) => showToast(m)}
             onSettings={(pane) => (setScreen({ kind: 'settings' }), goSettingsPane(pane))} tick={tick}
-            recordings={recs} recAgent={agentReady} recHandlers={recHandlers} />
+            recordings={recs} recAgent={agentReady} recHandlers={recHandlers} teamManaged={signedIn} />
         </main>
       )}
       {pageShown && place === 'cards' && (
@@ -2015,7 +2116,7 @@ export default function App() {
             filterTip={filterText || t('main.toolbar.filter.tip')}
             showControls={!placeEmpty && !missing}
             canSort={rows.length > 0}
-            canAdd
+            canAdd={shownProject?.permission !== 'read'}
             onSort={(el) => menu.open(sortMenu(), { x: 0, y: 0, anchor: el }, t('menu.sort_by'))}
             onFilter={openFilterMenu}
             onAdd={() => setNewItem(true)}
@@ -2052,7 +2153,7 @@ export default function App() {
               focus={focus}
               searching={searching}
               projectName={projectName}
-              canSuggest={(id) => registered.some((p) => p.id === id)}
+              canSuggest={(id) => writableProjects.some((p) => p.id === id)}
               suggestRows={place === 'unassigned' && !searching}
               onSelect={(uid, how2) => {
                 setDetail(null);
@@ -2140,7 +2241,7 @@ export default function App() {
           ) : current1 && projectRow(current1.project_id)?.exists === false ? (
             // its project's folder is gone: say that, with the one way back (the generic "couldn't load" is for real
             // read errors — restarting wouldn't help here)
-            <EmptyState tone="trouble" icon={<MissingFolderGlyph size={40} />} title={t('main.item.folder_missing.title')} body={t('main.item.folder_missing.detail', { a: current1.project_name })} path={projectRow(current1.project_id)?.path} testId="detail-missing">
+            <EmptyState tone="trouble" icon={<MissingFolderGlyph size={40} />} title={t('main.item.folder_missing.title')} body={t('main.item.folder_missing.detail', { a: current1.project_name })} path={signedIn || projectRow(current1.project_id)?.cloud ? undefined : projectRow(current1.project_id)?.path} testId="detail-missing">
               <button className="primary" onClick={() => locate(projectRow(current1.project_id)!)}>{t('main.missing.locate_folder')}</button>
             </EmptyState>
           ) : current1 && host ? (
@@ -2179,7 +2280,7 @@ export default function App() {
         ) : null;
       })()}
       <Tooltip />
-      {movePop && <MovePopover projects={registered} here={movePop.here} subject={movePop.subject} anchor={movePop.anchor} onClose={() => setMovePop(null)} onPick={(p) => moveItems(movePop.uids, p)} onOpenFolder={openFolder} />}
+      {movePop && <MovePopover projects={writableProjects} here={movePop.here} subject={movePop.subject} anchor={movePop.anchor} onClose={() => setMovePop(null)} onPick={(p) => moveItems(movePop.uids, p)} onOpenFolder={openFolder} />}
       {newItem && (() => {
         const target = (typeof newItem === 'object' && newItem.target) || listTarget;
         return (

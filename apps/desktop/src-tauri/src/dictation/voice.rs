@@ -254,8 +254,9 @@ pub fn run(app: &AppHandle, session: &Path, project: Option<&str>, hold: bool) -
     sweep_parked(session);
 
     let runner = app.state::<AppState>().runner();
+    let team_cloud = crate::team_auth::current_credentials().is_some();
     // the model loads while the user talks (local/BYOK mode only; Team Cloud calls the proxy directly)
-    if crate::team_auth::current_credentials().is_none() {
+    if !team_cloud {
         let runner = runner.clone();
         std::thread::spawn(move || {
             let _ = server::ensure(
@@ -306,7 +307,7 @@ pub fn run(app: &AppHandle, session: &Path, project: Option<&str>, hold: bool) -
         .join("audio")
         .join("pieces");
     let _ = std::fs::create_dir_all(&tmp);
-    let tag = format!("v{}-{}", std::process::id(), started.elapsed().as_nanos() ^ 0x5eed);
+    let tag = format!("v-{}-{}", std::process::id(), started.elapsed().as_nanos() ^ 0x5eed);
     let queue = |note: &Note, slot: Slot, s: usize, e: usize, first: usize| {
         let name = match slot {
             Slot::Piece(i) => format!("{tag}-{i}.wav"),
@@ -355,26 +356,32 @@ pub fn run(app: &AppHandle, session: &Path, project: Option<&str>, hold: bool) -
                 let lvl = mic::level(&f);
                 peak_db = peak_db.max(segmenter::level(&f));
                 note.audio.extend_from_slice(&f);
-                for cut in note.seg.feed(&f) {
-                    let start = note.next_start.min(cut.end);
-                    note.next_start = cut.next_start;
-                    note.pieces.push((start, cut.end));
-                    note.hard.push(cut.hard);
-                    note.texts.push(None);
-                    let i = note.pieces.len() - 1;
-                    queue(&note, Slot::Piece(i), start, cut.end, i);
-                    if rehear_on {
-                        for w in note.planner.piece(i, start, cut.end, cut.hard) {
-                            if w.len() > 1 {
-                                let (s, e, first) = (w.start, w.end, w.first);
-                                note.windows.push((w, None));
-                                queue(&note, Slot::Window(note.windows.len() - 1), s, e, first);
+                if team_cloud {
+                    for _cut in note.seg.feed(&f) {
+                        heard = true;
+                    }
+                } else {
+                    for cut in note.seg.feed(&f) {
+                        let start = note.next_start.min(cut.end);
+                        note.next_start = cut.next_start;
+                        note.pieces.push((start, cut.end));
+                        note.hard.push(cut.hard);
+                        note.texts.push(None);
+                        let i = note.pieces.len() - 1;
+                        queue(&note, Slot::Piece(i), start, cut.end, i);
+                        if rehear_on {
+                            for w in note.planner.piece(i, start, cut.end, cut.hard) {
+                                if w.len() > 1 {
+                                    let (s, e, first) = (w.start, w.end, w.first);
+                                    note.windows.push((w, None));
+                                    queue(&note, Slot::Window(note.windows.len() - 1), s, e, first);
+                                }
                             }
                         }
-                    }
-                    heard = true;
-                    if debug {
-                        eprintln!("voice: {:.1}s cut piece {} ({:.1}s)", started.elapsed().as_secs_f64(), i, (cut.end - start) as f64 / SR as f64);
+                        heard = true;
+                        if debug {
+                            eprintln!("voice: {:.1}s cut piece {} ({:.1}s)", started.elapsed().as_secs_f64(), i, (cut.end - start) as f64 / SR as f64);
+                        }
                     }
                 }
                 if note.seg.quiet_seconds() < 0.03 {
@@ -474,55 +481,70 @@ pub fn run(app: &AppHandle, session: &Path, project: Option<&str>, hold: bool) -
             json!({"op": "toast", "kind": "dictation", "msg": "voice.maxed", "vars": {"min": format!("{}", (max_s / 60.0).round())}, "ms": 4000}),
         );
     }
-    // the last piece — heard only in the open window when there is one
-    let (start, end) = (note.next_start, note.audio.len());
-    let last_piece = end > start + SR / 5;
-    if last_piece {
-        note.pieces.push((start, end));
-        note.hard.push(false);
-        note.texts.push(None);
-    }
-    let np = note.pieces.len();
-    if rehear_on && np > 0 {
-        let (s, e) = note.pieces[np - 1];
-        let w = note.planner.finish(np - 1, s, e);
-        if w.len() > 1 {
-            let (ws, we, first) = (w.start, w.end, w.first);
-            note.windows.push((w, None));
-            queue(&note, Slot::Window(note.windows.len() - 1), ws, we, first);
-            note.covered_last = last_piece;
-        }
-    }
-    if last_piece && !note.covered_last {
-        queue(&note, Slot::Piece(np - 1), start, end, np - 1);
-    }
-    let deadline = Instant::now() + Duration::from_secs(120);
-    while note.waiting() && Instant::now() < deadline {
-        match rx.recv_timeout(Duration::from_millis(250)) {
-            Ok(Ev::Heard(slot, r)) => note.heard(slot, r),
-            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
-        }
-    }
     let shots = session.join("shots");
     let _ = std::fs::create_dir_all(&shots);
     let n = next_n(session);
     let file = format!("shots/{n:03}.wav");
     let wav = session.join(&file);
-    if mic::write_wav(&wav, &note.audio).is_err() {
-        clear();
-        return End::NoMic;
-    }
-    let mut said = note.said().unwrap_or_default().trim().to_string();
-    if said.is_empty() || note.failed || note.waiting() {
-        // the whole take once more (Fun-ASR cuts a long one into its own windows)
-        if let Ok(t) = super::engine::recognise(&runner, &wav, "", None) {
-            if !t.trim().is_empty() {
-                said = t.trim().to_string();
+    let mut said = String::new();
+    if team_cloud {
+        if mic::write_wav(&wav, &note.audio).is_err() {
+            clear();
+            return End::NoMic;
+        }
+        let ctx = super::team_asr::Context {
+            take_id: Some(tag.clone()),
+            ..Default::default()
+        };
+        if let Ok(t) = super::team_asr::transcribe(&wav, Some("voice_memo"), &ctx, None) {
+            said = t.trim().to_string();
+        }
+    } else {
+        // the last piece — heard only in the open window when there is one
+        let (start, end) = (note.next_start, note.audio.len());
+        let last_piece = end > start + SR / 5;
+        if last_piece {
+            note.pieces.push((start, end));
+            note.hard.push(false);
+            note.texts.push(None);
+        }
+        let np = note.pieces.len();
+        if rehear_on && np > 0 {
+            let (s, e) = note.pieces[np - 1];
+            let w = note.planner.finish(np - 1, s, e);
+            if w.len() > 1 {
+                let (ws, we, first) = (w.start, w.end, w.first);
+                note.windows.push((w, None));
+                queue(&note, Slot::Window(note.windows.len() - 1), ws, we, first);
+                note.covered_last = last_piece;
+            }
+        }
+        if last_piece && !note.covered_last {
+            queue(&note, Slot::Piece(np - 1), start, end, np - 1);
+        }
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while note.waiting() && Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(Ev::Heard(slot, r)) => note.heard(slot, r),
+                Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        if mic::write_wav(&wav, &note.audio).is_err() {
+            clear();
+            return End::NoMic;
+        }
+        said = note.said().unwrap_or_default().trim().to_string();
+        if said.is_empty() || note.failed || note.waiting() {
+            // the whole take once more (Fun-ASR cuts a long one into its own windows)
+            if let Ok(t) = super::engine::recognise(&runner, &wav, "", None) {
+                if !t.trim().is_empty() {
+                    said = t.trim().to_string();
+                }
             }
         }
     }
-    let (said, raw) = structure(&runner, &said, structured);
+    let (said, raw) = structure_with(&runner, &said, structured, Some(&tag));
     write_line(session, n, &file, duration, project);
     clear();
     End::Filed(n, file, Some(said).filter(|s| !s.is_empty()), raw)
@@ -530,10 +552,19 @@ pub fn run(app: &AppHandle, session: &Path, project: Option<&str>, hold: bool) -
 
 /// Structured: polish's structuring pass over the note's words → (the card's note, the transcript when they differ).
 pub fn structure(runner: &crate::scripts::Runner, said: &str, structured: bool) -> (String, Option<String>) {
+    structure_with(runner, said, structured, None)
+}
+
+fn structure_with(
+    runner: &crate::scripts::Runner,
+    said: &str,
+    structured: bool,
+    take_id: Option<&str>,
+) -> (String, Option<String>) {
     if !structured || said.trim().is_empty() {
         return (said.to_string(), None);
     }
-    let p = super::engine::polish_text(runner, said, None, true, false);
+    let p = super::engine::polish_text_with(runner, said, None, true, false, take_id, Some("voice_memo"));
     let s = p.polished.filter(|_| !p.fell_back);
     voice_rules::structure_keep(said, s.as_deref())
 }
@@ -567,8 +598,17 @@ pub fn unpark(app: &AppHandle, session: &Path, n: u32, file: &str, parked: &Path
     std::fs::rename(parked, &wav).ok()?;
     let duration = std::fs::metadata(&wav).map_or(0.0, |m| m.len().saturating_sub(44) as f64 / (2.0 * SR as f64));
     let runner = app.state::<AppState>().runner();
-    let said = super::engine::recognise(&runner, &wav, "", None).unwrap_or_default();
-    let (said, raw) = structure(&runner, said.trim(), structured);
+    let team_cloud = crate::team_auth::current_credentials().is_some();
+    let said = if team_cloud {
+        let ctx = super::team_asr::Context {
+            take_id: Some(format!("v-unpark-{n:03}")),
+            ..Default::default()
+        };
+        super::team_asr::transcribe(&wav, Some("voice_memo"), &ctx, None).unwrap_or_default()
+    } else {
+        super::engine::recognise(&runner, &wav, "", None).unwrap_or_default()
+    };
+    let (said, raw) = structure_with(&runner, said.trim(), structured, Some(&format!("v-unpark-{n:03}")));
     write_line(session, n, file, duration, project);
     Some((Some(said).filter(|s| !s.is_empty()), raw))
 }

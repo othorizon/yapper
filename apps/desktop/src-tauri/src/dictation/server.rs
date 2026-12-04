@@ -268,8 +268,8 @@ pub fn call(
     s.set_read_timeout(Some(slice.min(timeout))).ok()?;
     let t0 = Instant::now();
     let deadline = t0 + timeout;
-    // the hang check (not for a ping: `health` judges those)
-    let watch = r.pid.filter(|_| req["cmd"] != json!("ping"));
+    // the hang check only watches local/streamed ASR (not pings, and never cloud-bound polish/screen-text servers waiting on HTTP)
+    let watch = r.pid.filter(|_| name == ASR && req["cmd"] != json!("ping"));
     let mut cpu_last = watch.and_then(cpu_seconds);
     let mut still_since = Instant::now();
     let mut rd = BufReader::new(s);

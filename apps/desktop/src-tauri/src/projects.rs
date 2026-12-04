@@ -45,11 +45,30 @@ impl Registry {
         self.current.as_deref().and_then(|id| self.project(id))
     }
 
-    /// The store captures go to now: the current project's, or the inbox store.
+    /// The store captures go to now: the current writable project's, or the inbox store.
     pub fn capture_store(&self) -> (Option<String>, PathBuf) {
-        match self.current_project().and_then(|p| Some((p.get("id")?.as_str()?.to_string(), path_of(p)?))) {
-            Some((id, path)) if path.is_dir() => (Some(id), paths::store_of(&path)),
-            _ => (None, paths::inbox_store()),
+        let Some(p) = self.current_project() else {
+            return (None, paths::inbox_store());
+        };
+        if p.get("permission").and_then(Value::as_str) == Some("read") {
+            return (None, paths::inbox_store());
+        }
+        let Some(id) = p.get("id").and_then(Value::as_str).map(String::from) else {
+            return (None, paths::inbox_store());
+        };
+        let Some(path) = path_of(p) else {
+            return (None, paths::inbox_store());
+        };
+        let is_cloud = p.get("cloud").and_then(Value::as_bool).unwrap_or(false);
+        if is_cloud {
+            let store = paths::store_of(&path);
+            let _ = std::fs::create_dir_all(store.join("sessions"));
+            return (Some(id), store);
+        }
+        if path.is_dir() {
+            (Some(id), paths::store_of(&path))
+        } else {
+            (None, paths::inbox_store())
         }
     }
 

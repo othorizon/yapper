@@ -316,7 +316,7 @@ type Model = ReturnType<typeof useAgents>;
 
 // ------------------------------------------------------------------ the pane
 
-export function AgentsPane({ cfg, save, onToast }: { cfg: Record<string, any>; save: (patch: Record<string, unknown>) => Promise<void>; onToast: (m: string) => void }) {
+export function AgentsPane({ cfg, save, onToast, teamManaged = false }: { cfg: Record<string, any>; save: (patch: Record<string, unknown>) => Promise<void>; onToast: (m: string) => void; teamManaged?: boolean }) {
   const m = useAgents(cfg, save, onToast);
   const [details, setDetails] = useState<string | null>(null);
   const [fixFor, setFixFor] = useState<string | null>(null);
@@ -490,7 +490,7 @@ export function AgentsPane({ cfg, save, onToast }: { cfg: Record<string, any>; s
   };
 
   return (
-    <Page id="agents" lead={off.has('recording') ? undefined : <>
+    <Page id="agents" lead={off.has('recording') || teamManaged ? undefined : <>
       <span>{status}</span>
       <span className="st-lead-end">
         {m.loading && <span className="st-detail">{S('agents.state.checking')}</span>}
@@ -515,19 +515,21 @@ export function AgentsPane({ cfg, save, onToast }: { cfg: Record<string, any>; s
         </button>
       </Group>
 
-      <Group id="agents.list" title={S('agents.organize.header')}>
-        {cli ? listed.map((a) => row(a, true)) : <div className="st-row"><span className="st-detail">{S('agents.organize.none')}</span></div>}
-        {cli && missing.filter((a) => a.headless).length > 0 && (
-          <button className="st-row st-missing" aria-expanded={showMissing} onClick={() => setShowMissing((x) => !x)}>
-            <span className="st-icon"><Icon name={showMissing ? 'chevron-down' : 'chevron-right'} size={12} /></span>
-            <span className="st-dim">{S('agents.missing')}</span>
-            {!showMissing && <span className="st-detail st-ellipsis">{names(missing.filter((a) => a.headless))}</span>}
-          </button>
-        )}
-        {cli && showMissing && missing.filter((a) => a.headless).map((a) => row(a, true))}
-      </Group>
+      {!teamManaged && (
+        <Group id="agents.list" title={S('agents.organize.header')}>
+          {cli ? listed.map((a) => row(a, true)) : <div className="st-row"><span className="st-detail">{S('agents.organize.none')}</span></div>}
+          {cli && missing.filter((a) => a.headless).length > 0 && (
+            <button className="st-row st-missing" aria-expanded={showMissing} onClick={() => setShowMissing((x) => !x)}>
+              <span className="st-icon"><Icon name={showMissing ? 'chevron-down' : 'chevron-right'} size={12} /></span>
+              <span className="st-dim">{S('agents.missing')}</span>
+              {!showMissing && <span className="st-detail st-ellipsis">{names(missing.filter((a) => a.headless))}</span>}
+            </button>
+          )}
+          {cli && showMissing && missing.filter((a) => a.headless).map((a) => row(a, true))}
+        </Group>
+      )}
 
-      {cli && (
+      {!teamManaged && cli && (
         <Group id="agents.organize" title="" footer={organizeFooter} accessory={<span className="st-cols"><span>{S('agents.details.model')}</span><span>{S('agents.effort')}</span></span>}>
           {KINDS.map((k) => {
             const cur = m.sharedSetting(k);

@@ -223,6 +223,7 @@ export const ENTRIES: Entry[] = (() => {
     row('speech.polish', 'speech.jobs', 'speech.purpose.polish', { detail: 'speech.purpose.polish.detail' }),
     row('speech.translate', 'speech.jobs', 'models.job.translate', { detail: 'models.job.translate.detail' }),
     row('speech.vision', 'speech.jobs', 'models.job.vision', { detail: 'models.job.vision.detail' }),
+    row('speech.language', 'speech.jobs', 'speech.advanced.language', { detail: 'speech.advanced.language.detail' }),
     whole('speech.models', 'speech.models.footer'),
   ];
   for (const s of SHORTCUT_SECTIONS) {

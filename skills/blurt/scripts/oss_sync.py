@@ -66,6 +66,7 @@ from _common import (  # noqa: E402
     global_config,
     load_json,
     now_iso,
+    read_stdin_utf8,
     real,
     save_json,
     use_system_certs,
@@ -706,13 +707,39 @@ def _project_stores() -> list[tuple[str, Path]]:
     return out
 
 
+def _cloud_project_stores() -> list[tuple[str, Path]]:
+    """Returns [(project_id, store_root)] for registered cloud projects whose .blurt exists."""
+    out: list[tuple[str, Path]] = []
+    reg = load_json(blurt_home() / "projects.json", {})
+    if not isinstance(reg, dict):
+        return out
+    for entry in reg.get("projects") or []:
+        if not isinstance(entry, dict) or not entry.get("id") or not entry.get("path") or not entry.get("cloud"):
+            continue
+        p = real(entry["path"])
+        store_dir = p / ".blurt"
+        if store_dir.is_dir():
+            out.append((str(entry["id"]), store_dir))
+    return out
+
+
+def _all_project_stores() -> list[tuple[str, Path]]:
+    out: list[tuple[str, Path]] = []
+    seen: set[str] = set()
+    for pid, store_dir in _project_stores() + _cloud_project_stores():
+        if pid not in seen:
+            seen.add(pid)
+            out.append((pid, store_dir))
+    return out
+
+
 def sync_roots() -> list[tuple[str, Path]]:
     """Every local tree synced to OSS as (remote_subprefix, local_dir).
 
     Covers:
       - Inbox store & cards:    $BLURT_WORKSPACE/inbox/
       - Legacy v0.6 recordings: $BLURT_WORKSPACE/recordings/
-      - Project stores & cards: <project>/.blurt/
+      - Project stores & cards: <project>/.blurt/ (plus cloud project sessions/)
       - Handoff notes:          $BLURT_HOME/handoff/
       - Dictation history/wav:  $BLURT_HOME/dictation/
       - Screen-text history:    $BLURT_HOME/screen-text/
@@ -727,7 +754,7 @@ def sync_roots() -> list[tuple[str, Path]]:
         ("dictation", home / "dictation"),
         ("screen-text", home / "screen-text"),
     ]
-    for pid, store_dir in _project_stores():
+    for pid, store_dir in _all_project_stores():
         roots.append((f"projects/{pid}", store_dir))
     return roots
 
@@ -772,7 +799,7 @@ def _session_all_items_discarded(session_dir: Path, cache: dict[Path, bool] | No
             return bool(removed)
         import store as st  # noqa: PLC0415
 
-        stores = [st.inbox_store()] + [st.Store(root, pid, "") for pid, root in _project_stores()]
+        stores = [st.inbox_store()] + [st.Store(root, pid, "") for pid, root in _all_project_stores()]
         uid_state: dict[str, str] = {}
         for s in stores:
             if not s.items_dir.is_dir():
@@ -888,18 +915,24 @@ def collect_sync_files(only_paths: list[Path] | None = None, *,
     if only_paths:
         selected = {real(p) for p in only_paths if not p.is_symlink()}
     files = {}
+    cloud_store_roots = {real(r) for _, r in _cloud_project_stores()}
     for subprefix, root in sync_roots():
         if root != real(root) or not root.is_dir():
             continue
+        is_cloud_store = real(root) in cloud_store_roots
 
         def add(path: Path) -> None:
+            rel = path.relative_to(root)
+            if is_cloud_store and (not rel.parts or rel.parts[0] != "sessions"):
+                return
             if path == real(path) and not _should_skip_file(
-                path.relative_to(root), path, active, saved_audio,
+                rel, path, active, saved_audio,
                 apply_video_policy=True, archive_original_video=archive_video, discarded_cache=discarded_cache,
             ):
-                files.setdefault(path, _join_key(subprefix, path.relative_to(root).as_posix()))
+                files.setdefault(path, _join_key(subprefix, rel.as_posix()))
 
-        starts = [root] if selected is None else [p for p in selected if p.is_relative_to(root)]
+        default_starts = [root / "sessions"] if is_cloud_store else [root]
+        starts = default_starts if selected is None else [p for p in selected if p.is_relative_to(root)]
         for start in starts:
             if start.is_file():
                 add(start)
@@ -1159,6 +1192,46 @@ def _is_cleanup_eligible(path: Path) -> bool:
 
 
 def _move_to_trash(path: Path) -> None:
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        class _SHFILEOPSTRUCTW(ctypes.Structure):
+            if ctypes.sizeof(ctypes.c_void_p) == 4:
+                _pack_ = 1
+            _fields_ = [
+                ("hwnd", wintypes.HWND),
+                ("wFunc", ctypes.c_uint),
+                ("pFrom", wintypes.LPCWSTR),
+                ("pTo", wintypes.LPCWSTR),
+                ("fFlags", ctypes.c_uint16),
+                ("fAnyOperationsAborted", wintypes.BOOL),
+                ("hNameMappings", ctypes.c_void_p),
+                ("lpszProgressTitle", wintypes.LPCWSTR),
+            ]
+
+        FO_DELETE = 3
+        FOF_SILENT = 0x0004
+        FOF_NOCONFIRMATION = 0x0010
+        FOF_ALLOWUNDO = 0x0040
+        pfrom_buf = ctypes.create_unicode_buffer(str(path) + "\0\0")
+        op = _SHFILEOPSTRUCTW(
+            hwnd=None,
+            wFunc=FO_DELETE,
+            pFrom=ctypes.cast(pfrom_buf, wintypes.LPCWSTR),
+            pTo=None,
+            fFlags=FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT,
+            fAnyOperationsAborted=False,
+            hNameMappings=None,
+            lpszProgressTitle=None,
+        )
+        shell32 = ctypes.windll.shell32
+        shell32.SHFileOperationW.argtypes = [ctypes.POINTER(_SHFILEOPSTRUCTW)]
+        shell32.SHFileOperationW.restype = ctypes.c_int
+        rc = shell32.SHFileOperationW(ctypes.byref(op))
+        if rc != 0 or op.fAnyOperationsAborted:
+            raise OSSError("oss_cleanup_failed", f"Could not move {path} to Recycle Bin")
+        return
     if sys.platform != "darwin":
         raise OSSError("oss_trash_unsupported", "System Trash is unavailable")
     script = ('ObjC.import("Foundation"); function run(a) { var err = Ref(); '
@@ -1174,7 +1247,7 @@ def cleanup_synced(cfg: OSSConfig, *, days: int | None = None, dry_run: bool = F
     limit_days = clamp_cleanup_days(days if days is not None else cfg.cleanup_days)
     if not cfg.enabled or limit_days <= 0:
         return {"ok": True, "deleted": 0, "bytes": 0, "paths": [], "dry_run": dry_run}
-    if trash and not dry_run and sys.platform != "darwin":
+    if trash and not dry_run and sys.platform not in ("darwin", "win32"):
         raise OSSError("oss_trash_unsupported", "System Trash is unavailable")
     cutoff = time.time() - limit_days * 86400
     client = ObjectStorageClient(cfg)
@@ -1185,7 +1258,7 @@ def cleanup_synced(cfg: OSSConfig, *, days: int | None = None, dry_run: bool = F
     deleted_paths = []
     freed_bytes = 0
     errors = []
-    stores = dict(_project_stores())
+    stores = dict(_all_project_stores())
     for receipt_id in paths:
         p = Path(receipt_id)
         if not p.is_absolute():
@@ -1321,7 +1394,9 @@ def session_video_file_id(session_dir: Path) -> str | None:
         candidates = [raw.get("files")]
         other = raw.get("other_targets")
         if isinstance(other, dict):
-            candidates.extend(other.values())
+            for v in other.values():
+                if isinstance(v, dict):
+                    candidates.append(v.get("files") if isinstance(v.get("files"), dict) else v)
         video_str = str(video)
         suffix = f"/sessions/{video.parent.name}/recording.mp4"
         for table in candidates:
@@ -1334,7 +1409,9 @@ def session_video_file_id(session_dir: Path) -> str | None:
                 if not isinstance(entry, dict) or not entry.get("file_id"):
                     continue
                 logical = str(entry.get("logical") or "")
-                if rid == video_str or rid.endswith(suffix) or logical.endswith(suffix):
+                rid_norm = rid.replace("\\", "/")
+                logical_norm = logical.replace("\\", "/")
+                if rid == video_str or rid_norm.endswith(suffix) or logical_norm.endswith(suffix):
                     return str(entry["file_id"])
     except (OSError, ValueError):
         pass
@@ -1465,7 +1542,7 @@ def cleanup_team_synced(server_url: str, access_token: str, *, days: int | None 
     limit_days = clamp_cleanup_days(days if days is not None else cfg.cleanup_days)
     if limit_days <= 0:
         return {"ok": True, "deleted": 0, "bytes": 0, "paths": [], "dry_run": dry_run}
-    if trash and not dry_run and sys.platform != "darwin":
+    if trash and not dry_run and sys.platform not in ("darwin", "win32"):
         raise OSSError("oss_trash_unsupported", "System Trash is unavailable")
     cutoff = time.time() - limit_days * 86400
     client = team_client.TeamClient(server_url, access_token, timeout=30.0)
@@ -1476,7 +1553,7 @@ def cleanup_team_synced(server_url: str, access_token: str, *, days: int | None 
     deleted_paths: list[str] = []
     freed_bytes = 0
     errors: list[tuple[str, str]] = []
-    stores = dict(_project_stores())
+    stores = dict(_all_project_stores())
     for receipt_id in paths:
         p = Path(receipt_id)
         if not p.is_absolute():
@@ -1530,9 +1607,19 @@ def status_summary() -> dict:
         st = _load_state(cfg)
     else:
         raw_state = load_json(_state_file(), None)
-        if isinstance(raw_state, dict) and isinstance(raw_state.get("target"), dict) and raw_state["target"].get("preset") == "team-presigned":
-            t = raw_state["target"]
-            cfg = _team_oss_cfg(str(t.get("endpoint") or ""), user_prefix=str(t.get("prefix") or ""))
+        target_raw = raw_state.get("target") if isinstance(raw_state, dict) else None
+        team_target: tuple[str, str] | None = None
+        if isinstance(target_raw, dict) and target_raw.get("preset") == "team-presigned":
+            team_target = (str(target_raw.get("endpoint") or ""), str(target_raw.get("prefix") or ""))
+        elif isinstance(target_raw, str):
+            try:
+                parsed = json.loads(target_raw)
+                if isinstance(parsed, list) and len(parsed) >= 4 and parsed[0] == "team-presigned":
+                    team_target = (str(parsed[1] or ""), str(parsed[3] or ""))
+            except ValueError:
+                pass
+        if team_target is not None:
+            cfg = _team_oss_cfg(team_target[0], user_prefix=team_target[1])
             st = _load_state(cfg)
         else:
             st = _load_state(None)
@@ -1565,7 +1652,7 @@ def status_summary() -> dict:
 
 # ------------------------------------------------------------------ CLI
 def _read_stdin_json() -> dict:
-    raw = sys.stdin.read().strip()
+    raw = read_stdin_utf8().strip()
     if not raw:
         return {}
     try:
@@ -1622,8 +1709,18 @@ def main(argv: list[str] | None = None) -> None:
     try:
         if getattr(args, "team_stdin", False):
             team_in = _read_stdin_json()
-            server_url = str(team_in.get("server_url") or os.environ.get("BLURT_TEAM_SERVER_URL") or "").strip()
-            access_token = str(team_in.get("access_token") or os.environ.get("BLURT_TEAM_TOKEN") or "").strip()
+            server_url = str(
+                team_in.get("server_url")
+                or os.environ.get("YAPPER_TEAM_SERVER_URL")
+                or os.environ.get("BLURT_TEAM_SERVER_URL")
+                or ""
+            ).strip()
+            access_token = str(
+                team_in.get("access_token")
+                or os.environ.get("YAPPER_TEAM_TOKEN")
+                or os.environ.get("BLURT_TEAM_TOKEN")
+                or ""
+            ).strip()
             user_prefix = str(team_in.get("user_prefix") or "").strip()
             if not server_url or not access_token:
                 raise OSSError("auth", "team_stdin requires server_url and access_token")

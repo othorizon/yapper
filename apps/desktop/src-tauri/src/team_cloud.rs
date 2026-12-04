@@ -265,10 +265,15 @@ pub fn mime_type_for(path: &Path) -> &'static str {
 }
 
 fn oss_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(180))
-        .build()
-        .expect("build oss reqwest client")
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(180))
+                .build()
+                .expect("build oss reqwest client")
+        })
+        .clone()
 }
 
 async fn put_presigned(url: &str, data: Vec<u8>, headers: &HashMap<String, String>) -> Result<String, ApiError> {

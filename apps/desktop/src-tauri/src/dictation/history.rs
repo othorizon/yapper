@@ -205,29 +205,50 @@ fn as_stored(mut e: Value) -> Value {
     e
 }
 
+fn run_team(runner: &Runner, args: &[&str], stdin: Option<&Value>) -> R<Value> {
+    let a: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let body = stdin.map(|v| v.to_string().into_bytes());
+    let mut env: Vec<(&'static str, String)> = Vec::new();
+    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+        let _ = crate::team_auth::ensure_access_token_blocking(false);
+        if let Some((url, tok, _, _)) = crate::team_auth::current_credentials() {
+            env.push(("BLURT_TEAM_SERVER_URL", url));
+            env.push(("BLURT_TEAM_TOKEN", tok));
+        }
+    }
+    if env.is_empty() {
+        runner
+            .run("dictation.py", &a, body.as_deref(), Duration::from_secs(60))
+            .map_err(String::from)
+    } else {
+        runner
+            .run_env("dictation.py", &a, body.as_deref(), Duration::from_secs(60), &env)
+            .map_err(String::from)
+    }
+}
+
 #[tauri::command(async)]
 pub fn dictation_history(app: AppHandle) -> R<Value> {
     let runner = app.state::<AppState>().runner();
     if !PRUNED.swap(true, Ordering::SeqCst) {
-        let _ = run(&runner, &["prune"], None);
+        std::thread::spawn(move || {
+            let _ = run(&runner, &["prune"], None);
+        });
     }
-    let v = run(&runner, &["list"], None)?;
     let _ = app
         .asset_protocol_scope()
         .allow_directory(dir().join("audio"), false);
-    let entries: Vec<Value> = v["entries"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
+    let entries: Vec<Value> = entries()
         .into_iter()
         .map(with_audio_path)
         .collect();
     let cfg = settings::read_config();
+    let ready = crate::team_auth::is_signed_in() || super::commands::READY.lock().unwrap().unwrap_or(false);
     Ok(json!({
         "entries": entries,
         "retention_days": retention_days(&cfg),
         "enabled": cfg.pointer("/record/dictation/enabled").and_then(Value::as_bool).unwrap_or(true),
-        "ready": *super::commands::READY.lock().unwrap(),
+        "ready": ready,
         "can_retry": cfg!(windows),
     }))
 }
@@ -261,8 +282,8 @@ pub fn dictation_history_edit(app: AppHandle, edit: Value) -> R<Value> {
         Some("correct") => {
             let id = edit["id"].as_str().ok_or("correct: no id")?;
             match edit["text"].as_str() {
-                Some(t) => run(&runner, &["correct", id, "--text", t], None),
-                None => run(&runner, &["correct", id], None),
+                Some(t) => run_team(&runner, &["correct", id, "--text", t], None),
+                None => run_team(&runner, &["correct", id], None),
             }
         }
         Some("clear") => run(&runner, &["clear"], None),
@@ -287,7 +308,12 @@ pub fn dictation_history_item(
     if let Some(l) = &lang {
         args.extend(["--lang", l.as_str()]);
     }
-    run(&runner, &args, None)
+    let out = run(&runner, &args, None)?;
+    crate::items::bump();
+    if let Some(uid) = out.pointer("/item/uid").and_then(Value::as_str).filter(|u| !u.is_empty()) {
+        crate::team_sync::enqueue_sync(&app, &[uid.to_string()]);
+    }
+    Ok(out)
 }
 
 /// The take as it should read after Retry (`heard`: raw, text, polished, model, fell_back, reason, timings): heard
@@ -316,11 +342,9 @@ fn retry(app: &AppHandle, id: &str) -> R<Value> {
     use std::time::Instant;
     use tauri_plugin_clipboard_manager::ClipboardExt;
     let runner = app.state::<AppState>().runner();
-    let list = run(&runner, &["list"], None)?;
-    let old = list["entries"]
-        .as_array()
-        .and_then(|a| a.iter().find(|e| e["id"] == json!(id)))
-        .cloned()
+    let old = entries()
+        .into_iter()
+        .find(|e| e["id"] == json!(id))
         .ok_or_else(|| format!("no dictation {id} [not_found]"))?;
     let wav = old["audio"]
         .as_str()
@@ -335,7 +359,15 @@ fn retry(app: &AppHandle, id: &str) -> R<Value> {
     }
     let asr_ms = t0.elapsed().as_millis() as u64;
     let structured = old["style"].as_str() == Some("structured");
-    let p = super::engine::polish_text(&runner, &raw, old["app"].as_str().map(String::from), structured, false);
+    let p = super::engine::polish_text_with(
+        &runner,
+        &raw,
+        old["app"].as_str().map(String::from),
+        structured,
+        false,
+        Some(id),
+        Some("dictation"),
+    );
     let e = retried(
         &old,
         &json!({"raw": raw, "text": p.text, "polished": p.polished, "model": p.model, "fell_back": p.fell_back,

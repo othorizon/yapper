@@ -103,5 +103,10 @@
   "remote.public.limit": "通过公共连接服务每天最多可传输 50 MB 文件。",
   "remote.public.not_sent": "未发送：通过公共连接服务每天最多可传输 50 MB 文件。",
   "remote.public.send": "发送",
-  "remote.public.cancel": "取消"
+  "remote.public.cancel": "取消",
+  "team.handoff.blocked.syncing": "正在同步到云端，完成后可复制。",
+  "team.oidc.ok.title": "已登录 Yapper",
+  "team.oidc.ok.body": "可以关闭此窗口并返回 Yapper。",
+  "team.oidc.failed.title": "无法完成登录",
+  "team.oidc.failed.body": "请返回 Yapper 重新登录。"
 }

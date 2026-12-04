@@ -52,6 +52,8 @@ pub struct ItemRecord {
     #[serde(default)]
     pub remote_attachments: Vec<Value>,
     #[serde(default)]
+    pub source_video_file_id: Option<String>,
+    #[serde(default)]
     pub updated_at: String,
     #[serde(default)]
     pub dirty: bool,
@@ -186,23 +188,42 @@ fn load_ledger_into(st: &mut SyncInner) {
 }
 
 fn save_ledger(st: &SyncInner) {
+    let path = ledger_path();
+    let _lock = crate::settings::file_lock(&path.with_file_name(".team-sync.lock"));
     let uid = team_auth::current_user_id().unwrap_or_else(|| st.loaded_user_id.clone());
+    // Merge on-disk uploadedFiles written concurrently by oss_sync.py so neither writer clobbers the other.
+    let mut uploaded = st.uploaded_files.clone();
+    if let Ok(bytes) = fs::read(&path) {
+        if let Ok(disk) = serde_json::from_slice::<PersistedLedger>(&bytes) {
+            if uid.is_empty() || disk.user_id.is_empty() || disk.user_id == uid {
+                for (sha, fid) in disk.uploaded_files {
+                    if !fid.is_empty() {
+                        uploaded.entry(sha).or_insert(fid);
+                    }
+                }
+            }
+        }
+    }
     let ledger = PersistedLedger {
         user_id: uid,
         items: st.records.clone(),
-        uploaded_files: st.uploaded_files.clone(),
+        uploaded_files: uploaded,
     };
     let Ok(data) = serde_json::to_vec_pretty(&ledger) else {
         return;
     };
-    let path = ledger_path();
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }
     let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     if fs::write(&tmp, data).is_ok() {
-        let _ = fs::remove_file(&path);
-        let _ = fs::rename(&tmp, &path);
+        for _ in 0..20 {
+            if fs::rename(&tmp, &path).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = fs::remove_file(&tmp);
     }
 }
 
@@ -446,9 +467,17 @@ pub fn start(app: &AppHandle) {
     }
 }
 
+pub fn clear_session(app: Option<&AppHandle>) {
+    {
+        let mut guard = inner().write().unwrap_or_else(|e| e.into_inner());
+        *guard = SyncInner::default();
+    }
+    notify_changed(app);
+}
+
 pub fn on_auth_changed(app: &AppHandle) {
     if !team_auth::is_signed_in() || team_auth::gate_bypassed() {
-        notify_changed(Some(app));
+        clear_session(Some(app));
         return;
     }
     if let Some(uid) = team_auth::current_user_id() {
@@ -516,6 +545,7 @@ pub fn enqueue_sync(app: &AppHandle, uids: &[String]) {
                 visibility: "private".into(),
                 item_code: String::new(),
                 remote_attachments: Vec::new(),
+                source_video_file_id: None,
                 updated_at: String::new(),
                 dirty: true,
             });
@@ -661,10 +691,15 @@ async fn run_push_once(app: &AppHandle, uid: &str) {
     };
 
     let state = item["state"].as_str().unwrap_or("new");
-    let existing_ver = inner()
+    let (existing_ver, existing_perm, remote_atts) = inner()
         .read()
         .ok()
-        .and_then(|g| g.records.get(uid).and_then(|r| r.cloud_version));
+        .and_then(|g| {
+            g.records
+                .get(uid)
+                .map(|r| (r.cloud_version, r.permission.clone(), r.remote_attachments.clone()))
+        })
+        .unwrap_or_else(|| (None, "owner".to_string(), Vec::new()));
 
     if should_drop_unsynced(uid, Some(state), existing_ver) {
         let mut guard = inner().write().unwrap_or_else(|e| e.into_inner());
@@ -673,13 +708,14 @@ async fn run_push_once(app: &AppHandle, uid: &str) {
         return;
     }
 
-    let attachments = match upload_local_attachments(item).await {
+    let local_attachments = match upload_local_attachments(item).await {
         Ok(a) => a,
         Err(e) => {
             mark_push_failed(app, uid, &e);
             return;
         }
     };
+    let attachments = merge_attachments_for_push(&local_attachments, &remote_atts);
 
     let project_raw = item["project"].as_str().unwrap_or("inbox");
     let project_known = {
@@ -705,9 +741,10 @@ async fn run_push_once(app: &AppHandle, uid: &str) {
     let (body_md, source_meta) = build_cloud_content(item);
 
     let synced_res = if let Some(ver) = existing_ver {
+        let patch_project = (existing_perm == "owner").then(|| project_id.unwrap_or("inbox"));
         let patch = build_update_payload(
             Some(ver),
-            project_id.unwrap_or("inbox"),
+            patch_project,
             kind,
             state,
             title,
@@ -746,7 +783,7 @@ async fn run_push_once(app: &AppHandle, uid: &str) {
                     let latest_ver = latest["version"].as_i64().unwrap_or(ver);
                     let retry_patch = build_update_payload(
                         Some(latest_ver),
-                        project_id.unwrap_or("inbox"),
+                        patch_project,
                         kind,
                         state,
                         title,
@@ -796,6 +833,11 @@ async fn run_push_once(app: &AppHandle, uid: &str) {
                     visibility: synced["visibility"].as_str().unwrap_or("private").to_string(),
                     item_code: synced["item_code"].as_str().unwrap_or("").to_string(),
                     remote_attachments: synced["attachments"].as_array().cloned().unwrap_or_default(),
+                    source_video_file_id: synced
+                        .pointer("/source_meta/source_video_file_id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from),
                     updated_at: synced["updated_at"].as_str().unwrap_or("").to_string(),
                     dirty: still_pending,
                 },
@@ -825,6 +867,7 @@ fn mark_push_failed(app: &AppHandle, uid: &str, err: &str) {
             visibility: "private".into(),
             item_code: String::new(),
             remote_attachments: Vec::new(),
+            source_video_file_id: None,
             updated_at: String::new(),
             dirty: true,
         });
@@ -1023,38 +1066,80 @@ pub fn build_cloud_content(item: &Value) -> (String, Value) {
     (body_parts.join("\n\n"), Value::Object(meta))
 }
 
-fn archived_video_file_id(session_dir: &Path) -> Option<String> {
-    let raw = crate::settings::read_json(&paths::blurt_home().join("oss-state.json"))?;
+/// Preserve remote non-preview (`voice`/`file`) attachments not present locally so multi-device or
+/// collaborator edits never wipe them on PATCH.
+pub fn merge_attachments_for_push(local: &[Value], remote: &[Value]) -> Vec<Value> {
+    let mut merged = local.to_vec();
+    let mut seen: HashSet<String> = local
+        .iter()
+        .filter_map(|a| a.get("file_id").and_then(Value::as_str).map(String::from))
+        .collect();
+    for att in remote {
+        let k = att.get("kind").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+        if k == "frame" || k == "clip" {
+            continue;
+        }
+        let Some(fid) = att.get("file_id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if seen.insert(fid.to_string()) {
+            merged.push(att.clone());
+        }
+    }
+    merged
+}
+
+fn normalize_oss_path(raw: &str) -> String {
+    let trimmed = raw.strip_prefix("\\\\?\\").unwrap_or(raw).replace('\\', "/");
+    let b = trimmed.as_bytes();
+    if trimmed.starts_with("//") || (b.len() > 1 && b[0].is_ascii_alphabetic() && b[1] == b':') {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed
+    }
+}
+
+fn archived_video_file_id_from_state(raw: &Value, session_dir: &Path) -> Option<String> {
     let video = session_dir.join("recording.mp4");
-    let video_str = video.canonicalize().unwrap_or(video).to_string_lossy().into_owned();
+    let canon = video.canonicalize().unwrap_or_else(|_| video.clone());
+    let video_raw_norm = normalize_oss_path(&video.to_string_lossy());
+    let video_canon_norm = normalize_oss_path(&canon.to_string_lossy());
     let sess_name = session_dir.file_name()?.to_str()?;
-    let suffix = format!("/sessions/{sess_name}/recording.mp4");
+    let suffix_sess = format!("/sessions/{sess_name}/recording.mp4").to_ascii_lowercase();
+    let suffix_rec = format!("/recordings/{sess_name}/recording.mp4").to_ascii_lowercase();
     let mut tables = Vec::new();
     if let Some(f) = raw.get("files").and_then(Value::as_object) {
         tables.push(f);
     }
     if let Some(others) = raw.get("other_targets").and_then(Value::as_object) {
         for v in others.values() {
-            if let Some(t) = v.as_object() {
+            if let Some(f) = v.get("files").and_then(Value::as_object) {
+                tables.push(f);
+            } else if let Some(t) = v.as_object() {
                 tables.push(t);
             }
         }
     }
     for table in tables {
-        if let Some(fid) = table
-            .get(&video_str)
-            .and_then(|e| e.get("file_id"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(fid.to_string());
-        }
         for (k, v) in table {
             let Some(fid) = v.get("file_id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
                 continue;
             };
-            let logical = v.get("logical").and_then(Value::as_str).unwrap_or("");
-            if k == &video_str || k.ends_with(&suffix) || logical.ends_with(&suffix) {
+            let kn = normalize_oss_path(k);
+            let kl = kn.to_ascii_lowercase();
+            let logical = v
+                .get("logical")
+                .and_then(Value::as_str)
+                .map(normalize_oss_path)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if kn == video_raw_norm
+                || kn == video_canon_norm
+                || kl.ends_with(&suffix_sess)
+                || kl.ends_with(&suffix_rec)
+                || logical.ends_with(&suffix_sess)
+                || logical.ends_with(&suffix_rec)
+            {
                 return Some(fid.to_string());
             }
         }
@@ -1062,10 +1147,36 @@ fn archived_video_file_id(session_dir: &Path) -> Option<String> {
     None
 }
 
+pub(crate) fn archived_video_file_id(session_dir: &Path) -> Option<String> {
+    let raw = crate::settings::read_json(&paths::blurt_home().join("oss-state.json"))?;
+    archived_video_file_id_from_state(&raw, session_dir)
+}
+
 /// Re-enqueue owner items after OSS archival finishes so `source_video_file_id` is backfilled.
 pub fn backfill_archived_video_metadata(app: &AppHandle) {
-    if !team_auth::is_signed_in() {
+    if !team_auth::is_signed_in() || team_auth::gate_bypassed() {
         return;
+    }
+    let Some(raw) = crate::settings::read_json(&paths::blurt_home().join("oss-state.json")) else {
+        return;
+    };
+    let rows = app
+        .state::<AppState>()
+        .index()
+        .items(&ItemQuery {
+            limit: Some(5000),
+            ..Default::default()
+        })
+        .map(|p| p.items)
+        .unwrap_or_default();
+    let mut session_by_uid: HashMap<String, String> = HashMap::new();
+    for r in rows {
+        if let (Some(u), Some(s)) = (
+            r["uid"].as_str().filter(|s| !s.is_empty()),
+            r["session_dir"].as_str().filter(|s| !s.is_empty()),
+        ) {
+            session_by_uid.insert(u.to_string(), s.to_string());
+        }
     }
     let owner_uids: Vec<String> = {
         let guard = inner().read().unwrap_or_else(|e| e.into_inner());
@@ -1073,6 +1184,12 @@ pub fn backfill_archived_video_metadata(app: &AppHandle) {
             .records
             .values()
             .filter(|r| r.permission == "owner" && r.sync_status == "synced")
+            .filter(|r| {
+                session_by_uid
+                    .get(&r.uid)
+                    .and_then(|sd| archived_video_file_id_from_state(&raw, Path::new(sd)))
+                    .is_some_and(|vfid| r.source_video_file_id.as_deref() != Some(vfid.as_str()))
+            })
             .map(|r| r.uid.clone())
             .collect()
     };
@@ -1126,7 +1243,7 @@ fn build_create_payload(
 #[allow(clippy::too_many_arguments)]
 fn build_update_payload(
     expected_version: Option<i64>,
-    project_id: &str,
+    project_id: Option<&str>,
     kind: &str,
     state: &str,
     title: &str,
@@ -1138,7 +1255,6 @@ fn build_update_payload(
     source_meta: &Value,
 ) -> Value {
     let mut body = json!({
-        "project_id": project_id,
         "kind": kind,
         "state": state,
         "title": title,
@@ -1147,6 +1263,9 @@ fn build_update_payload(
         "severity": severity,
         "attachments": attachments,
     });
+    if let Some(pid) = project_id {
+        body["project_id"] = json!(pid);
+    }
     if let Some(v) = expected_version {
         body["expected_version"] = json!(v);
     }
@@ -1363,6 +1482,11 @@ async fn pull_items_inner(app: &AppHandle) -> Result<(), String> {
                 visibility: vis.to_string(),
                 item_code: it["item_code"].as_str().unwrap_or("").to_string(),
                 remote_attachments: it["attachments"].as_array().cloned().unwrap_or_default(),
+                source_video_file_id: it
+                    .pointer("/source_meta/source_video_file_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from),
                 updated_at: it["updated_at"].as_str().unwrap_or("").to_string(),
                 dirty: false,
             },
@@ -1698,6 +1822,7 @@ mod tests {
             visibility: "private".into(),
             item_code: "T-1".into(),
             remote_attachments: vec![],
+            source_video_file_id: None,
             updated_at: String::new(),
             dirty,
         }
@@ -1752,5 +1877,54 @@ mod tests {
 
         assert_eq!(compute_sync_state_for_uid(legacy, false, None), SyncState::Synced);
         assert_eq!(compute_sync_state_for_uid(valid, false, None), SyncState::Syncing);
+    }
+
+    #[test]
+    fn non_owner_patch_omits_project_id_and_preserves_remote_voice_file_attachments() {
+        let local = vec![json!({"file_id": "f1", "kind": "frame", "filename": "s.png"})];
+        let remote = vec![
+            json!({"file_id": "f_old", "kind": "frame", "filename": "old.png"}),
+            json!({"file_id": "v1", "kind": "voice", "filename": "note.wav"}),
+            json!({"file_id": "a1", "kind": "file", "filename": "spec.pdf"}),
+        ];
+        let merged = merge_attachments_for_push(&local, &remote);
+        assert_eq!(merged.len(), 3);
+        let fids: Vec<&str> = merged.iter().filter_map(|v| v["file_id"].as_str()).collect();
+        assert_eq!(fids, ["f1", "v1", "a1"]);
+
+        let patch_write = build_update_payload(Some(2), None, "task", "todo", "T", "", "", "", &merged, None, &json!({}));
+        assert!(patch_write.get("project_id").is_none());
+        let patch_owner = build_update_payload(Some(2), Some("p1"), "task", "todo", "T", "", "", "", &merged, None, &json!({}));
+        assert_eq!(patch_owner["project_id"], "p1");
+    }
+
+    #[test]
+    fn archived_video_file_id_normalizes_windows_paths_and_other_targets_files() {
+        let state = json!({
+            "files": {
+                "C:\\Users\\Alice\\.yapper\\cloud\\projects\\p1\\.blurt\\sessions\\20261204-010203\\recording.mp4": {
+                    "file_id": "fid_win",
+                    "logical": "users/u1/projects/p1/sessions/20261204-010203/recording.mp4"
+                }
+            },
+            "other_targets": {
+                "[\"team-presigned\",\"http://x\"]": {
+                    "files": {
+                        "D:\\Data\\inbox\\sessions\\20261204-999999\\recording.mp4": {
+                            "file_id": "fid_other"
+                        }
+                    }
+                }
+            }
+        });
+        assert_eq!(normalize_oss_path("\\\\?\\C:\\Users\\Alice\\recording.mp4"), "c:/users/alice/recording.mp4");
+        assert_eq!(
+            archived_video_file_id_from_state(&state, Path::new("/tmp/sessions/20261204-010203")).as_deref(),
+            Some("fid_win")
+        );
+        assert_eq!(
+            archived_video_file_id_from_state(&state, Path::new("/tmp/sessions/20261204-999999")).as_deref(),
+            Some("fid_other")
+        );
     }
 }

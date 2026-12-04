@@ -32,6 +32,15 @@ const TARGETS: [string, string][] = [
   ['en', 'English'], ['zh', '简体中文'], ['zh-Hant', '繁體中文'], ['ja', '日本語'], ['ko', '한국어'], ['fr', 'Français'],
   ['de', 'Deutsch'], ['es', 'Español'], ['pt', 'Português'], ['it', 'Italiano'], ['ru', 'Русский'],
 ];
+/** ASR recognition language options matching macOS SpeechPane `offeredLanguages`. */
+export const SPEECH_LANGS: [string, string][] = [
+  ['en', 'English'], ['zh', '简体中文'], ['yue', '粵語'], ['ja', '日本語'], ['ko', '한국어'],
+  ['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch'], ['it', 'Italiano'], ['pt', 'Português'],
+  ['ru', 'Русский'], ['ar', 'العربية'], ['hi', 'हिन्दी'], ['vi', 'Tiếng Việt'], ['th', 'ไทย'],
+  ['id', 'Bahasa Indonesia'], ['ms', 'Bahasa Melayu'], ['tr', 'Türkçe'], ['nl', 'Nederlands'], ['pl', 'Polski'],
+  ['sv', 'Svenska'], ['da', 'Dansk'], ['fi', 'Suomi'], ['cs', 'Čeština'], ['el', 'Ελληνικά'],
+  ['hu', 'Magyar'], ['ro', 'Română'], ['uk', 'Українська'], ['fa', 'فارسی'], ['fil', 'Filipino'],
+];
 const endonym = (code: string) => TARGETS.find(([k]) => k === code)?.[1] ?? code;
 /** Auto: the user's own language ↔ the other one (screen_text/direction.rs `Pair::of`, the Mac's TranslateAutoPair:
  *  Blurt's language when picked, else the system's; the other is English, or for an English user their next system
@@ -93,7 +102,7 @@ export function useCloud() {
 
 // ------------------------------------------------------------------ Dictation
 
-export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalKey = null }: {
+export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalKey = null, teamManaged = false, teamTranslateModel }: {
   cfg: Record<string, any>;
   save: Save;
   goModels: () => void;
@@ -102,6 +111,8 @@ export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalK
   keyOf?: (action: string) => string;
   /** Linux without /dev/input: the one GNOME shortcut that dictates ("" before it is bound); null: right / either Alt */
   portalKey?: string | null;
+  teamManaged?: boolean;
+  teamTranslateModel?: string;
 }) {
   const d = cfg.record?.dictation ?? {};
   const pair = useAutoPair(cfg.lang);
@@ -178,7 +189,7 @@ export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalK
   return (
     <Page id="dictation">
       {/* the one thing that stops dictation working: said on the pane's first screen, not only in its last row */}
-      {on && models && !sel?.installed && !dl && (
+      {!teamManaged && on && models && !sel?.installed && !dl && (
         <div className="st-notice warn" role="status" data-testid="dictation-no-model">
           <Icon name="warning" size={16} />
           <span className="grow">{S('dictation.nomodel.notice', models.models.find((m) => m.id === models.recommended)?.name ?? '')}</span>
@@ -304,8 +315,8 @@ export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalK
               onChange={(v) => set({ translate_target: v === 'auto' ? undefined : v })} />
           </Row>
         </div>
-        <Row id="dictation.translate_model" detail={uses(sum, 'translate', curated)}>
-          <button onClick={goTranslate}>{S('models.uses.change')}</button>
+        <Row id="dictation.translate_model" detail={teamManaged ? teamTranslateModel : uses(sum, 'translate', curated)}>
+          {!teamManaged && <button onClick={goTranslate}>{S('models.uses.change')}</button>}
         </Row>
       </Group>
 
@@ -362,9 +373,11 @@ export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalK
           <Toggle id="dictation.keep_audio" on={d.keep_audio !== false} detail={S('dictation.history.keep_audio.detail.days', S('dictation.history.days', days))}
             set={(v) => set({ keep_audio: v ? undefined : false })} />
         )}
-        <Row id="dictation.models" detail={modelLine} warn={!!models && !sel?.installed && !dl}>
-          <button onClick={goModels}>{S(sel?.installed ? 'dictation.models.change' : 'dictation.models.get_in_speech')}</button>
-        </Row>
+        {!teamManaged && (
+          <Row id="dictation.models" detail={modelLine} warn={!!models && !sel?.installed && !dl}>
+            <button onClick={goModels}>{S(sel?.installed ? 'dictation.models.change' : 'dictation.models.get_in_speech')}</button>
+          </Row>
+        )}
       </Group>
     </Page>
   );
@@ -486,7 +499,15 @@ function VoiceprintSheet({ ready, onClose, onLearned }: { ready: boolean; onClos
 
 // ------------------------------------------------------------------ Text & Translation
 
-export function ScreenTextPane({ cfg, save, goTranslate, openHistory, linux = false }: { cfg: Record<string, any>; save: Save; goTranslate: () => void; openHistory?: () => void; linux?: boolean }) {
+export function ScreenTextPane({ cfg, save, goTranslate, openHistory, linux = false, teamManaged = false, teamTranslateModel }: {
+  cfg: Record<string, any>;
+  save: Save;
+  goTranslate: () => void;
+  openHistory?: () => void;
+  linux?: boolean;
+  teamManaged?: boolean;
+  teamTranslateModel?: string;
+}) {
   const st = cfg.record?.screen_text ?? {};
   const pair = useAutoPair(cfg.lang);
   // the history (screen_text/history.rs): how long (record.screen_text.history_days: 7, 30 — the default, no key —,
@@ -562,9 +583,11 @@ export function ScreenTextPane({ cfg, save, goTranslate, openHistory, linux = fa
               : <button className={allowed === false ? 'primary' : ''} disabled={asking || allowed === null} onClick={allow}>{S(asking ? 'screentext.allow.asking' : 'screentext.allow.button')}</button>}
           </Row>
         )}
-        <Row id="screentext.precise" detail={named ? S('speech.auto.using', S('screentext.precise.detail'), named) : undefined}>
-          <Popup label={S('screentext.precise')} value={value} dividers={opts.length ? [1] : []} choices={[['auto', S('win.models.auto')], ...opts]} onChange={setVision} />
-        </Row>
+        {!teamManaged && (
+          <Row id="screentext.precise" detail={named ? S('speech.auto.using', S('screentext.precise.detail'), named) : undefined}>
+            <Popup label={S('screentext.precise')} value={value} dividers={opts.length ? [1] : []} choices={[['auto', S('win.models.auto')], ...opts]} onChange={setVision} />
+          </Row>
+        )}
       </Group>
       <Group id="screentext.translation">
         <Row id="screentext.translate" detail={autoNote(normTarget(tr.target), pair) ?? autoOthers(normTarget(tr.target), pair)}>
@@ -572,8 +595,8 @@ export function ScreenTextPane({ cfg, save, goTranslate, openHistory, linux = fa
           <Popup label={S('settings.screen_text.translate', '')} value={normTarget(tr.target)} wide dividers={[1]} choices={targetChoices(pair)}
             onChange={(v) => save({ record: { screen_text: { ...st, translate: { cloud: tr.cloud ?? true, ...(v === 'auto' ? {} : { target: v }) } } } })} />
         </Row>
-        <Row id="screentext.translate_model" detail={uses(sum, 'translate', curated)}>
-          <button onClick={goTranslate}>{S('models.uses.change')}</button>
+        <Row id="screentext.translate_model" detail={teamManaged ? teamTranslateModel : uses(sum, 'translate', curated)}>
+          {!teamManaged && <button onClick={goTranslate}>{S('models.uses.change')}</button>}
         </Row>
       </Group>
       <Group id="screentext.history_section">

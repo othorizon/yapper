@@ -27,6 +27,8 @@ pub fn bump() {
 pub struct DocCache {
     /// scope key → (etag, generation it was computed at)
     last: Mutex<HashMap<String, (String, u64)>>,
+    /// scope key → sorted item uids last seen in this scope's doc (used to recompute sync etag without re-running `items.py doc`)
+    last_uids: Mutex<HashMap<String, Vec<String>>>,
     /// scope key → every absolute path the doc last served for it names (frames, clips, attachments, sessions): the
     /// files the page may show in the file manager or open (`listed`)
     files: Mutex<HashMap<String, std::collections::HashSet<String>>>,
@@ -51,6 +53,14 @@ impl DocCache {
 
     fn remember(&self, scope: &Value, etag: &str, generation: u64) {
         self.last.lock().unwrap().insert(scope_key(scope), (etag.to_string(), generation));
+    }
+
+    fn remember_uids(&self, scope: &Value, uids: &[String]) {
+        self.last_uids.lock().unwrap().insert(scope_key(scope), uids.to_vec());
+    }
+
+    fn uids_for(&self, scope: &Value) -> Option<Vec<String>> {
+        self.last_uids.lock().unwrap().get(&scope_key(scope)).cloned()
     }
 
     fn fresh(&self, scope: &Value, etag: &str) -> bool {
@@ -100,6 +110,7 @@ fn collect_paths(items: &Value, session: Option<&std::path::Path>, out: &mut std
             add(it.get(k).unwrap_or(&Value::Null));
         }
         add(it.pointer("/source/session").unwrap_or(&Value::Null));
+        add(it.pointer("/_session_context/video").unwrap_or(&Value::Null));
     }
 }
 
@@ -152,6 +163,7 @@ pub fn doc(runner: &Runner, cache: &DocCache, scope: &Value) -> Result<Value, St
     let uids = crate::team_sync::annotate_doc(&mut doc);
     let etag = with_sync_etag(&base_etag, &uids);
     cache.remember(scope, &etag, generation);
+    cache.remember_uids(scope, &uids);
     cache.note_files(scope, &doc);
     Ok(json!({"doc": doc, "etag": etag}))
 }
@@ -173,16 +185,22 @@ pub fn poll(runner: &Runner, cache: &DocCache, scope: &Value, etag: &str) -> Res
         let uids = crate::team_sync::annotate_doc(&mut doc);
         let now = with_sync_etag(&base_now, &uids);
         cache.remember(scope, &now, generation);
+        cache.remember_uids(scope, &uids);
         cache.note_files(scope, &doc);
         return Ok(json!({"doc": doc, "etag": now}));
     }
     // Disk doc unchanged, but sync state or ACL may have changed (GENERATION bumped by team_sync):
-    // fetch fresh doc so ReviewPane updates `_sync` / `_readonly` immediately.
+    // check cached uids first so we only spawn `items.py doc` if sync/ACL token actually changed.
     if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
-        let fresh = doc(runner, cache, scope)?;
-        let fresh_etag = fresh.get("etag").and_then(Value::as_str).unwrap_or("");
-        if fresh_etag != etag {
-            return Ok(fresh);
+        let changed = cache
+            .uids_for(scope)
+            .map_or(true, |uids| with_sync_etag(&base_now, &uids) != etag);
+        if changed {
+            let fresh = doc(runner, cache, scope)?;
+            let fresh_etag = fresh.get("etag").and_then(Value::as_str).unwrap_or("");
+            if fresh_etag != etag {
+                return Ok(fresh);
+            }
         }
     }
     cache.remember(scope, etag, generation);
@@ -205,6 +223,7 @@ pub fn ops(runner: &Runner, cache: &DocCache, scope: &Value, ops: &Value, confir
         let uids = crate::team_sync::annotate_doc(d);
         let full_etag = with_sync_etag(&base_etag, &uids);
         cache.remember(scope, &full_etag, GENERATION.load(Ordering::SeqCst));
+        cache.remember_uids(scope, &uids);
         cache.note_files(scope, d);
         r["etag"] = json!(full_etag);
     } else if !base_etag.is_empty() {
@@ -400,6 +419,7 @@ pub fn enrich(app: &tauri::AppHandle, uids: &[String], project: Option<&str>) ->
     let id = job.id.clone();
     // the item files to re-index once the run is over (the sandboxed run doesn't touch index.db)
     let files: Vec<std::path::PathBuf> = uids.iter().filter_map(|u| state.index().item(u).ok().flatten()).filter_map(|r| r["path"].as_str().map(std::path::PathBuf::from)).collect();
+    let uids_owned: Vec<String> = uids.to_vec();
     let app2 = app.clone();
     std::thread::spawn(move || {
         let code = child.wait().ok().and_then(|s| s.code());
@@ -407,6 +427,7 @@ pub fn enrich(app: &tauri::AppHandle, uids: &[String], project: Option<&str>) ->
         if code == Some(0) {
             job.step("write", "done", None);
             job.finish("done", None);
+            crate::team_sync::enqueue_sync(&app2, &uids_owned);
         } else {
             let tail = std::fs::read_to_string(crate::paths::jobs_dir().join(format!("{}.log", job.id))).unwrap_or_default();
             let tail: String = tail.chars().rev().take(4000).collect::<Vec<_>>().into_iter().rev().collect();

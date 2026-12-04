@@ -208,6 +208,39 @@ describe("ReviewStore over an acknowledging host (macos / tauri)", () => {
     expect(s.item!.id).toBe("I-001");
     s.dispose();
   });
+  it("enforces _readonly items across act, decide, setKind, setSev, setField, and keyboard shortcuts", async () => {
+    const m = memHost({
+      title: "t",
+      items: [{ id: "I-001", uid: "U1", kind: "issue", title: "Original", severity: "low", _readonly: true }],
+    });
+    const handoffs: string[][] = [];
+    m.host.handoff = async (uids) => {
+      handoffs.push(uids);
+      return { id: "H-1", path: "", text: "ok" };
+    };
+    const s = new ReviewStore(m.host);
+    await s.load();
+    const item = s.item!;
+    expect(s.readOnly(item)).toBe(true);
+    expect(s.act([item], "keep")).toBe(0);
+    s.decide("discard");
+    s.setKind("idea");
+    s.setSev("high");
+    expect(s.setField(item, "title", "Edited")).toBe(false);
+    const key = (k: string) => s.onKeyDown(new KeyboardEvent("keydown", { key: k, cancelable: true }));
+    for (const k of ["a", "x", "d", "1", "e", "s"]) key(k);
+    expect([s.stateOf(s.item!), s.item!.kind, s.item!.severity, s.item!.title, s.menuOpen]).toEqual([
+      "new",
+      "issue",
+      "low",
+      "Original",
+      false,
+    ]);
+    expect(s.pendingOps()).toEqual([]);
+    s.act([item], "hand_off");
+    expect(handoffs).toEqual([["U1"]]);
+    s.dispose();
+  });
 });
 
 describe("K3 state actions", () => {

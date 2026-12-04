@@ -140,7 +140,7 @@ def _index_path(uid: str) -> Path | None:
         return None
     try:
         import sqlite3  # noqa: PLC0415
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)
+        con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=1)
         try:
             r = con.execute("SELECT path FROM items WHERE uid = ?", (uid,)).fetchone()
         finally:
@@ -972,7 +972,7 @@ def _probe_duration(video: Path, meta: dict) -> float | None:
         r = subprocess.run(
             [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1",
              str(video)],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
         )
         if r.returncode == 0 and r.stdout.strip():
             v = float(r.stdout.strip())
@@ -2236,6 +2236,8 @@ def cloud_mirror(payload: dict) -> dict:
         src_type = str(src_meta.get("source_type") or ((existing_item or {}).get("source") or {}).get("type") or "import")
         source = dict((existing_item or {}).get("source") or {})
         source["type"] = src_type
+        if isinstance(src_meta.get("split"), bool):
+            source["split"] = src_meta["split"]
         if raw.get("owner_name"):
             source["by"] = str(raw["owner_name"])
         item["source"] = source

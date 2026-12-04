@@ -288,9 +288,9 @@ export function StoragePane({
         </Row>
         <Toggle
           id="storage.cloud_archive_video"
-          on={((s as Record<string, any>).storage?.oss?.archive_original_video ?? true) !== false}
+          on={(cfg.storage?.oss?.archive_original_video ?? true) !== false}
           set={(v) => {
-            const curOss = ((s as Record<string, any>).storage?.oss ?? {}) as Record<string, unknown>;
+            const curOss = (cfg.storage?.oss ?? {}) as Record<string, unknown>;
             void save({ storage: { oss: { ...curOss, archive_original_video: v } } });
           }}
         />
