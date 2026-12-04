@@ -13,8 +13,10 @@
   ([docs/design/remote-protocol.md](docs/design/remote-protocol.md)).
 - **Branching, dev builds & releases** ([docs/release/workflow.md](docs/release/workflow.md)):
   - Day-to-day development happens on the `dev` branch.
-  - When a testable desktop build is needed from `dev`, manually trigger `.github/workflows/dev-build.yml`
-    (`gh workflow run dev-build.yml --ref dev`, defaults to macOS `host`/arm64 DMG artifact; does not publish a Release).
+  - Always build testable macOS / Windows installers via GitHub Actions `.github/workflows/dev-build.yml` (never use a separate macOS instabox/build host; does not publish a Release):
+    - macOS (default `host`/arm64 DMG): `gh workflow run dev-build.yml --ref dev` (add `-f macos_arch=universal` for Universal DMG)
+    - Windows (NSIS + MSI): `gh workflow run dev-build.yml --ref dev -f platform=windows`
+    - Both platforms: `gh workflow run dev-build.yml --ref dev -f platform=all`
   - Open a PR from `dev` to `main` to run CI and E2E verification; once merged into `main`, cut a `v*` tag (or trigger
     `.github/workflows/release.yml` with `publish_release=true`) to publish the official release.
   - macOS builds use [scripts/macos-release/build.sh](scripts/macos-release/build.sh) (not `scripts/release-mac.sh`);
