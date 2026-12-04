@@ -140,7 +140,7 @@ async function run() {
     await snap(page, '06-admin-members.png', 'Admin view — Team members and quota controls');
 
     await page.getByRole('button', { name: '百炼模型配置' }).click();
-    await page.getByText('qwen3-asr-flash').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByRole('heading', { name: '阿里云百炼配置' }).waitFor({ state: 'visible', timeout: 10000 });
     await snap(page, '07-admin-models.png', 'Admin view — Bailian model catalog and proxy settings');
 
     // Step 7: API-level end-to-end checks (Real OSS V4 presigned PUT + commit + Cloud Handoff + Mock DashScope ASR + MCP)

@@ -204,38 +204,6 @@ jobs:
           cp crates/blurt-remote/target/debug/blurt-remote-service.exe apps/desktop/src-tauri/binaries/
           (cd apps/desktop && pnpm tauri build --debug --no-bundle)
 
-      - name: Install tauri-driver and match msedgedriver to Edge version
-        shell: pwsh
-        run: |
-          cargo install tauri-driver --locked
-          $edgeExe = @(
-            "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-            "C:\Program Files\Microsoft\Edge\Application\msedge.exe"
-          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-          $edgeVer = (Get-Item $edgeExe).VersionInfo.ProductVersion
-          Write-Host "Installed Edge version: $edgeVer"
-          $drvDir = Join-Path $env:RUNNER_TEMP "edgedriver"
-          New-Item -ItemType Directory -Force -Path $drvDir | Out-Null
-          $zip = Join-Path $drvDir "edgedriver.zip"
-          $downloaded = $false
-          foreach ($base in @("https://msedgedriver.microsoft.com", "https://msedgedriver.azureedge.net")) {
-            try {
-              Invoke-WebRequest -Uri "$base/$edgeVer/edgedriver_win64.zip" -OutFile $zip -TimeoutSec 30
-              Expand-Archive -Path $zip -DestinationPath $drvDir -Force
-              $downloaded = $true
-              break
-            } catch {
-              Write-Host "Download from $base failed: $_"
-            }
-          }
-          $drvExe = Get-ChildItem $drvDir -Recurse -Filter "msedgedriver.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
-          if (-not $drvExe -and (Get-Command msedgedriver.exe -ErrorAction SilentlyContinue)) {
-            $drvExe = (Get-Command msedgedriver.exe).Source
-          }
-          if (-not $drvExe) { throw "Could not locate or download msedgedriver.exe" }
-          Write-Host "Using msedgedriver: $drvExe"
-          "EDGE_DRIVER=$drvExe" | Out-File -FilePath $env:GITHUB_ENV -Append
-
       - name: Start mock services, blurt-server, and run Windows Desktop E2E
         run: |
           "$RUNNER_TEMP/ci-mock-services.exe" \
@@ -272,11 +240,10 @@ jobs:
           done
           curl -fsS http://127.0.0.1:8080/healthz
 
-          cd apps/desktop
           YAPPER_APP="$GITHUB_WORKSPACE/apps/desktop/src-tauri/target/debug/yapper.exe" \
           SERVER_URL=http://127.0.0.1:8080 \
           SCREENSHOT_DIR="$GITHUB_WORKSPACE/e2e-windows-screenshots" \
-          node ../../tests/e2e/desktop_windows_e2e.mjs
+          node tests/e2e/desktop_windows_e2e.mjs
 
       - name: Summarize screenshots
         if: always()

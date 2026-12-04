@@ -1,14 +1,15 @@
 /**
  * End-to-end verification & screenshot suite for the Windows Tauri desktop app (yapper.exe).
  *
- * Drives the real compiled Windows binary through tauri-driver + msedgedriver against a
- * local blurt-server (with PostgreSQL + ci-mock-services for OSS V4, OIDC & DashScope).
+ * Launches the real compiled Windows binary (WebView2) with remote debugging enabled and
+ * drives it directly over CDP via Playwright against a local blurt-server (PostgreSQL +
+ * ci-mock-services for OSS V4, OIDC & DashScope).
  *
- * Usage (from apps/desktop where selenium-webdriver is installed):
- *   YAPPER_APP=src-tauri/target/release/yapper.exe \
+ * Usage:
+ *   YAPPER_APP=apps/desktop/src-tauri/target/debug/yapper.exe \
  *   SERVER_URL=http://127.0.0.1:8080 \
- *   SCREENSHOT_DIR=../../e2e-windows-screenshots \
- *   node ../../tests/e2e/desktop_windows_e2e.mjs
+ *   SCREENSHOT_DIR=./e2e-windows-screenshots \
+ *   node tests/e2e/desktop_windows_e2e.mjs
  */
 
 import assert from 'node:assert/strict';
@@ -22,14 +23,13 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
-const desktopRequire = createRequire(path.join(REPO_ROOT, 'apps/desktop/package.json'));
-const { Builder, By, Capabilities } = desktopRequire('selenium-webdriver');
+const reviewRequire = createRequire(path.join(REPO_ROOT, 'web/packages/review/package.json'));
+const { chromium } = reviewRequire('@playwright/test');
 
 const SERVER_URL = (process.env.SERVER_URL || 'http://127.0.0.1:8080').replace(/\/+$/, '');
-const APP_BIN = path.resolve(process.env.YAPPER_APP || 'src-tauri/target/release/yapper.exe');
+const APP_BIN = path.resolve(process.env.YAPPER_APP || 'apps/desktop/src-tauri/target/debug/yapper.exe');
 const SCREENSHOT_DIR = path.resolve(process.env.SCREENSHOT_DIR || 'e2e-windows-screenshots');
-const TAURI_DRIVER = process.env.TAURI_DRIVER || 'tauri-driver';
-const NATIVE_DRIVER = process.env.EDGE_DRIVER || '';
+const CDP_PORT = Number(process.env.CDP_PORT || 9222);
 
 fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
 assert.ok(fs.existsSync(APP_BIN), `Yapper binary not found: ${APP_BIN}`);
@@ -114,24 +114,27 @@ async function seedCloudData() {
   return { project: proj.json.project, item: item.json.item };
 }
 
-async function waitFor(fn, label, timeoutMs = 25000) {
+async function waitForCDP(port, child, timeoutMs = 45000) {
   const deadline = Date.now() + timeoutMs;
-  let lastErr;
   while (Date.now() < deadline) {
-    try {
-      const res = await fn();
-      if (res) return res;
-    } catch (e) {
-      lastErr = e;
+    if (child.exitCode !== null) {
+      throw new Error(`yapper.exe exited early with code ${child.exitCode}`);
     }
-    await new Promise((r) => setTimeout(r, 300));
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/json/version`);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch {
+      // keep polling
+    }
+    await new Promise((r) => setTimeout(r, 400));
   }
-  throw new Error(`Timed out waiting for ${label} (last error: ${lastErr})`);
+  throw new Error(`Timed out waiting for WebView2 CDP on http://127.0.0.1:${port}`);
 }
 
-async function snap(wd, filename, description) {
-  const b64 = await wd.takeScreenshot();
-  fs.writeFileSync(path.join(SCREENSHOT_DIR, filename), b64, 'base64');
+async function snap(page, filename, description) {
+  await page.screenshot({ path: path.join(SCREENSHOT_DIR, filename) });
   manifest.push({ file: filename, description });
   console.log(`[screenshot] ${filename} — ${description}`);
 }
@@ -143,13 +146,11 @@ async function run() {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'yapper-win-e2e-'));
   const yapperHome = path.join(scratch, '.yapper');
   const workspace = path.join(scratch, 'Yapper');
+  const wv2Dir = path.join(scratch, 'wv2');
   fs.mkdirSync(yapperHome, { recursive: true });
   fs.mkdirSync(workspace, { recursive: true });
+  fs.mkdirSync(wv2Dir, { recursive: true });
 
-  const driverArgs = [];
-  if (NATIVE_DRIVER) {
-    driverArgs.push('--native-driver', NATIVE_DRIVER);
-  }
   const env = {
     ...process.env,
     BLURT_HOME: yapperHome,
@@ -159,110 +160,99 @@ async function run() {
     BLURT_TEAM_SERVER_URL: SERVER_URL,
     BLURT_QUIT_ON_CLOSE: '1',
     BLURT_NO_ISLAND: '1',
+    BLURT_NO_TRAY: '1',
     BLURT_LANG: 'en',
+    WEBVIEW2_USER_DATA_FOLDER: wv2Dir,
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT} --disable-gpu --no-first-run`,
   };
 
-  const driver = spawn(TAURI_DRIVER, driverArgs, { env, stdio: ['ignore', 'inherit', 'inherit'] });
-  await new Promise((r) => setTimeout(r, 2500));
+  console.log(`Launching ${APP_BIN} with WebView2 CDP on port ${CDP_PORT}...`);
+  const child = spawn(APP_BIN, [], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  child.stdout.on('data', (d) => process.stdout.write(`[yapper stdout] ${d}`));
+  child.stderr.on('data', (d) => process.stderr.write(`[yapper stderr] ${d}`));
 
-  const caps = new Capabilities();
-  caps.set('tauri:options', { application: APP_BIN });
-  caps.setBrowserName('wry');
-  const wd = await new Builder().withCapabilities(caps).usingServer('http://127.0.0.1:4444/').build();
-
+  let browser;
   try {
-    // 1. Verify signed-out Login Gate renders
-    await waitFor(
-      async () => (await wd.findElements(By.css('[data-testid="team-login-gate"]'))).length > 0,
-      'team-login-gate',
-    );
-    const urlInput = await wd.findElement(By.css('[data-testid="team-server-url"]'));
-    await urlInput.clear();
-    await urlInput.sendKeys(SERVER_URL);
+    const versionInfo = await waitForCDP(CDP_PORT, child);
+    console.log('WebView2 CDP ready:', versionInfo.Browser || versionInfo['User-Agent'] || 'connected');
 
-    // Wait for /api/v1/auth/providers to show dev login form
-    await waitFor(
-      async () => (await wd.findElements(By.css('.team-dev-form input[type="email"]'))).length > 0,
-      'dev login form',
-    );
-    await snap(wd, '01-windows-login-gate.png', 'Windows Yapper signed-out Team Cloud Login Gate');
+    browser = await chromium.connectOverCDP(`http://127.0.0.1:${CDP_PORT}`);
+    // Wait for main Yapper window page
+    let page = null;
+    const deadline = Date.now() + 25000;
+    while (Date.now() < deadline && !page) {
+      for (const ctx of browser.contexts()) {
+        for (const p of ctx.pages()) {
+          const u = p.url();
+          if (u && !u.includes('/overlays/') && (u.includes('tauri.localhost') || u.startsWith('http'))) {
+            page = p;
+            break;
+          }
+        }
+        if (page) break;
+      }
+      if (!page) await new Promise((r) => setTimeout(r, 300));
+    }
+    assert.ok(page, 'Could not find main Yapper WebView2 page via CDP');
+    console.log('Attached to main WebView2 page:', page.url());
+
+    // 1. Signed-out Login Gate
+    await page.getByTestId('team-login-gate').waitFor({ state: 'visible', timeout: 25000 });
+    await page.getByTestId('team-server-url').fill(SERVER_URL);
+    await page.locator('.team-dev-form input[type="email"]').waitFor({ state: 'visible', timeout: 15000 });
+    await snap(page, '01-windows-login-gate.png', 'Windows Yapper signed-out Team Cloud Login Gate');
 
     // 2. Sign in via Dev Login
-    await wd.findElement(By.css('.team-dev-form input[type="email"]')).sendKeys('admin@yapper.local');
-    await wd.findElement(By.css('.team-dev-form input[type="text"]')).sendKeys('Windows CI User');
-    await wd.findElement(By.css('.team-dev-form button[type="submit"]')).click();
+    await page.locator('.team-dev-form input[type="email"]').fill('admin@yapper.local');
+    await page.locator('.team-dev-form input[type="text"]').fill('Windows CI User');
+    await page.locator('.team-dev-form button[type="submit"]').click();
 
-    // Dismiss post-login Welcome onboarding if shown
-    await waitFor(async () => {
-      const skip = await wd.findElements(By.css('[data-testid="welcome-skip"]'));
-      if (skip.length > 0) {
-        await skip[0].click();
-        return false;
+    // Dismiss post-login Welcome onboarding if shown, then wait for main workspace
+    const wsDeadline = Date.now() + 35000;
+    while (Date.now() < wsDeadline) {
+      const skipBtn = page.getByTestId('welcome-skip');
+      if (await skipBtn.isVisible().catch(() => false)) {
+        await skipBtn.click();
       }
-      const gate = await wd.findElements(By.css('[data-testid="team-login-gate"]'));
-      const list = await wd.findElements(By.css('[data-testid="list"]'));
-      return gate.length === 0 && list.length > 0;
-    }, 'signed-in main workspace', 35000);
+      const listVisible = await page.getByTestId('list').isVisible().catch(() => false);
+      const gateVisible = await page.getByTestId('team-login-gate').isVisible().catch(() => false);
+      if (listVisible && !gateVisible) break;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    await page.getByTestId('list').waitFor({ state: 'visible', timeout: 10000 });
+    await page.waitForTimeout(1000);
+    await snap(page, '02-windows-workspace.png', 'Windows Yapper signed-in Team Cloud workspace');
 
-    await new Promise((r) => setTimeout(r, 1200));
-    await snap(wd, '02-windows-workspace.png', 'Windows Yapper signed-in Team Cloud workspace');
+    // 3. Create a new Cloud Project via centered modal sheet
+    await page.getByTestId('new-project').click();
+    await page.getByTestId('new-project-sheet').waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByTestId('new-project-name').fill('Windows Desktop Project');
+    await snap(page, '03-windows-new-project-modal.png', 'Centered New Cloud Project modal sheet');
+    await page.getByTestId('new-project-submit').click();
+    await page.getByTestId('new-project-sheet').waitFor({ state: 'hidden', timeout: 15000 });
+    await page.waitForTimeout(1000);
+    await snap(page, '04-windows-project-created.png', 'Cloud project created and listed in sidebar');
 
-    // 3. Create a new Cloud Project from the sidebar
-    await wd.findElement(By.css('[data-testid="new-project"]')).click();
-    await waitFor(
-      async () => (await wd.findElements(By.css('[data-testid="new-project-sheet"]'))).length > 0,
-      'new-project-sheet',
-    );
-    await wd.findElement(By.css('[data-testid="new-project-name"]')).sendKeys('Windows Desktop Project');
-    await snap(wd, '03-windows-new-project-modal.png', 'Centered New Cloud Project modal sheet');
-    await wd.findElement(By.css('[data-testid="new-project-submit"]')).click();
-
-    await waitFor(
-      async () => (await wd.findElements(By.css('[data-testid="new-project-sheet"]'))).length === 0,
-      'new-project-sheet close',
-    );
-    await new Promise((r) => setTimeout(r, 1000));
-    await snap(wd, '04-windows-project-created.png', 'Cloud project created and listed in sidebar');
-
-    // 4. Open the seeded cloud project and click the synced item
-    const seededNav = await waitFor(
-      async () => {
-        const els = await wd.findElements(By.css(`[data-testid="nav-project-${seeded.project.id}"]`));
-        return els.length > 0 ? els[0] : null;
-      },
-      'seeded cloud project in sidebar',
-      30000,
-    );
+    // 4. Open seeded cloud project and view synced item in Review pane
+    const seededNav = page.getByTestId(`nav-project-${seeded.project.id}`);
+    await seededNav.waitFor({ state: 'visible', timeout: 30000 });
     await seededNav.click();
 
-    const itemRow = await waitFor(
-      async () => {
-        const rows = await wd.findElements(By.css('[data-testid="item-row"]'));
-        return rows.length > 0 ? rows[0] : null;
-      },
-      'synced item row',
-      30000,
-    );
-    await itemRow.click();
-    await new Promise((r) => setTimeout(r, 1200));
-    await snap(wd, '05-windows-item-detail.png', 'Synced Team Cloud item opened in Review pane');
+    const firstRow = page.getByTestId('item-row').first();
+    await firstRow.waitFor({ state: 'visible', timeout: 30000 });
+    await firstRow.click();
+    await page.waitForTimeout(1200);
+    await snap(page, '05-windows-item-detail.png', 'Synced Team Cloud item opened in Review pane');
 
     // 5. Open Settings -> Account and create an MCP token
-    await wd.findElement(By.css('[data-testid="nav-settings"]')).click();
-    await waitFor(
-      async () => (await wd.findElements(By.css('[data-testid="mcp-create-token"]'))).length > 0,
-      'Settings Account pane',
-      15000,
-    );
-    await wd.findElement(By.css('[data-testid="mcp-create-token"]')).click();
-    const freshToken = await waitFor(async () => {
-      const els = await wd.findElements(By.css('[data-testid="mcp-fresh-token-value"]'));
-      if (els.length === 0) return null;
-      const txt = (await wd.executeScript('return arguments[0].textContent;', els[0])) || '';
-      return txt.trim().startsWith('blt_mcp_') ? txt.trim() : null;
-    }, 'fresh MCP token banner');
-    assert.ok(freshToken.startsWith('blt_mcp_'));
-    await snap(wd, '06-windows-settings-account-mcp.png', 'Settings -> Account showing quota and newly minted MCP token');
+    await page.getByTestId('nav-settings').click();
+    await page.getByTestId('mcp-create-token').waitFor({ state: 'visible', timeout: 15000 });
+    await page.getByTestId('mcp-create-token').click();
+    const tokenEl = page.getByTestId('mcp-fresh-token-value');
+    await tokenEl.waitFor({ state: 'visible', timeout: 15000 });
+    const freshToken = ((await tokenEl.textContent()) || '').trim();
+    assert.ok(freshToken.startsWith('blt_mcp_'), `unexpected MCP token: ${freshToken}`);
+    await snap(page, '06-windows-settings-account-mcp.png', 'Settings -> Account showing quota and newly minted MCP token');
 
     fs.writeFileSync(
       path.join(SCREENSHOT_DIR, 'manifest.json'),
@@ -270,19 +260,20 @@ async function run() {
     );
     console.log(`\n✅ Windows Desktop E2E passed! ${manifest.length} screenshots saved to ${SCREENSHOT_DIR}`);
   } catch (err) {
-    try {
-      await snap(wd, '99-failure-state.png', 'Failure screenshot');
-    } catch {
-      // ignore
+    if (browser) {
+      try {
+        const p = browser.contexts()[0]?.pages()[0];
+        if (p) await snap(p, '99-failure-state.png', 'Failure screenshot');
+      } catch {
+        // ignore
+      }
     }
     throw err;
   } finally {
-    try {
-      await wd.quit();
-    } catch {
-      // ignore
+    if (browser) {
+      await browser.close().catch(() => {});
     }
-    driver.kill();
+    child.kill();
   }
 }
 
