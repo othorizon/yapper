@@ -724,7 +724,8 @@ the style of body text. Display faces are a site decision for the redo (§3.8).
 ## 9a. Words: one per concept (v1.0.23)
 
 Every surface (menus, the island, the main window, Settings, onboarding, the Tauri app, the review page, the phone apps,
-README and the guide) uses the word in this table and nothing else for the concept. Capability names are
+README and the guide) uses the word in this table and nothing else for the concept. Newer Team Cloud, sharing and
+recording-split terms live in `docs/design/copy.md` (Agreed terms). Capability names are
 `feature.<id>` in `Home.strings`. `tests/test_ui_copy.py` (`OneWordPerConcept`) holds the variants that lost.
 
 | Concept | zh | en | Not |
@@ -742,7 +743,7 @@ README and the guide) uses the word in this table and nothing else for the conce
 | Places | 待处理 · 进行中 · 未归类 · 全部事项 | Inbox · In Progress · Unassigned · All Items | 收件箱, 未分类 |
 | Projects | 项目 | project | |
 | The hand-off | 复制指令给 Agent | Copy instruction for agent | Start in Blurt, 交给你的 Agent (as the action's name) |
-| Cards / a recording into items | 整理 | organize | 归纳; "process" only inside the quoted phrase 「处理我录的视频」 / "Process my Blurt recordings" |
+| Cards / a recording into items | 整理 | organize | 归纳; "process" only inside the quoted phrase 「处理我录的视频」 / "Process my Yapper recordings" |
 | Phone, the relay | 手机 · 中转 | phone · relay | 设备 (except "both devices"), 中继, 链路 |
 | Speech / polish models | 模型 · 润色 | model · polish | 引擎 (except 火山引擎, a company) |
 | Fn and its stand-ins | 听写键 | dictation key | 听写快捷键 |

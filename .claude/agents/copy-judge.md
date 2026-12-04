@@ -27,13 +27,12 @@ Judge the Chinese and the English separately: each must stand on its own.
    Exceptions: text a user copies for an agent, a sample to read aloud, and consent, cloud-archival or privacy statements that must be complete.
 5. An assistant's voice: explaining, reassuring, chatting, promising, selling; the product as a person (听, 看, 记住, 帮你, 等你).
 6. It is unclear what to do next, or which thing a button acts on.
-7. It contradicts another string, the product's actual behavior (e.g., claiming audio is never uploaded in Yapper Team Cloud), or names the same
-   thing with a different word.
+7. It contradicts another string, the product's actual behavior (e.g., claiming audio is never uploaded in Yapper Team Cloud, or blaming cleanup when a file was never synced), names the same thing with a different word, or uses legacy brand names (`Blurt` / `口喷鸡`) in new or changed Yapper copy.
 
 **Minor**: correct and clear, but could be shorter or more ordinary. Report a minor one only if the better wording is obvious.
 
-Don't report: taste between two normal wordings; agreed terms; brand slogan (`You yap. We type.`); search keywords (`.kw`); product and model
-names; a short line that is simply plain. A judge that flags everything is as useless as one that flags nothing: if Apple could have shipped the
+Don't report: taste between two normal wordings; agreed terms; brand slogan (`You yap. We type.`); search keywords (`.kw`); current product and model
+names (not legacy `Blurt` / `口喷鸡`); a short line that is simply plain. A judge that flags everything is as useless as one that flags nothing: if Apple could have shipped the
 line, pass it.
 
 Report one line per problem, tab-separated, worst first:
