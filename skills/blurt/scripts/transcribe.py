@@ -3306,33 +3306,57 @@ def structure_note(text: str) -> str | None:
     return out or None
 
 
+def _run_shots_asr(session: Path, a, *, latest: dict | None = None) -> tuple[list[dict], str, float]:
+    """Transcribe any non-deleted shots in `session/shots.jsonl` that have a voice wav and lack a `"said"` string.
+    Returns (done_list, backend_name, elapsed_seconds)."""
+    latest = read_shots(session) if latest is None else latest
+    todo = [(n, rec, wav) for n, rec in latest.items()
+            if not rec.get("deleted") and (wav := shot_voice(session, n, rec))
+            and (a.force or rec.get("said") is None)]
+    t0 = time.time()
+    if not todo:
+        return [], resolve_backend(a, "note"), 0.0
+    name = resolve_backend(a, "note")
+    done = []
+    with AsrSlot(limits()["max_concurrent"]):
+        backend = make_backend(name, a, "batch")
+        workers = 1 if name in LOCAL else a.concurrency
+        for n, rec, wav in todo:
+            results, _, _ = transcribe_track(load_audio(wav), backend, name, workers, quiet=True)
+            said = " ".join(r[2] for r in sorted(results, key=lambda r: r[0]) if r[2]).strip()
+            upd = {"said": said}
+            if rec.get("structure"):
+                # a Structured note (⇧ while it listened): its note is the structured text and the transcript stays
+                # as said_raw, as the app keeps it. No polish model: the transcript, and said_raw cleared — a
+                # stale one from an earlier pass would sit next to a note it no longer matches
+                s = structure_note(said)
+                upd = {"said": s, "said_raw": said} if s and s != said else {"said": said, "said_raw": None}
+            # an update line with the same n (full record + "said"); later lines win — docs/design/snap-and-live.md
+            with open(session / "shots.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({**rec, **upd}, ensure_ascii=False) + "\n")
+            done.append({"n": n, **upd})
+    return done, name, round(time.time() - t0, 1)
+
+
+def transcribe_pending_shots(session: Path, a) -> list[dict]:
+    """Fallback for screen recordings that have in-recording snaps with voice memos not yet transcribed into
+    `shots.jsonl` (e.g. client ASR timed out or was skipped when the recording ended)."""
+    if not (session / "shots.jsonl").exists():
+        return []
+    latest = read_shots(session)
+    if not any(not rec.get("deleted") and shot_voice(session, n, rec) and (a.force or rec.get("said") is None)
+               for n, rec in latest.items()):
+        return []
+    throttle("batch", a.threads)
+    done, _, _ = _run_shots_asr(session, a, latest=latest)
+    return done
+
+
 def transcribe_shots(session: Path, a) -> None:
     latest = read_shots(session)
-    todo = [(n, rec, wav) for n, rec in latest.items()
-            if (wav := shot_voice(session, n, rec)) and (a.force or "said" not in rec)]
-    name = resolve_backend(a, "note")
-    t0 = time.time()
-    done = []
-    if todo:
-        with AsrSlot(limits()["max_concurrent"]):
-            backend = make_backend(name, a, "batch")
-            workers = 1 if name in LOCAL else a.concurrency
-            for n, rec, wav in todo:
-                results, _, _ = transcribe_track(load_audio(wav), backend, name, workers, quiet=True)
-                said = " ".join(r[2] for r in sorted(results, key=lambda r: r[0]) if r[2]).strip()
-                upd = {"said": said}
-                if rec.get("structure"):
-                    # a Structured note (⇧ while it listened): its note is the structured text and the transcript stays
-                    # as said_raw, as the app keeps it. No polish model: the transcript, and said_raw cleared — a
-                    # stale one from an earlier pass would sit next to a note it no longer matches
-                    s = structure_note(said)
-                    upd = {"said": s, "said_raw": said} if s and s != said else {"said": said, "said_raw": None}
-                # an update line with the same n (full record + "said"); later lines win — docs/design/snap-and-live.md
-                with open(session / "shots.jsonl", "a", encoding="utf-8") as fh:
-                    fh.write(json.dumps({**rec, **upd}, ensure_ascii=False) + "\n")
-                done.append({"n": n, **upd})
+    done, name, elapsed = _run_shots_asr(session, a, latest=latest)
     print(json.dumps({"session": str(session), "mode": "shots", "shots": len(latest), "transcribed": len(done),
-                      "backend": name, "elapsed_seconds": round(time.time() - t0, 1), "said": done},
+                      "backend": name, "elapsed_seconds": elapsed, "said": done},
                      ensure_ascii=False, indent=2))
 
 
@@ -3359,8 +3383,10 @@ def cmd_run(a):
         files = [str(out / "transcript.json"), str(out / "transcript.txt")]
         if not (out / "transcript.txt").exists():
             files = write_transcript(out, data)
+        shots_done = transcribe_pending_shots(src.parent, a)
         print("transcript was already made during the recording (live/); --force redoes it", file=sys.stderr, flush=True)
-        return print_summary(data, files, live=True)
+        extra = {"live": True, **({"shots_transcribed": len(shots_done)} if shots_done else {})}
+        return print_summary(data, files, **extra)
 
     name = resolve_backend(a, "batch")
     throttle("batch", a.threads)
@@ -3389,7 +3415,9 @@ def cmd_run(a):
     data = build_transcript(src.name, name, backend, a, duration, speech, blank, results, time.time() - t0)
     if data.get("warning"):
         print("warning: " + data["warning"], file=sys.stderr, flush=True)
-    print_summary(data, write_transcript(out, data))
+    shots_done = transcribe_pending_shots(src.parent, a)
+    extra = {"shots_transcribed": len(shots_done)} if shots_done else {}
+    print_summary(data, write_transcript(out, data), **extra)
 
 
 # --- voice notes: the fast path and the warm server

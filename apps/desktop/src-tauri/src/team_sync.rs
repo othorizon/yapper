@@ -883,32 +883,41 @@ async fn upload_local_attachments(item: &Value) -> Result<Vec<Value>, String> {
     let mut result = Vec::new();
     let mut seen_file_ids = HashSet::new();
 
+    async fn upload_file_id(path: &Path, category: &str) -> Result<Option<String>, String> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let sha = team_cloud::sha256_hex(path).map_err(|e| e.message)?;
+        let cached = inner().read().ok().and_then(|g| g.uploaded_files.get(&sha).cloned());
+        if let Some(fid) = cached.filter(|s| !s.is_empty()) {
+            return Ok(Some(fid));
+        }
+        let up = team_cloud::upload_file_direct(path, category)
+            .await
+            .map_err(|e| e.message)?;
+        {
+            let mut guard = inner().write().unwrap_or_else(|e| e.into_inner());
+            guard.uploaded_files.insert(sha, up.file_id.clone());
+            save_ledger(&guard);
+        }
+        Ok(Some(up.file_id))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn upload_one(
         path: &Path,
         category: &str,
         kind: &str,
         caption: Option<&str>,
         time_sec: Option<f64>,
+        text: Option<&str>,
+        note: Option<&str>,
+        voice_file_id: Option<&str>,
         seen: &mut HashSet<String>,
         out: &mut Vec<Value>,
     ) -> Result<(), String> {
-        if !path.exists() {
+        let Some(file_id) = upload_file_id(path, category).await? else {
             return Ok(());
-        }
-        let sha = team_cloud::sha256_hex(path).map_err(|e| e.message)?;
-        let cached = inner().read().ok().and_then(|g| g.uploaded_files.get(&sha).cloned());
-        let file_id = if let Some(fid) = cached.filter(|s| !s.is_empty()) {
-            fid
-        } else {
-            let up = team_cloud::upload_file_direct(path, category)
-                .await
-                .map_err(|e| e.message)?;
-            {
-                let mut guard = inner().write().unwrap_or_else(|e| e.into_inner());
-                guard.uploaded_files.insert(sha, up.file_id.clone());
-                save_ledger(&guard);
-            }
-            up.file_id
         };
         if !seen.insert(file_id.clone()) {
             return Ok(());
@@ -923,7 +932,16 @@ async fn upload_local_attachments(item: &Value) -> Result<Vec<Value>, String> {
             att["caption"] = json!(c);
         }
         if let Some(t) = time_sec.filter(|&v| v > 0.0) {
-            att["time_sec"] = json!(t);
+            att["t"] = json!(t);
+        }
+        if let Some(tx) = text.map(str::trim).filter(|s| !s.is_empty()) {
+            att["text"] = json!(tx);
+        }
+        if let Some(nt) = note.map(str::trim).filter(|s| !s.is_empty()) {
+            att["note"] = json!(nt);
+        }
+        if let Some(vfid) = voice_file_id.filter(|s| !s.is_empty()) {
+            att["voice_file_id"] = json!(vfid);
         }
         out.push(att);
         Ok(())
@@ -953,17 +971,37 @@ async fn upload_local_attachments(item: &Value) -> Result<Vec<Value>, String> {
             let abs = resolve_path(p);
             let cap = f.get("caption").and_then(Value::as_str);
             let t = f.get("t").and_then(Value::as_f64);
-            upload_one(&abs, "screenshot", "frame", cap, t, &mut seen_file_ids, &mut result).await?;
+            let text = f.get("text").and_then(Value::as_str);
+            let note = f.get("note").and_then(Value::as_str);
+            let voice_fid = if let Some(vp) = f.get("voice").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                let vabs = resolve_path(vp);
+                upload_file_id(&vabs, "voice_memo").await?
+            } else {
+                None
+            };
+            upload_one(
+                &abs,
+                "screenshot",
+                "frame",
+                cap,
+                t,
+                text,
+                note,
+                voice_fid.as_deref(),
+                &mut seen_file_ids,
+                &mut result,
+            )
+            .await?;
         }
     }
     if let Some(clip) = item.get("clip").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         let abs = resolve_path(clip);
         let t = item.pointer("/time/start").and_then(Value::as_f64);
-        upload_one(&abs, "item_media", "clip", None, t, &mut seen_file_ids, &mut result).await?;
+        upload_one(&abs, "item_media", "clip", None, t, None, None, None, &mut seen_file_ids, &mut result).await?;
     }
     if let Some(voice) = item.pointer("/source/voice").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         let abs = resolve_path(voice);
-        upload_one(&abs, "voice_memo", "voice", None, None, &mut seen_file_ids, &mut result).await?;
+        upload_one(&abs, "voice_memo", "voice", None, None, None, None, None, &mut seen_file_ids, &mut result).await?;
     }
     if let Some(atts) = item.get("attachments").and_then(Value::as_array) {
         for a in atts {
@@ -987,7 +1025,7 @@ async fn upload_local_attachments(item: &Value) -> Result<Vec<Value>, String> {
                 "item_media"
             };
             let kind = if cat == "voice_memo" { "voice" } else { "file" };
-            upload_one(path, cat, kind, None, None, &mut seen_file_ids, &mut result).await?;
+            upload_one(path, cat, kind, None, None, None, None, None, &mut seen_file_ids, &mut result).await?;
         }
     }
 
@@ -1577,8 +1615,24 @@ async fn download_frame_previews(app: &AppHandle, item: &Value) -> Vec<Value> {
             if let Some(cap) = att["caption"].as_str().filter(|s| !s.is_empty()) {
                 frame["caption"] = json!(cap);
             }
-            if let Some(t) = att["time_sec"].as_f64().filter(|&v| v > 0.0) {
+            if let Some(t) = att["t"].as_f64().or_else(|| att["time_sec"].as_f64()).filter(|&v| v > 0.0) {
                 frame["t"] = json!(t);
+            }
+            if let Some(tx) = att["text"].as_str().filter(|s| !s.is_empty()) {
+                frame["text"] = json!(tx);
+            }
+            if let Some(nt) = att["note"].as_str().filter(|s| !s.is_empty()) {
+                frame["note"] = json!(nt);
+            }
+            if let Some(vfid) = att["voice_file_id"].as_str().filter(|s| !s.is_empty()) {
+                let vdest = dir.join(format!("{vfid}.wav"));
+                if !vdest.exists() {
+                    let _ = team_cloud::download_file(vfid, &vdest).await;
+                }
+                if vdest.exists() {
+                    let _ = app.asset_protocol_scope().allow_file(&vdest);
+                    frame["voice"] = json!(vdest.to_string_lossy());
+                }
             }
             out.push(frame);
         }

@@ -465,20 +465,25 @@ final class TeamSyncStore: ObservableObject {
         var result: [TeamAttachment] = []
         var seenFileIDs = Set<String>()
 
-        func uploadOne(_ url: URL, category: String, kind: String, caption: String? = nil, timeSec: Double? = nil) async throws {
-            guard FileManager.default.fileExists(atPath: url.path) else { return }
+        func uploadFileID(_ url: URL, category: String) async throws -> String? {
+            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
             let sha = try TeamAPI.sha256Hex(of: url)
-            let fid: String
             if let cached = uploadedFiles[sha], !cached.isEmpty {
-                fid = cached
-            } else {
-                let uploaded = try await TeamAPI.uploadFileDirect(url: url, category: category)
-                uploadedFiles[sha] = uploaded.fileID
-                fid = uploaded.fileID
+                return cached
             }
+            let uploaded = try await TeamAPI.uploadFileDirect(url: url, category: category)
+            uploadedFiles[sha] = uploaded.fileID
+            return uploaded.fileID
+        }
+
+        func uploadOne(_ url: URL, category: String, kind: String, caption: String? = nil, timeSec: Double? = nil,
+                       text: String? = nil, note: String? = nil, voiceFileID: String? = nil) async throws {
+            guard let fid = try await uploadFileID(url, category: category) else { return }
             guard !seenFileIDs.contains(fid) else { return }
             seenFileIDs.insert(fid)
-            result.append(TeamAttachment(fileID: fid, kind: kind, filename: url.lastPathComponent, caption: caption, timeSec: timeSec))
+            result.append(TeamAttachment(fileID: fid, kind: kind, filename: url.lastPathComponent,
+                                         caption: caption, timeSec: timeSec,
+                                         text: text, note: note, voiceFileID: voiceFileID))
         }
 
         if let frames = item["frames"] as? [[String: Any]] {
@@ -487,7 +492,16 @@ final class TeamSyncStore: ObservableObject {
                 let u = URL(fileURLWithPath: path)
                 let cap = f["caption"] as? String
                 let t = (f["t"] as? NSNumber)?.doubleValue
-                try await uploadOne(u, category: "screenshot", kind: "frame", caption: cap, timeSec: t)
+                let text = (f["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let note = (f["note"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                var voiceFID: String? = nil
+                if let voicePath = f["voice"] as? String, !voicePath.isEmpty {
+                    voiceFID = try await uploadFileID(URL(fileURLWithPath: voicePath), category: "voice_memo")
+                }
+                try await uploadOne(u, category: "screenshot", kind: "frame", caption: cap, timeSec: t,
+                                    text: (text?.isEmpty == false) ? text : nil,
+                                    note: (note?.isEmpty == false) ? note : nil,
+                                    voiceFileID: voiceFID)
             }
         }
         if let clipPath = item["clip"] as? String, !clipPath.isEmpty {
@@ -795,6 +809,17 @@ final class TeamSyncStore: ObservableObject {
                 var frame: [String: Any] = ["path": dest.path]
                 if let cap = att.caption, !cap.isEmpty { frame["caption"] = cap }
                 if let t = att.timeSec, t > 0 { frame["t"] = t }
+                if let text = att.text, !text.isEmpty { frame["text"] = text }
+                if let note = att.note, !note.isEmpty { frame["note"] = note }
+                if let vfid = att.voiceFileID, !vfid.isEmpty {
+                    let vdest = mediaCacheDir.appendingPathComponent("\(vfid).wav")
+                    if !FileManager.default.fileExists(atPath: vdest.path) {
+                        _ = try? await TeamAPI.downloadFile(fileID: vfid, to: vdest)
+                    }
+                    if FileManager.default.fileExists(atPath: vdest.path) {
+                        frame["voice"] = vdest.path
+                    }
+                }
                 out.append(frame)
             }
         }

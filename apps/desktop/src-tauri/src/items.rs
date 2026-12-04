@@ -100,6 +100,9 @@ fn collect_paths(items: &Value, session: Option<&std::path::Path>, out: &mut std
     for it in items.as_array().into_iter().flatten() {
         for f in it.get("frames").and_then(Value::as_array).into_iter().flatten() {
             add(f.get("path").unwrap_or(f));
+            if let Some(v) = f.get("voice") {
+                add(v);
+            }
         }
         match it.get("attachments") {
             Some(Value::Array(a)) => a.iter().for_each(&mut add),
@@ -523,13 +526,15 @@ mod tests {
     fn a_page_may_reveal_only_what_its_doc_names() {
         let c = DocCache::default();
         let doc = json!({"items": [
-            {"uid": "u1", "frames": [{"path": "/s/p/.blurt/assets/u1/a.png"}], "attachments": ["/Users/ana/Documents/Spec V2.pdf", r"C:\Users\Ana\clip.mp4"],
+            {"uid": "u1", "frames": [{"path": "/s/p/.blurt/assets/u1/a.png", "voice": "/s/p/.blurt/assets/u1/voice-1.wav"}], "attachments": ["/Users/ana/Documents/Spec V2.pdf", r"C:\Users\Ana\clip.mp4"],
              "source": {"session": "/s/p/.blurt/sessions/x"}, "title": "/etc/passwd", "details": "/etc/hosts"},
         ]});
         c.note_files(&json!({"project": "p"}), &doc);
         assert!(c.listed("/Users/ana/Documents/Spec V2.pdf"));
         assert!(c.listed(r"c:\users\ana\CLIP.mp4") && c.listed("C:/Users/Ana/clip.mp4"));
-        assert!(c.listed("/s/p/.blurt/assets/u1/a.png") && c.listed("/s/p/.blurt/sessions/x/"));
+        assert!(c.listed("/s/p/.blurt/assets/u1/a.png")
+            && c.listed("/s/p/.blurt/assets/u1/voice-1.wav")
+            && c.listed("/s/p/.blurt/sessions/x/"));
         // only the fields that name files: a title or the details never do
         assert!(!c.listed("/etc/passwd") && !c.listed("/etc/hosts") && !c.listed("/Users/ana/Documents"));
         // a later doc for the same scope replaces what it named (an attachment removed is no longer revealable)

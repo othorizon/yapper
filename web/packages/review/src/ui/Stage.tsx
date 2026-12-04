@@ -3,6 +3,7 @@ import { StatusRing } from "@blurt/ui/react";
 import type { DragRect } from "../host";
 import type { Media, ReviewStore } from "../store";
 import { Icon } from "./Icon";
+import { VoiceCard } from "./Inspector";
 import { Thinking } from "./TopBar";
 import { cx, useStore } from "./ctx";
 
@@ -265,6 +266,37 @@ export function OriginalRecordingBar() {
   );
 }
 
+/** Per-screenshot note & voice memo card shown directly beneath the active frame when that screenshot carries its own
+    typed remark (`text`), voice transcript (`note`), or voice audio (`voice`). Ordinary extracted frames render nothing. */
+function FrameNoteCard({ m, centered = false }: { m: Media | undefined; centered?: boolean }) {
+  const s = useStore();
+  if (!m || m.kind !== "img") return null;
+  const typed = (m.text || "").trim();
+  const note = (m.note || "").trim();
+  const voice = (m.voice || "").trim();
+  if (!typed && !note && !voice) return null;
+  const hasVoice = Boolean(voice);
+  const at = m.t != null ? s.t("media.at", { time: s.clock(m.t) }) : null;
+  return (
+    <div className={cx("att-note", centered && "in-stage")} data-testid="frame-note">
+      <div className="att-note-h">
+        <Icon name={hasVoice ? "mic" : "document"} size={13} className="mic-ic" />
+        <span>{s.t("media.shot_note")}</span>
+        {at && <span className="att-note-t">{at}</span>}
+      </div>
+      {typed && (note || hasVoice) ? (
+        <div className="att-note-typed" data-testid="frame-note-typed">
+          {s.t("media.shot_note.typed", { text: typed })}
+        </div>
+      ) : typed ? (
+        <p className="att-note-body" data-testid="frame-note-body">{typed}</p>
+      ) : null}
+      {note && <p className="att-note-body" data-testid="frame-note-body">{note}</p>}
+      {hasVoice && <VoiceCard key={voice} rel={voice} compact />}
+    </div>
+  );
+}
+
 /** The item's pictures inline in the detail document (item mode), the way an attachment sits in an issue: one card on
     the page's own ground, at most ~260 pt tall, a hairline and r 8. Over the picture: where it is in the recording
     (bottom left) and, on hover or focus, Quick Look / Show in Finder / Download (top right). A click opens Quick Look
@@ -342,6 +374,7 @@ export function Attachment() {
         )}
       </div>
       {m.cap ? <p className="att-cap">{m.cap}</p> : null}
+      <FrameNoteCard m={m} />
       {items.length >= 2 && (
         <div className="strip att-strip scroll">
           {items.map((x, n) =>
@@ -349,6 +382,11 @@ export function Attachment() {
               <button key={x.src} className={cx("th", n === k && "on", s.fresh.has(x.src) && "fresh")} data-m={n} data-rel={x.rel} onClick={() => s.selectMedia(x.src)}
                 aria-label={x.label} aria-pressed={n === k}>
                 <img src={x.src} alt="" />
+                {x.voice && (
+                  <span className="th-mic" title={s.t("media.shot_note.voice_badge")} aria-hidden="true">
+                    <Icon name="mic" size={10} />
+                  </span>
+                )}
                 <span className="lbl">{x.label}</span>
               </button>
             ) : x.kind === "wait" ? (
@@ -389,11 +427,13 @@ export function Slide() {
                 <Caption m={items[k]} over />
               </div>
               {items[k]?.cap ? <p className="cap-t">{items[k].cap}</p> : null}
+              <FrameNoteCard m={items[k]} centered />
             </>
           ) : (
             <>
               <MediaBox items={items} k={k} />
               <Caption m={items[k]} />
+              <FrameNoteCard m={items[k]} centered />
             </>
           )}
           {items.length >= 2 && (
@@ -402,6 +442,11 @@ export function Slide() {
                 m.kind === "img" ? (
                   <button key={m.src} className={cx("th", n === k && "on", s.fresh.has(m.src) && "fresh")} data-m={n} data-rel={m.rel} onClick={() => s.selectMedia(m.src)}>
                     <img src={m.src} alt="" />
+                    {m.voice && (
+                      <span className="th-mic" title={s.t("media.shot_note.voice_badge")} aria-hidden="true">
+                        <Icon name="mic" size={10} />
+                      </span>
+                    )}
                     <span className="lbl">{m.label}</span>
                   </button>
                 ) : m.kind === "wait" ? (

@@ -140,6 +140,7 @@ T = {
         "said": "They said", "summary": "Summary", "why": "Why", "inspired_by": "Inspired by", "actual": "Actual",
         "expected": "Expected", "done_when": "Done when", "steps": "Steps", "details": "Details", "next_steps": "Next steps",
         "open_questions": "Open questions", "answer": "Their answer", "code": "Suspected code", "frame": "Frame", "clip": "Video clip", "span": "Recording span", "files": "Files", "missing": "not found",
+        "shot_note": "Screenshot note", "typed_note": "Typed note", "voice": "Voice note",
         "module": "module", "project": "project",
         "kind": {"issue": "issue", "idea": "idea", "note": "note", "task": "task"},
         "severity": {},
@@ -174,6 +175,7 @@ T = {
         "said": "原话", "summary": "概要", "why": "为什么", "inspired_by": "灵感来源", "actual": "实际效果",
         "expected": "预期效果", "done_when": "完成标准", "steps": "复现步骤", "details": "详情", "next_steps": "下一步", "open_questions": "待定问题",
         "answer": "用户的回答", "code": "疑似代码位置", "frame": "截图", "clip": "视频片段", "span": "录屏区间", "files": "文件", "missing": "找不到", "module": "模块", "project": "项目",
+        "shot_note": "截图备注", "typed_note": "文字备注", "voice": "语音备注",
         "kind": {"issue": "问题", "idea": "想法", "note": "笔记", "task": "待办"},
         "severity": {"critical": "严重", "high": "高", "medium": "中", "low": "低"},
         "instr_one": "请处理 {id}，详情和截图见 {path}。开始和做完时用 blurt MCP 工具 mark_fixed 报告；调用失败就运行说明里的命令。",
@@ -317,7 +319,24 @@ def render_item(
         if cap:
             label += f" — {cap}"
         target = url_map.get(real(p)) if url_map is not None else None
-        parts.append(f"![{label}]({target or _link(p)})")
+        frame_block = [f"![{label}]({target or _link(p)})"]
+        ftext = _text(f.get("text"))
+        fnote = _text(f.get("note"))
+        if ftext:
+            frame_block.append(f"- {t['typed_note']}: {ftext}")
+        if fnote:
+            frame_block.append(f"> {t['shot_note']}: {fnote}")
+        vref = f.get("voice")
+        if isinstance(vref, str) and vref.strip():
+            vp = Path(vref)
+            if not vp.is_absolute() and it.get("store"):
+                vp = Path(it["store"]) / vp
+            vtarget = url_map.get(real(vp)) if url_map is not None else None
+            if vtarget:
+                frame_block.append(f"- {t['voice']}: {vtarget}")
+            elif vp.is_file():
+                frame_block.append(f"- {t['voice']}: `{vp}`")
+        parts.append("\n".join(frame_block))
     return "\n\n".join(parts)
 
 
@@ -436,8 +455,14 @@ def front_matter(text: str) -> dict:
 def _referenced_files(items: list[dict]) -> list[Path]:
     paths = {}
     for it in items:
-        for path, _ in frames_of(it, include_archived=True):
+        for path, f in frames_of(it, include_archived=True):
             paths[real(path)] = None
+            vref = f.get("voice")
+            if isinstance(vref, str) and vref.strip():
+                vp = Path(vref)
+                if not vp.is_absolute() and it.get("store"):
+                    vp = Path(it["store"]) / vp
+                paths[real(vp)] = None
         clip_ref = it.get("clip")
         if isinstance(clip_ref, str) and clip_ref:
             cp = Path(clip_ref)

@@ -462,6 +462,21 @@ body {
   background: linear-gradient(transparent, rgba(0, 0, 0, 0.75));
   text-align: center;
 }
+.th .th-mic {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(18, 18, 22, 0.72);
+  backdrop-filter: blur(6px);
+  color: var(--brand);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.15);
+  pointer-events: none;
+}
 .th.vid {
   width: auto;
   padding: 0 14px;
@@ -2560,6 +2575,86 @@ html.mode-item[data-host="macos"] body,
   margin: 6px 0 0;
   font-size: 12px;
   color: var(--mute);
+}
+.att-note {
+  margin-top: 10px;
+  max-width: 560px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px 11px;
+  background: var(--panel);
+  text-align: left;
+}
+.att-note.in-stage {
+  margin: 10px auto 0;
+  width: min(560px, 100%);
+}
+.att-note-h {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mute);
+  margin-bottom: 6px;
+}
+.att-note-h .mic-ic {
+  color: var(--brand-ink);
+}
+.att-note-t {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+}
+.att-note-typed {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--ink-2);
+  background: var(--panel-2);
+  padding: 2px 8px;
+  border-radius: 5px;
+  margin-bottom: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.att-note-body {
+  margin: 0 0 9px;
+  font-size: 13px;
+  line-height: 1.58;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.att-note-body:last-child {
+  margin-bottom: 0;
+}
+.voice.voice-mini {
+  height: 38px;
+  gap: 10px;
+  padding: 0 8px 0 6px;
+  margin: 0;
+  border-radius: 9px;
+}
+.voice.voice-mini .vplay {
+  width: 28px;
+  height: 28px;
+}
+.voice.voice-mini .vplay .ico {
+  width: 12px;
+  height: 12px;
+}
+.voice.voice-mini .vwave {
+  height: 22px;
+}
+.voice.voice-mini .vtime {
+  font-size: 11.5px;
+}
+.voice.voice-mini .vmore {
+  width: 24px;
+  height: 24px;
 }
 .strip.att-strip {
   margin: 8px 0 0;

@@ -56,6 +56,10 @@ export interface Media {
   rel?: string;
   label: string;
   cap?: string;
+  t?: number | null;
+  text?: string;
+  note?: string;
+  voice?: string;
   start?: number;
   end?: number;
 }
@@ -308,6 +312,10 @@ export class ReviewStore {
       rel: f.path,
       label: f.t != null ? this.clock(f.t) : this.t("media.frame", { n: k + 1 }),
       cap: f.caption,
+      t: f.t,
+      text: f.text,
+      note: f.note,
+      voice: f.voice,
     }));
     if (!m.length && this.data.processing) m.push({ kind: "wait", src: "wait:" + this.key(i), label: "…" });
     if (i.clip) m.push({ kind: "clip", src: this.host.fileUrl(i.clip), rel: i.clip, label: this.t("media.clip") });

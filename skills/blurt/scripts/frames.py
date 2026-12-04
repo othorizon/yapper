@@ -298,6 +298,8 @@ def marks(video: Path) -> dict:
         o = {"n": sh.get("n"), "t": None if t is None else round(t, 2), "file": sh.get("file"),
              "marked": sh.get("marked"), "text": sh.get("text"), "said_note": sh.get("said"),
              "has_voice": bool(sh.get("voice")), "ink": len(sh.get("strokes") or [])}
+        if isinstance(sh.get("voice"), str) and sh["voice"]:
+            o["voice"] = sh["voice"]
         if sh.get("kind") in ("issue", "idea", "note", "task"):
             o["kind"] = sh["kind"]  # the type the user gave it in the note bubble: its item's kind
         if t is not None:
@@ -314,8 +316,21 @@ def marks(video: Path) -> dict:
             "said": said(g[0]["t0"], g[-1]["t"])} for m, g in groups.items()]
     ev = load_events(video)
     mk = [{"t": round(e["t"], 2), "said": said(e["t"], e["t"])} for e in ev if e.get("type") == "marker"]
-    sn = [snap({**shots.get(e.get("n"), {}), "n": e.get("n"), "file": shots.get(e.get("n"), {}).get("file", e.get("file"))}, e["t"])
-          for e in ev if e.get("type") == "snap" and not shots.get(e.get("n"), {}).get("deleted")]
+    sn = []
+    seen_snaps: set = set()
+    for e in ev:
+        if e.get("type") != "snap":
+            continue
+        n = e.get("n")
+        sh = shots.get(n, {})
+        if sh.get("deleted"):
+            continue
+        if n is not None:
+            seen_snaps.add(n)
+        sn.append(snap({**sh, "n": n, "file": sh.get("file", e.get("file"))}, e["t"]))
+    for n, sh in sorted(shots.items()):
+        if n not in seen_snaps and not sh.get("deleted"):
+            sn.append(snap(sh, sh.get("t")))
     return {"marks": out, "markers": mk, "snaps": sn}
 
 

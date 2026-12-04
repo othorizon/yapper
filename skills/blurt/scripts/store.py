@@ -229,6 +229,15 @@ def render(item: dict) -> str:
             alt = " · ".join(x for x in (str(f.get("caption") or "").replace("[", "(").replace("]", ")"), _fmt_t(f.get("t"))) if x)
             target = f["path"] if os.path.isabs(f["path"]) else "../" + f["path"]
             lines.append(f"![{alt}](<{target}>)" if " " in target else f"![{alt}]({target})")
+            ftext = f.get("text").strip() if isinstance(f.get("text"), str) else ""
+            fnote = f.get("note").strip() if isinstance(f.get("note"), str) else ""
+            for part in (ftext, fnote):
+                if part:
+                    lines.extend("> " + ln if ln else ">" for ln in _escape(part).split("\n"))
+            if isinstance(f.get("voice"), str) and f["voice"].strip():
+                vtarget = f["voice"] if os.path.isabs(f["voice"]) else "../" + f["voice"]
+                vlabel = "语音备注" if zh else "Voice note"
+                lines.append(f"[{vlabel}](<{vtarget}>)" if " " in vtarget else f"[{vlabel}]({vtarget})")
         blocks.append(f"## {FRAMES_HEADINGS[1] if zh else FRAMES_HEADINGS[0]}\n\n" + "\n".join(lines))
     return "\n".join(out) + "\n" + "".join("\n" + b + "\n" for b in blocks)
 

@@ -79,6 +79,12 @@
 - 这张截图属于这段录屏：写进录屏 session 的 `shots/NNN.png` 和 `shots.jsonl`（`t` = 视频时间，`text` / `voice` / `said`，
   `project` = 这段录屏要去的项目，备注框的「去处」可以改），`events.jsonl` 里一行 `{"type":"snap","via":"picker"}`。
   所以 `frames.py marks` 能列出它，整理时 agent 用它的备注生成条目。它不单独归档（`Snapper.settled` 对录屏里的截图只取文字）。
+- **2026-12-04 补齐（录屏截图语音备注全链路）**：
+  - 停止录屏收尾：Windows / Linux（`capture.rs` / `snap.rs`）与 macOS 一致，停止录屏时自动提交仍打开的备注气泡，并在触发整理前等待 `shots.jsonl` / `shots/NNN.wav` 落盘（最多 8 秒）。
+  - 转写兜底：`transcribe.py run` 处理录屏 session 时，除主音轨外，若 `shots.jsonl` 存在未删除且缺少有效 `"said"`（含 `"said": null`）的 `shots/*.wav`，自动补跑 `transcribe_shots()` 写回 `"said"`。
+  - 帧级存储与自动回填：`items.py` 在 `ingest` / `set-frames` / `patch` 导入来自录屏 session `shots/NNN[.marked].png` 的帧时，自动从 `shots.jsonl` 回填该帧的 `t`、打字备注 `text`、语音转写 `note` 与音频 `voice`（导入到 `assets/<uid>/voice-*.wav`，跨项目移动与编辑自动保持相对路径；独立截图 `captures.py` 不受影响）。
+  - 详情页与审核页展示：`@blurt/review`（详情页 `Attachment` 与审核页 `Slide` 同步支持）在带语音备注的缩略图右上角显示麦克风角标；切到该帧时，在主图下方内嵌「截图备注」卡片（展示打字备注条、语音转写文本与紧凑波形播放器），普通抽帧保持原样零干扰。
+  - 下游同步与交接：本地 Handoff（`handoff.py`）、本地导出包（`export_local.py`）、Markdown 正文渲染（`store.py`）以及 Team Cloud 双向同步（Go `AttachmentRef` 增加可选 `text` / `note` / `voice_file_id`、ACL 支持 `voice_file_id`、Swift `TeamSyncStore` 与 Rust `team_sync.rs` 上传/下载帧音频并经 `items.py cloud-mirror` 落盘）全部贯通。
 - 卡片：录屏期间挂在绳子上（`Shot.hangs`，只在内存里），菜单里没有「移到 / 整理」，写着「随这段录屏一起整理」；录屏结束时离开绳子。
   结束时还开着的备注先保存；还在转写的语音备注最多等 8 秒（`Snapper.takeEnded`），再交给整理。
 - 语音备注和录屏同时用麦克风：录屏的音轨（macOS 15 起 ScreenCaptureKit 的麦克风输出，更早是 AVCaptureSession）和备注的

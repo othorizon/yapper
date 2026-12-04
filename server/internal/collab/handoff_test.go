@@ -186,3 +186,66 @@ func TestRenderCloudHandoffClipAndTimeAndPrivacySanitize(t *testing.T) {
 		t.Fatalf("expected owner to retain source_video_file_id")
 	}
 }
+
+func TestRenderCloudHandoffIncludesFrameNoteAndVoice(t *testing.T) {
+	ownerID := uuid.New()
+	it := &Item{
+		ID:         "01JSHOTVOICE00000000000001",
+		OwnerID:    ownerID,
+		ItemCode:   "YP-42",
+		Kind:       "issue",
+		State:      "todo",
+		Permission: "owner",
+		Title:      "Low contrast Save button",
+	}
+	atts := map[string][]resolvedAttachment{
+		it.ID: {
+			{
+				Ref: AttachmentRef{
+					FileID:      "FSHOT1",
+					Kind:        "frame",
+					Filename:    "1.marked.png",
+					TimeSec:     14.0,
+					Text:        "保存后未关闭",
+					Note:        "这个保存按钮在深色模式下几乎看不清",
+					VoiceFileID: "FVOICE1",
+				},
+				Filename:      "1.marked.png",
+				ContentType:   "image/png",
+				URL:           "https://oss.example.com/get/FSHOT1?sig=1",
+				VoiceURL:      "https://oss.example.com/get/FVOICE1?sig=2",
+				VoiceFilename: "voice-1.wav",
+			},
+		},
+	}
+	apiInfo := handoffAPIInfo{
+		BaseURL:        "https://yapper.example.com",
+		Token:          "blt_ho_shotvoice123456",
+		TokenExpiresAt: "2026-12-05T12:00:00Z",
+		AllowWrite:     true,
+	}
+
+	zh := renderCloudHandoff([]*Item{it}, atts, "zh", "2026-12-04T12:00:00Z", ownerID, apiInfo)
+	for _, want := range []string{
+		"![截图 1 · 0:14](https://oss.example.com/get/FSHOT1?sig=1)",
+		"- 文字备注: 保存后未关闭",
+		"> 截图备注: 这个保存按钮在深色模式下几乎看不清",
+		"- 语音备注: https://oss.example.com/get/FVOICE1?sig=2",
+	} {
+		if !strings.Contains(zh, want) {
+			t.Fatalf("zh frame note handoff missing %q:\n%s", want, zh)
+		}
+	}
+
+	en := renderCloudHandoff([]*Item{it}, atts, "en", "2026-12-04T12:00:00Z", ownerID, apiInfo)
+	for _, want := range []string{
+		"![Frame 1 · 0:14](https://oss.example.com/get/FSHOT1?sig=1)",
+		"- Typed note: 保存后未关闭",
+		"> Screenshot note: 这个保存按钮在深色模式下几乎看不清",
+		"- Voice note: https://oss.example.com/get/FVOICE1?sig=2",
+	} {
+		if !strings.Contains(en, want) {
+			t.Fatalf("en frame note handoff missing %q:\n%s", want, en)
+		}
+	}
+}

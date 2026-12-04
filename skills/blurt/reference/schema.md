@@ -22,7 +22,7 @@ from then on every change goes through `items.py`.
       "title": "登录按钮点击后无响应",
       "quote": "这个登录按钮点了之后没有任何反应…",   // what the user said (lightly cleaned)
       "time": {"start": 12.4, "end": 30.1},  // seconds in the recording (null for screenshots)
-      "frames": [{"path": "frames/I-001-1.jpg", "t": 14.2, "caption": "…"}],   // relative to the session; first = primary
+      "frames": [{"path": "frames/I-001-1.jpg", "t": 14.2, "caption": "…"}],   // relative to the session; first = primary; shots from shots.jsonl also carry optional "text" (typed), "note" (voice transcript), "voice" (audio file)
       "clip": "clips/I-001.mp4",          // optional
       "source": {"url": "https://…", "app": "Chrome"},   // optional: where it was seen (read it off the frame)
       "tags": ["登录"],

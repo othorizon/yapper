@@ -79,11 +79,28 @@ func (s *Service) presignItemAttachments(ctx context.Context, userID uuid.UUID, 
 			DownloadURL: dlURL,
 			ExpiresAt:   expStr,
 		})
+		var voiceURL, voiceFilename string
+		if vfid := strings.TrimSpace(att.VoiceFileID); vfid != "" {
+			if vURL, vRec, vErr := s.storage.PresignDownloadWithTTL(ctx, userID, vfid, ttl); vErr == nil {
+				voiceURL = vURL
+				voiceFilename = vRec.Filename
+				links = append(links, agentAttachmentLink{
+					FileID:      vfid,
+					Kind:        "voice",
+					Filename:    voiceFilename,
+					ContentType: vRec.ContentType,
+					DownloadURL: vURL,
+					ExpiresAt:   expStr,
+				})
+			}
+		}
 		resolved = append(resolved, resolvedAttachment{
-			Ref:         att,
-			Filename:    fname,
-			ContentType: rec.ContentType,
-			URL:         dlURL,
+			Ref:           att,
+			Filename:      fname,
+			ContentType:   rec.ContentType,
+			URL:           dlURL,
+			VoiceURL:      voiceURL,
+			VoiceFilename: voiceFilename,
 		})
 	}
 	return links, resolved, expStr

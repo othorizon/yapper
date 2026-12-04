@@ -49,10 +49,12 @@ type handoffAPIInfo struct {
 }
 
 type resolvedAttachment struct {
-	Ref         AttachmentRef
-	Filename    string
-	ContentType string
-	URL         string
+	Ref           AttachmentRef
+	Filename      string
+	ContentType   string
+	URL           string
+	VoiceURL      string
+	VoiceFilename string
 }
 
 type handoffCopy struct {
@@ -89,6 +91,8 @@ type handoffCopy struct {
 	span           string
 	files          string
 	voice          string
+	shotNote       string
+	typedNote      string
 	project        string
 	sharedBy       string
 	instrOneWrite  string
@@ -134,6 +138,8 @@ var handoffLocale = map[string]handoffCopy{
 		span:           "Recording span",
 		files:          "Files",
 		voice:          "Voice note",
+		shotNote:       "Screenshot note",
+		typedNote:      "Typed note",
 		project:        "project",
 		sharedBy:       "shared by",
 		instrOneWrite:  "Please handle %s. Details and screenshots are at %s. Download this note and all linked screenshots and attachments to a local folder before %s. Use temporary token %s with %s/api/v1/agent to report progress and results. API usage is at the top of the note. The token is valid until %s.",
@@ -176,7 +182,9 @@ var handoffLocale = map[string]handoffCopy{
 		clip:           "视频片段",
 		span:           "录屏区间",
 		files:          "文件",
-		voice:          "语音",
+		voice:          "语音备注",
+		shotNote:       "截图备注",
+		typedNote:      "文字备注",
 		project:        "项目",
 		sharedBy:       "来自",
 		instrOneWrite:  "请处理 %s，详情和截图见 %s。下载链接将于 %s 过期，请先将说明、截图和附件下载到本地目录再开始工作。开始处理时以及完成后，请使用临时令牌 %s 通过 %s/api/v1/agent 汇报进展，具体接口见说明文档顶部。该令牌有效期至 %s。",
@@ -262,11 +270,28 @@ func (s *Service) CreateHandoff(ctx context.Context, userID uuid.UUID, in Handof
 			if strings.TrimSpace(fname) == "" {
 				fname = rec.Filename
 			}
+			var voiceURL, voiceFilename string
+			if vfid := strings.TrimSpace(att.VoiceFileID); vfid != "" {
+				vURL, vRec, vErr := s.storage.PresignDownloadWithTTL(ctx, userID, vfid, ttl)
+				if vErr != nil {
+					if errors.Is(vErr, storage.ErrFilePending) || errors.Is(vErr, storage.ErrFileNotFound) {
+						return nil, fmt.Errorf("%w: %s", ErrAttachmentsNotReady, vfid)
+					}
+					if errors.Is(vErr, storage.ErrFileForbidden) {
+						return nil, ErrForbidden
+					}
+					return nil, vErr
+				}
+				voiceURL = vURL
+				voiceFilename = vRec.Filename
+			}
 			resolved = append(resolved, resolvedAttachment{
-				Ref:         att,
-				Filename:    fname,
-				ContentType: rec.ContentType,
-				URL:         dlURL,
+				Ref:           att,
+				Filename:      fname,
+				ContentType:   rec.ContentType,
+				URL:           dlURL,
+				VoiceURL:      voiceURL,
+				VoiceFilename: voiceFilename,
 			})
 		}
 		items = append(items, it)
@@ -661,7 +686,17 @@ func renderCloudHandoffItem(n int, it *Item, atts []resolvedAttachment, lang str
 				capText = strings.NewReplacer("]", ")", "[", "(", "\n", " ").Replace(capText)
 				label += " — " + capText
 			}
-			frameParts = append(frameParts, fmt.Sprintf("![%s](%s)", label, a.URL))
+			frameLines := []string{fmt.Sprintf("![%s](%s)", label, a.URL)}
+			if typed := strings.TrimSpace(a.Ref.Text); typed != "" {
+				frameLines = append(frameLines, fmt.Sprintf("- %s: %s", cp.typedNote, typed))
+			}
+			if note := strings.TrimSpace(a.Ref.Note); note != "" {
+				frameLines = append(frameLines, fmt.Sprintf("> %s: %s", cp.shotNote, note))
+			}
+			if vURL := strings.TrimSpace(a.VoiceURL); vURL != "" {
+				frameLines = append(frameLines, fmt.Sprintf("- %s: %s", cp.voice, vURL))
+			}
+			frameParts = append(frameParts, strings.Join(frameLines, "\n"))
 		} else if a.Ref.Kind == "clip" {
 			name := a.Filename
 			if name == "" {

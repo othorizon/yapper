@@ -69,11 +69,14 @@ type Project struct {
 
 // AttachmentRef links an OSS file_id (screenshot, frame, voice memo, attachment) to an item.
 type AttachmentRef struct {
-	FileID   string  `json:"file_id"`
-	Kind     string  `json:"kind,omitempty"` // "frame" | "clip" | "voice" | "file"
-	Filename string  `json:"filename,omitempty"`
-	Caption  string  `json:"caption,omitempty"`
-	TimeSec  float64 `json:"t,omitempty"`
+	FileID      string  `json:"file_id"`
+	Kind        string  `json:"kind,omitempty"` // "frame" | "clip" | "voice" | "file"
+	Filename    string  `json:"filename,omitempty"`
+	Caption     string  `json:"caption,omitempty"`
+	TimeSec     float64 `json:"t,omitempty"`
+	Text        string  `json:"text,omitempty"`
+	Note        string  `json:"note,omitempty"`
+	VoiceFileID string  `json:"voice_file_id,omitempty"`
 }
 
 // Item represents a cloud collaborative Blurt item.

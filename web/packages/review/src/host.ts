@@ -19,6 +19,12 @@ export interface Frame {
   path: string;
   t?: number | null;
   caption?: string;
+  /** typed remark from an in-recording screenshot's note bubble */
+  text?: string;
+  /** voice memo transcript from an in-recording screenshot */
+  note?: string;
+  /** voice memo audio path (relative to store on disk, absolute in v3 doc) */
+  voice?: string;
 }
 /** v2 fix record (read only; v3 files carry `work`) */
 export interface FixRecord {

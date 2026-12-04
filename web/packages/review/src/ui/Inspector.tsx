@@ -224,7 +224,7 @@ export function voiceAudio(i: Item): string | null {
 /** Voice Memos' row for the recording itself: play, the waveform as a scrubber (brand ink: blurt's own capture), the
     length in tabular digits, and a ⋯ menu (Show in Finder, Download). The waveform is read from the wav; until then
     (or where it can't be read) a flat line holds its place — never a made-up shape. */
-function VoiceCard({ rel }: { rel: string }) {
+export function VoiceCard({ rel, compact = false }: { rel: string; compact?: boolean }) {
   const s = useStore();
   const h = s.host;
   const src = h.fileUrl(rel);
@@ -234,6 +234,7 @@ function VoiceCard({ rel }: { rel: string }) {
   const [playing, setPlaying] = useState(false);
   const [peaks, setPeaks] = useState<number[] | null>(null);
   const [gone, setGone] = useState(false);
+  const barCount = compact ? 48 : 72;
   useEffect(() => {
     let off = false;
     const AC = typeof window !== "undefined" ? window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext : undefined;
@@ -246,7 +247,7 @@ function VoiceCard({ rel }: { rel: string }) {
         const data = await ctx.decodeAudioData(await r.arrayBuffer());
         void ctx.close?.();
         const ch = data.getChannelData(0);
-        const N = 72;
+        const N = barCount;
         const step = Math.max(1, Math.floor(ch.length / N));
         const out: number[] = [];
         for (let b = 0; b < N; b++) {
@@ -266,7 +267,7 @@ function VoiceCard({ rel }: { rel: string }) {
     return () => {
       off = true;
     };
-  }, [src]);
+  }, [src, barCount]);
   if (gone) return null;
   const total = dur ?? 0;
   const frac = total > 0 ? Math.min(1, at / total) : 0;
@@ -283,13 +284,13 @@ function VoiceCard({ rel }: { rel: string }) {
     a.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * total;
     setAt(a.currentTime);
   };
-  const bars = peaks ?? Array.from({ length: 72 }, () => 0.08);
+  const bars = peaks ?? Array.from({ length: barCount }, () => 0.08);
   const reveal = h.reveal ? (h.host === "macos" ? s.label("media.reveal_mac") : s.label("media.reveal")) : null;
   const dl = h.download || h.downloadUrl ? s.label("media.download") : null;
   return (
-    <div className={cx("voice", playing && "playing")} id="voiceCard" role="group" aria-label={s.t("voice.label")}>
-      <button className="vplay" id="voicePlay" onClick={toggle} aria-label={s.t(playing ? "voice.pause" : "voice.play")} title={s.t(playing ? "voice.pause" : "voice.play")}>
-        <Icon name={playing ? "pause-fill" : "play-fill"} size={14} />
+    <div className={cx("voice", compact && "voice-mini", playing && "playing")} id={compact ? undefined : "voiceCard"} data-testid={compact ? "frame-voice" : undefined} role="group" aria-label={s.t("voice.label")}>
+      <button type="button" className="vplay" id={compact ? undefined : "voicePlay"} onClick={toggle} aria-label={s.t(playing ? "voice.pause" : "voice.play")} title={s.t(playing ? "voice.pause" : "voice.play")}>
+        <Icon name={playing ? "pause-fill" : "play-fill"} size={compact ? 12 : 14} />
       </button>
       <div className="vwave" onClick={seek} role="slider" aria-label={s.t("voice.position")} aria-valuemin={0}
         aria-valuemax={Math.round(total)} aria-valuenow={Math.round(at)} aria-valuetext={s.clock(at)} tabIndex={-1}>
@@ -300,8 +301,8 @@ function VoiceCard({ rel }: { rel: string }) {
       <span className="vtime">{dur == null ? "" : playing || at > 0 ? `${s.clock(at)} / ${s.clock(total)}` : s.clock(total)}</span>
       {(reveal || dl) && (
         <label className="pick vmore" title={s.t("voice.more")}>
-          <Icon name="more" size={16} />
-          <select id="voiceMore" value="" aria-label={s.t("voice.more")} onChange={(e) => {
+          <Icon name="more" size={compact ? 15 : 16} />
+          <select id={compact ? undefined : "voiceMore"} value="" aria-label={s.t("voice.more")} onChange={(e) => {
             const v = e.target.value;
             e.target.value = "";
             if (v === "reveal") h.reveal?.(rel);

@@ -45,6 +45,7 @@ pub mod portal_linux;
 mod organize;
 
 struct Take {
+    app: AppHandle,
     session: PathBuf,
     project: Option<String>,
     job: Arc<JobWriter>,
@@ -223,15 +224,20 @@ impl Capture {
 
     pub fn control(&self, c: Control) -> Result<(), String> {
         let h = self.handle.lock().unwrap().clone().ok_or("not recording")?;
+        let mut commit_target: Option<(AppHandle, PathBuf)> = None;
         if matches!(c, Control::Stop | Control::VideoOnly | Control::Discard) {
             if let Some(t) = self.take.lock().unwrap().as_mut() {
                 t.video_only |= c == Control::VideoOnly;
+                commit_target = Some((t.app.clone(), t.session.clone()));
                 // what the PC played is complete before record.py reads it
                 #[cfg(windows)]
                 if let Some(l) = t.system.take() {
                     l.stop();
                 }
             }
+        }
+        if let Some((app, session)) = commit_target {
+            snap::commit_for_take(&app, &session);
         }
         let r = h.lock().unwrap().send(c.verb());
         r.map_err(|e| e.to_string())
@@ -397,6 +403,7 @@ impl Capture {
         let (app_ev, app_done, sdir2) = (app.clone(), app.clone(), sdir.clone());
         // the take exists before the recorder does: its first status line ("started") must find it
         *self.take.lock().unwrap() = Some(Take {
+            app: app.clone(),
             session: session.clone(),
             project,
             job: job.clone(),
@@ -749,6 +756,8 @@ fn finished(app: &AppHandle, session: &str, res: Result<StatusEvent, blurt_captu
     island::refresh(app);
     match v["ev"].as_str() {
         Some("stopped") => {
+            // Wait for any in-take snap note bubble / voice note to commit & settle into shots.jsonl before sync/organize.
+            snap::wait_take_settled(app, Path::new(session), Duration::from_secs(8));
             // Persist per-take organize.split into meta.json before organizing starts.
             let split_items = take.as_ref().map(|t| t.split_items).unwrap_or_else(|| {
                 settings::read_config().pointer("/record/split_items").and_then(Value::as_bool).unwrap_or(false)
