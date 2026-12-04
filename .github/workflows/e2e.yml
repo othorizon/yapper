@@ -1,0 +1,424 @@
+name: E2E Verification
+
+# Full offline end-to-end verification with visual screenshot artifacts across 3 independent jobs:
+#   - e2e-admin   (ubuntu-24.04):  PostgreSQL + ci-mock-services (OSS V4 / OIDC / DashScope) + blurt-server + Playwright
+#   - e2e-windows (windows-latest): Real Windows Tauri yapper.exe + tauri-driver + msedgedriver
+#   - e2e-macos   (macos-15):       Real native Yapper.app (BLURT_TEST_COMMANDS=1) + Desktop OIDC PKCE + snapshots
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e-admin:
+    name: E2E Admin & Cloud API (Ubuntu)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: blurt
+          POSTGRES_PASSWORD: blurt_dev_password
+          POSTGRES_DB: blurt_team
+        ports:
+          - 54329:5432
+        options: >-
+          --health-cmd "pg_isready -U blurt -d blurt_team"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.22.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Configure local virtual-hosted OSS alias
+        run: echo "127.0.0.1 test-bucket.oss-local.test oss-local.test" | sudo tee -a /etc/hosts
+
+      - name: Build Admin Portal & embed into server
+        run: |
+          pnpm -C web install --no-frozen-lockfile
+          pnpm -C web --filter @blurt/admin build
+          rm -rf server/internal/webui/dist
+          cp -r web/apps/admin/dist server/internal/webui/dist
+
+      - name: Build blurt-server and ci-mock-services
+        working-directory: server
+        run: |
+          go build -o "$RUNNER_TEMP/blurt-server" ./cmd/blurt-server
+          go build -o "$RUNNER_TEMP/ci-mock-services" ./cmd/ci-mock-services
+
+      - name: Install Playwright Chromium
+        run: pnpm -C web/packages/review exec playwright install --with-deps chromium
+
+      - name: Start mock services, blurt-server, and run Admin E2E
+        run: |
+          "$RUNNER_TEMP/ci-mock-services" \
+            --oss-addr 127.0.0.1:9009 \
+            --oidc-addr 127.0.0.1:9010 \
+            --oidc-issuer http://127.0.0.1:9010 \
+            --dashscope-addr 127.0.0.1:9011 \
+            > "$RUNNER_TEMP/mock-services.log" 2>&1 &
+          MOCK_PID=$!
+
+          PORT=8080 \
+          PUBLIC_BASE_URL=http://127.0.0.1:8080 \
+          DATABASE_URL=postgres://blurt:blurt_dev_password@127.0.0.1:54329/blurt_team?sslmode=disable \
+          DEV_LOCAL_AUTH_ENABLED=true \
+          OIDC_ISSUER_URL=http://127.0.0.1:9010 \
+          OIDC_CLIENT_ID=yapper-ci \
+          OIDC_CLIENT_SECRET=yapper-ci-secret \
+          INITIAL_ADMIN_EMAILS=admin@yapper.local \
+          DASHSCOPE_BASE_URL=http://127.0.0.1:9011/compatible-mode/v1 \
+          DASHSCOPE_API_KEY=sk-ci-mock-key \
+          OSS_REGION=cn-hangzhou \
+          OSS_ENDPOINT=http://oss-local.test:9009 \
+          OSS_BUCKET=test-bucket \
+          OSS_ACCESS_KEY_ID=ak-ci-mock \
+          OSS_ACCESS_KEY_SECRET=sk-ci-mock \
+          "$RUNNER_TEMP/blurt-server" > "$RUNNER_TEMP/blurt-server.log" 2>&1 &
+          SERVER_PID=$!
+
+          trap 'kill $SERVER_PID $MOCK_PID 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 40); do
+            curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1 && break
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:8080/healthz
+
+          SERVER_URL=http://127.0.0.1:8080 \
+          MOCK_OSS_URL=http://127.0.0.1:9009 \
+          SCREENSHOT_DIR="$GITHUB_WORKSPACE/e2e-admin-screenshots" \
+          pnpm -C web/packages/review exec node ../../../tests/e2e/admin_e2e.mjs
+
+      - name: Summarize screenshots
+        if: always()
+        run: |
+          echo "### Admin & Cloud API E2E Screenshots" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f e2e-admin-screenshots/manifest.json ]; then
+            python3 -c 'import json; m=json.load(open("e2e-admin-screenshots/manifest.json")); print("\n".join("- `" + s["file"] + "` — " + s["description"] for s in m["screenshots"]))' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Manifest missing; inspect server logs artifact." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-admin-screenshots
+          path: |
+            e2e-admin-screenshots/
+            ${{ runner.temp }}/blurt-server.log
+            ${{ runner.temp }}/mock-services.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  e2e-windows:
+    name: E2E Desktop (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.22.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            apps/desktop/src-tauri
+            crates/blurt-remote
+
+      - name: Start local PostgreSQL on port 54329
+        shell: pwsh
+        run: |
+          $pgBin = Get-ChildItem "C:\Program Files\PostgreSQL\*\bin\initdb.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 | ForEach-Object { Split-Path $_.FullName -Parent }
+          if (-not $pgBin) {
+            choco install postgresql16 -y --no-progress --params '/Password:blurt_dev_password'
+            $pgBin = Get-ChildItem "C:\Program Files\PostgreSQL\*\bin\initdb.exe" | Select-Object -First 1 | ForEach-Object { Split-Path $_.FullName -Parent }
+          }
+          Write-Host "Using PostgreSQL bin: $pgBin"
+          $pgData = Join-Path $env:RUNNER_TEMP "pgdata"
+          $pgLog = Join-Path $env:RUNNER_TEMP "postgres.log"
+          & "$pgBin\initdb.exe" -D $pgData -U blurt -A trust --encoding=UTF8
+          & "$pgBin\pg_ctl.exe" -D $pgData -l $pgLog -o "-p 54329" start
+          & "$pgBin\createdb.exe" -h 127.0.0.1 -p 54329 -U blurt blurt_team
+          "PG_BIN=$pgBin" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Configure local virtual-hosted OSS alias
+        shell: pwsh
+        run: |
+          Add-Content -Path "C:\Windows\System32\drivers\etc\hosts" -Value "`n127.0.0.1 test-bucket.oss-local.test oss-local.test"
+
+      - name: Install JS deps and build web bundles
+        run: |
+          pnpm -C web install --no-frozen-lockfile
+          pnpm -C apps/desktop install --no-frozen-lockfile
+          pnpm -C web --filter @blurt/admin build
+          pnpm -C web --filter @blurt/overlays build
+          pnpm -C web --filter @blurt/desktop build
+          rm -rf server/internal/webui/dist
+          cp -r web/apps/admin/dist server/internal/webui/dist
+
+      - name: Build blurt-server and ci-mock-services
+        working-directory: server
+        run: |
+          go build -o "$RUNNER_TEMP/blurt-server.exe" ./cmd/blurt-server
+          go build -o "$RUNNER_TEMP/ci-mock-services.exe" ./cmd/ci-mock-services
+
+      - name: Build Windows system service & Yapper desktop binary
+        run: |
+          (cd crates/blurt-remote && cargo build --release --bin blurt-remote-service)
+          mkdir -p apps/desktop/src-tauri/binaries
+          cp crates/blurt-remote/target/release/blurt-remote-service.exe apps/desktop/src-tauri/binaries/
+          (cd apps/desktop && pnpm tauri build --no-bundle)
+
+      - name: Install tauri-driver and match msedgedriver to Edge version
+        shell: pwsh
+        run: |
+          cargo install tauri-driver --locked
+          $edgeExe = @(
+            "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            "C:\Program Files\Microsoft\Edge\Application\msedge.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          $edgeVer = (Get-Item $edgeExe).VersionInfo.ProductVersion
+          Write-Host "Installed Edge version: $edgeVer"
+          $drvDir = Join-Path $env:RUNNER_TEMP "edgedriver"
+          New-Item -ItemType Directory -Force -Path $drvDir | Out-Null
+          $zip = Join-Path $drvDir "edgedriver.zip"
+          $downloaded = $false
+          foreach ($base in @("https://msedgedriver.microsoft.com", "https://msedgedriver.azureedge.net")) {
+            try {
+              Invoke-WebRequest -Uri "$base/$edgeVer/edgedriver_win64.zip" -OutFile $zip -TimeoutSec 30
+              Expand-Archive -Path $zip -DestinationPath $drvDir -Force
+              $downloaded = $true
+              break
+            } catch {
+              Write-Host "Download from $base failed: $_"
+            }
+          }
+          $drvExe = Get-ChildItem $drvDir -Recurse -Filter "msedgedriver.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $drvExe -and (Get-Command msedgedriver.exe -ErrorAction SilentlyContinue)) {
+            $drvExe = (Get-Command msedgedriver.exe).Source
+          }
+          if (-not $drvExe) { throw "Could not locate or download msedgedriver.exe" }
+          Write-Host "Using msedgedriver: $drvExe"
+          "EDGE_DRIVER=$drvExe" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Start mock services, blurt-server, and run Windows Desktop E2E
+        run: |
+          "$RUNNER_TEMP/ci-mock-services.exe" \
+            --oss-addr 127.0.0.1:9009 \
+            --oidc-addr 127.0.0.1:9010 \
+            --oidc-issuer http://127.0.0.1:9010 \
+            --dashscope-addr 127.0.0.1:9011 \
+            > "$RUNNER_TEMP/mock-services.log" 2>&1 &
+          MOCK_PID=$!
+
+          PORT=8080 \
+          PUBLIC_BASE_URL=http://127.0.0.1:8080 \
+          DATABASE_URL=postgres://blurt@127.0.0.1:54329/blurt_team?sslmode=disable \
+          DEV_LOCAL_AUTH_ENABLED=true \
+          OIDC_ISSUER_URL=http://127.0.0.1:9010 \
+          OIDC_CLIENT_ID=yapper-ci \
+          OIDC_CLIENT_SECRET=yapper-ci-secret \
+          INITIAL_ADMIN_EMAILS=admin@yapper.local \
+          DASHSCOPE_BASE_URL=http://127.0.0.1:9011/compatible-mode/v1 \
+          DASHSCOPE_API_KEY=sk-ci-mock-key \
+          OSS_REGION=cn-hangzhou \
+          OSS_ENDPOINT=http://oss-local.test:9009 \
+          OSS_BUCKET=test-bucket \
+          OSS_ACCESS_KEY_ID=ak-ci-mock \
+          OSS_ACCESS_KEY_SECRET=sk-ci-mock \
+          "$RUNNER_TEMP/blurt-server.exe" > "$RUNNER_TEMP/blurt-server.log" 2>&1 &
+          SERVER_PID=$!
+
+          trap 'kill $SERVER_PID $MOCK_PID 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 40); do
+            curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1 && break
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:8080/healthz
+
+          cd apps/desktop
+          YAPPER_APP="$GITHUB_WORKSPACE/apps/desktop/src-tauri/target/release/yapper.exe" \
+          SERVER_URL=http://127.0.0.1:8080 \
+          SCREENSHOT_DIR="$GITHUB_WORKSPACE/e2e-windows-screenshots" \
+          node ../../tests/e2e/desktop_windows_e2e.mjs
+
+      - name: Summarize screenshots
+        if: always()
+        run: |
+          echo "### Windows Desktop E2E Screenshots" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f e2e-windows-screenshots/manifest.json ]; then
+            python -c 'import json; m=json.load(open("e2e-windows-screenshots/manifest.json")); print("\n".join("- `" + s["file"] + "` — " + s["description"] for s in m["screenshots"]))' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Manifest missing; inspect server logs artifact." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-windows-screenshots
+          path: |
+            e2e-windows-screenshots/
+            ${{ runner.temp }}/blurt-server.log
+            ${{ runner.temp }}/mock-services.log
+            ${{ runner.temp }}/postgres.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  e2e-macos:
+    name: E2E Desktop (macOS)
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.22.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Start local PostgreSQL on port 54329
+        run: |
+          PG_BIN=""
+          for d in /opt/homebrew/opt/postgresql@17/bin /opt/homebrew/opt/postgresql@16/bin /opt/homebrew/opt/postgresql@15/bin /opt/homebrew/opt/postgresql@14/bin /opt/homebrew/bin; do
+            if [ -x "$d/initdb" ]; then PG_BIN="$d"; break; fi
+          done
+          if [ -z "$PG_BIN" ]; then
+            brew install postgresql@17
+            PG_BIN="/opt/homebrew/opt/postgresql@17/bin"
+          fi
+          "$PG_BIN/initdb" -D "$RUNNER_TEMP/pgdata" -U blurt -A trust --encoding=UTF8
+          "$PG_BIN/pg_ctl" -D "$RUNNER_TEMP/pgdata" -l "$RUNNER_TEMP/postgres.log" -o "-p 54329 -k /tmp" start
+          "$PG_BIN/createdb" -h 127.0.0.1 -p 54329 -U blurt blurt_team
+
+      - name: Configure local virtual-hosted OSS alias
+        run: echo "127.0.0.1 test-bucket.oss-local.test oss-local.test" | sudo tee -a /etc/hosts
+
+      - name: Build Admin Portal, blurt-server, and ci-mock-services
+        run: |
+          pnpm -C web install --no-frozen-lockfile
+          pnpm -C web --filter @blurt/admin build
+          rm -rf server/internal/webui/dist
+          cp -r web/apps/admin/dist server/internal/webui/dist
+          (cd server && go build -o "$RUNNER_TEMP/blurt-server" ./cmd/blurt-server && go build -o "$RUNNER_TEMP/ci-mock-services" ./cmd/ci-mock-services)
+
+      - name: Build Yapper.app (with test hooks) and run --selftest
+        run: |
+          mkdir -p "$RUNNER_TEMP/build-home" "$RUNNER_TEMP/build-workspace"
+          YAPPER_HOME="$RUNNER_TEMP/build-home" \
+          BLURT_HOME="$RUNNER_TEMP/build-home" \
+          YAPPER_WORKSPACE="$RUNNER_TEMP/build-workspace" \
+          BLURT_WORKSPACE="$RUNNER_TEMP/build-workspace" \
+          YAPPER_SPARKLE=0 BLURT_SPARKLE=0 \
+          YAPPER_TEST_HOOKS=1 BLURT_TEST_HOOKS=1 \
+          python3 skills/blurt/scripts/record.py build
+          "$RUNNER_TEMP/build-home/Yapper.app/Contents/MacOS/yapper-recorder" --selftest
+
+      - name: Start mock services, blurt-server, and run macOS Desktop E2E
+        run: |
+          "$RUNNER_TEMP/ci-mock-services" \
+            --oss-addr 127.0.0.1:9009 \
+            --oidc-addr 127.0.0.1:9010 \
+            --oidc-issuer http://127.0.0.1:9010 \
+            --dashscope-addr 127.0.0.1:9011 \
+            > "$RUNNER_TEMP/mock-services.log" 2>&1 &
+          MOCK_PID=$!
+
+          PORT=8080 \
+          PUBLIC_BASE_URL=http://127.0.0.1:8080 \
+          DATABASE_URL=postgres://blurt@127.0.0.1:54329/blurt_team?sslmode=disable \
+          DEV_LOCAL_AUTH_ENABLED=true \
+          OIDC_ISSUER_URL=http://127.0.0.1:9010 \
+          OIDC_CLIENT_ID=yapper-ci \
+          OIDC_CLIENT_SECRET=yapper-ci-secret \
+          INITIAL_ADMIN_EMAILS=admin@yapper.local \
+          DASHSCOPE_BASE_URL=http://127.0.0.1:9011/compatible-mode/v1 \
+          DASHSCOPE_API_KEY=sk-ci-mock-key \
+          OSS_REGION=cn-hangzhou \
+          OSS_ENDPOINT=http://oss-local.test:9009 \
+          OSS_BUCKET=test-bucket \
+          OSS_ACCESS_KEY_ID=ak-ci-mock \
+          OSS_ACCESS_KEY_SECRET=sk-ci-mock \
+          "$RUNNER_TEMP/blurt-server" > "$RUNNER_TEMP/blurt-server.log" 2>&1 &
+          SERVER_PID=$!
+
+          trap 'kill $SERVER_PID $MOCK_PID 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 40); do
+            curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1 && break
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:8080/healthz
+
+          YAPPER_EXE="$RUNNER_TEMP/build-home/Yapper.app/Contents/MacOS/yapper-recorder" \
+          SERVER_URL=http://127.0.0.1:8080 \
+          MOCK_OSS_URL=http://127.0.0.1:9009 \
+          SCREENSHOT_DIR="$GITHUB_WORKSPACE/e2e-macos-screenshots" \
+          python3 tests/e2e/macos_e2e.py
+
+      - name: Summarize screenshots
+        if: always()
+        run: |
+          echo "### macOS Desktop E2E Screenshots" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f e2e-macos-screenshots/manifest.json ]; then
+            python3 -c 'import json; m=json.load(open("e2e-macos-screenshots/manifest.json")); print("\n".join("- `" + s["file"] + "` — " + s["description"] for s in m["screenshots"]))' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Manifest missing; inspect server logs artifact." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-macos-screenshots
+          path: |
+            e2e-macos-screenshots/
+            ${{ runner.temp }}/blurt-server.log
+            ${{ runner.temp }}/mock-services.log
+            ${{ runner.temp }}/postgres.log
+          if-no-files-found: ignore
+          retention-days: 14

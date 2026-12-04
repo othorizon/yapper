@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""End-to-end verification & screenshot suite for macOS native Yapper.app.
+
+Runs on macOS against a local blurt-server (PostgreSQL + ci-mock-services for OSS V4,
+Mock OIDC RS256, and Mock DashScope):
+  1. Verifies Desktop OIDC PKCE loopback exchange end-to-end against Mock OIDC.
+  2. Seeds a real OSS V4 attachment + Cloud Project + Cloud Item on the Team Server.
+  3. Launches Yapper.app with BLURT_TEST_COMMANDS=1 (no Keychain or TCC prompts).
+  4. Captures in-process Retina PNG snapshots of:
+       - 01-macos-login-gate.png (signed-out gate window)
+       - 02-macos-main-workspace.png (signed-in Team Cloud workspace after sync)
+       - 03-macos-settings-account.png (Settings -> Account with quota & MCP)
+       - 04-macos-after-snap.png (after snapregion with fixture PNG)
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import http.cookiejar
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+SERVER_URL = os.environ.get("SERVER_URL", "http://127.0.0.1:8080").rstrip("/")
+MOCK_OSS_URL = os.environ.get("MOCK_OSS_URL", "http://127.0.0.1:9009").rstrip("/")
+APP_EXE = Path(os.environ.get("YAPPER_EXE", ""))
+SCREENSHOT_DIR = Path(os.environ.get("SCREENSHOT_DIR", "e2e-macos-screenshots")).resolve()
+SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+
+SAMPLE_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
+
+def http_json(url: str, method: str = "GET", body: dict | None = None, headers: dict | None = None):
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    hdrs = {"Content-Type": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        raw = resp.read().decode("utf-8")
+        return resp.status, json.loads(raw) if raw else {}
+
+
+def verify_desktop_oidc_pkce_flow():
+    """Verify full Desktop PKCE S256 OIDC flow: /auth/login -> Mock OIDC -> /auth/callback -> /desktop/exchange."""
+    verifier = secrets.token_urlsafe(32)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
+    desktop_state = secrets.token_hex(12)
+    desktop_cb = "http://127.0.0.1:49152/callback"
+
+    class StopAtLoopback(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if newurl.startswith(desktop_cb):
+                raise StopIteration(newurl)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    cj = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj), StopAtLoopback())
+    start_url = (
+        f"{SERVER_URL}/auth/login?"
+        + urllib.parse.urlencode(
+            {
+                "desktop_callback": desktop_cb,
+                "desktop_challenge": challenge,
+                "desktop_state": desktop_state,
+            }
+        )
+    )
+    redirected = ""
+    try:
+        opener.open(start_url, timeout=15)
+    except StopIteration as stop:
+        redirected = str(stop)
+    assert redirected.startswith(desktop_cb), f"Expected redirect to loopback callback, got: {redirected!r}"
+    qs = urllib.parse.parse_qs(urllib.parse.urlparse(redirected).query)
+    assert qs.get("state", [""])[0] == desktop_state, f"State mismatch: {qs}"
+    desktop_code = qs.get("code", [""])[0]
+    assert desktop_code, f"Missing desktop code in callback: {redirected}"
+
+    status, payload = http_json(
+        f"{SERVER_URL}/api/v1/auth/desktop/exchange",
+        method="POST",
+        body={"code": desktop_code, "code_verifier": verifier, "device_name": "macOS CI"},
+    )
+    assert status == 200 and payload.get("ok"), f"desktop/exchange failed: {payload}"
+    assert payload["tokens"]["access_token"], "missing access_token"
+    print("[ok] Verified Desktop OIDC PKCE loopback handshake against Mock OIDC")
+    return payload["tokens"]["access_token"]
+
+
+def seed_cloud_workspace(token: str):
+    headers = {"Authorization": f"Bearer {token}"}
+    sha = hashlib.sha256(SAMPLE_PNG).hexdigest()
+    _, pre = http_json(
+        f"{SERVER_URL}/api/v1/storage/presign-upload",
+        method="POST",
+        headers=headers,
+        body={
+            "category": "frames",
+            "filename": "macos-seed.png",
+            "content_type": "image/png",
+            "size_bytes": len(SAMPLE_PNG),
+            "sha256": sha,
+        },
+    )
+    put_req = urllib.request.Request(
+        pre["upload_url"],
+        data=SAMPLE_PNG,
+        headers=pre.get("headers") or {"Content-Type": "image/png"},
+        method="PUT",
+    )
+    with urllib.request.urlopen(put_req, timeout=20) as resp:
+        assert resp.status == 200
+        etag = (resp.headers.get("ETag") or "").strip('"')
+
+    http_json(
+        f"{SERVER_URL}/api/v1/storage/commit",
+        method="POST",
+        headers=headers,
+        body={"file_id": pre["file_id"], "etag": etag, "size_bytes": len(SAMPLE_PNG)},
+    )
+    _, proj = http_json(
+        f"{SERVER_URL}/api/v1/projects",
+        method="POST",
+        headers=headers,
+        body={"name": "macOS Team Project", "description": "Seeded for macOS CI E2E"},
+    )
+    _, item = http_json(
+        f"{SERVER_URL}/api/v1/items",
+        method="POST",
+        headers=headers,
+        body={
+            "project_id": proj["project"]["id"],
+            "title": "macOS E2E Synced Cloud Item",
+            "kind": "issue",
+            "body_md": "Verified on macOS native Yapper.app against local Team Server + Mock OSS.",
+            "attachments": [{"file_id": pre["file_id"], "kind": "frame"}],
+        },
+    )
+    print(f"[ok] Seeded project {proj['project']['id']} and item {item['item']['id']} with OSS attachment")
+
+
+def post_distributed_notification(name: str, cmd: str):
+    swift_code = (
+        "import Foundation\n"
+        f'DistributedNotificationCenter.default().postNotificationName(.init("{name}"), object: nil, '
+        f'userInfo: ["cmd": CommandLine.arguments[1]], deliverImmediately: true)\n'
+    )
+    subprocess.run(["swift", "-e", swift_code, cmd], check=True, timeout=30)
+
+
+def main():
+    assert APP_EXE.is_file(), f"YAPPER_EXE not found: {APP_EXE}"
+    token = verify_desktop_oidc_pkce_flow()
+    seed_cloud_workspace(token)
+
+    scratch = Path(tempfile.mkdtemp(prefix="yapper-macos-e2e-"))
+    yapper_home = scratch / ".yapper"
+    workspace = scratch / "Yapper"
+    yapper_home.mkdir()
+    workspace.mkdir()
+    fixture_png = scratch / "snap-fixture.png"
+    fixture_png.write_bytes(SAMPLE_PNG)
+
+    channel_id = f"ci{os.getpid()}"
+    wp6_channel = f"dev.easyagentteam.yapper.wp6.{channel_id}"
+    cmd_channel = f"dev.easyagentteam.yapper.command.{channel_id}"
+
+    env = os.environ.copy()
+    env.update(
+        {
+            "YAPPER_HOME": str(yapper_home),
+            "BLURT_HOME": str(yapper_home),
+            "YAPPER_WORKSPACE": str(workspace),
+            "BLURT_WORKSPACE": str(workspace),
+            "BLURT_TEST_COMMANDS": "1",
+            "BLURT_TEST_CHANNEL": channel_id,
+            "BLURT_TEAM_SERVER_URL": SERVER_URL,
+            "BLURT_LANG": "en",
+        }
+    )
+
+    events: list[dict] = []
+    ev_lock = threading.Lock()
+    proc = subprocess.Popen(
+        [str(APP_EXE), "--app"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+
+    def reader():
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+                with ev_lock:
+                    events.append(obj)
+            except json.JSONDecodeError:
+                pass
+
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+
+    def wait_event(pred, label: str, timeout: float = 25.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            with ev_lock:
+                for ev in events:
+                    if pred(ev):
+                        return ev
+            if proc.poll() is not None:
+                err = proc.stderr.read() if proc.stderr else ""
+                raise RuntimeError(f"Yapper.app exited early ({proc.returncode}) while waiting for {label}:\n{err}")
+            time.sleep(0.2)
+        raise TimeoutError(f"Timed out waiting for {label}; last events: {events[-8:]}")
+
+    def send_wp6(cmd: str, wait_cmd: str | None = None, timeout: float = 25.0):
+        start_idx = len(events)
+        post_distributed_notification(wp6_channel, cmd)
+        if wait_cmd is None:
+            return None
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            with ev_lock:
+                for ev in events[start_idx:]:
+                    if ev.get("event") == "wp6" and ev.get("cmd") == wait_cmd:
+                        return ev
+            time.sleep(0.2)
+        raise TimeoutError(f"Timed out waiting for wp6 response to {cmd!r}")
+
+    manifest = []
+    try:
+        wait_event(lambda e: e.get("event") == "wp6_ready", "wp6_ready")
+        time.sleep(1.5)
+
+        # 1. Signed-out login gate window snapshot
+        send_wp6("mainshow", "mainshow")
+        time.sleep(1.0)
+        shot1 = SCREENSHOT_DIR / "01-macos-login-gate.png"
+        res1 = send_wp6(f"snapshot main {shot1}", "snapshot")
+        assert res1 and res1.get("ok"), f"login gate snapshot failed: {res1}"
+        manifest.append({"file": shot1.name, "description": "macOS Yapper.app signed-out Team Cloud Login Gate"})
+        print(f"[screenshot] {shot1.name} ({res1.get('width')}x{res1.get('height')})")
+
+        # 2. Sign in to local Team Server and sync cloud workspace
+        login_res = send_wp6(f"teamlogin {SERVER_URL} admin@yapper.local Yapper_Mac_CI", "teamlogin")
+        assert login_res and login_res.get("ok") and login_res.get("signed_in"), f"teamlogin failed: {login_res}"
+        send_wp6("teamsync", "teamsync")
+        time.sleep(2.0)
+        send_wp6("mainshow", "mainshow")
+        time.sleep(1.5)
+        shot2 = SCREENSHOT_DIR / "02-macos-main-workspace.png"
+        res2 = send_wp6(f"snapshot main {shot2}", "snapshot")
+        assert res2 and res2.get("ok"), f"main workspace snapshot failed: {res2}"
+        manifest.append({"file": shot2.name, "description": "macOS Yapper.app signed-in Team Cloud workspace"})
+        print(f"[screenshot] {shot2.name} ({res2.get('width')}x{res2.get('height')})")
+
+        # 3. Settings -> Account pane snapshot
+        send_wp6("settings account")
+        time.sleep(1.5)
+        shot3 = SCREENSHOT_DIR / "03-macos-settings-account.png"
+        res3 = send_wp6(f"snapshot settings {shot3}", "snapshot")
+        assert res3 and res3.get("ok"), f"settings account snapshot failed: {res3}"
+        manifest.append({"file": shot3.name, "description": "macOS Yapper.app Settings -> Account pane"})
+        print(f"[screenshot] {shot3.name} ({res3.get('width')}x{res3.get('height')})")
+
+        # 4. Trigger Snap capture using fixture PNG (bypasses macOS Screen Recording TCC)
+        post_distributed_notification(cmd_channel, f"snapregion 100,100,480,320 {fixture_png} quiet")
+        time.sleep(2.5)
+        send_wp6("mainshow", "mainshow")
+        time.sleep(1.0)
+        shot4 = SCREENSHOT_DIR / "04-macos-after-snap.png"
+        res4 = send_wp6(f"snapshot main {shot4}", "snapshot")
+        assert res4 and res4.get("ok"), f"after-snap snapshot failed: {res4}"
+        manifest.append({"file": shot4.name, "description": "macOS Yapper.app main window after fixture Snap capture"})
+        print(f"[screenshot] {shot4.name} ({res4.get('width')}x{res4.get('height')})")
+
+        # Verify Mock OSS has objects from the run
+        _, oss_list = http_json(f"{MOCK_OSS_URL}/_objects")
+        assert oss_list.get("count", 0) >= 1, f"Expected uploaded objects in Mock OSS: {oss_list}"
+
+        (SCREENSHOT_DIR / "manifest.json").write_text(
+            json.dumps({"ok": True, "platform": "macos", "screenshots": manifest}, indent=2),
+            encoding="utf-8",
+        )
+        print(f"\n✅ macOS E2E passed! {len(manifest)} screenshots saved to {SCREENSHOT_DIR}")
+    finally:
+        try:
+            post_distributed_notification(cmd_channel, "quit")
+            proc.wait(timeout=8)
+        except Exception:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                proc.kill()
+
+
+if __name__ == "__main__":
+    main()

@@ -165,6 +165,68 @@ enum SelfTests {
                         : arg == "sheet" ? NSApp.windows.first { $0.isSheet && $0.isVisible }?.windowNumber
                         : SettingsController.shared.windowNumber
             out(["window": n ?? -1])
+        case "mainshow":
+            MainWindowController.shared.show()
+            out(["shown": true])
+        case "teamlogin":
+            // teamlogin URL EMAIL [NAME] — dev-login against a local CI Team Server
+            let a = arg.split(separator: " ", maxSplits: 2).map(String.init)
+            if a.count < 2 {
+                out(["ok": false, "error": "usage: teamlogin URL EMAIL [NAME]"])
+            } else {
+                let srvURL = a[0], email = a[1], name = a.count > 2 ? a[2] : "Yapper CI"
+                Task { @MainActor in
+                    do {
+                        try await TeamAuthStore.shared.signInDev(serverURL: srvURL, email: email, displayName: name)
+                        out(["ok": true, "signed_in": TeamAuthStore.shared.isSignedIn, "email": email])
+                    } catch {
+                        out(["ok": false, "error": error.localizedDescription])
+                    }
+                }
+            }
+        case "teamsync":
+            Task { @MainActor in
+                await TeamSyncStore.shared.syncNow()
+                out(["ok": true])
+            }
+        case "snapshot":
+            // snapshot <main|settings|key> <path.png> — in-process window snapshot (no Screen Recording TCC needed)
+            let a = arg.split(separator: " ", maxSplits: 1).map(String.init)
+            guard a.count == 2 else { out(["ok": false, "error": "usage: snapshot main|settings|key PATH"]); break }
+            let target = a[0], destPath = a[1]
+            let win: NSWindow? = {
+                switch target {
+                case "settings":
+                    if let num = SettingsController.shared.windowNumber {
+                        return NSApp.windows.first { $0.windowNumber == num }
+                    }
+                    return NSApp.windows.first { $0.isVisible && $0.title.localizedCaseInsensitiveContains("Settings") }
+                case "main":
+                    return MainWindowController.shared.window ?? NSApp.windows.first { $0.isVisible && $0.frame.width >= 320 }
+                default:
+                    return NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.isVisible && $0.frame.width >= 300 }
+                }
+            }()
+            guard let w = win, let view = w.contentView?.superview ?? w.contentView else {
+                out(["ok": false, "error": "no visible window for \(target)"])
+                break
+            }
+            view.layoutSubtreeIfNeeded()
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+                out(["ok": false, "error": "bitmapImageRepForCachingDisplay returned nil"])
+                break
+            }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            if let png = rep.representation(using: .png, properties: [:]) {
+                do {
+                    try png.write(to: URL(fileURLWithPath: destPath))
+                    out(["ok": true, "path": destPath, "width": Int(view.bounds.width), "height": Int(view.bounds.height)])
+                } catch {
+                    out(["ok": false, "error": error.localizedDescription])
+                }
+            } else {
+                out(["ok": false, "error": "png encoding failed"])
+            }
         case "route": out(["route": URL(string: arg).map { "\(URLRouter.route($0))" } ?? "bad url"])
         case "url":                     // url URL: as if it came from outside (the shell's record / snap included)
             if let u = URL(string: arg) {

@@ -1,101 +1,169 @@
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/peep-readme-dark.png"><img src="assets/peep-readme.png" width="132" alt="Blurt"></picture></p>
-<h1 align="center">Blurt</h1>
-<p align="center"><b>The keyboard for the agent era.</b><br>
-Tell your agents what you want by voice, screenshot and screen recording. Runs locally. Free and open source.<br>
-<a href="https://blurt.work/en/">Website</a> · <a href="README.zh-CN.md">中文</a> · <a href="docs/guide.md">User guide</a> · <a href="#community">WeChat group</a></p>
-
-<p align="center"><a href="https://blurt.work/en/#film"><img src="assets/film-poster.jpg" width="720" alt="Watch the 2-minute film"></a></p>
-<p align="center"><sub>Watch the 2-minute film, sound on · <a href="https://github.com/AGIHunt/blurt/releases/latest/download/Blurt.dmg">Download for Mac</a></sub></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/app-icon-dark.png">
+    <img src="assets/brand/app-icon-paper.png" width="120" alt="Yapper">
+  </picture>
+</p>
+<h1 align="center">Yapper</h1>
+<p align="center">
+  <b>You yap. We type.</b><br>
+  Self-hosted Team Workspace for voice, screenshots, and screen recordings.<br>
+  <a href="README.zh-CN.md">中文</a> ·
+  <a href="https://github.com/othorizon/yapper/releases">Releases</a> ·
+  <a href="docs/design/team-cloud.md">Architecture</a> ·
+  <a href="scripts/macos-release/README.md">macOS Packaging</a>
+</p>
 
 ---
 
-Blurt works with the agents you already use, like Claude Code, Codex, Cursor, Claude and ChatGPT. It gets what you say, see and record into
-their input box. It isn't an agent and doesn't replace yours.
+Yapper organizes your voice, screenshots, and screen recordings into cloud-synced items for your teammates and coding agents such as Claude Code, Codex, and Cursor.
 
-The Mac app does the most. Blurt also runs on Windows, Linux, iPhone, iPad and Android.
+Evolved from open-source Blurt into a **Team Cloud** edition, Yapper includes:
+- A **self-hosted Go + PostgreSQL Team Server** (`server/`) with a built-in **Web Portal** (`web/apps/admin/`) for admins and members
+- Desktop clients for **macOS** (native Swift, `Yapper.app`) and **Windows** (Tauri + React, `yapper`)
+- Team-managed speech and AI services, member quotas, cloud sync, project and item sharing, agent instructions, and **Streamable HTTP MCP** (`/mcp`)
 
-## What it does
+## What It Does
 
-| | Key | |
+| Feature | Shortcut (macOS / Windows) | Description |
 |---|---|---|
-| **Dictation** | `Fn` | Tap it in any app, talk, and tap again. The words are typed at the cursor, and a double tap sends them too. Filler words are removed and punctuation added; your words aren't rewritten. While talking, double-tap `⇧` for a list or `⌘` to translate. |
-| **Snap** | `⌥A` | Drag over part of the screen, say what's wrong, and draw on it if you like. The snap becomes a card. Drag it into an agent, a chat or a terminal, and the picture goes in with your words. |
-| **Voice Note** | `⌥V` | A snap without the picture. |
-| **Copy Text from Screen** | `⌥C` | Drag over text you can't select in a screenshot, a video, a page or a terminal. In about 0.2 s it's on the clipboard and pasted into the app in front, with lists, tables and code indentation as they were. |
-| **Translate Text from Screen** | `⌥T` | The same drag. The text is translated, then pasted or copied. |
-| **Record** | `⌥R` | Talk while you use your product. Your agent turns the recording into items, each with a screenshot, the spot marked on it, steps to reproduce and the related code. Review them, then hand them to your agent or send a teammate a `.zip`. |
-| **Remote Control** | | Use your phone as the computer's trackpad, keyboard and microphone, and see its screen. One computer can control another too. [More below](#remote-control). |
+| **Dictation** | `Fn` / `Right Alt` | Speak in any app. Your words are transcribed, polished, and typed at the cursor. |
+| **Snap** | `⌥A` / `Alt+Shift+A` | Select part of the screen, draw on it, add a voice note, and sync it to your Team Workspace. |
+| **Voice Note** | `⌥V` / `Alt+Shift+V` | Record a quick voice note into your current project or Unassigned. |
+| **Copy / Translate Text from Screen** | `⌥C`, `⌥T` / `Alt+Shift+C`, `Alt+Shift+T` | Copy or translate text you can't select in a screenshot, video, or terminal. |
+| **Recording & Items** | `⌥R` / `Alt+Shift+R` | Talk while recording your screen. The server organizes the recording into items. |
+| **Copy Instruction for Agent** | `⌘↩` / `Ctrl+Enter` | Once an item finishes syncing, copy an instruction you can paste into your coding agent. |
+| **MCP Access** | — | Connect coding agents over MCP to read and update items. |
 
-Keys shown are the Mac's. On Windows, ⌥ is Alt+Shift and dictation is Right Alt; on Linux you pick the dictation key the first time. Every
-shortcut can be changed in Settings.
+## Architecture
 
-## Install
+| Component | Path | Stack |
+|---|---|---|
+| **Team Server** | [`server/`](server/) | Go 1.24, Chi, PostgreSQL 17 (`pgx`), OIDC (PKCE), Alibaba Cloud OSS V4 presigning, Model Studio (DashScope) proxy, Streamable HTTP MCP |
+| **Web Portal** | [`web/apps/admin/`](web/apps/admin/) | React 19 + Vite (embedded into the `blurt-server` binary via `server/internal/webui`) |
+| **macOS Desktop App** | [`skills/blurt/recorder/macos/`](skills/blurt/recorder/macos/) | Native Swift (`dev.easyagentteam.yapper`, `~/.yapper/`, separate Keychain entries) |
+| **Windows Desktop App** | [`apps/desktop/`](apps/desktop/) + [`web/apps/desktop/`](web/apps/desktop/) | Tauri 2 (Rust) + React 19 + shared [`@blurt/review`](web/packages/review/) UI |
+| **Shared Capture & Sync Scripts** | [`skills/blurt/scripts/`](skills/blurt/scripts/) | Python helper scripts bundled inside the desktop apps |
 
-**Mac** (macOS 13 or later): [download](https://github.com/AGIHunt/blurt/releases/latest/download/Blurt.dmg) and drag it to Applications.
-It's signed and notarized, and updates itself. Or run:
+### How Team Cloud Works
+- **Team Sign-In Required**: Desktop clients sign in to your Team Server via OIDC SSO (loopback PKCE). Member machines need no local API keys, OSS secrets, or offline model downloads.
+- **Direct OSS Uploads**: Screenshots, audio, and recordings upload directly from clients to Alibaba Cloud OSS via server-signed OSS V4 presigned PUT and multipart URLs, isolated per user under `users/{user_id}/...`.
+- **Project & Item Sharing**: Projects and items are private by default and support per-teammate **Can View** or **Can Edit** permissions, enforced across the REST API, agent instructions, presigned downloads, and MCP tools.
+- **Voice Archival**: Audio and transcripts processed through the server are saved in your team's cloud storage for later review and search.
+- **Local Isolation**: Yapper uses bundle ID `dev.easyagentteam.yapper`, the `yapper://` URL scheme, and `~/.yapper/` and `~/Yapper/` directories so it runs alongside upstream Blurt.
+
+See [docs/design/team-cloud.md](docs/design/team-cloud.md) for the complete protocol and API specification.
+
+## Quick Start: Self-Host the Team Server
+
+### 1. Run with Docker (GHCR)
+
+Published server images are available at `ghcr.io/othorizon/yapper-server`:
 
 ```bash
-curl -fsSL https://blurt.work/install.sh | sh
+docker pull ghcr.io/othorizon/yapper-server:latest
 ```
 
-On macOS 26 dictation works right away with the Mac's own speech recognition, while a local model downloads in the background. The local model
-is more accurate and works offline. On macOS 13–15, download a model or add a cloud key first. Local models need Apple silicon.
+With PostgreSQL 17 running, start the server with your environment variables:
 
-**Windows and Linux** (test builds): download from [Releases](https://github.com/AGIHunt/blurt/releases). Windows 10 (1903 or later) and 11;
-Ubuntu 24.04 or later, Debian 13 or later. They have dictation, voice notes, recording and Remote Control. Windows also has snaps, Copy Text
-from Screen and Translate Text from Screen. The Windows installer isn't signed yet, so when SmartScreen asks, choose More info → Run anyway.
+```bash
+docker run -d --name yapper-server -p 8080:8080 \
+  -e PUBLIC_BASE_URL="https://yapper.yourcompany.com" \
+  -e DATABASE_URL="postgres://blurt:password@postgres:5432/blurt_team?sslmode=disable" \
+  -e JWT_SIGNING_KEY="change-me-to-a-long-random-secret" \
+  -e ENCRYPTION_KEY="change-me-to-a-32-byte-secret" \
+  -e OIDC_ISSUER_URL="https://sso.yourcompany.com" \
+  -e OIDC_CLIENT_ID="your-oidc-client-id" \
+  -e OIDC_CLIENT_SECRET="your-oidc-client-secret" \
+  -e INITIAL_ADMIN_EMAILS="admin@yourcompany.com" \
+  -e DASHSCOPE_API_KEY="sk-..." \
+  -e OSS_REGION="cn-hangzhou" \
+  -e OSS_ENDPOINT="https://oss-cn-hangzhou.aliyuncs.com" \
+  -e OSS_BUCKET="your-yapper-bucket" \
+  -e OSS_ACCESS_KEY_ID="..." \
+  -e OSS_ACCESS_KEY_SECRET="..." \
+  ghcr.io/othorizon/yapper-server:latest
+```
 
-**Phones**: the Android APK is on [Releases](https://github.com/AGIHunt/blurt/releases). The iPhone and iPad app isn't in the App Store yet, so
-[build it yourself](apps/ios/README.md#build-it-yourself).
+> Configure your OIDC provider's callback URL as `https://yapper.yourcompany.com/auth/callback`. For local development without OIDC, set `DEV_LOCAL_AUTH_ENABLED=true`.
 
-## With your agents
+### 2. Local Server Development
 
-In Settings → Agents, click Connect…, and Blurt adds its skill and MCP to your agents, such as Claude Code, Codex, Cursor, Gemini CLI, Kimi Code,
-OpenCode and WorkBuddy. Then start a session and say "start blurt", or ask about your items.
+```bash
+# Start local PostgreSQL 17 on port 54329
+cd server && docker compose up -d postgres
 
-- Reviewed items become one instruction to paste into your agent (`⌘↩`). The agent reports progress over MCP, and an item is done when you say so.
-- Blurt only writes files and has no Slack, Linear or GitHub connectors. To file or post something there, ask your agent.
+# Build the embedded Web Portal
+pnpm -C ../web install
+pnpm -C ../web --filter @blurt/admin build
+cp -r ../web/apps/admin/dist internal/webui/dist
 
-Without the app, the skill works on its own: `npx skills add AGIHunt/blurt -g`.
+# Run tests & start server
+go test -race ./...
+DEV_LOCAL_AUTH_ENABLED=true INITIAL_ADMIN_EMAILS=admin@example.com go run ./cmd/blurt-server
+```
 
-## Remote Control
+## Desktop Clients
 
-On the computer you want to control, open Settings → Remote Control → Add Device…. Scan the code with your phone, or paste the pairing link on
-another computer. When both show the same digits, click Allow on the computer.
+### Install Prebuilt Releases
 
-- **Phone to computer**: an iPhone, iPad, or Android phone or tablet controls a Mac, Windows or Linux computer. The phone's talk key dictates on
-  the computer, like Fn, and the keyboard matches the computer you control.
-- **Computer to computer**: any of Mac, Windows and Linux, with one window per computer.
+Download installers from [GitHub Releases](https://github.com/othorizon/yapper/releases):
+- **macOS (13+, Universal Apple Silicon & Intel)**: `Yapper-<version>-<build>-universal.dmg`
+- **Windows (10/11 x64)**: `Yapper_<version>_x64-setup.exe` or `.msi`
 
-**How it connects.** On the same network, directly. On different networks, Blurt's public connection service tries a direct connection. When it
-can't make one, the session goes through Blurt's server in Hong Kong. That server is free and shared, with no guarantee. The picture is limited to
-Data Saver quality and may be slow in the evening, and when the server is busy you get keys, the pointer and voice without the picture. For a
-faster, steadier connection, set up [your own relay](tools/remote-relay/README.md) on the computer.
+On first launch, enter your **Server Address** (such as `https://yapper.yourcompany.com`) and sign in to your team in the browser.
 
-**Security.** Only devices you paired and allowed on the computer can connect. The picture, keystrokes, voice and files are encrypted end to end.
-Only your two paired devices hold the keys, so no relay, Blurt's server included, can read or change them. A relay sees both devices' IP
-addresses, when they connect and how much data passes, and Blurt's server writes none of this to disk. The controlled computer always shows which
-device is controlling it, and you can disconnect at any time. Don't share your pairing code or link.
+### Build from Source
 
-## Privacy
+**macOS**:
+```bash
+scripts/macos-release/build.sh --out "$PWD/dist/macos"
+```
+See [scripts/macos-release/README.md](scripts/macos-release/README.md) and [docs/release/private-data.md](docs/release/private-data.md) for persistent local code signing, Apple Developer ID notarization, and setting a default server URL (`YAPPER_DEFAULT_SERVER_URL`) in `.private/macos-build.env`.
 
-- Dictation, Copy Text from Screen and recording transcripts are processed on your device by default. Audio or text goes to a cloud service only
-  when you add its key and turn that feature on.
-- No account needed.
-- Snaps, recordings and items stay in your folders (`~/Blurt`, or `.blurt/` in a project). Dictation history is kept for 30 days. You can change
-  this, or stop keeping the audio.
-- When your agent organizes a recording, the transcript and a few screenshots go to that agent's provider, like anything else you give it.
-- Send Feedback sends only the dictations you select. Only Blurt's developers can see them, and they're deleted within 14 days.
+**Windows**:
+```bash
+pnpm -C web install
+pnpm -C apps/desktop install
+pnpm -C web --filter @blurt/overlays build
+pnpm -C web --filter @blurt/desktop build
+(cd crates/blurt-remote && cargo build --release --bin blurt-remote-service)
+mkdir -p apps/desktop/src-tauri/binaries
+cp crates/blurt-remote/target/release/blurt-remote-service.exe apps/desktop/src-tauri/binaries/
+pnpm -C apps/desktop tauri build --bundles nsis,msi
+```
 
-More:
+## Connecting Coding Agents (Streamable HTTP MCP)
 
-- The [user guide](docs/guide.md) covers every feature.
-- The [FAQ](docs/faq.md) has the models and their sizes, what it costs, the full privacy notes and a comparison with similar apps.
-- [SKILL.md](skills/blurt/SKILL.md) is for agents.
+1. Open **Settings → Account → MCP Access** in the desktop app and click **New MCP Token** (or create an MCP token in the Web Portal).
+2. Add the Streamable HTTP MCP server to your agent config (e.g. Claude Code, Cursor, Codex):
 
-## Community
+```json
+{
+  "mcpServers": {
+    "yapper": {
+      "type": "http",
+      "url": "https://yapper.yourcompany.com/mcp",
+      "headers": {
+        "Authorization": "Bearer blt_mcp_your_token_here"
+      }
+    }
+  }
+}
+```
 
-Questions, feedback and release news are in the WeChat group 口喷鸡狂喷群. To join, reply 口喷 to the WeChat account AGI Hunt. Bugs and ideas
-are welcome as [GitHub issues](https://github.com/AGIHunt/blurt/issues).
+Available tools (each respects project and item sharing permissions): `list_projects`, `search_items`, `get_item`, `create_item`, `update_item`, `mark_fixed`, `bundle_items`.
 
-<p align="center"><sub>MIT · Made by <a href="https://github.com/AGIHunt">AGI Hunt</a></sub></p>
+## CI, E2E Verification & Releases
+
+GitHub Actions workflows under [`.github/workflows/`](.github/workflows/):
+
+- **[`ci.yml`](.github/workflows/ci.yml)** — Runs on PRs and `main`: Go vet, race, and PostgreSQL 17 tests; server Docker image build; web typecheck, unit tests, and builds; and `tools/copy-check.py`.
+- **[`e2e.yml`](.github/workflows/e2e.yml)** — Runs offline end-to-end verification with screenshot artifacts across 3 parallel jobs (`e2e-admin`, `e2e-windows`, `e2e-macos`) using [`server/cmd/ci-mock-services`](server/cmd/ci-mock-services/main.go) (local Mock OSS V4, Mock RS256 OIDC Provider, and Mock DashScope).
+- **[`release.yml`](.github/workflows/release.yml)** — Triggered on `v*` tags or manual dispatch: builds and publishes macOS Universal DMG, Windows NSIS/MSI installers, and `.sha256` checksums to GitHub Releases, and pushes `ghcr.io/othorizon/yapper-server` to GHCR.
+  - Optional macOS signing secrets (see [docs/release/private-data.md](docs/release/private-data.md)): `YAPPER_LOCAL_SIGNING_P12` + `YAPPER_LOCAL_SIGNING_PASS` for persistent local signing, or `YAPPER_APPLE_CERT_P12` + `YAPPER_APPLE_CERT_PASSWORD` + `YAPPER_SIGN_IDENTITY` + `NOTARY_*` for Apple Developer ID and notarization.
+
+## License & Credits
+
+Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Built by EasyAgentTeam, evolved from open-source [Blurt](https://github.com/AGIHunt/blurt) (MIT License; original copyright and permission notice preserved in [NOTICE](NOTICE)).

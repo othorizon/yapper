@@ -1,92 +1,169 @@
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/peep-readme-dark.png"><img src="assets/peep-readme.png" width="132" alt="口喷鸡"></picture></p>
-<h1 align="center">口喷鸡 Blurt</h1>
-<p align="center"><b>Agent 时代的输入法</b><br>
-用说话、截图和录屏，把你想要的交给 Agent。本地运行，免费开源。<br>
-<a href="https://blurt.work">官网</a> · <a href="README.md">English</a> · <a href="docs/guide.md#中文">使用指南</a> · <a href="#交流群">微信交流群</a></p>
-
-<p align="center"><a href="https://blurt.work/#film"><img src="assets/film-poster.jpg" width="720" alt="看两分钟的介绍视频"></a></p>
-<p align="center"><sub>两分钟介绍视频，请打开声音 · <a href="https://github.com/AGIHunt/blurt/releases/latest/download/Blurt.dmg">下载 Mac 版</a></sub></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/app-icon-dark.png">
+    <img src="assets/brand/app-icon-paper.png" width="120" alt="Yapper">
+  </picture>
+</p>
+<h1 align="center">Yapper</h1>
+<p align="center">
+  <b>You yap. We type.</b><br>
+  自托管的团队空间，用于语音、截图与录屏协作。<br>
+  <a href="README.md">English</a> ·
+  <a href="https://github.com/othorizon/yapper/releases">版本发布</a> ·
+  <a href="docs/design/team-cloud.md">架构文档</a> ·
+  <a href="scripts/macos-release/README.md">macOS 打包说明</a>
+</p>
 
 ---
 
-口喷鸡配合你在用的 Agent，比如 Claude Code、Codex、Cursor、Claude 和 ChatGPT。它把你说的、看到的、录下的，放进 Agent 的输入框。
-它不是 Agent，也不取代你的 Agent。
+Yapper 把你的语音、截图和录屏整理成事项并同步到团队空间，供同事以及 Claude Code、Codex、Cursor 等 Coding Agent 直接接手。
 
-Mac 版功能最全，Windows、Linux、iPhone、iPad 和安卓也能用。
+本项目基于开源 Blurt 演进为 **Yapper 团队云端版**，包含：
+- **自托管 Go + PostgreSQL 团队服务端**（`server/`）与内嵌 **Web 门户**（`web/apps/admin/`，供管理员和成员使用）
+- **macOS 原生客户端**（Swift，`Yapper.app`）与 **Windows 桌面客户端**（Tauri + React，`yapper`）
+- 团队统一管理的语音与 AI 服务、成员额度、云同步、项目与事项共享、Agent 指令生成，以及 **Streamable HTTP MCP**（`/mcp`）
 
-## 功能
+## 核心功能
 
-| | 按键 | |
+| 功能 | 快捷键（macOS / Windows） | 说明 |
 |---|---|---|
-| **听写** | `Fn` | 在任意 App 里按一下开始说话，再按一下，文字打在光标处；连按两下会同时发送。去掉语气词、加上标点，不改写你的话。说话时双击 `⇧` 排成清单，双击 `⌘` 翻译。 |
-| **截图** | `⌥A` | 框选屏幕，说一句哪里不对，也可以在图上画。截好的图会变成一张卡片，拖进 Agent、聊天窗口或终端，图和话一起进去。 |
-| **语音备注** | `⌥V` | 和截图一样，只是没有图。 |
-| **截图取字** | `⌥C` | 框选截图、视频、网页或终端里选不中的文字。约 0.2 秒后进入剪贴板，并粘贴到前台的 App；列表、表格和代码缩进保持原样。 |
-| **截图翻译** | `⌥T` | 同样框选，翻译后粘贴或复制。 |
-| **录屏** | `⌥R` | 边操作边讲。Agent 把录屏整理成事项，每条带截图、标出的位置、复现步骤和相关代码。逐条审核后交给 Agent，或打包发给同事。 |
-| **远程控制** | | 手机可以用作电脑的触控板、键盘和麦克风，也能显示电脑屏幕。一台电脑也能控制另一台。见[下文](#远程控制)。 |
+| **听写** | `Fn` / `Right Alt` | 在任意应用里直接说话，自动转写、润色并输入到光标处。 |
+| **截图** | `⌥A` / `Alt+Shift+A` | 框选屏幕、标注并附带语音备注，同步到团队空间。 |
+| **语音备注** | `⌥V` / `Alt+Shift+V` | 快速记录一条语音备注，放入「未归类」或当前项目。 |
+| **截图取字 / 截图翻译** | `⌥C`、`⌥T` / `Alt+Shift+C`、`Alt+Shift+T` | 框选图片、视频或终端里无法选中的文字，直接复制或翻译。 |
+| **录屏与事项** | `⌥R` / `Alt+Shift+R` | 边操作边讲解，服务端将录屏整理成事项。 |
+| **复制指令给 Agent** | `⌘↩` / `Ctrl+Enter` | 事项同步完成后，复制可直接粘贴到 Coding Agent 的执行指令。 |
+| **MCP 访问** | — | 通过 MCP 让 Coding Agent 直接读取和更新事项。 |
 
-按键以 Mac 为例。Windows 上 ⌥ 对应 Alt+Shift，听写是右 Alt；Linux 上第一次使用时自己选听写键。快捷键都可以在设置里更改。
+## 项目架构
 
-## 安装
+| 模块 | 路径 | 技术栈 |
+|---|---|---|
+| **团队服务端** | [`server/`](server/) | Go 1.24、Chi、PostgreSQL 17（`pgx`）、OIDC（PKCE）、阿里云 OSS V4 预签名、阿里云百炼（DashScope）代理、Streamable HTTP MCP |
+| **Web 门户** | [`web/apps/admin/`](web/apps/admin/) | React 19 + Vite（构建后内嵌到 `blurt-server` 可执行文件中） |
+| **macOS 桌面端** | [`skills/blurt/recorder/macos/`](skills/blurt/recorder/macos/) | 原生 Swift（Bundle ID `dev.easyagentteam.yapper`，使用独立的 `~/.yapper/` 目录与 Keychain 项） |
+| **Windows 桌面端** | [`apps/desktop/`](apps/desktop/) + [`web/apps/desktop/`](web/apps/desktop/) | Tauri 2（Rust）+ React 19 + 共享的 [`@blurt/review`](web/packages/review/) 事项界面 |
+| **共享采集与同步脚本** | [`skills/blurt/scripts/`](skills/blurt/scripts/) | 打包进桌面端的 Python 辅助脚本 |
 
-**Mac**（macOS 13 及以上）：[下载](https://github.com/AGIHunt/blurt/releases/latest/download/Blurt.dmg)，拖进「应用程序」。已签名并经过 Apple 公证，之后在 App 里更新。
-也可以在终端运行：
+### 团队云端工作原理
+- **需登录团队账号**：桌面端需通过 OIDC SSO（loopback PKCE）登录团队服务端，成员电脑上无需填写模型 API Key、OSS 密钥，也不必下载离线模型。
+- **OSS 预签名直传**：服务端签发短时效 OSS V4 预签名链接，由客户端将截图、语音和录屏附件直传阿里云 OSS，并按 `users/{user_id}/...` 隔离。
+- **项目与事项共享**：项目和事项默认私有，可按成员授予「可查看」或「可编辑」权限，统一适用于 REST API、预签名下载、Agent 指令生成与 MCP。
+- **语音归档**：经服务端处理的语音和转写文本会保存到团队云存储，供后续查阅与检索。
+- **本地隔离**：独立使用 `dev.easyagentteam.yapper`、`yapper://` 协议以及 `~/.yapper/`、`~/Yapper/` 目录，可与上游 Blurt 无冲突共存。
+
+详细协议与接口设计见 [docs/design/team-cloud.md](docs/design/team-cloud.md)。
+
+## 快速开始：自托管部署服务端
+
+### 1. 使用 Docker 镜像（GHCR）
+
+正式发布的服务端镜像托管在 `ghcr.io/othorizon/yapper-server`：
 
 ```bash
-curl -fsSL https://blurt.work/install.sh | sh
+docker pull ghcr.io/othorizon/yapper-server:latest
 ```
 
-macOS 26 上装好就能听写，用系统自带的语音识别，同时在后台下载本机模型（更准，不用联网）。macOS 13–15 要先下载模型，或填一个云端 Key。
-本机模型需要 Apple 芯片。
+准备好 PostgreSQL 17 后启动服务：
 
-**Windows 和 Linux**（测试版）：在 [Releases](https://github.com/AGIHunt/blurt/releases) 下载。支持 Windows 10（1903 及以上）和 11，
-Ubuntu 24.04 及以上、Debian 13 及以上。可以听写、录语音备注、录屏和远程控制，Windows 上还有截图、截图取字和截图翻译。
-Windows 安装包还没有签名，SmartScreen 提示时点「更多信息 → 仍要运行」。
+```bash
+docker run -d --name yapper-server -p 8080:8080 \
+  -e PUBLIC_BASE_URL="https://yapper.yourcompany.com" \
+  -e DATABASE_URL="postgres://blurt:password@postgres:5432/blurt_team?sslmode=disable" \
+  -e JWT_SIGNING_KEY="请替换为长随机密钥" \
+  -e ENCRYPTION_KEY="请替换为32字节加密密钥" \
+  -e OIDC_ISSUER_URL="https://sso.yourcompany.com" \
+  -e OIDC_CLIENT_ID="your-oidc-client-id" \
+  -e OIDC_CLIENT_SECRET="your-oidc-client-secret" \
+  -e INITIAL_ADMIN_EMAILS="admin@yourcompany.com" \
+  -e DASHSCOPE_API_KEY="sk-..." \
+  -e OSS_REGION="cn-hangzhou" \
+  -e OSS_ENDPOINT="https://oss-cn-hangzhou.aliyuncs.com" \
+  -e OSS_BUCKET="your-yapper-bucket" \
+  -e OSS_ACCESS_KEY_ID="..." \
+  -e OSS_ACCESS_KEY_SECRET="..." \
+  ghcr.io/othorizon/yapper-server:latest
+```
 
-**手机**：安卓在 [Releases](https://github.com/AGIHunt/blurt/releases) 下载 APK。iPhone 和 iPad 版还没上架，需要[自己编译](apps/ios/README.md#build-it-yourself)。
+> 在你的 OIDC 服务中将回调地址配置为 `https://yapper.yourcompany.com/auth/callback`。本地开发无需 OIDC 时，可设置 `DEV_LOCAL_AUTH_ENABLED=true`。
 
-## 配合 Agent
+### 2. 本地开发启动服务端
 
-在「设置 → Agent」里点「连接…」，口喷鸡会把 skill 和 MCP 装进你的 Agent，比如 Claude Code、Codex、Cursor、Gemini CLI、Kimi Code、
-OpenCode、WorkBuddy。之后在 Agent 里说「开始口喷」，或者让它查你的事项。
+```bash
+# 启动本地 PostgreSQL 17（端口 54329）
+cd server && docker compose up -d postgres
 
-- 审核完的事项可以复制成一条指令（`⌘↩`）粘贴给 Agent。Agent 通过 MCP 回报进度，你确认后事项才算完成。
-- 口喷鸡只写文件，没有 Slack、Linear、GitHub 这类连接器。要发到这些地方，请让你的 Agent 去做。
+# 构建内嵌的 Web 门户
+pnpm -C ../web install
+pnpm -C ../web --filter @blurt/admin build
+cp -r ../web/apps/admin/dist internal/webui/dist
 
-不装 App 也能用 skill：`npx skills add AGIHunt/blurt -g`。
+# 运行测试并启动服务端
+go test -race ./...
+DEV_LOCAL_AUTH_ENABLED=true INITIAL_ADMIN_EMAILS=admin@example.com go run ./cmd/blurt-server
+```
 
-## 远程控制
+## 桌面客户端
 
-在被控的电脑上打开「设置 → 远程控制 → 添加设备…」，用手机扫码，或在另一台电脑上粘贴配对链接。两边显示相同的数字时，在被控的电脑上点「允许」。
+### 下载安装包
 
-- **手机控制电脑**：iPhone、iPad、安卓手机和平板，控制 Mac、Windows 或 Linux。手机上的说话键可以在电脑上听写，和 Fn 一样；键盘按所控电脑的系统显示。
-- **电脑控制电脑**：Mac、Windows、Linux 之间都可以，每台电脑一个窗口。
+从 [GitHub Releases](https://github.com/othorizon/yapper/releases) 下载安装包：
+- **macOS（13+，Apple Silicon & Intel 通用包）**：`Yapper-<version>-<build>-universal.dmg`
+- **Windows（10 / 11 x64）**：`Yapper_<version>_x64-setup.exe` 或 `.msi`
 
-**怎么连上。** 在同一网络时直接连接。不在同一网络时，公共连接服务会尝试建立直连；无法直连时，改由香港的公共中转服务器转发。
-这台服务器免费、多人共用，不保证可用。画质限于「省流量」，晚上可能较慢。人多时只有按键、指针和语音，没有画面。
-若要连接更快、更稳定，请在电脑上设置[自建中转](tools/remote-relay/README.md)。
+首次打开后，填入团队的**服务器地址**（如 `https://yapper.yourcompany.com`），并在浏览器中登录团队账号。
 
-**安全。** 只有配对过、并在电脑上点过「允许」的设备能连接。画面、按键、语音和文件端到端加密，密钥只保存在配对的两台设备上，
-任何中转（包括口喷鸡的服务器）都无法读取或篡改。中转能看到两台设备的 IP 地址、连接时间和数据量，口喷鸡的服务器不把这些写入磁盘。
-被控的电脑会一直显示是哪台设备在控制它，随时可以断开。不要把配对二维码或链接发给别人。
+### 从源码构建
 
-## 隐私
+**macOS**：
+```bash
+scripts/macos-release/build.sh --out "$PWD/dist/macos"
+```
+关于本地持久签名、Apple Developer ID 公证，以及在未纳入 Git 的 `.private/macos-build.env` 中设置默认服务器地址（`YAPPER_DEFAULT_SERVER_URL`），详见 [scripts/macos-release/README.md](scripts/macos-release/README.md) 与 [docs/release/private-data.md](docs/release/private-data.md)。
 
-- 听写、截图取字和录屏转写默认在你的设备上处理。只有填了云端 Key 并打开对应功能，那部分内容才会发给你选的服务。
-- 不用注册账号。
-- 截图、录屏和事项存在你的文件夹里（`~/Blurt`，或项目里的 `.blurt/`）。听写历史保留 30 天，可在设置里更改，也可以不保留录音。
-- 你的 Agent 整理录屏时，文字稿和几张截图会发给这个 Agent 的服务商，和你交给它的其他内容一样。
-- 「发送反馈」只发送你勾选的听写。只有口喷鸡的开发者能看到，14 天内删除。
+**Windows**：
+```bash
+pnpm -C web install
+pnpm -C apps/desktop install
+pnpm -C web --filter @blurt/overlays build
+pnpm -C web --filter @blurt/desktop build
+(cd crates/blurt-remote && cargo build --release --bin blurt-remote-service)
+mkdir -p apps/desktop/src-tauri/binaries
+cp crates/blurt-remote/target/release/blurt-remote-service.exe apps/desktop/src-tauri/binaries/
+pnpm -C apps/desktop tauri build --bundles nsis,msi
+```
 
-更多：
+## 接入 Coding Agent（Streamable HTTP MCP）
 
-- [使用指南](docs/guide.md#中文)：所有功能的说明。
-- [常见问题](docs/faq.zh-CN.md)：模型和大小、费用、完整的隐私说明、与同类产品的对比。
-- [SKILL.md](skills/blurt/SKILL.md)：给 Agent 读的说明。
+1. 在桌面端打开 **设置 → 账号 → MCP 访问** 并点击 **新建 MCP 令牌**（也可在 Web 门户中创建 MCP 令牌）。
+2. 在你的 Agent（Claude Code、Cursor、Codex 等）中添加 Streamable HTTP MCP 配置：
 
-## 交流群
+```json
+{
+  "mcpServers": {
+    "yapper": {
+      "type": "http",
+      "url": "https://yapper.yourcompany.com/mcp",
+      "headers": {
+        "Authorization": "Bearer blt_mcp_your_token_here"
+      }
+    }
+  }
+}
+```
 
-使用问题、反馈和新版本消息都在微信群「口喷鸡狂喷群」。在微信公众号「AGI Hunt」回复「口喷」即可进群。Bug 和建议也可以提 [GitHub Issue](https://github.com/AGIHunt/blurt/issues)。
+支持的 MCP 工具（均受项目与事项共享权限控制）：`list_projects`、`search_items`、`get_item`、`create_item`、`update_item`、`mark_fixed`、`bundle_items`。
 
-<p align="center"><sub>MIT · <a href="https://github.com/AGIHunt">AGI Hunt</a> 出品</sub></p>
+## CI、端到端验证与版本发布
+
+[`.github/workflows/`](.github/workflows/) 下包含 3 个工作流：
+
+- **[`ci.yml`](.github/workflows/ci.yml)** — PR 与 `main` 自动触发，运行 Go 静态检查与 PostgreSQL 17 集成测试、服务端 Docker 镜像构建校验、前端类型检查与构建测试，以及 `tools/copy-check.py` 文案检查。
+- **[`e2e.yml`](.github/workflows/e2e.yml)** — 离线端到端自动化验证，包含 3 个独立并行任务（`e2e-admin`、`e2e-windows`、`e2e-macos`），借助 [`server/cmd/ci-mock-services`](server/cmd/ci-mock-services/main.go) 在本地模拟 OSS V4、OIDC 与百炼接口，每次运行自动上传各端截图产物。
+- **[`release.yml`](.github/workflows/release.yml)** — 推送 `v*` 标签或手动触发，构建 macOS Universal DMG、Windows NSIS/MSI 安装包及 `.sha256` 校验和并发布到 GitHub Release，同时推送服务端镜像到 `ghcr.io/othorizon/yapper-server`。
+  - 可选 macOS 签名 Secrets（详见 [docs/release/private-data.md](docs/release/private-data.md)）：`YAPPER_LOCAL_SIGNING_P12` + `YAPPER_LOCAL_SIGNING_PASS`（10 年本地持久签名），或 `YAPPER_APPLE_CERT_P12` + `YAPPER_APPLE_CERT_PASSWORD` + `YAPPER_SIGN_IDENTITY` + `NOTARY_*`（Apple Developer ID 与公证）。
+
+## 开源协议与致谢
+
+基于 Apache 2.0 协议开源，详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
+由 EasyAgentTeam 开发维护，基于开源项目 [Blurt](https://github.com/AGIHunt/blurt)（MIT 协议，原始版权与许可声明保留在 [NOTICE](NOTICE)）演进而来。
