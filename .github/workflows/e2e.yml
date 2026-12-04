@@ -197,12 +197,12 @@ jobs:
           go build -o "$RUNNER_TEMP/blurt-server.exe" ./cmd/blurt-server
           go build -o "$RUNNER_TEMP/ci-mock-services.exe" ./cmd/ci-mock-services
 
-      - name: Build Windows system service & Yapper desktop binary
+      - name: Build Windows system service & Yapper desktop binary (debug for fast E2E)
         run: |
-          (cd crates/blurt-remote && cargo build --release --bin blurt-remote-service)
+          (cd crates/blurt-remote && cargo build --bin blurt-remote-service)
           mkdir -p apps/desktop/src-tauri/binaries
-          cp crates/blurt-remote/target/release/blurt-remote-service.exe apps/desktop/src-tauri/binaries/
-          (cd apps/desktop && pnpm tauri build --no-bundle)
+          cp crates/blurt-remote/target/debug/blurt-remote-service.exe apps/desktop/src-tauri/binaries/
+          (cd apps/desktop && pnpm tauri build --debug --no-bundle)
 
       - name: Install tauri-driver and match msedgedriver to Edge version
         shell: pwsh
@@ -273,7 +273,7 @@ jobs:
           curl -fsS http://127.0.0.1:8080/healthz
 
           cd apps/desktop
-          YAPPER_APP="$GITHUB_WORKSPACE/apps/desktop/src-tauri/target/release/yapper.exe" \
+          YAPPER_APP="$GITHUB_WORKSPACE/apps/desktop/src-tauri/target/debug/yapper.exe" \
           SERVER_URL=http://127.0.0.1:8080 \
           SCREENSHOT_DIR="$GITHUB_WORKSPACE/e2e-windows-screenshots" \
           node ../../tests/e2e/desktop_windows_e2e.mjs

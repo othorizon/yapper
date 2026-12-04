@@ -48,9 +48,13 @@ def http_json(url: str, method: str = "GET", body: dict | None = None, headers: 
     if headers:
         hdrs.update(headers)
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        raw = resp.read().decode("utf-8")
-        return resp.status, json.loads(raw) if raw else {}
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = resp.read().decode("utf-8")
+            return resp.status, json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"HTTP {e.code} {method} {url}: {err_body}") from e
 
 
 def verify_desktop_oidc_pkce_flow():
@@ -108,7 +112,7 @@ def seed_cloud_workspace(token: str):
         method="POST",
         headers=headers,
         body={
-            "category": "frames",
+            "category": "screenshot",
             "filename": "macos-seed.png",
             "content_type": "image/png",
             "size_bytes": len(SAMPLE_PNG),

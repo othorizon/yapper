@@ -71,7 +71,7 @@ async function seedCloudData() {
     method: 'POST',
     headers,
     body: JSON.stringify({
-      category: 'frames',
+      category: 'screenshot',
       filename: 'win-seed.png',
       content_type: 'image/png',
       size_bytes: SAMPLE_PNG.length,

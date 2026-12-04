@@ -119,7 +119,7 @@ async function run() {
     assert.ok(memberOption, 'expected member@yapper.local in share dropdown');
     await memberSelect.selectOption(memberOption);
     await page.locator('.modal').getByRole('button', { name: '添加' }).click();
-    await page.locator('.share-list').getByText('member@yapper.local').waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('.share-list').getByText('Lookee Member').waitFor({ state: 'visible', timeout: 10000 });
     await snap(page, '04-admin-share-acl.png', 'Project ACL sharing modal with read-only teammate');
     await page.locator('.modal').getByRole('button', { name: '关闭' }).click();
 
@@ -159,7 +159,7 @@ async function run() {
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify({
-        category: 'frames',
+        category: 'screenshot',
         filename: 'ci-snap.png',
         content_type: 'image/png',
         size_bytes: SAMPLE_PNG.length,
@@ -207,17 +207,17 @@ async function run() {
     const handoff = await apiJson(`${SERVER_URL}/api/v1/handoff`, {
       method: 'POST',
       headers: authHeaders,
-      body: JSON.stringify({ item_ids: [itemId], language: 'en', mark: true }),
+      body: JSON.stringify({ item_ids: [itemId], lang: 'en', mark: true }),
     });
     assert.equal(handoff.status, 200, `cloud handoff failed: ${handoff.text}`);
-    assert.ok(handoff.json.note_url, 'expected presigned note_url from Cloud Handoff');
+    assert.ok(handoff.json.url, `expected presigned url from Cloud Handoff: ${handoff.text}`);
     assert.ok(handoff.json.instruction, 'expected handoff instruction');
 
     // Verify member with read-only access can also hand off without mutating state, and cannot edit (403)
     const memberHandoff = await apiJson(`${SERVER_URL}/api/v1/handoff`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${memberToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ item_ids: [itemId], language: 'en', mark: true }),
+      body: JSON.stringify({ item_ids: [itemId], lang: 'en', mark: true }),
     });
     assert.equal(memberHandoff.status, 200, `read-only member handoff failed: ${memberHandoff.text}`);
 
