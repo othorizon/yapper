@@ -132,8 +132,8 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
     }
     emit(json!({"op": "voice", "state": "listening"}));
     let runner = app.state::<AppState>().runner();
-    // its words come from the warm server, not a cold model load
-    {
+    // its words come from the warm server (local/BYOK mode only; Team Cloud calls the proxy directly)
+    if crate::team_auth::current_credentials().is_none() {
         let runner = runner.clone();
         std::thread::spawn(move || {
             let _ = server::ensure(&runner, server::ASR, "transcribe.py", &["--preload", "--purpose", "dictation", "--no-download"]);

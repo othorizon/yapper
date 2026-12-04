@@ -196,6 +196,7 @@ pub fn session_snapshot() -> Value {
 }
 
 fn notify_auth_changed(app: Option<&AppHandle>) {
+    crate::dictation::commands::sync_team_ready();
     crate::dictation::server::invalidate_speech();
     let handle = app.or_else(|| app_slot().get());
     if let Some(h) = handle {

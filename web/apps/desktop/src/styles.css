@@ -1314,7 +1314,7 @@ tr.conflict td:first-child {
   flex-direction: column;
   gap: 12px;
   flex: 1;
-  min-height: 240px;
+  min-height: 176px;
   margin-bottom: 8px;
   padding: 16px;
   border-radius: var(--r);

@@ -254,8 +254,8 @@ pub fn run(app: &AppHandle, session: &Path, project: Option<&str>, hold: bool) -
     sweep_parked(session);
 
     let runner = app.state::<AppState>().runner();
-    // the model loads while the user talks
-    {
+    // the model loads while the user talks (local/BYOK mode only; Team Cloud calls the proxy directly)
+    if crate::team_auth::current_credentials().is_none() {
         let runner = runner.clone();
         std::thread::spawn(move || {
             let _ = server::ensure(

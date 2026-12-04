@@ -360,6 +360,8 @@ export interface Onboarding {
   uv: boolean;
   /** setup.rs's uv install as its events said */
   uv_state: 'running' | 'done' | 'failed' | null;
+  /** signed in to Yapper Team Cloud (native cloud ASR ready without local uv/model) */
+  team_cloud?: boolean;
   /** setup.rs is still to start the first model download */
   first_download_pending: boolean;
   dictation: { available: boolean; key: string; mode: 'auto' | 'tap' | 'hold' | string; enabled: boolean };

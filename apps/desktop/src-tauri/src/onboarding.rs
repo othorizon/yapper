@@ -85,6 +85,8 @@ pub fn onboarding_get(app: AppHandle) -> Value {
         "step": step_from(&cfg),
         "uv": uv,
         "uv_state": uv_state,
+        // Pure Team Cloud uses built-in native Rust ASR: dictation is ready as soon as signed in (mirrors macOS Onboarding.swift)
+        "team_cloud": crate::team_auth::current_credentials().is_some(),
         // nothing downloads unasked any more (setup.rs): there is never a first download to wait for
         "first_download_pending": false,
         // the capabilities turned off (capabilities.rs ids): the first step's switches, and whether dictation's steps show

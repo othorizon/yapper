@@ -847,6 +847,9 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
 /// first take after starting Blurt waited ~20 s for it (dogfood 11-02). Only when dictation is on, a local model is
 /// here (ready) and chosen — a cloud model has nothing to load.
 fn prewarm(runner: &crate::scripts::Runner) {
+    if crate::team_auth::current_credentials().is_some() {
+        return;
+    }
     if !enabled() || *super::commands::READY.lock().unwrap() != Some(true) || server::running(server::ASR) {
         return;
     }
@@ -1318,6 +1321,9 @@ impl Engine {
 
     fn arm(&mut self) {
         self.open_mic();
+        if crate::team_auth::current_credentials().is_some() {
+            return;
+        }
         let st = self.app.state::<AppState>();
         let runner = st.runner();
         std::thread::spawn(move || {
@@ -1326,7 +1332,9 @@ impl Engine {
     }
 
     fn begin(&mut self) {
-        if *super::commands::READY.lock().unwrap() == Some(false) {
+        if crate::team_auth::current_credentials().is_none()
+            && *super::commands::READY.lock().unwrap() == Some(false)
+        {
             say_no_model(&self.app, "dictation.toast.no_model", 6000);
             self.trigger.reset(false, true);
             self.close_mic();
@@ -1364,9 +1372,18 @@ impl Engine {
         let base = self.prefs.styles.base(exe.as_deref());
         let translate_cfg = cfg().get("translate").cloned();
         let translate = !stem.is_empty() && super::prefs::remember::translates(translate_cfg.as_ref(), &stem);
-        let (cloud, streams, model) = super::commands::MODELS.lock().unwrap().as_ref().map_or((false, false, None), |v| {
-            (super::flow::speech_models::selected_cloud(v), super::flow::speech_models::streams(v), v["selected"].as_str().map(String::from))
-        });
+        let (cloud, streams, model) = if let Some((_, _, defaults, _)) = crate::team_auth::current_credentials() {
+            let m = if defaults.asr.trim().is_empty() {
+                "qwen3-asr-flash".to_string()
+            } else {
+                defaults.asr
+            };
+            (true, false, Some(m))
+        } else {
+            super::commands::MODELS.lock().unwrap().as_ref().map_or((false, false, None), |v| {
+                (super::flow::speech_models::selected_cloud(v), super::flow::speech_models::streams(v), v["selected"].as_str().map(String::from))
+            })
+        };
         // Volcengine hears the take while it is said: the pre-roll goes now, the field's text when it is read
         let stream = streams.then(|| {
             let (tx, rx) = channel::<StreamMsg>();
@@ -2643,9 +2660,26 @@ pub(super) fn recognise_with(
     field: &AsrCtx,
     give_up: Option<&dyn Fn() -> bool>,
 ) -> Result<String, String> {
+    // Team Cloud mode: call the Team Server ASR proxy directly in Rust (no uv / Python / local model loading).
+    if crate::team_auth::current_credentials().is_some() {
+        let ctx = super::team_asr::Context {
+            before: field.before.clone(),
+            hint: field.hint.clone(),
+            app: field.app.clone(),
+            prior: prior.to_string(),
+        };
+        return super::team_asr::transcribe(wav, purpose, &ctx, give_up);
+    }
+    let cloud_selected = super::commands::MODELS
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(super::flow::speech_models::selected_cloud);
     if !server::running(server::ASR) {
-        // started for this take: its model loads first (a take waiting now says "Loading the speech model")
-        ASR_LOADING.store(true, SeqCst);
+        // started for this take: only a local speech model loads weights from disk ("Loading the speech model")
+        if !cloud_selected {
+            ASR_LOADING.store(true, SeqCst);
+        }
         if let Err(e) = server::ensure(runner, server::ASR, "transcribe.py", &ASR_ARGS) {
             ASR_LOADING.store(false, SeqCst);
             return Err(e);

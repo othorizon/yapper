@@ -150,6 +150,7 @@ export function Welcome({ onb: initial, firstRun, onDone, onToast, onSettings }:
   }, []);
 
   useEffect(() => {
+    refresh();
     api.settings().then((s) => setHotkeys(s.hotkeys), () => {});
     api.loginItem().then((l) => {
       setLogin(l);
@@ -176,6 +177,11 @@ export function Welcome({ onb: initial, firstRun, onDone, onToast, onSettings }:
         if (p.state !== 'running') setRetrying(false);
         refresh();
         if (p.state === 'done') load();
+      }),
+      // Team Cloud sign-in/out updates native cloud ASR readiness immediately
+      listen('team://auth-changed', () => {
+        refresh();
+        load();
       }),
     ];
     // back from Windows Settings: read the switches again
@@ -231,17 +237,17 @@ export function Welcome({ onb: initial, firstRun, onDone, onToast, onSettings }:
     if (onb.first_download_pending && !waited) return 'waiting';
     return 'offer';
   })();
-  const ready = ms === 'installed' || !!models?.ready;
+  const ready = !!onb.team_cloud || ms === 'installed' || !!models?.ready;
 
   // while the tools or setup's first download are still coming: look again now and then
   useEffect(() => {
-    if (!win || !['tools', 'waiting', 'checking'].includes(ms)) return;
+    if (!win || onb.team_cloud || !['tools', 'waiting', 'checking'].includes(ms)) return;
     const h = setInterval(() => {
       refresh();
       if (onb.uv) load();
     }, 3000);
     return () => clearInterval(h);
-  }, [ms, win, onb.uv]);
+  }, [ms, win, onb.uv, onb.team_cloud]);
 
   const setKey = async (key: string) => {
     try {
@@ -280,7 +286,7 @@ export function Welcome({ onb: initial, firstRun, onDone, onToast, onSettings }:
     if (!onb.dictation.enabled) return 'off';
     if (micBlocked) return 'mic';
     if (ready) return null;
-    if (ms === 'downloading' || ms === 'waiting' || ms === 'checking') return 'downloading';
+    if (ms === 'tools' || ms === 'downloading' || ms === 'waiting' || ms === 'checking') return 'downloading';
     if (ms === 'offer' || ms === 'failed') return 'no_model';
     return 'tools';
   })();
@@ -297,7 +303,13 @@ export function Welcome({ onb: initial, firstRun, onDone, onToast, onSettings }:
     if (step === 'try') {
       if (tryBlock === 'mic' && mic?.device) return openMic;
       if (tryBlock === 'no_model' && rec) return { title: t('welcome.models.download', { size: mb(rec.size_mb) }), run: () => download(rec.id) };
-      if (tryBlock === 'tools') return { title: t('welcome.models.retry'), run: () => setIx(steps.indexOf('models')) };
+      if (tryBlock === 'tools') {
+        const modelsIx = steps.indexOf('models');
+        return {
+          title: t('welcome.models.retry'),
+          run: () => (modelsIx >= 0 ? setIx(modelsIx) : ms === 'tools_failed' ? void retrySetup() : void load()),
+        };
+      }
     }
     return null;
   })();
