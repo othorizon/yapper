@@ -617,6 +617,9 @@ function RecordingPane({ cfg, save }: { cfg: Record<string, any>; save: (patch: 
           <Popup label={S('settings.general.after_recording')} value={rec.process === 'off' ? 'off' : 'auto'}
             choices={[['auto', S('app.menu.after.organize')], ['off', S('app.menu.after.keep')]]} onChange={(v) => save({ record: { process: v } })} />
         </Row>
+        {rec.process !== 'off' && (
+          <Toggle id="recording.split_items" on={rec.split_items === true} set={(v) => save({ record: { split_items: v } })} />
+        )}
       </Group>
     </Page>
   );

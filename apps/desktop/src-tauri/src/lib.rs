@@ -1326,6 +1326,7 @@ pub fn run() {
             let _ = handle.asset_protocol_scope().allow_directory(&cloud_dir, true);
             team_auth::start(&handle);
             team_sync::start(&handle);
+            team_oss::start(&handle);
             // the first run opens on the setup assistant: the window is its size from the start, not after a jump
             if onboarding::needed() {
                 mainwin::welcome_frame(&handle, true);
@@ -1614,6 +1615,7 @@ pub fn run() {
             team_sync::team_sync_create_project,
             team_sync::team_sync_update_project,
             team_sync::team_sync_delete_project,
+            team_sync::team_presign_file,
             team_cloud::team_members_list,
             team_cloud::team_projects_list,
             team_cloud::team_projects_create,

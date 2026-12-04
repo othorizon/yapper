@@ -449,22 +449,28 @@ pub async fn upload_file_direct(path: &Path, category: &str) -> Result<UploadedF
     })
 }
 
-/// Download a committed OSS file to a local cache path via presigned GET URL.
-pub async fn download_file(file_id: &str, dest: &Path) -> Result<PathBuf, ApiError> {
+/// Obtain a short-lived presigned GET URL for a committed OSS file (enforced by server ACL).
+pub async fn presign_download_url(file_id: &str) -> Result<String, ApiError> {
     let mut u = url::Url::parse("http://placeholder/api/v1/storage/presign-download").unwrap();
     u.query_pairs_mut().append_pair("file_id", file_id);
     let path = format!("/api/v1/storage/presign-download?{}", u.query().unwrap_or(""));
     let info = request(reqwest::Method::GET, &path, None).await?;
-    let dl_url = info["download_url"]
+    info["download_url"]
         .as_str()
         .filter(|s| !s.is_empty())
+        .map(str::to_owned)
         .ok_or_else(|| ApiError {
             status: 500,
             code: "presign_download_failed".into(),
             message: "Missing download_url".into(),
-        })?;
+        })
+}
 
-    let resp = oss_client().get(dl_url).send().await.map_err(|e| ApiError {
+/// Download a committed OSS file to a local cache path via presigned GET URL.
+pub async fn download_file(file_id: &str, dest: &Path) -> Result<PathBuf, ApiError> {
+    let dl_url = presign_download_url(file_id).await?;
+
+    let resp = oss_client().get(&dl_url).send().await.map_err(|e| ApiError {
         status: 0,
         code: "download_failed".into(),
         message: format!("Download failed: {e}"),

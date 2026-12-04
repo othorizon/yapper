@@ -59,6 +59,8 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudio
     var discard = false
     /// Save Video Only (BA-66): the take is kept as a video and not organized (App.takeEnded).
     var videoOnly = false
+    /// Per-take split-items toggle: defaults to `record.split_items` (false = single item per recording).
+    var splitItems: Bool = recordConfig()["split_items"] as? Bool ?? false
     var micLevel: Float = 0
     var captureSession: AVCaptureSession?
     var testMic: TestMic?             // BLURT_TEST_MIC_WAV (tests): a file instead of the microphone

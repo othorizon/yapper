@@ -488,6 +488,11 @@ final class TeamSyncStore: ObservableObject {
                 try await uploadOne(u, category: "screenshot", kind: "frame", caption: cap, timeSec: t)
             }
         }
+        if let clipPath = item["clip"] as? String, !clipPath.isEmpty {
+            let u = URL(fileURLWithPath: clipPath)
+            let startSec = ((item["time"] as? [String: Any])?["start"] as? NSNumber)?.doubleValue
+            try await uploadOne(u, category: "item_media", kind: "clip", timeSec: startSec)
+        }
         if let src = item["source"] as? [String: Any], let voicePath = src["voice"] as? String, !voicePath.isEmpty {
             let u = URL(fileURLWithPath: voicePath)
             try await uploadOne(u, category: "voice_memo", kind: "voice")
@@ -522,11 +527,62 @@ final class TeamSyncStore: ObservableObject {
             }
         }
         var meta: [String: Any] = [:]
-        if let src = item["source"] as? [String: Any], let st = src["type"] as? String {
-            meta["source_type"] = st
+        if let src = item["source"] as? [String: Any] {
+            if let st = src["type"] as? String {
+                meta["source_type"] = st
+            }
+            if let sp = src["split"] as? Bool {
+                meta["split"] = sp
+            }
+            if let sess = src["session"] as? String, !sess.isEmpty {
+                let sessURL = URL(fileURLWithPath: sess)
+                meta["session_id"] = sessURL.lastPathComponent
+                if let vfid = Self.archivedVideoFileID(for: sessURL) {
+                    meta["source_video_file_id"] = vfid
+                }
+            }
+        }
+        if let t = item["time"] as? [String: Any], let start = (t["start"] as? NSNumber)?.doubleValue {
+            var timeDict: [String: Any] = ["start": start]
+            if let end = (t["end"] as? NSNumber)?.doubleValue { timeDict["end"] = end }
+            meta["time"] = timeDict
         }
         if !fields.isEmpty { meta["fields"] = fields }
         return (bodyParts.joined(separator: "\n\n"), meta)
+    }
+
+    private static func archivedVideoFileID(for sessionURL: URL) -> String? {
+        let stateURL = BlurtPaths.home.appendingPathComponent("oss-state.json")
+        guard let data = try? Data(contentsOf: stateURL),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let videoPath = sessionURL.appendingPathComponent("recording.mp4").resolvingSymlinksInPath().path
+        let suffix = "/sessions/\(sessionURL.lastPathComponent)/recording.mp4"
+        var tables: [[String: Any]] = []
+        if let f = raw["files"] as? [String: Any] { tables.append(f) }
+        if let others = raw["other_targets"] as? [String: Any] {
+            for v in others.values { if let t = v as? [String: Any] { tables.append(t) } }
+        }
+        for table in tables {
+            if let direct = table[videoPath] as? [String: Any], let fid = direct["file_id"] as? String, !fid.isEmpty {
+                return fid
+            }
+            for (k, v) in table {
+                guard let entry = v as? [String: Any], let fid = entry["file_id"] as? String, !fid.isEmpty else { continue }
+                let logical = entry["logical"] as? String ?? ""
+                if k == videoPath || k.hasSuffix(suffix) || logical.hasSuffix(suffix) {
+                    return fid
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Re-syncs owner recording items after OSS archival finishes so `source_video_file_id` is backfilled.
+    func backfillArchivedVideoMetadata() {
+        guard isSignedIn else { return }
+        let ownerUIDs = records.values.filter { $0.permission == "owner" && $0.syncStatus == "synced" }.map(\.uid)
+        guard !ownerUIDs.isEmpty else { return }
+        enqueueSync(uids: ownerUIDs)
     }
 
     // MARK: Pull Engine (Cloud -> Local Mirror)
@@ -657,6 +713,7 @@ final class TeamSyncStore: ObservableObject {
                 if let wm = it.workMeta { obj["work_meta"] = wm.mapValues(\.anyValue) }
                 if let sm = it.sourceMeta { obj["source_meta"] = sm.mapValues(\.anyValue) }
                 if !localFrames.isEmpty { obj["local_frames"] = localFrames }
+                if let localClip = await downloadClipPreview(for: it) { obj["local_clip"] = localClip }
                 mirrorPayload.append(obj)
             }
 
@@ -724,6 +781,22 @@ final class TeamSyncStore: ObservableObject {
             }
         }
         return out
+    }
+
+    private func downloadClipPreview(for item: TeamItem) async -> String? {
+        guard let atts = item.attachments, !atts.isEmpty else { return nil }
+        for att in atts where att.kind == "clip" && !att.fileID.isEmpty {
+            let ext = URL(fileURLWithPath: att.filename ?? "").pathExtension.lowercased()
+            let suffix = ext.isEmpty ? "mp4" : ext
+            let dest = mediaCacheDir.appendingPathComponent("\(att.fileID).\(suffix)")
+            if !FileManager.default.fileExists(atPath: dest.path) {
+                _ = try? await TeamAPI.downloadFile(fileID: att.fileID, to: dest)
+            }
+            if FileManager.default.fileExists(atPath: dest.path) {
+                return dest.path
+            }
+        }
+        return nil
     }
 
     // MARK: Cloud Project CRUD

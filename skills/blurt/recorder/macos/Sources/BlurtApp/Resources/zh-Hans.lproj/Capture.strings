@@ -429,3 +429,6 @@
 "capture.drawer.hang_one" = "%@ · 之后可以加备注";
 "capture.drawer.hang_many" = "%@ · 各存为一张卡片";
 "capture.drawer.drop_here_title" = "放到这里";
+"capture.rec.split_items" = "拆成多条事项";
+"capture.rec.split_items_tip" = "打开后，本次录屏会按内容拆成多条事项";
+"capture.rec.split_badge" = "拆分";

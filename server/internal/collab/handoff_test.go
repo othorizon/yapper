@@ -80,3 +80,62 @@ func TestRenderCloudHandoffZhAndEn(t *testing.T) {
 		t.Fatalf("owner viewing own item should not say shared by:\n%s", en)
 	}
 }
+
+func TestRenderCloudHandoffClipAndTimeAndPrivacySanitize(t *testing.T) {
+	ownerID := uuid.New()
+	viewerID := uuid.New()
+	it := &Item{
+		ID:          "01JITEM000999999999ABCDEFG",
+		OwnerID:     ownerID,
+		OwnerName:   "Alice",
+		ItemCode:    "IN-CDEFG",
+		Kind:        "issue",
+		State:       "todo",
+		Permission:  "read",
+		Title:       "Broken drawer animation",
+		SourceMeta: map[string]any{
+			"session_id":           "20261204-101010",
+			"source_video_file_id": "uf_private_full_recording",
+			"time":                 map[string]any{"start": 12.0, "end": 35.0},
+		},
+	}
+	atts := map[string][]resolvedAttachment{
+		it.ID: {
+			{
+				Ref:         AttachmentRef{FileID: "FCLIP", Kind: "clip", Filename: "clip.mp4"},
+				Filename:    "clip.mp4",
+				ContentType: "video/mp4",
+				URL:         "https://oss.example.com/get/FCLIP?sig=1",
+			},
+		},
+	}
+
+	zh := renderCloudHandoff([]*Item{it}, atts, "zh", "2026-12-04T12:00:00Z", viewerID)
+	for _, want := range []string{"录屏区间 0:12–0:35", "**视频片段**", "`clip.mp4`: https://oss.example.com/get/FCLIP?sig=1"} {
+		if !strings.Contains(zh, want) {
+			t.Fatalf("zh clip handoff missing %q:\n%s", want, zh)
+		}
+	}
+	en := renderCloudHandoff([]*Item{it}, atts, "en", "2026-12-04T12:00:00Z", ownerID)
+	for _, want := range []string{"Recording span 0:12–0:35", "**Video clip**", "`clip.mp4`: https://oss.example.com/get/FCLIP?sig=1"} {
+		if !strings.Contains(en, want) {
+			t.Fatalf("en clip handoff missing %q:\n%s", want, en)
+		}
+	}
+
+	// Non-owner must never receive source_video_file_id.
+	sanitizeItemForViewer(it)
+	if _, exists := it.SourceMeta["source_video_file_id"]; exists {
+		t.Fatalf("expected source_video_file_id to be stripped for non-owner")
+	}
+
+	// Owner keeps source_video_file_id.
+	ownerIt := &Item{
+		Permission: "owner",
+		SourceMeta: map[string]any{"source_video_file_id": "uf_private_full_recording"},
+	}
+	sanitizeItemForViewer(ownerIt)
+	if ownerIt.SourceMeta["source_video_file_id"] != "uf_private_full_recording" {
+		t.Fatalf("expected owner to retain source_video_file_id")
+	}
+}

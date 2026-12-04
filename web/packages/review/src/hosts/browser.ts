@@ -76,7 +76,7 @@ export function createBrowserHost(opts: { base?: string; win?: Window } = {}): B
       copyLater(r.then((x) => x.text));
       return r;
     },
-    fileUrl: (p) => (p ? base + "files/" + filePath(p) : ""),
+    fileUrl: (p) => (!p ? "" : /^https?:\/\//i.test(p) ? p : base + "files/" + filePath(p)),
     downloadUrl: (p) => base + "files/" + filePath(p) + "?download=1",
   };
 }

@@ -21,7 +21,7 @@ final class OrganizerPromptTests: XCTestCase {
             let got = OrganizerPrompt.render(parts, session: i["session"] as? String ?? "", shots: i["shots"] as? Bool ?? false,
                                              captures: i["captures"] as? [Int], skillMD: i["skill_md"] as? String ?? "",
                                              scripts: i["scripts"] as? String ?? "", code: i["code"] as? String,
-                                             candidates: i["candidates"] as? String)
+                                             candidates: i["candidates"] as? String, split: i["split"] as? Bool)
             XCTAssertEqual(got, c["prompt"] as? String, c["name"] as? String ?? "")
         }
     }

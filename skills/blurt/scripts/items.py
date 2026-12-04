@@ -60,14 +60,15 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from _common import (ACTIONS, FIX_STATES, FIX_TO_WORK, LEGACY_WORK, REVIEW_STATES, STATES, WORK_BY,  # noqa: E402
                      WORK_KEYS, WORK_TRACKED, InvalidEdit, action_target, append_job_event, blurt_home,
-                     check_item_fields, file_etag, items_lock, legacy_filter_states, legacy_uid, load_json,
-                     may_move, migrate_state, new_ulid, now_iso, real, state_of, to_epoch, write_text_atomic)
+                     check_item_fields, cut_clip, file_etag, find_tool, items_lock, legacy_filter_states, legacy_uid,
+                     load_json, may_move, migrate_state, new_ulid, now_iso, real, state_of, to_epoch, write_text_atomic)
 import store as st  # noqa: E402
 from store import Store, Unparseable  # noqa: E402
 
@@ -207,6 +208,113 @@ def present(item: dict, path: Path, s: Store | None = None, names: dict | None =
     if item.get("cloud_permission") == "read":
         out["_readonly"] = True
     return out
+
+
+def _is_owner_item(item: dict) -> bool:
+    perm = item.get("cloud_permission")
+    return not perm or perm == "owner"
+
+
+def _session_video_path(session_dir: Path | None, batch: dict | None = None, meta: dict | None = None) -> Path | None:
+    if session_dir is None or not session_dir.is_dir():
+        return None
+    video = (batch or {}).get("source_video") or (meta or {}).get("video") or "recording.mp4"
+    if not isinstance(video, str) or not video:
+        return None
+    vp = Path(video) if os.path.isabs(video) else session_dir / video
+    return vp if vp.is_file() else None
+
+
+def _lookup_session_video_file_id(item: dict, session_dir: Path | None) -> str | None:
+    fid = item.get("cloud_source_video_file_id")
+    if isinstance(fid, str) and fid.strip():
+        return fid.strip()
+    if session_dir is None:
+        return None
+    try:
+        import oss_sync  # noqa: PLC0415
+        return oss_sync.session_video_file_id(session_dir)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _build_session_context(item: dict, *, sibling_pool: list[dict] | None = None) -> dict | None:
+    """Owner-only original recording context + sibling timeline for a recording item."""
+    if not _is_owner_item(item):
+        return None
+    src = item.get("source") if isinstance(item.get("source"), dict) else {}
+    src_type = src.get("type")
+    sess_raw = src.get("session")
+    session_dir = Path(sess_raw) if isinstance(sess_raw, str) and sess_raw else None
+    batch = load_batch(session_dir) if session_dir and session_dir.is_dir() else None
+    meta = load_json(session_dir / "meta.json", {}) if session_dir and (session_dir / "meta.json").is_file() else {}
+    if not isinstance(meta, dict):
+        meta = {}
+    vpath = _session_video_path(session_dir, batch, meta)
+    vfid = _lookup_session_video_file_id(item, session_dir)
+    session_id = item.get("cloud_session_id") or (session_dir.name if session_dir else None)
+    if src_type != "recording" and vpath is None and not vfid:
+        return None
+    siblings = []
+    seen_uids: set[str] = set()
+    if batch and isinstance(batch.get("items"), list) and session_dir:
+        home = st.store_of_session(session_dir)
+        for uid in batch["items"]:
+            if not isinstance(uid, str) or uid in seen_uids:
+                continue
+            p = find_path(uid, home)
+            if p is None:
+                continue
+            try:
+                hdr = st.read_header(p)
+            except Exception:  # noqa: BLE001
+                continue
+            if not isinstance(hdr, dict) or (hdr.get("state") == "discarded" and hdr.get("merged_into")):
+                continue
+            seen_uids.add(uid)
+            siblings.append({
+                "uid": uid,
+                "id": hdr.get("id"),
+                "title": hdr.get("title") or hdr.get("id") or uid,
+                "state": hdr.get("state") or "new",
+                "time": hdr.get("time") if isinstance(hdr.get("time"), dict) else None,
+            })
+    elif sibling_pool and session_id:
+        for other in sibling_pool:
+            if not isinstance(other, dict) or not _is_owner_item(other):
+                continue
+            osrc = other.get("source") if isinstance(other.get("source"), dict) else {}
+            osess = other.get("cloud_session_id") or (Path(osrc["session"]).name if isinstance(osrc.get("session"), str) and osrc.get("session") else None)
+            uid = other.get("uid")
+            if osess != session_id or not isinstance(uid, str) or uid in seen_uids:
+                continue
+            if other.get("state") == "discarded" and other.get("merged_into"):
+                continue
+            seen_uids.add(uid)
+            siblings.append({
+                "uid": uid,
+                "id": other.get("id"),
+                "title": other.get("title") or other.get("id") or uid,
+                "state": other.get("state") or "new",
+                "time": other.get("time") if isinstance(other.get("time"), dict) else None,
+            })
+    if not siblings and item.get("uid"):
+        siblings.append({
+            "uid": item["uid"],
+            "id": item.get("id"),
+            "title": item.get("title") or item.get("id") or item["uid"],
+            "state": item.get("state") or "new",
+            "time": item.get("time") if isinstance(item.get("time"), dict) else None,
+        })
+    duration = meta.get("duration") if isinstance(meta.get("duration"), (int, float)) else None
+    return {
+        "session_id": session_id,
+        "video": str(vpath) if vpath else None,
+        "video_available": vpath is not None,
+        "video_file_id": vfid,
+        "duration": duration,
+        "siblings": siblings,
+    }
 
 
 def _abs(s: Store, p: str) -> str:
@@ -679,6 +787,9 @@ def build_item(fields: dict, uid: str, s: Store, *, project_by: str, created: st
               "app": src.pop("app", None), "url": src.pop("url", None),
               "session": str(session) if session else src.pop("session", None),
               "shot": shot, "local_id": local, **{k: v for k, v in src.items() if k not in ("shot", "local_id")}}
+    org_meta = meta.get("organize") if isinstance(meta.get("organize"), dict) else {}
+    if isinstance(org_meta.get("split"), bool) and "split" not in source:
+        source["split"] = org_meta["split"]
     item["source"] = source
     lang = fields.get("language") or language
     if lang:
@@ -841,11 +952,114 @@ def ingest(session: Path, mode: str = "ingest") -> dict:
         dest = session / ("items.v2.json" if mode == "migrate" else "items.ingested.json")
         os.replace(src, dest)
         save_batch(session, b)
+    if mode == "ingest":
+        _auto_generate_clips(session, meta, b)
     job = os.environ.get("BLURT_JOB") or os.environ.get("BLURT_RUN_ID")
     if mode == "ingest" and job:
         append_job_event(job, {"event": "step", "step": {"id": "write", "state": "done"},
                                "items": [r["uid"] for r in results]})
     return {"ok": True, "items": results, "inbox": sum(1 for r in results if r["project"] == st.INBOX)}
+
+
+def _probe_duration(video: Path, meta: dict) -> float | None:
+    d = meta.get("duration")
+    if isinstance(d, (int, float)) and not isinstance(d, bool) and d > 0:
+        return float(d)
+    ffprobe = find_tool("ffprobe")
+    if not ffprobe:
+        return None
+    try:
+        r = subprocess.run(
+            [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1",
+             str(video)],
+            capture_output=True, text=True, timeout=10,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            v = float(r.stdout.strip())
+            if v > 0:
+                return v
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _auto_generate_clips(session: Path, meta: dict, b: dict) -> None:
+    """Best-effort automatic compressed clip generation for recording items lacking a clip."""
+    if os.environ.get("BLURT_SKIP_AUTO_CLIP") == "1":
+        return
+    video = _session_video_path(session, b, meta)
+    if video is None:
+        return
+    uids = [u for u in (b.get("items") or []) if isinstance(u, str) and u]
+    if not uids or not find_tool("ffmpeg"):
+        return
+    home = st.store_of_session(session)
+    org_meta = meta.get("organize") if isinstance(meta.get("organize"), dict) else {}
+    split_mode = org_meta.get("split") if isinstance(org_meta.get("split"), bool) else None
+    duration = _probe_duration(video, meta)
+
+    live_entries: list[tuple[str, Path, dict]] = []
+    for uid in uids:
+        p = find_path(uid, home)
+        if p is None:
+            continue
+        try:
+            it = st.read_item(p)
+        except Exception:  # noqa: BLE001
+            continue
+        if it.get("state") == "discarded":
+            continue
+        live_entries.append((uid, p, it))
+    if not live_entries:
+        return
+
+    single_mode = split_mode is False and len(live_entries) == 1
+    for uid, path, it in live_entries:
+        store = st.store_of_item(path)
+        existing_clip = it.get("clip")
+        if isinstance(existing_clip, str) and existing_clip:
+            try:
+                if media_path(store.root, existing_clip).is_file():
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+        t_obj = it.get("time") if isinstance(it.get("time"), dict) else None
+        t_start = float(t_obj["start"]) if t_obj and isinstance(t_obj.get("start"), (int, float)) else None
+        t_end = float(t_obj["end"]) if t_obj and isinstance(t_obj.get("end"), (int, float)) else None
+        if single_mode:
+            if duration and duration > 0:
+                c_start, c_end = 0.0, duration
+            elif t_start is not None and t_end is not None and t_end > t_start:
+                c_start, c_end = max(0.0, t_start), t_end
+            else:
+                continue
+        else:
+            if t_start is None:
+                continue
+            raw_end = t_end if (t_end is not None and t_end > t_start) else (t_start + 5.0)
+            c_start = max(0.0, t_start - 2.0)
+            c_end = raw_end + 2.0
+            if duration and duration > 0:
+                c_end = min(duration, c_end)
+            if c_end - c_start < 0.5:
+                c_end = min(duration, c_start + 1.0) if (duration and duration > 0) else (c_start + 1.0)
+        lid = str((it.get("source") or {}).get("local_id") or it.get("id") or uid)
+        safe_lid = re.sub(r"[^A-Za-z0-9._-]", "_", lid) or uid
+        out_clip = session / "clips" / f"{safe_lid}.mp4"
+        try:
+            cut_clip(video, c_start, c_end, out_clip)
+            with store.lock():
+                fresh = st.read_item(path)
+                if fresh.get("state") == "discarded" or fresh.get("clip"):
+                    continue
+                fresh["clip"] = import_media(fresh, "clip", str(out_clip), session, store.root, allow_external=False)
+                if single_mode and not fresh.get("time") and duration and duration > 0:
+                    fresh["time"] = {"start": 0.0, "end": round(duration, 1)}
+                fresh["updated"] = now_iso()
+                st.write_item(path, fresh)
+                TOUCHED.append(real(path))
+        except Exception as e:  # noqa: BLE001
+            print(f"blurt: auto-clip skipped for {uid}: {e}", file=sys.stderr)
 
 
 def add(session: Path | None, project: str | None, fields: dict, after: str | None) -> dict:
@@ -913,6 +1127,8 @@ def done(session: Path) -> dict:
         b["processing"] = False
         b["agent_at"] = now_iso()
         save_batch(session, b)
+        meta = load_json(session / "meta.json", {}) or {}
+    _auto_generate_clips(session, meta if isinstance(meta, dict) else {}, b)
     live, missing = 0, []
     for uid in b.get("items") or []:
         p = find_path(uid, st.store_of_session(session))
@@ -1262,6 +1478,7 @@ def make_doc(scope: dict, kinds=(), states=None, include: str | None = None) -> 
     names = _project_names()
     removed = dict((b or {}).get("removed") or {})
     items = []
+    all_raw_items = [it for _, it in pairs]
     for p, it in pairs:
         if it.get("state") == "discarded" and it.get("merged_into"):
             removed.setdefault(it["uid"], it["merged_into"])
@@ -1271,7 +1488,11 @@ def make_doc(scope: dict, kinds=(), states=None, include: str | None = None) -> 
         wanted = include is not None and include in (it.get("uid"), it.get("id"), *(it.get("aliases") or []))
         if not wanted and (b is None or states is not None or kinds) and not _matches(it, kinds, states):
             continue
-        items.append(present(it, p, names=names))
+        pres = present(it, p, names=names)
+        sctx = _build_session_context(it, sibling_pool=all_raw_items)
+        if sctx is not None:
+            pres["_session_context"] = sctx
+        items.append(pres)
     plist = [{"id": e["id"], "name": e.get("name"), "key": e.get("key"), "path": e["path"]}
              for e in [*projects.entries(), projects.inbox_entry()]]
     if b is not None:
@@ -1990,6 +2211,20 @@ def cloud_mirror(payload: dict) -> dict:
             item["cloud_owner_id"] = str(raw["owner_id"])
         if item_code:
             item["cloud_code"] = item_code
+        if isinstance(src_meta.get("session_id"), str) and src_meta["session_id"].strip():
+            item["cloud_session_id"] = src_meta["session_id"].strip()
+        if item["cloud_permission"] == "owner":
+            svfid = src_meta.get("source_video_file_id")
+            if isinstance(svfid, str) and svfid.strip():
+                item["cloud_source_video_file_id"] = svfid.strip()
+        t_meta = src_meta.get("time")
+        if isinstance(t_meta, dict) and isinstance(t_meta.get("start"), (int, float)):
+            t_entry: dict = {"start": float(t_meta["start"])}
+            if isinstance(t_meta.get("end"), (int, float)):
+                t_entry["end"] = float(t_meta["end"])
+            item["time"] = t_entry
+        elif existing_item and isinstance(existing_item.get("time"), dict):
+            item["time"] = existing_item["time"]
 
         quote = str(raw.get("quote") or "").strip()
         if quote:
@@ -2051,6 +2286,26 @@ def cloud_mirror(payload: dict) -> dict:
             # Keep existing local frames when mirroring metadata updates
             if existing_path and st.store_of_item(existing_path).root == target.root:
                 item["frames"] = existing_item["frames"]
+
+        local_clip = raw.get("local_clip")
+        if isinstance(local_clip, str) and local_clip:
+            cp = Path(local_clip)
+            if cp.is_file():
+                adir = _asset_dir(target.root, uid)
+                adir.mkdir(parents=True, exist_ok=True)
+                try:
+                    rel = os.path.relpath(real(cp), real(target.root)).replace(os.sep, "/")
+                    if rel.startswith(".."):
+                        raise ValueError("outside store")
+                except ValueError:
+                    dst = adir / f"clip{cp.suffix or '.mp4'}"
+                    if not dst.exists() or dst.stat().st_size != cp.stat().st_size:
+                        shutil.copy2(cp, dst)
+                    rel = os.path.relpath(real(dst), real(target.root)).replace(os.sep, "/")
+                item["clip"] = rel
+        elif existing_item and existing_item.get("clip"):
+            if existing_path and st.store_of_item(existing_path).root == target.root:
+                item["clip"] = existing_item["clip"]
 
         local_atts = raw.get("local_attachments")
         if isinstance(local_atts, list) and local_atts:

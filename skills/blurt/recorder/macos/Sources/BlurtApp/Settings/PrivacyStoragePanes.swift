@@ -837,6 +837,10 @@ struct StoragePane: View {
                     .disabled(!(auth.signedIn || oss.isActive))
                 }
             }
+            SettingToggle("storage.cloud_archive_video", isOn: Binding(
+                get: { oss.config.archiveOriginalVideo },
+                set: { oss.setArchiveOriginalVideo($0) }
+            ))
         })
     }
 

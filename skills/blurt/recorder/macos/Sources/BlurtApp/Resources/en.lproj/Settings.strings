@@ -785,3 +785,11 @@
 "settings.kw.account.user" = "account, sign out, logout, server, email";
 "settings.kw.account.quota" = "quota, usage, tokens, speech, ASR, limit";
 "settings.kw.account.mcp" = "MCP, token, key, agent, remote, endpoint, revoke";
+
+/* Recording split & full recording sync */
+"settings.recording.split_items" = "Split into multiple items by default";
+"settings.recording.split_items.detail" = "When off, each recording becomes one item.";
+"settings.kw.recording.split_items" = "split, multiple, items, single, recording, organize";
+"settings.storage.cloud.archive_video" = "Sync full recordings";
+"settings.storage.cloud.archive_video.detail" = "When off, only each item’s pictures and clips are synced.";
+"settings.kw.storage.cloud_archive_video" = "sync, full, recording, video, cloud, archive";

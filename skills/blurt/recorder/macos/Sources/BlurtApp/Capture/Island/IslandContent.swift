@@ -883,20 +883,53 @@ final class IslandContent: NSView {
             any = true
         }
         if any { bottom = lineY + 24 }
-        // BA-64: what the take holds so far, in plain words ("6 snaps" — each snap is also a card on the thread), then where it all goes once it is finished ("Organized into Atlas Web when you finish")
+        // BA-64 + per-take split toggle: what the take holds so far, where it goes once finished, and whether to split
+        // into multiple items (default off = single item; per-take only).
+        let organizes = (NSApp.delegate as? App)?.autoProcess ?? true
         let said = takeText(rec)
-        if !said.isEmpty {
-            let room = w - 2 * inset + 4
-            let y2 = any ? bottom + 2 : lineY
-            let sp = label(said, size: 11.5, color: ink2)
-            place(sp, x: inset - 2, y: y2 + (20 - sp.frame.height) / 2, w: min(sp.frame.width + 8, room))
-            takeLine = sp
-            bottom = y2 + 20
-            if let goes = whereText(rec) {
-                let wl = label(goes, size: 11.5, color: ink3)
-                place(wl, x: inset - 2, y: bottom, w: min(wl.frame.width + 8, room))
-                wl.toolTip = goes
-                bottom += 18
+        let goes = organizes ? TakeLine.whereTo(project: (NSApp.delegate as? App)?.takeProject?.name ?? Loc.t("project.inbox"),
+                                                organizes: true, anything: true) : nil
+        if organizes || !said.isEmpty {
+            let y2 = any ? bottom + 4 : lineY
+            var splitW: CGFloat = 0
+            if organizes {
+                let on = rec.splitItems
+                let spBtn = IslandButton(symbol: on ? "checkmark.circle.fill" : "circle",
+                                         title: Loc.t("capture.rec.split_items", table: "Capture"),
+                                         tip: Loc.t("capture.rec.split_items_tip", table: "Capture"),
+                                         fill: on ? BrandColor.Island.tint.withAlphaComponent(0.22) : NSColor(white: 1, alpha: 0.08),
+                                         fg: on ? BrandColor.Island.tint : ink2) { [weak self, weak rec] in
+                    guard let rec = rec else { return }
+                    rec.splitItems.toggle()
+                    self?.rebuild()
+                    self?.island?.updateEars()
+                }
+                spBtn.titleWeight = .medium
+                spBtn.iconSize = 12
+                spBtn.setFrameSize(NSSize(width: spBtn.intrinsicContentSize.width, height: 22))
+                place(spBtn, x: w - inset - spBtn.frame.width, y: y2)
+                splitW = spBtn.frame.width + 10
+            }
+            let leftRoom = max(60, w - 2 * inset - splitW + 4)
+            if !said.isEmpty {
+                let sp = label(said, size: 11.5, color: ink2)
+                place(sp, x: inset - 2, y: y2 + (22 - sp.frame.height) / 2, w: min(sp.frame.width + 8, leftRoom))
+                takeLine = sp
+                bottom = y2 + 22
+                if let g = goes {
+                    let wl = label(g, size: 11.5, color: ink3)
+                    place(wl, x: inset - 2, y: bottom + 1, w: min(wl.frame.width + 8, w - 2 * inset + 4))
+                    wl.toolTip = g
+                    bottom += 19
+                }
+            } else {
+                takeLine = nil
+                if let g = goes {
+                    let wl = label(g, size: 11.5, color: ink3)
+                    place(wl, x: inset - 2, y: y2 + (22 - wl.frame.height) / 2, w: min(wl.frame.width + 8, leftRoom))
+                    wl.toolTip = g
+                }
+                bottom = y2 + 22
             }
         } else {
             takeLine = nil

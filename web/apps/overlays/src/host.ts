@@ -88,7 +88,7 @@ export interface IslandState {
   project: ProjectRef | null;
   projects: ProjectRef[];
   toReview: number;
-  recording: { elapsed: number | null; paused: boolean; shots: number; pen?: boolean; at: number } | null;
+  recording: { elapsed: number | null; paused: boolean; shots: number; pen?: boolean; split_items?: boolean; organizes?: boolean; at: number } | null;
   /** `structured`: the note's Structured chip (shown only when the app says); `limit`: its cap in seconds (the time
    *  left in its last minute) */
   voice: { elapsed: number; at: number; hold?: boolean; ends?: 'hold' | 'pause' | 'key'; structured?: boolean; limit?: number } | null;

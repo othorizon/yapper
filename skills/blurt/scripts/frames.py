@@ -42,7 +42,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _common import die, ffmpeg_bin, fmt_ts, probe_duration, probe_size  # noqa: E402
+from _common import cut_clip, die, ffmpeg_bin, fmt_ts, probe_duration, probe_size  # noqa: E402
 
 SCAN_FPS = 2
 THUMB_W = 192
@@ -478,6 +478,7 @@ def main():
     cl.add_argument("--to", dest="end", type=float, required=True)
     cl.add_argument("-o", "--out", required=True)
     cl.add_argument("--max-width", type=int, default=1280)
+    cl.add_argument("--max-mb", type=float, default=20.0)
     a = p.parse_args()
     paths = [Path(v) for v in (a.video if isinstance(a.video, list) else [a.video])]
     for v in paths:
@@ -559,15 +560,11 @@ def main():
         im.save(a.out, quality=90)
         print(json.dumps({"frame": a.out, "t": a.at, "size": im.size}))
     elif a.cmd == "clip":
-        Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-        dur = max(0.5, a.end - a.start)
-        r = subprocess.run([ffmpeg_bin(), "-nostdin", "-loglevel", "error", "-y", "-ss", f"{max(0, a.start):.2f}",
-                            "-i", str(video), "-t", f"{dur:.2f}", "-vf", f"scale='min({a.max_width},iw)':-2",
-                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p",
-                            "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", a.out], capture_output=True)
-        if r.returncode:
-            die(r.stderr.decode(errors="replace")[-800:])
-        print(json.dumps({"clip": a.out, "seconds": round(dur, 1), "mb": round(Path(a.out).stat().st_size / 2**20, 2)}))
+        try:
+            info = cut_clip(video, a.start, a.end, Path(a.out), max_width=a.max_width, max_mb=a.max_mb)
+        except RuntimeError as e:
+            die(str(e))
+        print(json.dumps(info))
 
 
 if __name__ == "__main__":

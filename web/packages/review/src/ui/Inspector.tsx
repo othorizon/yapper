@@ -76,18 +76,22 @@ function Field({ i, k, label, type = "area", cls, title, placeholder, onFocus }:
     ro.observe(el);
     return () => ro.disconnect();
   }, [multiline, title]);
+  const ro = s.readOnly(i);
   const props = {
     ref,
     value,
+    readOnly: ro,
     "data-k": k,
     placeholder: title ? undefined : placeholder,
     onFocus: () => {
+      if (ro) return;
       onFocus?.();
       atFocus.current = format(i, k, type);
       setDraft(atFocus.current);
       s.beginEdit(i, k); // focus to blur is one undo step
     },
     onBlur: () => {
+      if (ro) return;
       // an emptied title is never saved (setField refuses it): put back the one it had when editing began
       if (title && draft !== null && !isTitle(draft) && isTitle(atFocus.current) && i.title !== atFocus.current) {
         s.setField(i, k, atFocus.current);
@@ -96,6 +100,7 @@ function Field({ i, k, label, type = "area", cls, title, placeholder, onFocus }:
       s.endEdit(i);
     },
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (ro) return;
       setDraft(e.target.value);
       s.setField(i, k, parse(e.target.value, type));
     },
@@ -172,9 +177,16 @@ function Field({ i, k, label, type = "area", cls, title, placeholder, onFocus }:
 /** A property (kind, severity, type): a quiet button — its icon and value — that opens a menu of its values with the
     current one checked. A native <select> under it, so the host draws its own menu (arrow keys, Return picks, Esc
     closes). A pick is one undoable step. The chevron shows on hover only. */
-function ChipSelect({ id, cls, label, value, options, onPick, children }: {
-  id: string; cls?: string; label: string; value: string; options: [string, string][]; onPick: (v: string) => void; children: React.ReactNode;
+function ChipSelect({ id, cls, label, value, options, onPick, disabled, children }: {
+  id: string; cls?: string; label: string; value: string; options: [string, string][]; onPick: (v: string) => void; disabled?: boolean; children: React.ReactNode;
 }) {
+  if (disabled) {
+    return (
+      <span className={cx("prop static", cls)} title={label}>
+        {children}
+      </span>
+    );
+  }
   return (
     <label className={cx("prop chip-pick", cls)} title={label}>
       {children}
@@ -943,10 +955,13 @@ export function Inspector({ media }: { media?: React.ReactNode } = {}) {
       n++;
     } else body.push(F(f));
   }
+  const ro = s.readOnly(i);
   const typeChoices: [string, string][] = kind === "issue" && !i.type ? s.types.map((t) => [t, s.typeLabel(t)]) : [];
-  body.push(<AddField key="add" specs={[...(mainShown ? [] : [main]), ...rest.filter((f) => !shown.includes(f))]} types={typeChoices} onAdd={(k) => open(k, true)} onType={s.setType} />);
+  if (!ro) {
+    body.push(<AddField key="add" specs={[...(mainShown ? [] : [main]), ...rest.filter((f) => !shown.includes(f))]} types={typeChoices} onAdd={(k) => open(k, true)} onType={s.setType} />);
+  }
   // …and next to it, the way in for a picture or a file from disk (the host's picker; a drop or a paste does the same)
-  if (s.host.addFiles && i.uid && !s.readOnly(i))
+  if (s.host.addFiles && i.uid && !ro)
     body.push(
       <button key="addfile" id="addFiles" className="btn sm ghost addf addfile" onClick={() => s.host.addFiles!(String(i.uid))}>
         <Icon name="plus" size={14} />
@@ -957,8 +972,8 @@ export function Inspector({ media }: { media?: React.ReactNode } = {}) {
   const item = s.mode === "item";
   const props = (
     <div className="props" role="group" aria-label={s.t("chip.properties")}>
-      <StateControl i={i} id="statePill" shortcuts controlled />
-      <ChipSelect id="kindChip" cls="kind-chip" label={s.t("chip.kind")} value={kind} onPick={s.setKind}
+      <StateControl i={i} id="statePill" shortcuts={!ro} controlled />
+      <ChipSelect id="kindChip" cls="kind-chip" label={s.t("chip.kind")} value={kind} onPick={s.setKind} disabled={ro}
         options={[...KINDS, ...(KINDS.includes(kind as never) ? [] : [kind])].map((k) => [k, s.kindLabel(k)])}>
         {/* a spoken note wears the recording's mark, in the note's colour */}
         {voice && kind === "note" ? (
@@ -970,14 +985,14 @@ export function Inspector({ media }: { media?: React.ReactNode } = {}) {
       </ChipSelect>
       {kind === "issue" && (
         <>
-          <ChipSelect id="sevChip" cls={"sev-" + sev} label={s.t("chip.severity")} value={sev} onPick={s.setSev}
+          <ChipSelect id="sevChip" cls={"sev-" + sev} label={s.t("chip.severity")} value={sev} onPick={s.setSev} disabled={ro}
             options={SEV.map((v) => [v, s.t("severity." + v)])}>
             <SevBars sev={sev} />
             <span className="prop-l">{s.t("severity." + sev)}</span>
           </ChipSelect>
           {/* the issue's type (Bug, UI, Copy…) is optional: unset, it waits in Add Field under the fields */}
           {i.type ? (
-            <ChipSelect id="typeChip" cls="type-chip" label={s.t("chip.type")} value={String(i.type)} onPick={s.setType}
+            <ChipSelect id="typeChip" cls="type-chip" label={s.t("chip.type")} value={String(i.type)} onPick={s.setType} disabled={ro}
               options={[...[...new Set([...s.types, String(i.type)])].map((t): [string, string] => [t, s.typeLabel(t)]), ["", s.t("chip.type_none")]]}>
               <Icon name="tag" size={15} />
               <span className="prop-l">{s.typeLabel(String(i.type))}</span>
@@ -999,7 +1014,7 @@ export function Inspector({ media }: { media?: React.ReactNode } = {}) {
       onScroll={item ? (e) => e.currentTarget.classList.toggle("scrolled", e.currentTarget.scrollTop > 2) : undefined}>
       <div className="idrow">
         <span className="iid">{i.id || ""}</span>
-        {s.canMove && (
+        {s.canMove && !ro && (
           <>
             <span className="crumb-dot" aria-hidden="true">·</span>
             <MovePicker items={[i]} id="projectPick" current={i.project || "inbox"} />

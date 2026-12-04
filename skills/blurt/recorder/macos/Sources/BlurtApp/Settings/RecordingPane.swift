@@ -17,6 +17,7 @@ import BlurtCore
 @MainActor
 final class RecordingModel: ObservableObject {
     @Published var processMode = "auto"
+    @Published var splitItems = false
     @Published var countdown = 3
     @Published var systemAudio = false
     @Published var hideNotch = false
@@ -25,12 +26,14 @@ final class RecordingModel: ObservableObject {
 
     func reload() {
         processMode = (recordConfig()["process"] as? String ?? "auto") == "off" ? "off" : "auto"
+        splitItems = recordConfig()["split_items"] as? Bool ?? false
         countdown = recordConfig()["countdown"] as? Int ?? 3
         systemAudio = recordConfig()["system_audio"] as? Bool ?? false
         hideNotch = OwnWindows.hideNotch
     }
 
     func setProcess(_ v: String) { setRecordConfig("process", v); processMode = v }
+    func setSplitItems(_ v: Bool) { setRecordConfig("split_items", v); splitItems = v }
     func setCountdown(_ v: Int) { setRecordConfig("countdown", v); countdown = v }
     func setSystemAudio(_ v: Bool) { setRecordConfig("system_audio", v); systemAudio = v }
     /// "Don't record the notch" (record.hide_notch): a take running now follows at once.
@@ -64,6 +67,7 @@ struct RecordingPane: View {
                 }
                 // kept as a video only: no agent has a part in it
                 if m.processMode != "off" {
+                    SettingToggle("recording.split_items", isOn: Binding(get: { m.splitItems }, set: { m.setSplitItems($0) }))
                     SettingsLinkRow(title: T("settings.recording.agent"), detail: T("settings.recording.agent.detail"),
                                     button: T("settings.recording.agent.open")) {
                         AppEnvironment.settings?.show(pane: "agents/agents.organize")

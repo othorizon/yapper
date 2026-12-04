@@ -694,6 +694,16 @@ final class WebHostController: NSViewController, WKScriptMessageHandler, WKNavig
         case "download":
             if let f = file() { Self.download(f) }
             reply(nil, nil)
+        case "presignFile":
+            guard let fid = p["fileId"] as? String, !fid.isEmpty else { return reply(nil, "missing fileId") }
+            Task {
+                do {
+                    let info = try await TeamAPI.presignDownload(fileID: fid)
+                    DispatchQueue.main.async { reply(["url": info.downloadURL], nil) }
+                } catch {
+                    DispatchQueue.main.async { reply(nil, error.localizedDescription) }
+                }
+            }
         case "toast":
             // one place for the main window's toasts: the island (its Undo answers the page, which undoes its step)
             let text = p["msg"] as? String ?? ""
