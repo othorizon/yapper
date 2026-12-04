@@ -203,9 +203,24 @@ def post_distributed_notification(name: str, cmd: str):
     subprocess.run(["swift", "-e", swift_code, cmd], check=True, timeout=30)
 
 
+def dev_login_token(email: str = "admin@yapper.local", display_name: str = "Yapper_Mac_CI") -> str:
+    """Sign in via dev-login so seeded cloud resources belong to the exact same user row
+    (`dev://local`, email) that `teamlogin` signs Yapper.app into."""
+    status, payload = http_json(
+        f"{SERVER_URL}/api/v1/auth/dev-login",
+        method="POST",
+        body={"email": email, "display_name": display_name, "device_name": "macOS CI Seed"},
+    )
+    assert status == 200 and payload.get("ok"), f"dev-login failed: {payload}"
+    tok = (payload.get("tokens") or {}).get("access_token")
+    assert tok, f"dev-login missing access_token: {payload}"
+    return tok
+
+
 def main():
     assert APP_EXE.is_file(), f"YAPPER_EXE not found: {APP_EXE}"
-    token = verify_desktop_oidc_pkce_flow()
+    verify_desktop_oidc_pkce_flow()
+    token = dev_login_token("admin@yapper.local", "Yapper_Mac_CI")
     seeded = seed_cloud_workspace(token)
 
     scratch = Path(tempfile.mkdtemp(prefix="yapper-macos-e2e-"))
