@@ -31,6 +31,7 @@ type Config struct {
 	AccessTokenTTL  time.Duration
 	RefreshTokenTTL time.Duration
 	DesktopCodeTTL  time.Duration
+	HandoffTokenTTL time.Duration
 
 	// Default per-user quotas (DashScope native usage units)
 	DefaultTokenLimit      int64
@@ -75,6 +76,7 @@ func Load() (*Config, error) {
 		AccessTokenTTL:         time.Duration(envInt("ACCESS_TOKEN_TTL_MINUTES", 15)) * time.Minute,
 		RefreshTokenTTL:        time.Duration(envInt("REFRESH_TOKEN_TTL_DAYS", 30)) * 24 * time.Hour,
 		DesktopCodeTTL:         60 * time.Second,
+		HandoffTokenTTL:        time.Duration(envInt("HANDOFF_TOKEN_TTL_HOURS", 24)) * time.Hour,
 		DefaultTokenLimit:      envInt64("DEFAULT_TOKEN_LIMIT", 50_000_000),
 		DefaultASRSecondsLimit: envInt64("DEFAULT_ASR_SECONDS_LIMIT", 360_000),
 		DashScopeBaseURL:       strings.TrimRight(envStr("DASHSCOPE_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"), "/"),
@@ -98,6 +100,12 @@ func Load() (*Config, error) {
 	}
 	if cfg.OSSPresignTTL < 60*time.Second {
 		cfg.OSSPresignTTL = 60 * time.Second
+	}
+	if cfg.HandoffTokenTTL < time.Minute {
+		cfg.HandoffTokenTTL = 24 * time.Hour
+	}
+	if cfg.HandoffTokenTTL > 7*24*time.Hour {
+		cfg.HandoffTokenTTL = 7 * 24 * time.Hour
 	}
 	return cfg, nil
 }

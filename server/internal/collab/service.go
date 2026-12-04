@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/blurt/team-server/internal/auth"
 	"github.com/blurt/team-server/internal/httpx"
 	"github.com/blurt/team-server/internal/storage"
 )
@@ -102,8 +103,11 @@ type Item struct {
 
 // Service manages cloud projects, items, and two-level ACL sharing.
 type Service struct {
-	pool    *pgxpool.Pool
-	storage *storage.Service
+	pool            *pgxpool.Pool
+	storage         *storage.Service
+	auth            *auth.Service
+	publicBaseURL   string
+	handoffTokenTTL time.Duration
 }
 
 // NewService constructs a collaboration service.
@@ -114,6 +118,13 @@ func NewService(pool *pgxpool.Pool) *Service {
 // SetStorage attaches the storage service for cloud hand-off note publishing and presigned attachment links.
 func (s *Service) SetStorage(st *storage.Service) {
 	s.storage = st
+}
+
+// SetHandoffConfig wires scoped temporary hand-off token issuance and public API base URL.
+func (s *Service) SetHandoffConfig(authSvc *auth.Service, publicBaseURL string, tokenTTL time.Duration) {
+	s.auth = authSvc
+	s.publicBaseURL = strings.TrimRight(strings.TrimSpace(publicBaseURL), "/")
+	s.handoffTokenTTL = tokenTTL
 }
 
 // CreateProjectInput creates a private cloud project.

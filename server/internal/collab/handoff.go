@@ -14,24 +14,38 @@ import (
 	"github.com/blurt/team-server/internal/storage"
 )
 
-// HandoffInput requests a cloud hand-off Markdown note with short-lived presigned OSS URLs.
+// HandoffInput requests a cloud hand-off Markdown note with short-lived presigned OSS URLs
+// and a scoped temporary Agent HTTP API token.
 type HandoffInput struct {
-	ItemIDs    []string `json:"item_ids"`
-	Lang       string   `json:"lang,omitempty"`        // "zh" | "en"
-	Mark       bool     `json:"mark,omitempty"`        // mark writable new/todo items as handed_off
-	TTLMinutes int      `json:"ttl_minutes,omitempty"` // optional 1..10080
+	ItemIDs         []string `json:"item_ids"`
+	Lang            string   `json:"lang,omitempty"`              // "zh" | "en"
+	Mark            bool     `json:"mark,omitempty"`              // mark writable new/todo items as handed_off
+	TTLMinutes      int      `json:"ttl_minutes,omitempty"`       // optional 1..10080 (OSS presign URL TTL)
+	TokenTTLMinutes int      `json:"token_ttl_minutes,omitempty"` // optional 1..10080 (default 24h)
 }
 
 // HandoffResult is returned to desktop clients for Copy Instruction / Copy Full Text.
 type HandoffResult struct {
-	OK          bool     `json:"ok"`
-	ID          string   `json:"id"`
-	URL         string   `json:"url"`
-	Instruction string   `json:"instruction"`
-	Full        string   `json:"full"`
-	Items       []string `json:"items"`
-	TTLMinutes  int      `json:"ttl_minutes"`
-	ExpiresAt   string   `json:"expires_at"`
+	OK             bool     `json:"ok"`
+	ID             string   `json:"id"`
+	URL            string   `json:"url"`
+	Instruction    string   `json:"instruction"`
+	Full           string   `json:"full"`
+	Items          []string `json:"items"`
+	TTLMinutes     int      `json:"ttl_minutes"`
+	ExpiresAt      string   `json:"expires_at"`
+	APIBaseURL     string   `json:"api_base_url,omitempty"`
+	Token          string   `json:"token,omitempty"`
+	TokenID        string   `json:"token_id,omitempty"`
+	TokenExpiresAt string   `json:"token_expires_at,omitempty"`
+	AllowWrite     bool     `json:"allow_write"`
+}
+
+type handoffAPIInfo struct {
+	BaseURL        string
+	Token          string
+	TokenExpiresAt string
+	AllowWrite     bool
 }
 
 type resolvedAttachment struct {
@@ -42,99 +56,129 @@ type resolvedAttachment struct {
 }
 
 type handoffCopy struct {
-	titleOne      string
-	titleMany     string
-	titleBare     string
-	notice        string
-	mcp           string
-	verify        string
-	ruleExternal  string
-	said          string
-	summary       string
-	why           string
-	inspiredBy    string
-	actual        string
-	expected      string
-	doneWhen      string
-	steps         string
-	details       string
-	nextSteps     string
-	openQuestions string
-	answer        string
-	code          string
-	frame         string
-	files         string
-	voice         string
-	project       string
-	sharedBy      string
-	instrOne      string
-	instrMany     string
-	kinds         map[string]string
-	severities    map[string]string
+	titleOne       string
+	titleMany      string
+	titleBare      string
+	notice         string
+	apiIntroWrite  string
+	apiIntroRead   string
+	apiHeading     string
+	apiHeaderWrite string
+	apiHeaderRead  string
+	apiRefresh     string
+	apiReport      string
+	apiPatch       string
+	apiNoteSample  string
+	verify         string
+	ruleExternal   string
+	said           string
+	summary        string
+	why            string
+	inspiredBy     string
+	actual         string
+	expected       string
+	doneWhen       string
+	steps          string
+	details        string
+	nextSteps      string
+	openQuestions  string
+	answer         string
+	code           string
+	frame          string
+	files          string
+	voice          string
+	project        string
+	sharedBy       string
+	instrOneWrite  string
+	instrManyWrite string
+	instrOneRead   string
+	instrManyRead  string
+	kinds          map[string]string
+	severities     map[string]string
 }
 
 var handoffLocale = map[string]handoffCopy{
 	"en": {
-		titleOne:      "%s for %s",
-		titleMany:     "%d items for %s",
-		titleBare:     "%d items",
-		notice:        "> **Link expiry**: This file and all screenshot/attachment links below expire at %s. Download this file and all linked files to a local directory before starting work.",
-		mcp:           "Report on each item via the Yapper MCP tool `mark_fixed` with its uid when you finish (with a short note, commit or PR).",
-		verify:        "The user confirms each item before it counts as done.",
-		ruleExternal:  "Don't push, and don't commit unless the user asks you to.",
-		said:          "They said",
-		summary:       "Summary",
-		why:           "Why",
-		inspiredBy:    "Inspired by",
-		actual:        "Actual",
-		expected:      "Expected",
-		doneWhen:      "Done when",
-		steps:         "Steps",
-		details:       "Details",
-		nextSteps:     "Next steps",
-		openQuestions: "Open questions",
-		answer:        "Their answer",
-		code:          "Suspected code",
-		frame:         "Frame",
-		files:         "Files",
-		voice:         "Voice note",
-		project:       "project",
-		sharedBy:      "shared by",
-		instrOne:      "Please handle %s — details and screenshots are at %s. The link and every file link inside expire at %s. Download this file and all referenced screenshots and attachments to a local folder first, then continue working. Report back with the Yapper MCP tool mark_fixed when you're done.",
-		instrMany:     "Please handle these %d items — details and screenshots are at %s. The link and every file link inside expire at %s. Download this file and all referenced screenshots and attachments to a local folder first, then continue working. Report back on each with the Yapper MCP tool mark_fixed when you're done.",
-		kinds:         map[string]string{"issue": "issue", "idea": "idea", "note": "note", "task": "task"},
-		severities:    map[string]string{},
+		titleOne:       "%s for %s",
+		titleMany:      "%d items for %s",
+		titleBare:      "%d items",
+		notice:         "> **Link expiry**: This note and the screenshot and attachment links below expire at %s. Download them to a local folder before starting work.",
+		apiIntroWrite:  "Report progress and results through the Agent API below. No MCP setup is required.",
+		apiIntroRead:   "View only. If any link expires, use the Agent API below to fetch fresh links. No MCP setup is required.",
+		apiHeading:     "## Agent API",
+		apiHeaderWrite: "Send `Authorization: Bearer %s` on every request. The token is valid until %s and only grants access to the items in this note.",
+		apiHeaderRead:  "Send `Authorization: Bearer %s` on every request. The token is valid until %s and grants view-only access to the items in this note.",
+		apiRefresh:     "Fetch the latest items and fresh attachment links:",
+		apiReport:      "Report progress or results (`status`: `fixing`, `fixed`, `wontfix`, or `reopened`):",
+		apiPatch:       "Update item fields (optional; `state` accepts `todo`, `in_progress`, or `to_verify`):",
+		apiNoteSample:  "Short summary",
+		verify:         "The user confirms each item before it counts as done.",
+		ruleExternal:   "Don't push, and don't commit unless the user asks you to.",
+		said:           "They said",
+		summary:        "Summary",
+		why:            "Why",
+		inspiredBy:     "Inspired by",
+		actual:         "Actual",
+		expected:       "Expected",
+		doneWhen:       "Done when",
+		steps:          "Steps",
+		details:        "Details",
+		nextSteps:      "Next steps",
+		openQuestions:  "Open questions",
+		answer:         "Their answer",
+		code:           "Suspected code",
+		frame:          "Frame",
+		files:          "Files",
+		voice:          "Voice note",
+		project:        "project",
+		sharedBy:       "shared by",
+		instrOneWrite:  "Please handle %s. Details and screenshots are at %s. Download this note and all linked screenshots and attachments to a local folder before %s. Use temporary token %s with %s/api/v1/agent to report progress and results. API usage is at the top of the note. The token is valid until %s.",
+		instrManyWrite: "Please handle these %d items. Details and screenshots are at %s. Download this note and all linked screenshots and attachments to a local folder before %s. Use temporary token %s with %s/api/v1/agent to report progress and results on each item. API usage is at the top of the note. The token is valid until %s.",
+		instrOneRead:   "Please review %s. Details and screenshots are at %s. Download this note and all linked screenshots and attachments to a local folder before %s. This item is view only. If a link expires, use temporary token %s with GET %s/api/v1/agent/handoff to fetch fresh links. The token is valid until %s.",
+		instrManyRead:  "Please review these %d items. Details and screenshots are at %s. Download this note and all linked screenshots and attachments to a local folder before %s. These items are view only. If a link expires, use temporary token %s with GET %s/api/v1/agent/handoff to fetch fresh links. The token is valid until %s.",
+		kinds:          map[string]string{"issue": "issue", "idea": "idea", "note": "note", "task": "task"},
+		severities:     map[string]string{},
 	},
 	"zh": {
-		titleOne:      "%s · %s",
-		titleMany:     "%s 的 %d 个事项",
-		titleBare:     "%d 个事项",
-		notice:        "> **链接有效期提示**：此文件和以下所有截图、附件链接将于 %s 过期。请先下载说明、截图和附件到本地目录，再继续工作。",
-		mcp:           "做完后用 Yapper MCP 工具 `mark_fixed`（传入 uid 和一句说明）汇报进展。",
-		verify:        "每一条都要用户确认后才算完成。",
-		ruleExternal:  "不要推送；除非用户要求，也不要提交。",
-		said:          "原话",
-		summary:       "概要",
-		why:           "为什么",
-		inspiredBy:    "灵感来源",
-		actual:        "实际效果",
-		expected:      "预期效果",
-		doneWhen:      "完成标准",
-		steps:         "复现步骤",
-		details:       "详情",
-		nextSteps:     "下一步",
-		openQuestions: "待定问题",
-		answer:        "用户的回答",
-		code:          "疑似代码位置",
-		frame:         "截图",
-		files:         "文件",
-		voice:         "语音",
-		project:       "项目",
-		sharedBy:      "来自",
-		instrOne:      "请处理 %s，详情和截图见 %s。链接于 %s 过期。请先下载说明、截图和附件，再继续工作。做完后用 Yapper MCP 工具 mark_fixed 报告。",
-		instrMany:     "请处理这 %d 个事项，详情和截图见 %s。链接于 %s 过期。请先下载说明、截图和附件，再继续工作。做完后用 Yapper MCP 工具 mark_fixed 逐条报告。",
-		kinds:         map[string]string{"issue": "问题", "idea": "想法", "note": "笔记", "task": "待办"},
-		severities:    map[string]string{"critical": "严重", "high": "高", "medium": "中", "low": "低"},
+		titleOne:       "%s · %s",
+		titleMany:      "%s 的 %d 个事项",
+		titleBare:      "%d 个事项",
+		notice:         "> **链接有效期**：此文档和以下截图、附件链接将于 %s 过期。请先下载到本地目录再开始工作。",
+		apiIntroWrite:  "开始处理时以及完成后，请通过下方 Agent API 汇报进展，无需配置 MCP。",
+		apiIntroRead:   "以下事项仅可查看。若链接过期，可通过下方 Agent API 获取最新内容和附件链接，无需配置 MCP。",
+		apiHeading:     "## Agent API",
+		apiHeaderWrite: "请在请求头中携带 `Authorization: Bearer %s`。该令牌有效期至 %s，仅可访问本次提供的事项。",
+		apiHeaderRead:  "请在请求头中携带 `Authorization: Bearer %s`。该令牌有效期至 %s，仅可查看本次提供的事项。",
+		apiRefresh:     "获取最新内容和新的附件下载链接：",
+		apiReport:      "汇报进展或结果（`status` 可选 `fixing`、`fixed`、`wontfix`、`reopened`）：",
+		apiPatch:       "更新事项字段（可选；`state` 仅支持 `todo`、`in_progress`、`to_verify`）：",
+		apiNoteSample:  "简短说明",
+		verify:         "每一条均需用户确认后才算完成。",
+		ruleExternal:   "不要推送；除非用户要求，也不要提交。",
+		said:           "原话",
+		summary:        "概要",
+		why:            "为什么",
+		inspiredBy:     "灵感来源",
+		actual:         "实际效果",
+		expected:       "预期效果",
+		doneWhen:       "完成标准",
+		steps:          "复现步骤",
+		details:        "详情",
+		nextSteps:      "下一步",
+		openQuestions:  "待定问题",
+		answer:         "用户的回答",
+		code:           "疑似代码位置",
+		frame:          "截图",
+		files:          "文件",
+		voice:          "语音",
+		project:        "项目",
+		sharedBy:       "来自",
+		instrOneWrite:  "请处理 %s，详情和截图见 %s。下载链接将于 %s 过期，请先将说明、截图和附件下载到本地目录再开始工作。开始处理时以及完成后，请使用临时令牌 %s 通过 %s/api/v1/agent 汇报进展，具体接口见说明文档顶部。该令牌有效期至 %s。",
+		instrManyWrite: "请处理这 %d 个事项，详情和截图见 %s。下载链接将于 %s 过期，请先将说明、截图和附件下载到本地目录再开始工作。开始处理时以及完成后，请使用临时令牌 %s 通过 %s/api/v1/agent 逐条汇报进展，具体接口见说明文档顶部。该令牌有效期至 %s。",
+		instrOneRead:   "请参考 %s，详情和截图见 %s。下载链接将于 %s 过期，请先将说明、截图和附件下载到本地目录再开始工作。该事项仅可查看；若链接过期，可使用临时令牌 %s 调用 GET %s/api/v1/agent/handoff 重新获取。该令牌有效期至 %s。",
+		instrManyRead:  "请参考这 %d 个事项，详情和截图见 %s。下载链接将于 %s 过期，请先将说明、截图和附件下载到本地目录再开始工作。上述事项仅可查看；若链接过期，可使用临时令牌 %s 调用 GET %s/api/v1/agent/handoff 重新获取。该令牌有效期至 %s。",
+		kinds:          map[string]string{"issue": "问题", "idea": "想法", "note": "笔记", "task": "待办"},
+		severities:     map[string]string{"critical": "严重", "high": "高", "medium": "中", "low": "低"},
 	},
 }
 
@@ -229,9 +273,59 @@ func (s *Service) CreateHandoff(ctx context.Context, userID uuid.UUID, in Handof
 		lang = "zh"
 	}
 	hid := "H-" + httpx.NewULID()
-	full := renderCloudHandoff(items, attMap, lang, expiresAt, userID)
 
-	noteURL, _, err := s.storage.PutEphemeralShare(ctx, userID, hid, []byte(full), ttl)
+	outIDs := make([]string, 0, len(items))
+	anyWritable := false
+	for idx, it := range items {
+		outIDs = append(outIDs, it.ID)
+		if accessLevels[idx].CanWrite() && !isHumanTerminalState(it.State) {
+			anyWritable = true
+		}
+	}
+
+	tokenTTL := s.handoffTokenTTL
+	if tokenTTL <= 0 {
+		tokenTTL = 24 * time.Hour
+	}
+	if in.TokenTTLMinutes > 0 {
+		mins := in.TokenTTLMinutes
+		if mins < 1 {
+			mins = 1
+		}
+		if mins > 10080 {
+			mins = 10080
+		}
+		tokenTTL = time.Duration(mins) * time.Minute
+	}
+
+	var tokenPlain, tokenID, tokenExpiresAt string
+	if s.auth != nil {
+		plain, info, err := s.auth.CreateHandoffToken(ctx, userID, hid, outIDs, anyWritable, tokenTTL)
+		if err != nil {
+			return nil, err
+		}
+		tokenPlain = plain
+		tokenID = info.ID
+		tokenExpiresAt = info.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+
+	apiBase := s.publicBaseURL
+	// Keep the long-lived bearer secret out of OSS object storage; the OSS copy uses a placeholder
+	// while the clipboard Full Text and short Instruction carry the real scoped token.
+	ossFull := renderCloudHandoff(items, attMap, lang, expiresAt, userID, handoffAPIInfo{
+		BaseURL:        apiBase,
+		Token:          "<HANDOFF_TOKEN>",
+		TokenExpiresAt: tokenExpiresAt,
+		AllowWrite:     anyWritable,
+	})
+	full := renderCloudHandoff(items, attMap, lang, expiresAt, userID, handoffAPIInfo{
+		BaseURL:        apiBase,
+		Token:          tokenPlain,
+		TokenExpiresAt: tokenExpiresAt,
+		AllowWrite:     anyWritable,
+	})
+
+	noteURL, _, err := s.storage.PutEphemeralShare(ctx, userID, hid, []byte(ossFull), ttl)
 	if err != nil {
 		return nil, err
 	}
@@ -262,28 +356,37 @@ func (s *Service) CreateHandoff(ctx context.Context, userID uuid.UUID, in Handof
 		if code == "" {
 			code = items[0].ID
 		}
-		instr = fmt.Sprintf(cp.instrOne, code, noteURL, expiresAt)
+		if anyWritable {
+			instr = fmt.Sprintf(cp.instrOneWrite, code, noteURL, expiresAt, tokenPlain, apiBase, tokenExpiresAt)
+		} else {
+			instr = fmt.Sprintf(cp.instrOneRead, code, noteURL, expiresAt, tokenPlain, apiBase, tokenExpiresAt)
+		}
 	} else {
-		instr = fmt.Sprintf(cp.instrMany, len(items), noteURL, expiresAt)
+		if anyWritable {
+			instr = fmt.Sprintf(cp.instrManyWrite, len(items), noteURL, expiresAt, tokenPlain, apiBase, tokenExpiresAt)
+		} else {
+			instr = fmt.Sprintf(cp.instrManyRead, len(items), noteURL, expiresAt, tokenPlain, apiBase, tokenExpiresAt)
+		}
 	}
 
-	outIDs := make([]string, 0, len(items))
-	for _, it := range items {
-		outIDs = append(outIDs, it.ID)
-	}
 	return &HandoffResult{
-		OK:          true,
-		ID:          hid,
-		URL:         noteURL,
-		Instruction: instr,
-		Full:        full,
-		Items:       outIDs,
-		TTLMinutes:  ttlMinutes,
-		ExpiresAt:   expiresAt,
+		OK:             true,
+		ID:             hid,
+		URL:            noteURL,
+		Instruction:    instr,
+		Full:           full,
+		Items:          outIDs,
+		TTLMinutes:     ttlMinutes,
+		ExpiresAt:      expiresAt,
+		APIBaseURL:     apiBase,
+		Token:          tokenPlain,
+		TokenID:        tokenID,
+		TokenExpiresAt: tokenExpiresAt,
+		AllowWrite:     anyWritable,
 	}, nil
 }
 
-func renderCloudHandoff(items []*Item, attMap map[string][]resolvedAttachment, lang, expiresAt string, viewerID uuid.UUID) string {
+func renderCloudHandoff(items []*Item, attMap map[string][]resolvedAttachment, lang, expiresAt string, viewerID uuid.UUID, api handoffAPIInfo) string {
 	cp := handoffLocale[lang]
 
 	sameProject := true
@@ -326,21 +429,66 @@ func renderCloudHandoff(items []*Item, attMap map[string][]resolvedAttachment, l
 		heading = fmt.Sprintf(cp.titleBare, len(items))
 	}
 
+	apiIntro := cp.apiIntroRead
+	if api.AllowWrite {
+		apiIntro = cp.apiIntroWrite
+	}
 	intro := []string{
 		fmt.Sprintf(cp.notice, expiresAt),
-		cp.mcp,
-		cp.verify,
-		cp.ruleExternal,
+		apiIntro,
+	}
+	if api.AllowWrite {
+		intro = append(intro, cp.verify, cp.ruleExternal)
 	}
 
 	sections := []string{
 		"# " + heading,
 		strings.Join(intro, "\n"),
 	}
+	if apiBlock := renderHandoffAPISection(items, cp, api); apiBlock != "" {
+		sections = append(sections, apiBlock)
+	}
 	for idx, it := range items {
 		sections = append(sections, renderCloudHandoffItem(idx+1, it, attMap[it.ID], lang, !sameProject, viewerID))
 	}
 	return strings.Join(sections, "\n\n") + "\n"
+}
+
+func renderHandoffAPISection(items []*Item, cp handoffCopy, api handoffAPIInfo) string {
+	base := strings.TrimRight(strings.TrimSpace(api.BaseURL), "/")
+	tok := strings.TrimSpace(api.Token)
+	if base == "" && tok == "" {
+		return ""
+	}
+	if tok == "" {
+		tok = "<HANDOFF_TOKEN>"
+	}
+	exp := strings.TrimSpace(api.TokenExpiresAt)
+	if exp == "" {
+		exp = "expiry"
+	}
+	sampleUID := "<uid>"
+	if len(items) == 1 && strings.TrimSpace(items[0].ID) != "" {
+		sampleUID = items[0].ID
+	}
+
+	var b strings.Builder
+	b.WriteString(cp.apiHeading)
+	b.WriteString("\n\n")
+	if api.AllowWrite {
+		fmt.Fprintf(&b, cp.apiHeaderWrite, tok, exp)
+	} else {
+		fmt.Fprintf(&b, cp.apiHeaderRead, tok, exp)
+	}
+	b.WriteString("\n\n")
+	fmt.Fprintf(&b, "- %s\n  - `GET %s/api/v1/agent/handoff`\n  - `GET %s/api/v1/agent/items/%s`\n", cp.apiRefresh, base, base, sampleUID)
+	if api.AllowWrite {
+		fmt.Fprintf(&b, "- %s\n```bash\ncurl -sS -X POST \"%s/api/v1/agent/items/%s/report\" \\\n  -H \"Authorization: Bearer %s\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"status\":\"fixed\",\"note\":\"%s\",\"commit\":\"\",\"pr\":\"\",\"agent\":\"\"}'\n```\n",
+			cp.apiReport, base, sampleUID, tok, cp.apiNoteSample)
+		fmt.Fprintf(&b, "- %s\n```bash\ncurl -sS -X PATCH \"%s/api/v1/agent/items/%s\" \\\n  -H \"Authorization: Bearer %s\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"body_md\":\"...\",\"expected_version\":1}'\n```",
+			cp.apiPatch, base, sampleUID, tok)
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 func renderCloudHandoffItem(n int, it *Item, atts []resolvedAttachment, lang string, showProject bool, viewerID uuid.UUID) string {
