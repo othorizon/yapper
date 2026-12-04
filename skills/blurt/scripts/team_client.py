@@ -313,8 +313,16 @@ def _file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+class _PresignedPutRequest(urllib.request.Request):
+    def add_unredirected_header(self, key: str, val: str) -> None:
+        # urllib adds a form Content-Type to requests with a body. OSS only expects
+        # the Content-Type supplied in the presigned headers (none for an upload part).
+        if key.lower() != "content-type":
+            super().add_unredirected_header(key, val)
+
+
 def _put_presigned(url: str, data: bytes, headers: dict[str, str], timeout: float = 120.0) -> str:
-    req = urllib.request.Request(url, data=data, headers=headers, method="PUT")
+    req = _PresignedPutRequest(url, data=data, headers=headers, method="PUT")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return (resp.headers.get("ETag") or "").strip().strip('"')

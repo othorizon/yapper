@@ -86,6 +86,10 @@ class _MockServer:
             def do_PUT(self):  # noqa: N802
                 length = int(self.headers.get("Content-Length") or "0")
                 raw = self.rfile.read(length) if length else b""
+                signed_type = "image/png" if self.path == "/oss-put/single" else None
+                if self.headers.get("Content-Type") != signed_type:
+                    self._json(403, {"code": "SignatureDoesNotMatch"})
+                    return
                 parent.puts.append((self.path, raw))
                 self.send_response(200)
                 self.send_header("ETag", f'"etag-{len(parent.puts)}"')

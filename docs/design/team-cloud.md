@@ -64,6 +64,7 @@ The server exclusively stores the DashScope API key (AES-256-GCM encrypted in `p
 ## 5. OSS Presigned Direct Upload
 
 - `POST /api/v1/storage/presign-upload`: Server validates user, checks `(user_id, sha256)` deduplication, generates a server-controlled key `users/{user_id}/{category}/{YYYY}/{MM}/{ulid}{ext}`, and signs either a single OSS V4 Presigned PUT URL (`<= 16 MiB`) or initiates an OSS Multipart Upload and returns presigned `uploadPart` URLs (`8 MiB` parts).
+- A single PUT sends the `Content-Type` returned with its presigned URL. For multipart uploads, the server sets the object's media type when it initiates the upload. Each part PUT omits `Content-Type` to match its signature.
 - `POST /api/v1/storage/commit`: Completes multipart upload if applicable, verifies/records `etag` and `size_bytes`, and transitions `user_files.status` to `committed`.
 - `GET /api/v1/storage/presign-download?file_id=...`: Validates that the caller owns the file or holds `read`/`write` access to a project/item referencing the file, then returns a short-lived OSS V4 Presigned GET URL.
 
