@@ -153,8 +153,11 @@ class TeamClient:
         category: str,
         local_meta: dict | None = None,
         progress_cb=None,
+        check_active=None,
     ) -> dict:
         """Obtain presigned OSS PUT URL(s), upload directly to OSS (single or multipart), and commit."""
+        if check_active:
+            check_active()
         st = path.stat()
         size_bytes = st.st_size
         sha = _file_sha256(path)
@@ -188,6 +191,8 @@ class TeamClient:
             completed_parts: list[dict] = []
             with path.open("rb") as fh:
                 for p in parts_spec:
+                    if check_active:
+                        check_active()
                     part_num = int(p["part_number"])
                     offset = int(p["offset"])
                     part_size = int(p["size"])
@@ -197,8 +202,12 @@ class TeamClient:
                     completed_parts.append({"part_number": part_num, "etag": etag})
                     if progress_cb:
                         progress_cb()
+            if check_active:
+                check_active()
             committed = self.commit_upload(file_id=file_id, size_bytes=size_bytes, parts=completed_parts)
         else:
+            if check_active:
+                check_active()
             data = path.read_bytes()
             headers = dict(pre.get("headers") or {})
             etag = _put_presigned(pre["upload_url"], data, headers, timeout=max(self.timeout, 120.0))

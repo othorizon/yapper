@@ -566,9 +566,12 @@ extension App {
         guard let parts = App.promptParts else { return nil }
         let p = project.flatMap { ProjectStore.shared.project(id: $0) } ?? ProjectStore.shared.project(containing: dir)
         let code = p.flatMap { !$0.isInbox && $0.exists ? $0.path.path : nil }
+        let meta = (try? Data(contentsOf: dir.appendingPathComponent("meta.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let split = (meta?["organize"] as? [String: Any])?["split"] as? Bool
         return OrganizerPrompt.render(parts, session: dir.path, shots: isShotsSession(dir), captures: captures,
                                       skillMD: BlurtPaths.skillDir.appendingPathComponent("SKILL.md").path,
-                                      scripts: BlurtPaths.scripts.path, code: code, candidates: candidates)
+                                      scripts: BlurtPaths.scripts.path, code: code, candidates: candidates, split: split)
     }
 
     /// Run queue[0]; on a failure another agent wouldn't share (login, quota, model), move on to the next.

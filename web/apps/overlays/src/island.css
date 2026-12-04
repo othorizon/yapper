@@ -764,6 +764,51 @@ button.row:hover::before,
 .rec-body .where {
   margin-top: 0;
   color: var(--fg3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rec-body .rec-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+}
+.split-pill {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--fg2);
+  font: 500 11.5px var(--font);
+}
+.split-pill:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+.split-pill.on {
+  background: color-mix(in srgb, var(--brand) 22%, transparent);
+  color: var(--brand);
+}
+.split-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+}
+.split-pill.on .split-dot {
+  background: currentColor;
+}
+.ear-split {
+  padding: 1px 6px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--brand) 22%, transparent);
+  color: var(--brand);
+  font: 600 10.5px/15px var(--font);
 }
 /* the pen's key line (the Mac's KeyLine): quiet, keycaps like the countdown's */
 .rec-body .penline {

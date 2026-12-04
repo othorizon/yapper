@@ -353,7 +353,8 @@ pub fn state(app: &AppHandle) -> Value {
         "off": crate::capabilities::ids(&off),
         // the 3-2-1 isn't recording yet (the Mac's island takes the take once it rolls: recording.md §3.7)
         "recording": if cap["recording"] == true && cap["countdown"] != true {
-            json!({"elapsed": cap["elapsed"], "paused": cap["paused"], "shots": cap["shots"], "pen": cap["pen"], "at": now})
+            let organizes = crate::settings::read_config().pointer("/record/process").and_then(Value::as_str) != Some("off");
+            json!({"elapsed": cap["elapsed"], "paused": cap["paused"], "shots": cap["shots"], "pen": cap["pen"], "split_items": cap["split_items"], "organizes": organizes, "at": now})
         } else { Value::Null },
         // how it ends (held, at a pause, by the key / Done) for the island's hint; whatever else the voice note says
         // about itself (Structured, its cap) rides along
@@ -849,6 +850,13 @@ pub fn on_action(app: &AppHandle, v: &Value) {
             let _ = st.capture.control(Control::VideoOnly);
         }
         "pen" => capture::toggle_pen(app),
+        "rec.split" => {
+            let next = v.get("split").and_then(Value::as_bool).unwrap_or_else(|| {
+                st.capture.state()["split_items"] != true
+            });
+            st.capture.set_split(next);
+            refresh(app);
+        }
         a if a.starts_with("rec.") => capture::rec_action(app, a),
         // a screenshot card dragged out of the island's zone: Windows' own drag of its file takes over (the Mac's
         // CardDrag). Dropped in another app, the card has been used: it leaves its thread ("taken", its files stay)

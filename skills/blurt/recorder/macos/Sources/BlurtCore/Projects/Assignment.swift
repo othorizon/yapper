@@ -131,14 +131,17 @@ public enum OrganizerPrompt {
     }
 
     /// The parts that apply, in order, each one's placeholder filled once (a value is never searched again): the
-    /// recording or the batch of captures, which captures, how to run, the skill, the scripts hint, the project's code
-    /// to read, the candidate projects.
+    /// recording or the batch of captures, which captures, split mode (recordings only), how to run, the skill, the
+    /// scripts hint, the project's code to read, the candidate projects.
     public static func render(_ parts: [String: String], session: String, shots: Bool, captures: [Int]?, skillMD: String,
-                              scripts: String, code: String?, candidates: String?) -> String {
+                              scripts: String, code: String?, candidates: String?, split: Bool? = nil) -> String {
         func p(_ k: String) -> String { parts[k] ?? "" }
         var s = p(shots ? "shots" : "recording").replacingOccurrences(of: "{session}", with: session)
         if let c = captures, !c.isEmpty {
             s += p("captures").replacingOccurrences(of: "{captures}", with: c.map(String.init).joined(separator: ", "))
+        }
+        if !shots, let split = split {
+            s += p(split ? "split_items" : "single_item")
         }
         s += p("run")
         s += p("skill").replacingOccurrences(of: "{skill_md}", with: skillMD)

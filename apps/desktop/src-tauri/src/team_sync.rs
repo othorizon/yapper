@@ -913,6 +913,11 @@ async fn upload_local_attachments(item: &Value) -> Result<Vec<Value>, String> {
             upload_one(&abs, "screenshot", "frame", cap, t, &mut seen_file_ids, &mut result).await?;
         }
     }
+    if let Some(clip) = item.get("clip").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        let abs = resolve_path(clip);
+        let t = item.pointer("/time/start").and_then(Value::as_f64);
+        upload_one(&abs, "item_media", "clip", None, t, &mut seen_file_ids, &mut result).await?;
+    }
     if let Some(voice) = item.pointer("/source/voice").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         let abs = resolve_path(voice);
         upload_one(&abs, "voice_memo", "voice", None, None, &mut seen_file_ids, &mut result).await?;
@@ -990,10 +995,100 @@ pub fn build_cloud_content(item: &Value) -> (String, Value) {
     if let Some(st) = item.pointer("/source/type").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         meta.insert("source_type".into(), json!(st));
     }
+    if let Some(sp) = item.pointer("/source/split").and_then(Value::as_bool) {
+        meta.insert("split".into(), json!(sp));
+    }
+    if let Some(sess) = item.pointer("/source/session").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        let sess_path = Path::new(sess);
+        if let Some(name) = sess_path.file_name().and_then(|n| n.to_str()) {
+            meta.insert("session_id".into(), json!(name));
+        }
+        if let Some(vfid) = archived_video_file_id(sess_path) {
+            meta.insert("source_video_file_id".into(), json!(vfid));
+        }
+    }
+    if let Some(t) = item.get("time").and_then(Value::as_object) {
+        if let Some(start) = t.get("start").and_then(Value::as_f64) {
+            let mut tm = serde_json::Map::new();
+            tm.insert("start".into(), json!(start));
+            if let Some(end) = t.get("end").and_then(Value::as_f64) {
+                tm.insert("end".into(), json!(end));
+            }
+            meta.insert("time".into(), Value::Object(tm));
+        }
+    }
     if !fields.is_empty() {
         meta.insert("fields".into(), Value::Object(fields));
     }
     (body_parts.join("\n\n"), Value::Object(meta))
+}
+
+fn archived_video_file_id(session_dir: &Path) -> Option<String> {
+    let raw = crate::settings::read_json(&paths::blurt_home().join("oss-state.json"))?;
+    let video = session_dir.join("recording.mp4");
+    let video_str = video.canonicalize().unwrap_or(video).to_string_lossy().into_owned();
+    let sess_name = session_dir.file_name()?.to_str()?;
+    let suffix = format!("/sessions/{sess_name}/recording.mp4");
+    let mut tables = Vec::new();
+    if let Some(f) = raw.get("files").and_then(Value::as_object) {
+        tables.push(f);
+    }
+    if let Some(others) = raw.get("other_targets").and_then(Value::as_object) {
+        for v in others.values() {
+            if let Some(t) = v.as_object() {
+                tables.push(t);
+            }
+        }
+    }
+    for table in tables {
+        if let Some(fid) = table
+            .get(&video_str)
+            .and_then(|e| e.get("file_id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(fid.to_string());
+        }
+        for (k, v) in table {
+            let Some(fid) = v.get("file_id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let logical = v.get("logical").and_then(Value::as_str).unwrap_or("");
+            if k == &video_str || k.ends_with(&suffix) || logical.ends_with(&suffix) {
+                return Some(fid.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Re-enqueue owner items after OSS archival finishes so `source_video_file_id` is backfilled.
+pub fn backfill_archived_video_metadata(app: &AppHandle) {
+    if !team_auth::is_signed_in() {
+        return;
+    }
+    let owner_uids: Vec<String> = {
+        let guard = inner().read().unwrap_or_else(|e| e.into_inner());
+        guard
+            .records
+            .values()
+            .filter(|r| r.permission == "owner" && r.sync_status == "synced")
+            .map(|r| r.uid.clone())
+            .collect()
+    };
+    if !owner_uids.is_empty() {
+        enqueue_sync(app, &owner_uids);
+    }
+}
+
+#[tauri::command]
+pub async fn team_presign_file(file_id: String) -> Result<Value, String> {
+    let fid = file_id.trim();
+    if fid.is_empty() {
+        return Err("missing file_id".into());
+    }
+    let url = team_cloud::presign_download_url(fid).await.map_err(|e| e.to_string())?;
+    Ok(json!({ "url": url }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1249,6 +1344,9 @@ async fn pull_items_inner(app: &AppHandle) -> Result<(), String> {
             if !local_frames.is_empty() {
                 obj["local_frames"] = Value::Array(local_frames);
             }
+            if let Some(local_clip) = download_clip_preview(app, it).await {
+                obj["local_clip"] = json!(local_clip);
+            }
             mirror_payload.push(obj);
         }
 
@@ -1362,6 +1460,38 @@ async fn download_frame_previews(app: &AppHandle, item: &Value) -> Vec<Value> {
         }
     }
     out
+}
+
+async fn download_clip_preview(app: &AppHandle, item: &Value) -> Option<String> {
+    let atts = item.get("attachments").and_then(Value::as_array)?;
+    let dir = media_cache_dir();
+    let _ = fs::create_dir_all(&dir);
+    let _ = app.asset_protocol_scope().allow_directory(&dir, true);
+
+    for att in atts {
+        if att["kind"].as_str() != Some("clip") {
+            continue;
+        }
+        let Some(fid) = att["file_id"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let filename = att["filename"].as_str().unwrap_or("");
+        let ext = Path::new(filename)
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "mp4".into());
+        let dest = dir.join(format!("{fid}.{ext}"));
+        if !dest.exists() {
+            let _ = team_cloud::download_file(fid, &dest).await;
+        }
+        if dest.exists() {
+            let _ = app.asset_protocol_scope().allow_file(&dest);
+            return Some(dest.to_string_lossy().into_owned());
+        }
+    }
+    None
 }
 
 // ------------------------------------------------------------------ Cloud Project CRUD & Cloud Organize

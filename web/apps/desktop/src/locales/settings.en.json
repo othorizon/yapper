@@ -1488,5 +1488,11 @@
   "st.settings.kw.account.mcp": "MCP, token, key, agent, remote, endpoint, revoke",
   "st.settings.storage.cloud": "Cloud Storage",
   "st.settings.storage.cloud.detail": "Sync status with your team’s cloud storage.",
-  "st.settings.kw.storage.cloud": "cloud, sync, storage, OSS, upload"
+  "st.settings.kw.storage.cloud": "cloud, sync, storage, OSS, upload",
+  "st.settings.recording.split_items": "Split into multiple items by default",
+  "st.settings.recording.split_items.detail": "When off, each recording becomes one item.",
+  "st.settings.kw.recording.split_items": "split, multiple, items, single, recording, organize",
+  "st.settings.storage.cloud.archive_video": "Sync full recordings",
+  "st.settings.storage.cloud.archive_video.detail": "When off, only each item’s pictures and clips are synced.",
+  "st.settings.kw.storage.cloud_archive_video": "sync, full, recording, video, cloud, archive"
 }

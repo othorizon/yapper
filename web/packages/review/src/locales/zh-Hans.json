@@ -273,5 +273,11 @@
   "work.to": "交给 {who}",
   "work.you": "你",
   "work.line.done": "{who}标为已完成 · {when}",
-  "work.line.wontfix": "{who}标为不做 · {when}"
+  "work.line.wontfix": "{who}标为不做 · {when}",
+  "media.owner_only": "仅自己可见",
+  "media.shared_items": "共 {n} 条事项",
+  "media.timeline": "录屏时间轴",
+  "media.recording_loading": "正在加载原录屏…",
+  "media.recording_load_failed": "无法加载原录屏，请稍后重试。",
+  "media.recording_removed": "本机没有原录屏。"
 }

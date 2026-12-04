@@ -192,12 +192,20 @@ func (s *Server) callTool(ctx context.Context, u *auth.Principal, name string, r
 		if s.storage != nil {
 			for _, att := range it.Attachments {
 				if dlURL, rec, err := s.storage.PresignDownload(ctx, u.UserID, att.FileID); err == nil {
-					links = append(links, map[string]any{
+					entry := map[string]any{
 						"file_id":      att.FileID,
+						"kind":         att.Kind,
 						"filename":     rec.Filename,
 						"content_type": rec.ContentType,
 						"download_url": dlURL,
-					})
+					}
+					if att.Caption != "" {
+						entry["caption"] = att.Caption
+					}
+					if att.TimeSec > 0 {
+						entry["t"] = att.TimeSec
+					}
+					links = append(links, entry)
 				}
 			}
 		}
@@ -323,7 +331,13 @@ func (s *Server) callTool(ctx context.Context, u *auth.Principal, name string, r
 			if s.storage != nil {
 				for _, att := range it.Attachments {
 					if dlURL, rec, err := s.storage.PresignDownload(ctx, u.UserID, att.FileID); err == nil {
-						fmt.Fprintf(&md, "- Attachment (%s): %s\n", rec.Filename, dlURL)
+						label := "Attachment"
+						if att.Kind == "clip" {
+							label = "Video clip"
+						} else if att.Kind == "frame" {
+							label = "Frame"
+						}
+						fmt.Fprintf(&md, "- %s (%s): %s\n", label, rec.Filename, dlURL)
 					}
 				}
 			}

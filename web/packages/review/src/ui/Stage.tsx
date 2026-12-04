@@ -174,6 +174,97 @@ function useDragRects(root: React.RefObject<HTMLElement | null>, deps: unknown[]
   }, deps);
 }
 
+/** Collapsible owner-only Original Recording & Session Timeline bar. Hidden completely for non-owners (shared viewers). */
+export function OriginalRecordingBar() {
+  const s = useStore();
+  const i = s.item;
+  const ctx = s.sessionContext(i);
+  if (!i || !ctx) return null;
+  const siblings = ctx.siblings || [];
+  const timedSiblings = siblings.filter((x) => x.time && x.time.start != null);
+  const start = i.time?.start ?? 0;
+  const end = i.time?.end;
+  return (
+    <section className="orig-bar" id="origRecordingBar" aria-label={s.t("media.recording")}>
+      <button
+        type="button"
+        id="origToggle"
+        className={cx("orig-toggle", s.origOpen && "open")}
+        onClick={s.toggleOrig}
+        aria-expanded={s.origOpen}
+      >
+        <Icon name="video" size={14} className="ic" />
+        <span className="orig-title">{s.t("media.recording")}</span>
+        <span className="orig-badge">{s.t("media.owner_only")}</span>
+        {siblings.length > 1 && <span className="orig-count">{s.t("media.shared_items", { n: siblings.length })}</span>}
+        <span className="orig-grow" />
+        <Icon name={s.origOpen ? "chevron-up" : "chevron-down"} size={13} className="orig-ch" />
+      </button>
+      {s.origOpen && (
+        <div className="orig-drawer">
+          {s.origLoading ? (
+            <div className="orig-state">{s.t("media.recording_loading")}</div>
+          ) : s.origUrl ? (
+            <video
+              id="origVideo"
+              key={s.origUrl}
+              className="orig-video"
+              src={s.origUrl}
+              controls
+              playsInline
+              preload="metadata"
+              onLoadedMetadata={(e) => {
+                const v = e.currentTarget;
+                if (start > 0 && !v.dataset.seeked) {
+                  v.currentTime = Math.max(0, start - 1.5);
+                  v.dataset.seeked = "1";
+                }
+              }}
+              onTimeUpdate={(e) => {
+                const v = e.currentTarget;
+                if (end != null && !v.dataset.freed && v.currentTime > end + 2) {
+                  v.pause();
+                  v.dataset.freed = "1";
+                }
+              }}
+            />
+          ) : (
+            <div className="orig-state">{s.origError ? s.t("media.recording_load_failed") : s.t("media.recording_removed")}</div>
+          )}
+          {timedSiblings.length > 0 && (
+            <div className="orig-timeline" role="list" aria-label={s.t("media.timeline")}>
+              {timedSiblings.map((sib) => {
+                const active = (sib.uid && i.uid && sib.uid === i.uid) || (sib.id && i.id && sib.id === i.id);
+                const tStart = sib.time!.start;
+                const tEnd = sib.time!.end;
+                const span = tEnd != null ? `${s.clock(tStart)}–${s.clock(tEnd)}` : s.clock(tStart);
+                return (
+                  <button
+                    key={sib.uid || sib.id || String(tStart)}
+                    type="button"
+                    role="listitem"
+                    className={cx("orig-seg", active && "active", sib.state === "discarded" && "dropped")}
+                    onClick={() => {
+                      s.seekOrig(tStart, true);
+                      if (s.mode === "review" && !active) {
+                        const idx = s.data.items.findIndex((x) => (sib.uid && x.uid === sib.uid) || (sib.id && x.id === sib.id));
+                        if (idx >= 0) s.go(idx);
+                      }
+                    }}
+                  >
+                    <span className="orig-seg-t tnum">{span}</span>
+                    <span className="orig-seg-lbl">{sib.title || sib.id || ""}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 /** The item's pictures inline in the detail document (item mode), the way an attachment sits in an issue: one card on
     the page's own ground, at most ~260 pt tall, a hairline and r 8. Over the picture: where it is in the recording
     (bottom left) and, on hover or focus, Quick Look / Show in Finder / Download (top right). A click opens Quick Look
@@ -185,7 +276,9 @@ export function Attachment() {
   const items = s.mediaItems(i);
   const k = s.mediaIndex(items);
   useDragRects(ref, [s.cur, k, items.length, s.slideKey]);
-  if (!i || !items.length) return null;
+  const hasCtx = !!s.sessionContext(i);
+  if (!i || (!items.length && !hasCtx)) return null;
+  if (!items.length) return <OriginalRecordingBar />;
   const m = items[k];
   const h = s.host;
   const rel = m.rel || "";
@@ -271,6 +364,7 @@ export function Attachment() {
           )}
         </div>
       )}
+      <OriginalRecordingBar />
     </section>
   );
 }
@@ -323,6 +417,7 @@ export function Slide() {
               )}
             </div>
           )}
+          <OriginalRecordingBar />
         </div>
       </div>
     </div>
@@ -407,6 +502,7 @@ export function Stage() {
           )}
         </div>
       )}
+      <OriginalRecordingBar />
     </section>
   );
 }

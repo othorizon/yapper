@@ -58,6 +58,7 @@ public struct CloudStorageConfig: Equatable, Sendable {
     public var revision = ""
     public var credentialSlot = ""
     public var cleanupDays: Int
+    public var archiveOriginalVideo: Bool
 
     public init(
         enabled: Bool = false,
@@ -68,7 +69,8 @@ public struct CloudStorageConfig: Equatable, Sendable {
         prefix: String = "blurt",
         pathStyle: Bool = false,
         linkTTLMinutes: Int = defaultLinkTTLMinutes,
-        cleanupDays: Int = 0
+        cleanupDays: Int = 0,
+        archiveOriginalVideo: Bool = true
     ) {
         self.enabled = enabled
         self.preset = preset
@@ -79,6 +81,7 @@ public struct CloudStorageConfig: Equatable, Sendable {
         self.pathStyle = pathStyle
         self.linkTTLMinutes = Self.clampTTL(linkTTLMinutes)
         self.cleanupDays = max(0, cleanupDays)
+        self.archiveOriginalVideo = archiveOriginalVideo
     }
 
     public init(json o: [String: Any]?) {
@@ -99,7 +102,8 @@ public struct CloudStorageConfig: Equatable, Sendable {
             prefix: effPrefix,
             pathStyle: preset == .aliyun ? false : (d["path_style"] as? Bool ?? false),
             linkTTLMinutes: Self.intValue(d["link_ttl_minutes"]) ?? Self.defaultLinkTTLMinutes,
-            cleanupDays: Self.intValue(d["cleanup_days"]) ?? 0
+            cleanupDays: Self.intValue(d["cleanup_days"]) ?? 0,
+            archiveOriginalVideo: d["archive_original_video"] as? Bool ?? true
         )
         revision = d["revision"] as? String ?? ""
         credentialSlot = d["credential_slot"] as? String ?? ""
@@ -118,6 +122,7 @@ public struct CloudStorageConfig: Equatable, Sendable {
             "path_style": preset == .aliyun ? false : pathStyle,
             "link_ttl_minutes": Self.clampTTL(linkTTLMinutes),
             "cleanup_days": max(0, cleanupDays),
+            "archive_original_video": archiveOriginalVideo,
         ]
     }
 

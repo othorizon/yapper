@@ -129,6 +129,8 @@ pub struct PromptInput {
     pub shots: bool,
     /// only these captures (shots.jsonl n) of it
     pub captures: Vec<u64>,
+    /// recording split mode from meta.json organize.split (false = single item, true = split items, None = legacy)
+    pub split: Option<bool>,
     /// the SKILL.md the app runs
     pub skill_md: String,
     /// the scripts folder the run may call (agents.json's {scripts})
@@ -145,6 +147,11 @@ pub fn organize_prompt(i: &PromptInput) -> String {
     if !i.captures.is_empty() {
         let list: Vec<String> = i.captures.iter().map(u64::to_string).collect();
         s.push_str(&part("captures").replace("{captures}", &list.join(", ")));
+    }
+    if !i.shots {
+        if let Some(split) = i.split {
+            s.push_str(part(if split { "split_items" } else { "single_item" }));
+        }
     }
     s.push_str(part("run"));
     s.push_str(&part("skill").replace("{skill_md}", &i.skill_md));
@@ -530,10 +537,13 @@ fn begin(app: &AppHandle, runner: &Runner, run: Run, detected: &Value, claim: Op
         .then(|| runner.run("projects.py", &["candidates".into()], None, Duration::from_secs(30)).ok())
         .flatten()
         .and_then(|r| r["text"].as_str().map(str::to_owned));
+    let meta_split = crate::settings::read_json(&session.join("meta.json"))
+        .and_then(|m| m.pointer("/organize/split").and_then(Value::as_bool));
     let input = PromptInput {
         session: scripts::s(&session),
         shots: is_shots(&session),
         captures: run.captures.clone().unwrap_or_default(),
+        split: meta_split,
         skill_md: scripts::s(&paths::skill_dir().join("SKILL.md")),
         scripts: runner.scripts.as_deref().map(scripts::s).unwrap_or_default(),
         code,
@@ -751,6 +761,7 @@ mod tests {
                 session: i["session"].as_str().unwrap().into(),
                 shots: i["shots"].as_bool().unwrap(),
                 captures: i["captures"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default(),
+                split: i.get("split").and_then(Value::as_bool),
                 skill_md: i["skill_md"].as_str().unwrap().into(),
                 scripts: i["scripts"].as_str().unwrap().into(),
                 code: i["code"].as_str().map(str::to_owned),

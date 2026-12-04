@@ -462,5 +462,8 @@
   "rec.request_copied": "Copied. Paste it into your agent’s chat.",
   "rec.show_in_files": "Show in Files",
   "rec.fallback": "{why} — organizing with {agent} instead",
-  "island.toast.organized_none": "No items found"
+  "island.toast.organized_none": "No items found",
+  "island.rec.split_items": "Split into multiple items",
+  "island.rec.split_items_tip": "When on, this recording is split by topic",
+  "island.rec.split_badge": "Split"
 }

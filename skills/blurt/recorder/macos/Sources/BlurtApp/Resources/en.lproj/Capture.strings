@@ -429,3 +429,6 @@
 "capture.drawer.hang_one" = "%@ · add a note after";
 "capture.drawer.hang_many" = "%@ · one card each";
 "capture.drawer.drop_here_title" = "Drop here";
+"capture.rec.split_items" = "Split into multiple items";
+"capture.rec.split_items_tip" = "When on, this recording is split by topic";
+"capture.rec.split_badge" = "Split";

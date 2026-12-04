@@ -139,7 +139,7 @@ T = {
         "rule_external": "Don't push, and don't commit unless the user asks you to.",
         "said": "They said", "summary": "Summary", "why": "Why", "inspired_by": "Inspired by", "actual": "Actual",
         "expected": "Expected", "done_when": "Done when", "steps": "Steps", "details": "Details", "next_steps": "Next steps",
-        "open_questions": "Open questions", "answer": "Their answer", "code": "Suspected code", "frame": "Frame", "files": "Files", "missing": "not found",
+        "open_questions": "Open questions", "answer": "Their answer", "code": "Suspected code", "frame": "Frame", "clip": "Video clip", "span": "Recording span", "files": "Files", "missing": "not found",
         "module": "module", "project": "project",
         "kind": {"issue": "issue", "idea": "idea", "note": "note", "task": "task"},
         "severity": {},
@@ -173,7 +173,7 @@ T = {
         "rule_external": "不要推送；除非用户要求，也不要提交。",
         "said": "原话", "summary": "概要", "why": "为什么", "inspired_by": "灵感来源", "actual": "实际效果",
         "expected": "预期效果", "done_when": "完成标准", "steps": "复现步骤", "details": "详情", "next_steps": "下一步", "open_questions": "待定问题",
-        "answer": "用户的回答", "code": "疑似代码位置", "frame": "截图", "files": "文件", "missing": "找不到", "module": "模块", "project": "项目",
+        "answer": "用户的回答", "code": "疑似代码位置", "frame": "截图", "clip": "视频片段", "span": "录屏区间", "files": "文件", "missing": "找不到", "module": "模块", "project": "项目",
         "kind": {"issue": "问题", "idea": "想法", "note": "笔记", "task": "待办"},
         "severity": {"critical": "严重", "high": "高", "medium": "中", "low": "低"},
         "instr_one": "请处理 {id}，详情和截图见 {path}。开始和做完时用 blurt MCP 工具 mark_fixed 报告；调用失败就运行说明里的命令。",
@@ -249,6 +249,13 @@ def render_item(
         meta.append(f"{t['module']} {it['module']}")
     if show_project and isinstance(it.get("_project"), dict) and it["_project"].get("name"):
         meta.append(f"{t['project']} {it['_project']['name']}")
+    t_obj = it.get("time")
+    if isinstance(t_obj, dict):
+        s_str, e_str = _mmss(t_obj.get("start")), _mmss(t_obj.get("end"))
+        if s_str and e_str:
+            meta.append(f"{t['span']} {s_str}–{e_str}")
+        elif s_str:
+            meta.append(f"{t['span']} {s_str}")
     title = _text(it.get("title")) or _text(it.get("summary"))[:80] or it.get("id") or it["uid"]
     head = f"## {n}. {it.get('id') or it['uid']} · {title}"
     parts = [head, " · ".join(meta)]
@@ -279,6 +286,16 @@ def render_item(
     refs = [r for r in (it.get("code_refs") or []) if _text(r)] if isinstance(it.get("code_refs"), list) else []
     if refs:
         parts.append(f"**{t['code']}** " + ", ".join(f"`{_text(r)}`" for r in refs))
+    clip_ref = it.get("clip")
+    if isinstance(clip_ref, str) and clip_ref:
+        cp = Path(clip_ref)
+        if not cp.is_absolute() and it.get("store"):
+            cp = Path(it["store"]) / cp
+        clip_target = url_map.get(real(cp)) if url_map is not None else None
+        if clip_target:
+            parts.append(f"**{t['clip']}**\n- `{cp.name}`: {clip_target}")
+        else:
+            parts.append(f"**{t['clip']}**\n- `{cp}`" + ("" if cp.exists() else f" ({t['missing']})"))
     # v1.0.23: files the user dropped on the item (a PDF, a video…), referenced where they are (or presigned OSS URLs)
     files = [a for a in (it.get("attachments") or []) if isinstance(a, str) and a] if isinstance(it.get("attachments"), list) else []
     if files:
@@ -421,6 +438,12 @@ def _referenced_files(items: list[dict]) -> list[Path]:
     for it in items:
         for path, _ in frames_of(it, include_archived=True):
             paths[real(path)] = None
+        clip_ref = it.get("clip")
+        if isinstance(clip_ref, str) and clip_ref:
+            cp = Path(clip_ref)
+            if not cp.is_absolute() and it.get("store"):
+                cp = Path(it["store"]) / cp
+            paths[real(cp)] = None
         for path in it.get("attachments") or []:
             if isinstance(path, str) and path:
                 paths[real(path)] = None

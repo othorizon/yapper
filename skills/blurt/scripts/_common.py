@@ -206,6 +206,52 @@ def probe_duration(video: Path) -> float:
     return float(out or 0)
 
 
+def cut_clip(video: Path, start: float, end: float, out: Path, *, max_width: int = 1280, max_mb: float = 20.0) -> dict:
+    """Cut a compressed, fast-start MP4 clip atomically with a size safeguard (`max_mb`)."""
+    ff = find_tool("ffmpeg")
+    if not ff:
+        raise RuntimeError("ffmpeg not found on PATH")
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    s = max(0.0, float(start))
+    dur = max(0.5, float(end) - s)
+    tmp = out.with_name(f".{out.stem}.{os.getpid()}.tmp.mp4")
+
+    def _run(width: int, crf: int | None = None, v_kbps: int | None = None) -> None:
+        cmd = [
+            ff, "-nostdin", "-loglevel", "error", "-y",
+            "-ss", f"{s:.2f}", "-i", str(video), "-t", f"{dur:.2f}",
+            "-vf", f"scale='min({width},iw)':-2",
+            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+        ]
+        if v_kbps is not None:
+            cmd += ["-b:v", f"{v_kbps}k", "-maxrate", f"{int(v_kbps * 1.25)}k", "-bufsize", f"{int(v_kbps * 2)}k"]
+        else:
+            cmd += ["-crf", str(crf if crf is not None else 30)]
+        cmd += ["-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", str(tmp)]
+        r = subprocess.run(cmd, capture_output=True)
+        if r.returncode:
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError(r.stderr.decode(errors="replace")[-800:] or "ffmpeg clip failed")
+
+    try:
+        if max_mb > 0 and dur > 180.0:
+            v_kbps = max(180, int((max_mb * 8192.0 / dur) * 0.88 - 64))
+            width = min(max_width, 960 if v_kbps < 450 else max_width)
+            _run(width, v_kbps=v_kbps)
+        else:
+            _run(max_width, crf=30)
+            if max_mb > 0 and tmp.stat().st_size > max_mb * (2**20):
+                v_kbps = max(180, int((max_mb * 8192.0 / dur) * 0.85 - 64))
+                width = min(max_width, 960 if v_kbps < 450 else max_width)
+                _run(width, v_kbps=v_kbps)
+        os.replace(tmp, out)
+        return {"clip": str(out), "seconds": round(dur, 1), "mb": round(out.stat().st_size / 2**20, 2)}
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def probe_size(video: Path) -> tuple[int, int]:
     out = run([ffmpeg_bin("ffprobe"), "-v", "error", "-select_streams", "v:0",
                "-show_entries", "stream=width,height", "-of", "csv=p=0", str(video)]).stdout.strip()

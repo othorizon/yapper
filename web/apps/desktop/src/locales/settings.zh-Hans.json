@@ -1488,5 +1488,11 @@
   "st.settings.kw.account.mcp": "MCP, 令牌, 密钥, Agent, 远端, 服务地址, 删除",
   "st.settings.storage.cloud": "云存储",
   "st.settings.storage.cloud.detail": "与团队云存储的同步状态。",
-  "st.settings.kw.storage.cloud": "云存储, 同步, 上传, OSS"
+  "st.settings.kw.storage.cloud": "云存储, 同步, 上传, OSS",
+  "st.settings.recording.split_items": "默认拆成多条事项",
+  "st.settings.recording.split_items.detail": "关闭时，每次录屏整理为一条事项。",
+  "st.settings.kw.recording.split_items": "拆分, 多条, 单事项, 录屏, 整理",
+  "st.settings.storage.cloud.archive_video": "同步完整录屏",
+  "st.settings.storage.cloud.archive_video.detail": "关闭后，仅同步事项的截图和视频片段。",
+  "st.settings.kw.storage.cloud_archive_video": "同步, 完整录屏, 原录屏, 视频, 云存储"
 }

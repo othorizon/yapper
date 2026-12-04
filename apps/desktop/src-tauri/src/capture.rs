@@ -59,6 +59,8 @@ struct Take {
     countdown: bool,
     /// Save Video Only: kept, not organized (the Mac's Recorder.videoOnly)
     video_only: bool,
+    /// Per-take split-items toggle (defaults to config `/record/split_items`, false = single item)
+    split_items: bool,
     /// Start Over: once this take is discarded, the same area again
     restart: bool,
     /// the pen is latched (its key / the ··· menu; the Mac's ⌥D): on while not paused
@@ -205,7 +207,14 @@ impl Capture {
             // the 3-2-1 before a take: the take exists (Finish / Discard cancel it) but nothing is recorded yet
             "countdown": take.as_ref().is_some_and(|t| t.countdown),
             "pen": take.as_ref().is_some_and(|t| t.pen),
+            "split_items": take.as_ref().is_some_and(|t| t.split_items),
         })
+    }
+
+    pub fn set_split(&self, split: bool) {
+        if let Some(t) = self.take.lock().unwrap().as_mut() {
+            t.split_items = split;
+        }
     }
 
     pub fn recording(&self) -> bool {
@@ -398,6 +407,7 @@ impl Capture {
             region,
             countdown: opts.countdown.is_some_and(|n| n > 0),
             video_only: false,
+            split_items: settings::read_config().pointer("/record/split_items").and_then(Value::as_bool).unwrap_or(false),
             restart: false,
             pen: false,
             #[cfg(windows)]
@@ -739,6 +749,19 @@ fn finished(app: &AppHandle, session: &str, res: Result<StatusEvent, blurt_captu
     island::refresh(app);
     match v["ev"].as_str() {
         Some("stopped") => {
+            // Persist per-take organize.split into meta.json before organizing starts.
+            let split_items = take.as_ref().map(|t| t.split_items).unwrap_or_else(|| {
+                settings::read_config().pointer("/record/split_items").and_then(Value::as_bool).unwrap_or(false)
+            });
+            let meta_path = Path::new(session).join("meta.json");
+            if let Some(mut m) = settings::read_json(&meta_path) {
+                if let Some(obj) = m.as_object_mut() {
+                    obj.insert("organize".into(), json!({"split": split_items}));
+                    if let Ok(s) = serde_json::to_string_pretty(&m) {
+                        let _ = std::fs::write(&meta_path, s);
+                    }
+                }
+            }
             // the take's end in the ears (the Mac's RecordingDone: ✓ and its length); an island without it ignores it
             island::send(app, json!({"op": "rec_done", "length": clock(duration)}));
             chrome::sound(app, "rec-done");

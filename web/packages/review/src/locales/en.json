@@ -279,5 +279,11 @@
   "work.to": "to {who}",
   "work.you": "you",
   "work.line.done": "Marked done by {who} · {when}",
-  "work.line.wontfix": "Marked won’t do by {who} · {when}"
+  "work.line.wontfix": "Marked won’t do by {who} · {when}",
+  "media.owner_only": "Only visible to you",
+  "media.shared_items": "{n} items",
+  "media.timeline": "Recording timeline",
+  "media.recording_loading": "Loading the recording…",
+  "media.recording_load_failed": "Couldn’t load the recording. Try again later.",
+  "media.recording_removed": "The recording isn’t available on this device."
 }

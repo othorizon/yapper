@@ -157,8 +157,7 @@ Principles — judgement, not rules:
   and items without marks are normal. A snap's image is its item's first frame: put it in `frames` right away.
   A snap with a `kind` in `shots.jsonl` (issue / idea / note / task) is one the user typed in its note: its item is
   that kind (ingest keeps it so); without one, decide as usual.
-- One item = one thing. People jump around, revisit, correct themselves ("不对，是…"), or say two things in one
-  sentence: merge revisits, drop retracted remarks, split compounds. Pure narration is not an item.
+- Check `meta.json` → `organize.split` on screen recordings: when `"split": false`, keep the entire recording as **one** item (combine all points, steps, and key frames under that item, with `time` covering the recording span). When `"split": true` (or absent), one item = one thing: merge revisits, drop retracted remarks, split compounds, ignore pure narration, and always set an accurate `time: {"start": ..., "end": ...}` in seconds on every item.
 - Fix ASR errors from context (repo vocabulary, what's on screen). Keep `quote` close to what was said.
 - Don't invent. When unsure, write your best guess, set `confidence: "low"`, add a short `questions` entry.
 - Give the session a `title`. For idea-heavy or exploratory recordings a `digest` (markdown: themes, the strongest
@@ -212,7 +211,7 @@ top-down — the user reviews from the top — and write each item as soon as it
   user wants it). `frames.py
   grab|grid shots/NNN.png` work on stills (`--crop stroke` = around their ink; `--ring cursor` for snaps while
   recording); `frames.py marks <video or session>` lists every snap.
-- Animations / flows / timing: `frames.py clip --from --to -o <session>/clips/<id>.mp4` (< 20 MB) → `patch --set clip=…`.
+- Video clips: `items.py ingest` / `done` automatically cuts a compressed `clip.mp4` (< 20 MB) for each recording item using its `time` range (or the full recording in single-item mode). Run `frames.py clip --from --to -o <session>/clips/<id>.mp4` → `patch --set clip=…` only when you want to override that auto-cut range.
 - Same pass, via `items.py patch`: `source` (URL / product read off the frame), `code_refs` (issues, inside a repo:
   grep the visible text / route / component → likely `path:line`s), the `digest`, a better `confidence`.
 - **Fan out** if your harness has subagents: split the items into 3–4 contiguous batches and run them all at once.

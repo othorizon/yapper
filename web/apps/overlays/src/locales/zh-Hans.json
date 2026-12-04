@@ -462,5 +462,8 @@
   "rec.request_copied": "已复制，请粘贴到 Agent 的对话中",
   "rec.show_in_files": "在「文件」中显示",
   "rec.fallback": "{why}，改用 {agent} 整理",
-  "island.toast.organized_none": "未整理出事项"
+  "island.toast.organized_none": "未整理出事项",
+  "island.rec.split_items": "拆成多条事项",
+  "island.rec.split_items_tip": "打开后，本次录屏会按内容拆成多条事项",
+  "island.rec.split_badge": "拆分"
 }

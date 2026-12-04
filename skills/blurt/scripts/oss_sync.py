@@ -98,6 +98,7 @@ SKIP_NAMES = {".DS_Store", "Thumbs.db", ".seq", ".lock", ".oss-state.lock"}
 SKIP_SUFFIXES = (".tmp", ".lock", ".part", ".wal", ".shm")
 SKIP_DIRS = {"live", "models", "cache", "python", "run", "tmp", "logs", "skill", "build", "secrets", "__pycache__"}
 MEDIA_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".wav", ".m4a", ".mov", ".mp4"}
+ORIGINAL_VIDEO_NAMES = {"recording.mp4", "recording.scan.npz"}
 
 
 class OSSError(Exception):
@@ -110,7 +111,8 @@ class OSSError(Exception):
 def _transfer_settings(raw: dict) -> tuple:
     # Also detects edits by older clients that did not assign a revision.
     return tuple(raw.get(k) for k in ("enabled", "revision", "credential_slot", "preset", "region",
-                                      "endpoint", "bucket", "prefix", "path_style", "cleanup_days"))
+                                      "endpoint", "bucket", "prefix", "path_style", "cleanup_days",
+                                      "archive_original_video"))
 
 
 @dataclass
@@ -126,6 +128,7 @@ class OSSConfig:
     cleanup_days: int
     access_key_id: str = ""
     access_key_secret: str = ""
+    archive_original_video: bool = True
 
     # Present for operations started from saved settings. An edit invalidates outstanding work.
     saved_settings: tuple | None = None
@@ -243,6 +246,7 @@ def load_oss_config(override: dict | None = None) -> OSSConfig:
         cleanup_days=clamp_cleanup_days(raw.get("cleanup_days", 0)),
         access_key_id=ak,
         access_key_secret=sk,
+        archive_original_video=bool(raw.get("archive_original_video", True)),
         saved_settings=saved_settings,
     )
 
@@ -734,8 +738,70 @@ def _saved_dictation_audio() -> set[Path]:
             if isinstance(e.get("audio"), str) and e["audio"]}
 
 
+def _archive_original_video_setting() -> bool:
+    raw = (global_config().get("storage") or {}).get("oss") or {}
+    v = raw.get("archive_original_video", True)
+    return True if v is None else bool(v)
+
+
+def _session_all_items_discarded(session_dir: Path, cache: dict[Path, bool] | None = None) -> bool:
+    """True when a finalized organized session has items and every single one is discarded/removed."""
+    key = real(session_dir)
+    if cache is not None and key in cache:
+        return cache[key]
+
+    def _compute() -> bool:
+        try:
+            meta = load_json(session_dir / "meta.json", {}) or {}
+        except (ValueError, OSError):
+            return False
+        if not isinstance(meta, dict) or meta.get("video_only"):
+            return False
+        batch_path = session_dir / "batch.json"
+        if not batch_path.is_file():
+            return False
+        try:
+            batch = load_json(batch_path, {}) or {}
+        except (ValueError, OSError):
+            return False
+        if not isinstance(batch, dict) or batch.get("processing"):
+            return False
+        uids = [u for u in (batch.get("items") or []) if isinstance(u, str) and u]
+        removed = batch.get("removed") if isinstance(batch.get("removed"), dict) else {}
+        if not uids:
+            return bool(removed)
+        import store as st  # noqa: PLC0415
+
+        stores = [st.inbox_store()] + [st.Store(root, pid, "") for pid, root in _project_stores()]
+        uid_state: dict[str, str] = {}
+        for s in stores:
+            if not s.items_dir.is_dir():
+                continue
+            for p in s.items_dir.glob("*.md"):
+                try:
+                    hdr = st.read_header(p)
+                except Exception:  # noqa: BLE001
+                    continue
+                if isinstance(hdr, dict) and hdr.get("uid") in uids:
+                    uid_state[hdr["uid"]] = str(hdr.get("state") or "new")
+        for uid in uids:
+            if uid in removed:
+                continue
+            if uid_state.get(uid) != "discarded":
+                return False
+        return True
+
+    res = _compute()
+    if cache is not None:
+        cache[key] = res
+    return res
+
+
 def _should_skip_file(rel: Path, abs_path: Path, active_session: Path | None,
-                      saved_audio: set[Path] | None = None) -> bool:
+                      saved_audio: set[Path] | None = None, *,
+                      apply_video_policy: bool = False,
+                      archive_original_video: bool = True,
+                      discarded_cache: dict[Path, bool] | None = None) -> bool:
     name = abs_path.name
     if not rel.parts:
         return True
@@ -766,6 +832,11 @@ def _should_skip_file(rel: Path, abs_path: Path, active_session: Path | None,
             if (not isinstance(meta, dict) or meta.get("state") == "failed"
                     or not (meta.get("video") or meta.get("video_removed") or meta.get("mode") == "shots")):
                 return True
+            if apply_video_policy and name in ORIGINAL_VIDEO_NAMES:
+                if not archive_original_video:
+                    return True
+                if _session_all_items_discarded(directory, discarded_cache):
+                    return True
     if any(p.startswith(".") for p in parts):
         return True
     if any(part.lower() in SKIP_DIRS for part in parts[:-1]) or name.startswith("index.db"):
@@ -806,10 +877,13 @@ def remote_key_for_path(path: Path, prefix: str) -> str:
     return _join_key(prefix, "attachments", digest, safe_name)
 
 
-def collect_sync_files(only_paths: list[Path] | None = None) -> list[tuple[Path, str]]:
+def collect_sync_files(only_paths: list[Path] | None = None, *,
+                       archive_original_video: bool | None = None) -> list[tuple[Path, str]]:
     """Return [(local_abs_path, remote_subpath_without_prefix)] for all files in sync roots."""
     active = _active_recording_session()
     saved_audio = _saved_dictation_audio()
+    archive_video = _archive_original_video_setting() if archive_original_video is None else bool(archive_original_video)
+    discarded_cache: dict[Path, bool] = {}
     selected = None
     if only_paths:
         selected = {real(p) for p in only_paths if not p.is_symlink()}
@@ -819,7 +893,10 @@ def collect_sync_files(only_paths: list[Path] | None = None) -> list[tuple[Path,
             continue
 
         def add(path: Path) -> None:
-            if path == real(path) and not _should_skip_file(path.relative_to(root), path, active, saved_audio):
+            if path == real(path) and not _should_skip_file(
+                path.relative_to(root), path, active, saved_audio,
+                apply_video_policy=True, archive_original_video=archive_video, discarded_cache=discarded_cache,
+            ):
                 files.setdefault(path, _join_key(subprefix, path.relative_to(root).as_posix()))
 
         starts = [root] if selected is None else [p for p in selected if p.is_relative_to(root)]
@@ -960,7 +1037,7 @@ def _upload(client: ObjectStorageClient, path: Path, logical: str, prefix: str, 
 def sync_files(cfg: OSSConfig, *, full: bool = False, only_paths: list[Path] | None = None) -> dict:
     cfg.check_active()
     client = ObjectStorageClient(cfg)
-    candidates = collect_sync_files(only_paths=only_paths)
+    candidates = collect_sync_files(only_paths=only_paths, archive_original_video=cfg.archive_original_video)
     prefix = source_prefix(cfg)
     lock = blurt_home() / ".oss-state.lock"
     def sync_one(candidate):
@@ -1178,6 +1255,7 @@ def _classify_team_category(path: Path, subpath: str) -> str:
 
 
 def _team_oss_cfg(server_url: str, user_prefix: str = "") -> OSSConfig:
+    oss_raw = (global_config().get("storage") or {}).get("oss") or {}
     return OSSConfig(
         enabled=True,
         preset="team-presigned",
@@ -1187,8 +1265,80 @@ def _team_oss_cfg(server_url: str, user_prefix: str = "") -> OSSConfig:
         prefix=user_prefix or "team",
         path_style=False,
         link_ttl_minutes=DEFAULT_LINK_TTL_MINUTES,
-        cleanup_days=clamp_cleanup_days(((global_config().get("storage") or {}).get("oss") or {}).get("cleanup_days")),
+        cleanup_days=clamp_cleanup_days(oss_raw.get("cleanup_days")),
+        archive_original_video=bool(oss_raw.get("archive_original_video", True)),
     )
+
+
+def _team_ledger_path() -> Path:
+    return blurt_home() / "team-sync.json"
+
+
+def _team_uploaded_file_id(sha256: str) -> str | None:
+    if not sha256:
+        return None
+    try:
+        data = load_json(_team_ledger_path(), {}) or {}
+        uploaded = data.get("uploadedFiles")
+        if isinstance(uploaded, dict):
+            fid = uploaded.get(sha256)
+            if isinstance(fid, str) and fid.strip():
+                return fid.strip()
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _record_team_uploaded_file(sha256: str, file_id: str) -> None:
+    if not sha256 or not file_id:
+        return
+    lp = _team_ledger_path()
+    if not lp.is_file():
+        return
+    try:
+        with file_lock(blurt_home() / ".team-sync.lock"):
+            data = load_json(lp, {}) or {}
+            if not isinstance(data, dict):
+                return
+            uploaded = data.get("uploadedFiles")
+            if not isinstance(uploaded, dict):
+                uploaded = {}
+                data["uploadedFiles"] = uploaded
+            if uploaded.get(sha256) != file_id:
+                uploaded[sha256] = file_id
+                save_json(lp, data)
+    except (OSError, ValueError):
+        pass
+
+
+def session_video_file_id(session_dir: Path) -> str | None:
+    """Return the committed Team Cloud `file_id` for `<session_dir>/recording.mp4`, if archived."""
+    try:
+        video = real(Path(session_dir) / "recording.mp4")
+        raw = load_json(_state_file(), {}) or {}
+        if not isinstance(raw, dict):
+            return None
+        candidates = [raw.get("files")]
+        other = raw.get("other_targets")
+        if isinstance(other, dict):
+            candidates.extend(other.values())
+        video_str = str(video)
+        suffix = f"/sessions/{video.parent.name}/recording.mp4"
+        for table in candidates:
+            if not isinstance(table, dict):
+                continue
+            direct = table.get(video_str)
+            if isinstance(direct, dict) and direct.get("file_id"):
+                return str(direct["file_id"])
+            for rid, entry in table.items():
+                if not isinstance(entry, dict) or not entry.get("file_id"):
+                    continue
+                logical = str(entry.get("logical") or "")
+                if rid == video_str or rid.endswith(suffix) or logical.endswith(suffix):
+                    return str(entry["file_id"])
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def sync_team_files(server_url: str, access_token: str, *, full: bool = False,
@@ -1198,30 +1348,56 @@ def sync_team_files(server_url: str, access_token: str, *, full: bool = False,
 
     client = team_client.TeamClient(server_url, access_token, timeout=120.0)
     cfg = _team_oss_cfg(server_url, user_prefix=user_prefix)
-    candidates = collect_sync_files(only_paths=only_paths)
+    candidates = collect_sync_files(only_paths=only_paths, archive_original_video=cfg.archive_original_video)
     prefix = source_prefix(cfg)
     lock = blurt_home() / ".oss-state.lock"
+
+    def _check_file_still_wanted(path: Path) -> None:
+        if path.name in ORIGINAL_VIDEO_NAMES:
+            if not _archive_original_video_setting():
+                raise OSSError("oss_skipped", "Original video archiving disabled")
+            if _session_all_items_discarded(path.parent):
+                raise OSSError("oss_skipped", "All items in session discarded")
 
     def sync_one(candidate):
         path, subpath = candidate
         with _path_lock(subpath):
             if not path.is_file():
                 return {}, False
+            _check_file_still_wanted(path)
             logical = remote_key_for_path(path, prefix)
             receipt_id = _receipt_id(path, logical, prefix)
             entry = _entry(cfg, receipt_id)
             before = path.stat()
+            digest = _file_digest(path)
             if (not full and entry.get("logical") == logical and entry.get("file_id")
                     and before.st_size == entry.get("size") and before.st_mtime_ns == entry.get("mtime_ns")
-                    and _file_digest(path) == entry.get("sha256")
+                    and digest == entry.get("sha256")
                     and _same_file_version(before, path.stat())):
+                _record_team_uploaded_file(digest, str(entry["file_id"]))
                 return entry, False
+            # Unified media ledger: reuse committed file_id from team-sync.json if identical bytes already exist.
+            cached_fid = None if full else _team_uploaded_file_id(digest)
+            if cached_fid:
+                new_entry = {
+                    "logical": logical,
+                    "key": entry.get("key") or logical,
+                    "file_id": cached_fid,
+                    "sha256": digest,
+                    "size": before.st_size,
+                    "mtime_ns": before.st_mtime_ns,
+                    "etag": entry.get("etag") or digest[:32],
+                    "synced_at": now_iso(),
+                }
+                _record(cfg, receipt_id, new_entry)
+                return new_entry, False
             cat = _classify_team_category(path, subpath)
             res = client.upload_file_direct(
                 path,
                 category=cat,
                 local_meta={"subpath": subpath, "mtime_ns": before.st_mtime_ns},
                 progress_cb=_progress,
+                check_active=lambda: _check_file_still_wanted(path),
             )
             after = path.stat()
             if not _same_file_version(before, after):
@@ -1237,6 +1413,7 @@ def sync_team_files(server_url: str, access_token: str, *, full: bool = False,
                 "synced_at": now_iso(),
             }
             _record(cfg, receipt_id, new_entry)
+            _record_team_uploaded_file(res["sha256"], res["file_id"])
             return new_entry, True
 
     uploaded = skipped = uploaded_bytes = 0
@@ -1252,6 +1429,11 @@ def sync_team_files(server_url: str, access_token: str, *, full: bool = False,
                     uploaded_bytes += int(entry.get("size") or 0)
                 else:
                     skipped += 1
+            except OSSError as e:
+                if e.code == "oss_skipped":
+                    skipped += 1
+                else:
+                    errors.append((e.code, f"{futures[future].name}: {e}"))
             except Exception as e:  # noqa: BLE001
                 errors.append((getattr(e, "code", "oss_upload_failed"), f"{futures[future].name}: {e}"))
 
@@ -1294,10 +1476,13 @@ def cleanup_team_synced(server_url: str, access_token: str, *, days: int | None 
     deleted_paths: list[str] = []
     freed_bytes = 0
     errors: list[tuple[str, str]] = []
+    stores = dict(_project_stores())
     for receipt_id in paths:
         p = Path(receipt_id)
         if not p.is_absolute():
-            continue
+            if len(p.parts) < 3 or p.parts[0] != "projects" or p.parts[1] not in stores or ".." in p.parts:
+                continue
+            p = stores[p.parts[1]].joinpath(*p.parts[2:])
         try:
             if not _is_cleanup_eligible(p):
                 continue

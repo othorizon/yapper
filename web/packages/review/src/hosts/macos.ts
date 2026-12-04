@@ -123,7 +123,7 @@ export function createMacosHost(win: W = window as W, timeoutMs = 30000, toastTi
     load: () => call<LoadResult>("load", { scope }),
     poll: (etag: string) => call<PollResult>("poll", { etag, scope }),
     sendOps: (ops: UserOp[], confirm?: boolean) => call<OpsResult>("sendOps", { ops, confirm: !!confirm, scope }),
-    fileUrl: (p: string) => (!p ? "" : isAbs(p) ? `${proto}//file/` + encodeURIComponent(p) : `${proto}//session/` + encodeRel(p)),
+    fileUrl: (p: string) => (!p ? "" : /^https?:\/\//i.test(p) ? p : isAbs(p) ? `${proto}//file/` + encodeURIComponent(p) : `${proto}//session/` + encodeRel(p)),
     confirmed: () => notify("confirmed", { scope }),
   };
   if (has.has("reveal")) host.reveal = (path) => notify("reveal", { path });
@@ -144,5 +144,9 @@ export function createMacosHost(win: W = window as W, timeoutMs = 30000, toastTi
     host.undone = (uid) => notify("undone", { uid });
   }
   if (has.has("focusList")) host.focusList = () => notify("focusList", {});
+  host.presignFile = (fileId: string) =>
+    call<{ url?: string }>("presignFile", { fileId })
+      .then((r) => (r && typeof r.url === "string" && r.url ? r.url : null))
+      .catch(() => null);
   return host;
 }

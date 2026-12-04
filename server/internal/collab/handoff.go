@@ -85,6 +85,8 @@ type handoffCopy struct {
 	answer         string
 	code           string
 	frame          string
+	clip           string
+	span           string
 	files          string
 	voice          string
 	project        string
@@ -128,6 +130,8 @@ var handoffLocale = map[string]handoffCopy{
 		answer:         "Their answer",
 		code:           "Suspected code",
 		frame:          "Frame",
+		clip:           "Video clip",
+		span:           "Recording span",
 		files:          "Files",
 		voice:          "Voice note",
 		project:        "project",
@@ -169,6 +173,8 @@ var handoffLocale = map[string]handoffCopy{
 		answer:         "用户的回答",
 		code:           "疑似代码位置",
 		frame:          "截图",
+		clip:           "视频片段",
+		span:           "录屏区间",
 		files:          "文件",
 		voice:          "语音",
 		project:        "项目",
@@ -525,6 +531,16 @@ func renderCloudHandoffItem(n int, it *Item, atts []resolvedAttachment, lang str
 		title = code
 	}
 
+	if tMap, ok := it.SourceMeta["time"].(map[string]any); ok {
+		sVal, sOK := floatField(tMap["start"])
+		eVal, eOK := floatField(tMap["end"])
+		if sOK && eOK {
+			meta = append(meta, fmt.Sprintf("%s %s–%s", cp.span, formatMMSS(sVal), formatMMSS(eVal)))
+		} else if sOK {
+			meta = append(meta, fmt.Sprintf("%s %s", cp.span, formatMMSS(sVal)))
+		}
+	}
+
 	parts := []string{
 		fmt.Sprintf("## %d. %s · %s", n, code, title),
 		strings.Join(meta, " · "),
@@ -628,6 +644,7 @@ func renderCloudHandoffItem(n int, it *Item, atts []resolvedAttachment, lang str
 		}
 	}
 
+	var clipLines []string
 	var fileLines []string
 	var frameParts []string
 	frameIdx := 0
@@ -645,6 +662,12 @@ func renderCloudHandoffItem(n int, it *Item, atts []resolvedAttachment, lang str
 				label += " — " + capText
 			}
 			frameParts = append(frameParts, fmt.Sprintf("![%s](%s)", label, a.URL))
+		} else if a.Ref.Kind == "clip" {
+			name := a.Filename
+			if name == "" {
+				name = "clip.mp4"
+			}
+			clipLines = append(clipLines, fmt.Sprintf("- `%s`: %s", name, a.URL))
 		} else {
 			name := a.Filename
 			if name == "" {
@@ -657,11 +680,34 @@ func renderCloudHandoffItem(n int, it *Item, atts []resolvedAttachment, lang str
 			fileLines = append(fileLines, fmt.Sprintf("- `%s`: %s", name, a.URL))
 		}
 	}
+	if len(clipLines) > 0 {
+		parts = append(parts, fmt.Sprintf("**%s**\n%s", cp.clip, strings.Join(clipLines, "\n")))
+	}
 	if len(fileLines) > 0 {
 		parts = append(parts, fmt.Sprintf("**%s**\n%s", cp.files, strings.Join(fileLines, "\n")))
 	}
 	parts = append(parts, frameParts...)
 	return strings.Join(parts, "\n\n")
+}
+
+func floatField(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	}
+	return 0, false
+}
+
+func formatMMSS(sec float64) string {
+	s := int(math.Round(sec))
+	if s < 0 {
+		s = 0
+	}
+	return fmt.Sprintf("%d:%02d", s/60, s%60)
 }
 
 func stringField(v any) string {

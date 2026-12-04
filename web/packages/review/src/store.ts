@@ -9,7 +9,7 @@
 import { resolveLang, systemLanguages } from "@blurt/i18n";
 import { actionForKey, canDo, isInbox, KINDS, menuCase, migrate, stateOf, targetOf, type Action, type State } from "@blurt/ui";
 import { MissingHandoffFiles } from "./host";
-import type { BlurtHost, Item, MountOptions, ProjectRef, ReviewDoc, UserOp } from "./host";
+import type { BlurtHost, Item, MountOptions, ProjectRef, ReviewDoc, SessionContext, UserOp } from "./host";
 import { fieldLabel, humanizeKey } from "./fields";
 import { makeI18n, SEVERITIES, TYPES, type I18n } from "./i18n";
 import { imeBusy, isEnter } from "./ime";
@@ -112,6 +112,10 @@ export class ReviewStore {
 
   cur = 0;
   mediaSel: string | null = null;
+  origOpen = false;
+  origUrl: string | null = null;
+  origLoading = false;
+  origError = false;
   dir: "up" | "down" = "up";
   /** bumps when the stage should slide in */
   slideKey = 0;
@@ -263,8 +267,38 @@ export class ReviewStore {
     }
     return { k, d, p, n: this.data.items.length };
   }
+  isSharedViewer(i: Item | undefined): boolean {
+    return !!i && typeof i.cloud_permission === "string" && i.cloud_permission !== "" && i.cloud_permission !== "owner";
+  }
+  sessionContext(i: Item | undefined): SessionContext | null {
+    if (!i || this.isSharedViewer(i)) return null;
+    if (i._session_context) return i._session_context;
+    // Legacy v2 session review fallback (when items.py didn't emit _session_context)
+    if (this.data._video !== false && this.data.source_video) {
+      const siblings = this.data.items
+        .filter((x) => this.st(x) !== "drop" || x === i)
+        .map((x) => ({
+          uid: x.uid || x.id,
+          id: x.id,
+          title: x.title || x.id,
+          state: this.stateOf(x),
+          time: x.time ?? null,
+        }));
+      return {
+        session_id: this.data.session ?? null,
+        video: this.data.source_video,
+        video_available: true,
+        video_file_id: null,
+        duration: null,
+        siblings,
+      };
+    }
+    return null;
+  }
   hasVideo(i: Item) {
-    return this.data._video !== false && !!this.data.source_video && !!i.time && i.time.start != null;
+    const ctx = this.sessionContext(i);
+    if (!ctx) return false;
+    return ctx.video_available || !!ctx.video_file_id;
   }
   mediaItems(i: Item | undefined): Media[] {
     if (!i) return [];
@@ -277,11 +311,6 @@ export class ReviewStore {
     }));
     if (!m.length && this.data.processing) m.push({ kind: "wait", src: "wait:" + this.key(i), label: "…" });
     if (i.clip) m.push({ kind: "clip", src: this.host.fileUrl(i.clip), rel: i.clip, label: this.t("media.clip") });
-    if (this.hasVideo(i))
-      m.push({
-        kind: "orig", src: this.host.fileUrl(String(this.data.source_video)), rel: String(this.data.source_video),
-        label: this.t("media.recording"), start: i.time!.start, end: i.time!.end,
-      });
     return m;
   }
   mediaIndex(items: Media[]) {
@@ -711,6 +740,7 @@ export class ReviewStore {
       this.cur = this.legacy || k < 0 ? Math.min(o.cur, this.data.items.length - 1) : k;
     }
     this.mediaSel = null;
+    this.resetOrig();
     this.menuOpen = false;
     this.dir = "down";
     this.slideKey++;
@@ -718,11 +748,19 @@ export class ReviewStore {
     this.showToast(this.t(toast));
   }
 
+  private resetOrig() {
+    this.origOpen = false;
+    this.origUrl = null;
+    this.origLoading = false;
+    this.origError = false;
+  }
+
   go = (k: number, d?: "up" | "down") => {
     if (k < 0 || k >= this.data.items.length) return;
     this.dir = d || (k > this.cur ? "up" : "down");
     this.cur = k;
     this.mediaSel = null;
+    this.resetOrig();
     this.menuOpen = false;
     this.slideKey++;
     this.emit();
@@ -972,10 +1010,68 @@ export class ReviewStore {
     const k = items.findIndex((m) => m.kind === "clip" || m.kind === "orig");
     if (k >= 0) this.playAt(items[k].src);
   };
+  toggleOrig = () => {
+    if (this.origOpen) {
+      this.origOpen = false;
+      this.emit();
+      return;
+    }
+    void this.openOrig(false);
+  };
+  openOrig = async (autoPlay = false) => {
+    const it = this.item;
+    const ctx = this.sessionContext(it);
+    if (!it || !ctx) return;
+    this.origOpen = true;
+    this.origError = false;
+    if (ctx.video_available && ctx.video) {
+      this.origUrl = this.host.fileUrl(ctx.video);
+      this.origLoading = false;
+      this.emit();
+    } else if (ctx.video_file_id && this.host.presignFile) {
+      if (!this.origUrl) {
+        this.origLoading = true;
+        this.emit();
+        const keyAtStart = this.key(it);
+        const url = await this.host.presignFile(ctx.video_file_id).catch(() => null);
+        if (!this.item || this.key(this.item) !== keyAtStart) return;
+        this.origLoading = false;
+        if (url) {
+          this.origUrl = url;
+        } else {
+          this.origError = true;
+        }
+        this.emit();
+      } else {
+        this.emit();
+      }
+    } else {
+      this.origUrl = null;
+      this.origLoading = false;
+      this.emit();
+    }
+    if (autoPlay) {
+      setTimeout(() => {
+        const v = document.querySelector<HTMLVideoElement>("#origVideo");
+        if (!v) return;
+        if (it.time && it.time.start != null) {
+          v.currentTime = Math.max(0, it.time.start - 1.5);
+        }
+        void v.play().catch(() => {});
+      }, 80);
+    }
+  };
+  seekOrig = (startSec: number, autoPlay = true) => {
+    const v = document.querySelector<HTMLVideoElement>("#origVideo");
+    if (!v) {
+      void this.openOrig(autoPlay);
+      return;
+    }
+    v.currentTime = Math.max(0, startSec);
+    if (autoPlay) void v.play().catch(() => {});
+  };
   playOrig = () => {
-    const items = this.mediaItems(this.item);
-    const m = items.find((x) => x.kind === "orig");
-    if (m) this.playAt(m.src);
+    void this.openOrig(true);
   };
   private playAt(src: string) {
     this.selectMedia(src);

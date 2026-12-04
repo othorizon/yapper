@@ -56,6 +56,21 @@ export interface ItemSource {
   local_id?: string | null;
   [k: string]: unknown;
 }
+export interface SessionSibling {
+  uid: string;
+  id?: string | null;
+  title?: string;
+  state?: string;
+  time?: { start: number; end?: number } | null;
+}
+export interface SessionContext {
+  session_id?: string | null;
+  video?: string | null;
+  video_available: boolean;
+  video_file_id?: string | null;
+  duration?: number | null;
+  siblings: SessionSibling[];
+}
 export interface Item {
   /** display id: "I-001" (v2) or "BA-12" (v3; changes when the item moves project) */
   id: string;
@@ -99,6 +114,10 @@ export interface Item {
   _user?: Record<string, number>;
   /** the host shows this item but won't write it (ReviewStore.readOnly) */
   _readonly?: boolean;
+  /** Team Cloud permission ("owner" | "write" | "read") */
+  cloud_permission?: string;
+  /** Owner-only original recording context + sibling timeline (omitted for non-owners) */
+  _session_context?: SessionContext | null;
   /** Team Cloud sync status injected by the desktop host */
   _sync?: "syncing" | "failed" | "synced";
   [k: string]: unknown;
@@ -210,6 +229,8 @@ export interface BlurtHost {
   registerDragRects?(rects: DragRect[]): void;
   /** save a file to the user's Downloads (browser: a plain download link instead) */
   download?(path: string): void;
+  /** Owner-only presigned GET URL for an archived cloud file (e.g. original recording cleaned from local disk) */
+  presignFile?(fileId: string): Promise<string | null>;
   /** the review was confirmed */
   confirmed?(): void;
   /** the host shows the page's toast itself (the Mac app: on the island, the one place for the main window's toasts);

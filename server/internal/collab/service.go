@@ -70,7 +70,7 @@ type Project struct {
 // AttachmentRef links an OSS file_id (screenshot, frame, voice memo, attachment) to an item.
 type AttachmentRef struct {
 	FileID   string  `json:"file_id"`
-	Kind     string  `json:"kind,omitempty"` // "frame" | "voice" | "file"
+	Kind     string  `json:"kind,omitempty"` // "frame" | "clip" | "voice" | "file"
 	Filename string  `json:"filename,omitempty"`
 	Caption  string  `json:"caption,omitempty"`
 	TimeSec  float64 `json:"t,omitempty"`
@@ -511,9 +511,18 @@ func (s *Service) ListItems(ctx context.Context, userID uuid.UUID, q ListItemsQu
 		if err != nil {
 			return nil, err
 		}
+		sanitizeItemForViewer(it)
 		out = append(out, *it)
 	}
 	return out, rows.Err()
+}
+
+// sanitizeItemForViewer strips owner-only session media pointers when the viewer is not the item owner.
+func sanitizeItemForViewer(it *Item) {
+	if it == nil || it.Permission == "owner" || len(it.SourceMeta) == 0 {
+		return
+	}
+	delete(it.SourceMeta, "source_video_file_id")
 }
 
 // GetItem fetches one item if userID has read access.
@@ -535,7 +544,12 @@ func (s *Service) GetItem(ctx context.Context, userID uuid.UUID, itemID string) 
 		LEFT JOIN projects p ON p.id = i.project_id AND p.deleted_at IS NULL
 		WHERE i.id = $1 AND i.deleted_at IS NULL
 	`, itemID, acc.String())
-	return scanItem(row)
+	it, err := scanItem(row)
+	if err != nil {
+		return nil, err
+	}
+	sanitizeItemForViewer(it)
+	return it, nil
 }
 
 // UpdateItemInput patches an item with optional optimistic concurrency check.

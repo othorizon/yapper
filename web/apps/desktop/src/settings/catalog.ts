@@ -177,6 +177,7 @@ export const ENTRIES: Entry[] = (() => {
     row('recording.countdown', 'recording.capture', 'app.menu.countdown'),
     row('recording.system_audio', 'recording.capture', 'settings.general.system_audio'),
     row('recording.after_recording', 'recording.items', 'settings.general.after_recording'),
+    row('recording.split_items', 'recording.items', 'settings.recording.split_items', { detail: 'settings.recording.split_items.detail' }),
     // Projects
     row('projects.capture_into', 'projects.capture', 'settings.projects.capture_row'),
     whole('projects.list', 'settings.general.projects.hint'),
@@ -260,6 +261,7 @@ export const ENTRIES: Entry[] = (() => {
     row('account.mcp', 'account.mcp', 'settings.account.section.mcp', { detail: 'settings.account.mcp.detail' }),
     // Storage
     row('storage.cloud', 'storage.cloud', 'settings.storage.cloud', { detail: 'settings.storage.cloud.detail' }),
+    row('storage.cloud_archive_video', 'storage.cloud', 'settings.storage.cloud.archive_video', { detail: 'settings.storage.cloud.archive_video.detail' }),
     row('storage.location', 'storage.location', 'win.storage.location', { detail: 'win.storage.location.detail' }),
     whole('storage.recordings'),
     row('storage.auto_delete', 'storage.recordings', 'settings.storage.videos.auto', { detail: 'settings.storage.videos.footer' }),
