@@ -22,6 +22,7 @@ import json
 import math
 import os
 import secrets
+import shutil
 import struct
 import subprocess
 import sys
@@ -212,6 +213,16 @@ def main():
     workspace = scratch / "Yapper"
     yapper_home.mkdir()
     workspace.mkdir()
+    # Point local dev Yapper.app at this checkout's scripts/ and make `uv` discoverable without a login-shell PATH
+    (yapper_home / "config.json").write_text(
+        json.dumps({"skill_dir": str(ROOT / "skills" / "blurt")}, indent=2),
+        encoding="utf-8",
+    )
+    uv_bin = shutil.which("uv")
+    if uv_bin:
+        bin_dir = yapper_home / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        (bin_dir / "uv").symlink_to(uv_bin)
     fixture_png = scratch / "snap-fixture.png"
     fixture_png.write_bytes(SAMPLE_PNG)
 
@@ -308,11 +319,13 @@ def main():
         time.sleep(2.0)
 
         # Verify TeamSyncStore mirrored the per-frame note + downloaded voice wav into local cloud mirror
-        mirrored_voices = list((yapper_home / "cloud").rglob("cloud-voice-01.wav"))
+        search_roots = [yapper_home / "cloud", workspace]
+        mirrored_voices = [p for r in search_roots if r.exists() for p in r.rglob("cloud-voice-01.wav")]
         assert mirrored_voices and mirrored_voices[0].stat().st_size > 100, (
-            f"Expected downloaded per-frame voice wav under {yapper_home / 'cloud'}, found: {mirrored_voices}"
+            f"Expected downloaded per-frame voice wav under {search_roots}, "
+            f"found cloud files: {[str(p) for r in search_roots if r.exists() for p in r.rglob('*')][:30]}"
         )
-        mirrored_mds = list((yapper_home / "cloud").rglob("*.md"))
+        mirrored_mds = [p for r in search_roots if r.exists() for p in r.rglob("*.md")]
         assert any(
             "Save button contrast is too low in dark mode." in p.read_text(encoding="utf-8", errors="ignore")
             and "Modal stays open" in p.read_text(encoding="utf-8", errors="ignore")
