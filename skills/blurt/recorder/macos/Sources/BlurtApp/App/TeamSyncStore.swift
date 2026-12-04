@@ -803,7 +803,11 @@ final class TeamSyncStore: ObservableObject {
             let suffix = ext.isEmpty ? "png" : ext
             let dest = mediaCacheDir.appendingPathComponent("\(att.fileID).\(suffix)")
             if !FileManager.default.fileExists(atPath: dest.path) {
-                _ = try? await TeamAPI.downloadFile(fileID: att.fileID, to: dest)
+                do {
+                    _ = try await TeamAPI.downloadFile(fileID: att.fileID, to: dest)
+                } catch {
+                    AppLogFile.error("team-sync", "download frame \(att.fileID) failed: \(error.localizedDescription)")
+                }
             }
             if FileManager.default.fileExists(atPath: dest.path) {
                 var frame: [String: Any] = ["path": dest.path]
@@ -814,7 +818,11 @@ final class TeamSyncStore: ObservableObject {
                 if let vfid = att.voiceFileID, !vfid.isEmpty {
                     let vdest = mediaCacheDir.appendingPathComponent("\(vfid).wav")
                     if !FileManager.default.fileExists(atPath: vdest.path) {
-                        _ = try? await TeamAPI.downloadFile(fileID: vfid, to: vdest)
+                        do {
+                            _ = try await TeamAPI.downloadFile(fileID: vfid, to: vdest)
+                        } catch {
+                            AppLogFile.error("team-sync", "download frame voice \(vfid) failed: \(error.localizedDescription)")
+                        }
                     }
                     if FileManager.default.fileExists(atPath: vdest.path) {
                         frame["voice"] = vdest.path
