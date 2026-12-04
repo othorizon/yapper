@@ -580,7 +580,7 @@ final class TeamSyncStore: ObservableObject {
     /// Re-syncs owner recording items after OSS archival finishes so `source_video_file_id` is backfilled.
     func backfillArchivedVideoMetadata() {
         guard isSignedIn else { return }
-        let ownerUIDs = records.values.filter { $0.permission == "owner" && $0.syncStatus == "synced" }.map(\.uid)
+        let ownerUIDs = records.values.filter { $0.permission == .owner && $0.syncStatus == "synced" }.map(\.uid)
         guard !ownerUIDs.isEmpty else { return }
         enqueueSync(uids: ownerUIDs)
     }

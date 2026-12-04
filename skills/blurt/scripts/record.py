@@ -659,7 +659,10 @@ def swift_build(scratch: Path, triple: str | None = None) -> Path | None:
         cmd += ["--triple", triple]
     r = run(cmd, check=False)
     if r.returncode:
-        print(f"native recorder build failed{f' for {triple}' if triple else ''}:\n{(r.stderr or r.stdout)[-2500:]}",
+        out = "\n".join(s for s in (r.stderr, r.stdout) if s)
+        err_lines = [ln for ln in out.splitlines() if ": error:" in ln or "error:" in ln.lower()]
+        head = ("\n".join(err_lines[:40]) + "\n---\n") if err_lines else ""
+        print(f"native recorder build failed{f' for {triple}' if triple else ''}:\n{head}{out[-2500:]}",
               file=sys.stderr)
         return None
     r = run(cmd + ["--show-bin-path"], check=False)
