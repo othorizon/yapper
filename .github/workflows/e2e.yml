@@ -143,6 +143,10 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: actions/setup-go@v5
         with:
           go-version-file: server/go.mod

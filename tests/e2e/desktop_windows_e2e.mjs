@@ -226,7 +226,6 @@ async function run() {
     BLURT_NO_TRAY: '1',
     BLURT_NO_DICTATION: '1',
     BLURT_NO_SETUP: '1',
-    BLURT_NO_SCAN: '1',
     BLURT_LANG: 'en',
     WEBVIEW2_USER_DATA_FOLDER: wv2Dir,
   };
@@ -268,7 +267,8 @@ async function run() {
         while (Date.now() < end) {
           const skip = document.querySelector('[data-testid="welcome-skip"]');
           if (skip) skip.click();
-          if (document.querySelector('[data-testid="list"]') && !document.querySelector('[data-testid="team-login-gate"]')) {
+          if (document.querySelector('[data-testid="new-project"]') && !document.querySelector('[data-testid="team-login-gate"]')) {
+            await window.__TAURI_INTERNALS__.invoke('team_sync_now').catch(() => {});
             return 'signed-in';
           }
           await new Promise((r) => setTimeout(r, 250));
@@ -331,6 +331,7 @@ async function run() {
     const freshToken = await bridge.evalJS(
       `
         (await __waitSel('[data-testid="nav-settings"]', 10000)).click();
+        (await __waitSel('[data-testid="settings-tab-account"]', 10000)).click();
         (await __waitSel('[data-testid="mcp-create-token"]', 15000)).click();
         const tok = await __waitSel('[data-testid="mcp-fresh-token-value"]', 15000);
         return (tok.textContent || '').trim();
