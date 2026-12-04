@@ -278,7 +278,7 @@ pub(super) fn token_error_code(err: &str) -> &'static str {
     "server"
 }
 
-async fn post_chunk(
+async fn post_chunk_once(
     wav_bytes: &[u8],
     language: Option<&str>,
     context: &str,
@@ -296,11 +296,11 @@ async fn post_chunk(
     }
 
     let ctx_trimmed = context.trim();
-    let mut messages = Vec::with_capacity(2);
-    if !ctx_trimmed.is_empty() {
-        messages.push(json!({ "role": "system", "content": [{ "type": "text", "text": ctx_trimmed }] }));
-    }
-    messages.push(json!({ "role": "user", "content": [{ "type": "input_audio", "input_audio": { "data": audio } }] }));
+    // Always include the system turn (matching transcribe.py DashScope._request and Bailian qwen3-asr-flash docs).
+    let messages = vec![
+        json!({ "role": "system", "content": [{ "type": "text", "text": ctx_trimmed }] }),
+        json!({ "role": "user", "content": [{ "type": "input_audio", "input_audio": { "data": audio } }] }),
+    ];
 
     let mut refreshed_401 = false;
     let mut retried_5xx = false;
@@ -356,12 +356,40 @@ async fn post_chunk(
             app_log::error("team-asr", &format!("invalid JSON response: {e}"));
             "bad_response".to_string()
         })?;
-        let text = extract_transcript(&parsed)?;
-        if !ctx_trimmed.is_empty() && text == ctx_trimmed {
-            return Ok(String::new());
-        }
-        return Ok(text);
+        return extract_transcript(&parsed);
     }
+}
+
+async fn post_chunk(
+    wav_bytes: &[u8],
+    language: Option<&str>,
+    context: &str,
+    take_id: Option<&str>,
+    source_type: &str,
+) -> Result<String, String> {
+    let t0 = Instant::now();
+    let mut text = post_chunk_once(wav_bytes, language, context, take_id, source_type).await?;
+    let ctx_trimmed = context.trim();
+    if !ctx_trimmed.is_empty() && text == ctx_trimmed {
+        // Mirror transcribe.py: if the model echoed the system context verbatim, retry once without context
+        // instead of discarding legitimate speech that happened to match a short app name or prompt.
+        text = post_chunk_once(wav_bytes, language, "", take_id, source_type).await?;
+    }
+    if text.is_empty() {
+        let pcm_ms = (wav_pcm_bytes(wav_bytes) as u64 * 1000) / (SR as u64 * 2);
+        app_log::info(
+            "team-asr",
+            &format!(
+                "empty transcript: take_id={} source={} pcm_ms={} wav_bytes={} elapsed_ms={}",
+                take_id.unwrap_or("<none>"),
+                source_type,
+                pcm_ms,
+                wav_bytes.len(),
+                t0.elapsed().as_millis()
+            ),
+        );
+    }
+    Ok(text)
 }
 
 /// Transcribe `wav` synchronously via the Team Server ASR proxy, polling `give_up` so Esc cancels immediately.

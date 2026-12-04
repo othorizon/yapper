@@ -169,6 +169,8 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
     let mut failed = false;
     let mut heard = false;
     let mut said_live = false;
+    let mut peak: f32 = 0.0;
+    let mut frames: usize = 0;
     let mut first_audio: Option<Instant> = None;
     let mut last_audio = Instant::now();
     let mut level_at = Instant::now();
@@ -191,6 +193,8 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
                 last_audio = Instant::now();
                 first_audio.get_or_insert(last_audio);
                 let lvl = mic::level(&f);
+                peak = peak.max(lvl);
+                frames += 1;
                 audio.extend_from_slice(&f);
                 if team_cloud {
                     for _cut in seg.feed(&f) {
@@ -230,7 +234,13 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
                 said_live |= !live.trim().is_empty();
                 emit(json!({"op": "live", "committed": live, "pending": ""}));
             }
-            Some(Ev::Stop(k)) => break k && (heard || said_live),
+            Some(Ev::Stop(k)) => {
+                let worth = heard
+                    || said_live
+                    || (team_cloud
+                        && super::flow::nothing_heard::cloud_worth_sending(audio.len(), SR, heard, peak, frames));
+                break k && worth;
+            }
             Some(Ev::Activity) => grace_until = Instant::now() + INK_GRACE,
             None => {}
         }

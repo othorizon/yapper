@@ -1410,6 +1410,8 @@ impl Engine {
         let mut seg = DictationSegmenter::new(SR as f64);
         let audio: Vec<f32> = self.pre.drain(..).collect();
         seg.feed(&audio);
+        let spoke = seg.piece_has_speech();
+        let pre_peak = audio.chunks(mic::FRAME).map(mic::level).fold(0.0f32, f32::max);
         #[cfg(target_os = "linux")]
         ins::prepare();
         let front = ins::front();
@@ -1432,7 +1434,9 @@ impl Engine {
         // Volcengine hears the take while it is said: the pre-roll goes now, the field's text when it is read
         let stream = streams.then(|| {
             let (tx, rx) = channel::<StreamMsg>();
-            let _ = tx.send(StreamMsg::Pcm(self.pre.iter().copied().collect()));
+            if !audio.is_empty() {
+                let _ = tx.send(StreamMsg::Pcm(audio.clone()));
+            }
             let raw_cfg = settings::read_config();
             let dict_cfg = cfg();
             let language = raw_cfg
@@ -1478,9 +1482,9 @@ impl Engine {
             style_toggles: 0,
             translate_toggles: 0,
             cloud,
-            spoke: false,
+            spoke,
             stream,
-            peak: 0.0,
+            peak: pre_peak,
             frames: 0,
             runaway: Runaway::new(),
             context: None,
@@ -1667,16 +1671,19 @@ impl Engine {
         t.duration = t.audio.len() as f64 / SR as f64;
         let (start, end) = (t.next_start, t.audio.len());
         let last_piece = end > start + SR / 5 && !t.cloud;
-        // a cloud model: the whole recording, once, at key-up (with the field's text before the cursor)
-        let whole = t.cloud && t.spoke;
+        // a cloud model: the whole recording, once, at key-up (with the field's text before the cursor); never gate
+        // on `t.spoke` alone (the segmenter can miss speech starting right after warmup, short words, or soft voices)
+        let total_frames = t.frames.max(t.audio.len() / mic::FRAME);
+        let worth_cloud = nothing_heard::cloud_worth_sending(t.audio.len(), SR, t.spoke, t.peak, total_frames);
+        let whole = t.cloud && worth_cloud;
         let streamed = t.stream.is_some();
         if whole || streamed {
             t.whole = Some(None);
         }
         // the stream's end: its answer comes as the take's whole
         if let Some(s) = t.stream.take() {
-            let _ = s.send(if t.spoke { StreamMsg::End } else { StreamMsg::Drop });
-            if !t.spoke {
+            let _ = s.send(if worth_cloud { StreamMsg::End } else { StreamMsg::Drop });
+            if !worth_cloud {
                 t.whole = None;
             }
         }
@@ -1971,8 +1978,24 @@ impl Engine {
                     // nothing heard: the mic it listened with, and its recording goes
                     let _ = std::fs::remove_file(t.wav());
                     island::send(&self.app, json!({"op": "live", "text": ""}));
-                    let silent = nothing_heard::silent_mic(t.peak, t.frames);
+                    let total_frames = t.frames.max(t.audio.len() / mic::FRAME);
+                    let silent = nothing_heard::silent_mic(t.peak, total_frames);
                     let name = (!self.mic_name.is_empty()).then(|| self.mic_name.clone());
+                    crate::app_log::info(
+                        "dictation",
+                        &format!(
+                            "nothing heard: id={} cloud={} spoke={} whole_sent={} frames={} samples={} peak={:.3} silent={} mic={}",
+                            t.id,
+                            t.cloud,
+                            t.spoke,
+                            t.whole.is_some(),
+                            total_frames,
+                            t.audio.len(),
+                            t.peak,
+                            silent,
+                            name.as_deref().unwrap_or("<none>")
+                        ),
+                    );
                     say(
                         &self.app,
                         nothing_heard::key(silent, name.is_some()),
