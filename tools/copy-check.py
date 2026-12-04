@@ -9,8 +9,8 @@ import re
 import subprocess
 import sys
 
-FILES = ["*.strings", "*.stringsdict", "*/locales/*.json", "*strings.xml", "*.xcstrings", "README*.md", "site/*.html"]
-# words that never belong in Blurt's UI (docs/design/copy.md); matched in added lines only. On the phones 这台 Mac names the Mac
+FILES = ["*.strings", "*.stringsdict", "*/locales/*.json", "web/packages/i18n/src/common/*.json", "*strings.xml", "*.xcstrings", "README*.md", "site/*.html"]
+# words that never belong in Yapper's UI (docs/design/copy.md); matched in added lines only. On the phones 这台 Mac names the Mac
 # being shown, so PHONE_OK lifts that one there.
 BANNED = ["牵线", "一键", "赋能", "丝滑", "随手", "递给", "就出字", "这台 Mac", "这台Mac",
           "seamless", "supercharge", "unleash", "magic", "go-between", "Go-between",

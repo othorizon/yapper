@@ -1,13 +1,14 @@
-# Writing Blurt's copy
+# Writing Yapper's copy
 
-Every word a user sees: the Mac app (`*.lproj/*.strings`), the desktop app (`web/apps/desktop/src/locales/*.json`), the phone apps
-(`apps/android/**/strings.xml`, `apps/ios`), the README, the site and release notes. English and Chinese are equals. Read this before
-writing or changing any of them, and give it to any agent that will.
+Every word a user sees: the Mac app (`*.lproj/*.strings`, `*.stringsdict`), the desktop app (`web/apps/desktop/src/locales/*.json`), the
+shared web catalogs (`web/packages/review/src/locales/*.json`, `web/packages/i18n/src/common/*.json`, `web/apps/overlays/src/locales/*.json`),
+the Team Web Portal (`web/apps/admin/src/`), the phone apps (`apps/android/**/strings.xml`, `apps/ios`), the README, the site and release notes.
+English and Chinese are equals. Read this before writing or changing any of them, and give it to any agent that will.
 
 ## The standard
 
 Write like macOS System Settings, the iPhone and Figma, not like an assistant explaining itself. Copy that reads as AI-written fails, however
-correct it is. The test: someone who has never used Blurt reads the line once, at normal speed, and knows what to do. If they have to stop, read
+correct it is. The test: someone who has never used Yapper reads the line once, at normal speed, and knows what to do. If they have to stop, read
 it again or work out a word, it fails. (Founder, 2026-11-25: 「不要用奇怪的、没人听过的、不常用的、听到了会觉得一愣的需要思考的方式和口吻」.)
 
 How Apple and Figma do it:
@@ -20,25 +21,25 @@ How Apple and Figma do it:
 - **No text is the best text.** A row whose title says it all has no line and no ⓘ. Never repeat the title, the options or a nearby line.
 - **A choice explains itself.** Each option's name says what it does; the ⓘ is not a list of options.
 - **Use Apple's sentence shapes.** 若要…，请… · 打开后，… · 关闭后，… · 允许 App 访问… · 前往「系统设置 > …」 · 无法…。请… . In English: "To …, …" ·
-  "When this is off, …" · "Allow … to …" · "Can't …. Try …". `python3 tools/apple-copy.py <word> …` prints how macOS says it, in both languages,
-  from the Mac you are on. Look before inventing a sentence. Read it, don't copy it into the repository.
+  "When this is off, …" · "Allow … to …" · "Can't …. Try …". On macOS, `python3 tools/apple-copy.py <word> …` prints how macOS says it, in both
+  languages, from the Mac you are on (skip on Linux/Windows). Look before inventing a sentence. Read it, don't copy it into the repository.
 - **Complete, ordinary sentences.** No clause piled on clause with 顿号 and 分号, no brackets inside brackets, no telegraphic fragments, no dash
   asides. Write 也, 会, 可以 where a person would; drop 的话, 其实, 帮你, 先…再…接着… chains.
-- **Nothing about Blurt's character.** It doesn't think, notice, remember, hear, wait for you or help. State the result.
+- **Nothing about Yapper's character.** It doesn't think, notice, remember, hear, wait for you or help. State the result.
 
 - **Labels** are nouns or short noun phrases: 中转地址, 公共连接服务, 云端润色（可选）. A switch's label names the thing, not what happens
   when it's on.
 - **States** use the standard words: 已就绪, 使用中, 已连接, 未设置, 未经测试 (Ready, In Use, Connected, Not set, Not tested).
 - **Descriptions** are one short sentence of common words: 系统自带，无需下载。 完成后自动启用。
 - **Errors** say the problem, then the action: 无法直连。请在电脑上设置自建中转。
-- **Privacy** is a plain fact: 录音不会上传。
+- **Privacy & storage** state the plain fact of where data goes (never vague reassurance): 听写、截图、语音备注和录屏会保存到团队云存储。
 
 **Terms:**
 
 - **Use words people already use, one per concept.** No coined terms and no metaphors. A word that works in a chat or a design doc is not a UI
   term: 牵线 explained the go-between in conversation, but in the app it's 公共连接服务. A design doc's working name ("go-between") stays in the
   code and the docs.
-- **No product name inside status or error text.** 未经测试, not 未经口喷鸡测试.
+- **No product name inside status or error text.** 未经测试, not 未经 Yapper 测试 (or legacy 未经口喷鸡测试).
 - **Never:** 这台 Mac (use 本机, or leave it out); counts phrased as 有 5 个 (write 已下载 5 个); fillers (好了, 换上, 认得, 都会, 再加, 随手,
   递给, 就出字); anthropomorphic lines about the system; 一键, 赋能, 丝滑, seamless, supercharge, unleash, magic.
 - **Say who or what, never where from the reader's side.** Name the device or the place: 「%@ 断开了连接。」, not 「%@ 那边断开了连接。」;
@@ -69,11 +70,12 @@ release (`python3 tools/copy-check.py v<last release>`), and the founder reads t
 ## Before you send it
 
 1. Run `python3 tools/copy-check.py`. It prints every user-facing string your branch adds or changes, in each language (Mac `.strings` and
-   `.stringsdict`, the desktop app's locales, Android `strings.xml`, iOS `.xcstrings`), and fails on the banned words above.
+   `.stringsdict`, the desktop & web locale JSONs, Android `strings.xml`, iOS `.xcstrings`), and fails on the banned words above.
    `tests/test_ui_copy.py` runs the same banned-word check over every current string, so CI fails on them too.
+   If you also change strings in the Team Web Portal (`web/apps/admin/src/`), include those diffed strings in the judge's input as well.
 2. Read every line it prints, in both languages. Cut each one: shorter, more common words, no explaining.
 3. Where an older string already said it well, reuse it rather than writing a new one.
-   For a new one, see how macOS says it first (`python3 tools/apple-copy.py`).
+   For a new one, see how macOS says it first (`python3 tools/apple-copy.py` when on macOS).
 4. Have the judge read it (above), and repeat until nothing serious is left.
 5. Before a release, run `python3 tools/copy-check.py v<last release>` and read the whole list once more: agents write most strings, and a
    reader who sees them all together catches what each change alone didn't.
@@ -82,14 +84,14 @@ release (`python3 tools/copy-check.py v<last release>`), and the founder reads t
 
 | Concept | 中文 | English |
 |---|---|---|
-| Blurt's public go-between (remote-go-between.md) | 公共连接服务 | Public connection service |
+| Yapper's public go-between (remote-go-between.md) | 公共连接服务 | Public connection service |
 | The user's own relay | 自建中转 | Own relay |
 | Taking the computer from another device (the card's button) | 接管 | Take Over |
 | The relay address field | 中转地址 | Relay Address |
 | Connection paths | 同一网络 · 直连 · Tailscale · 虚拟局域网 · 自建中转 · 公共连接服务 | Same network · Direct · Tailscale · Virtual network · Own relay · Public connection service |
 | One computer driving another (remote-desktop-viewer.md) | 电脑 · 添加电脑 · 打开窗口 · 连接 · 移除 | Computers · Add Computer · Open Window · Connect · Remove |
 | A computer's state in that list (sentence case: a state line, not a label) | 已连接 · 可连接 · 离线 · 需要自建中转 · 中转无响应 | Connected · Available · Offline · Needs its own relay · Relay not responding |
-| That row's button and tooltip when it needs its own relay | 重试 · 从这个网络无法直接连到 X。请在 X 上打开口喷鸡设置 → 远程控制，填写中转地址。在同一网络下不需要中转。 | Try Again · X can't be reached directly from this network. On X, open Blurt Settings → Remote Control and set a relay address. On the same network, no relay is needed. |
+| That row's button and tooltip when it needs its own relay | 重试 · 从这个网络无法直接连到 X。请在 X 上打开 Yapper 设置 → 远程控制，填写中转地址。在同一网络下不需要中转。 | Try Again · X can't be reached directly from this network. On X, open Yapper Settings → Remote Control and set a relay address. On the same network, no relay is needed. |
 | Add Computer's two ways in, and the digits step (the joining side confirms first, then the computer: 2026-11-26) | 同一网络 · 其他网络 · 核对 X 上的数字 · 如果 X 显示相同的数字，请点「配对」。 · 请在 X 上点「允许」。 | On this network · On another network · Check the Digits on X · If X shows these digits, click Pair. · Click Allow on X. |
 | The same on a phone's card | 核对 X 上的数字 · 如果 X 显示 123456，请轻点「配对」。 · 等待电脑确认 · 请在 X 上点「允许」。 | Check the Digits on X · If X shows 123456, tap Pair. · Waiting for your computer · Click Allow on X. |
 | When the pairing code on screen gives way to a new one (the Mac renews it; the desktop app's expiring code says 还剩 1:40) | 1:40 后更换二维码 | New code in 1:40 |
@@ -113,5 +115,13 @@ release (`python3 tools/copy-check.py v<last release>`), and the founder reads t
 | Card tabs | 当前 / 历史 | Current / History |
 | A double tap of a key (Fn to send, ⇧, ⌘) | 双击 | double-tap |
 | One dictation (the thing in History; "take" stays inside the Dictation Lab) | 听写 | dictation |
+| Brand slogan (untranslated in both languages) | You yap. We type. | You yap. We type. |
+| Team Cloud workspace & sign-in (team-cloud.md) | 团队空间 · 服务器地址 · 登录团队账号 · 在浏览器中登录 · 请在浏览器中完成登录 · 退出登录 | Team Workspace · Server Address · Sign In to Your Team · Continue in Browser · Finish in your browser… · Sign Out |
+| Team Cloud archival notice | 听写、截图、语音备注和录屏会保存到团队云存储。 | Dictations, snaps, voice notes and recordings are saved to your team’s cloud storage. |
+| Cloud storage & sync states | 云存储 · 云同步 · 立即同步 · 同步中… · 同步失败 · 重新同步 | Cloud Storage · Cloud Sync · Sync Now · Syncing… · Sync failed · Retry Sync |
+| Copy instruction blocked by cloud sync | 正在同步到云端，完成后可复制。 · 云端同步失败，请重新同步后再复制。 | Syncing to the cloud. You can copy once it finishes. · Cloud sync failed. Sync again before copying. |
+| Cloud item scopes & sharing | 全部 · 我的 · 共享给我 · 共享项目 · 共享 · 已共享 · 来自 %@ | All · Mine · Shared with Me · Shared Projects · Share · Shared · Shared by %@ |
+| Sharing permissions & read-only banner | 可查看 · 可编辑 · 共享给你 · 仅可查看 | Can View · Can Edit · Shared with you · View only |
+| Account, quota & MCP settings | 账号 · 用量与额度 · MCP 访问 · 新建 MCP 令牌 · 服务地址 | Account · Usage & Quota · MCP Access · New MCP Token · Endpoint |
 
 Add to this table whenever a new concept reaches the UI.

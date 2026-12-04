@@ -1,4 +1,4 @@
-# Working on Blurt
+# Working on Yapper
 
 - **User-facing copy** (any string a user sees, in any language, on any platform): follow
   [docs/design/copy.md](docs/design/copy.md). Run `python3 tools/copy-check.py` and read every line it prints before sending a change.
