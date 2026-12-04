@@ -287,10 +287,11 @@ pub fn ensure_ffmpeg() -> Result<(), String> {
             return Err(format!("couldn't download {name}"));
         }
         let out = bin.join(format!("{exe}.part"));
+        let esc = |p: &std::path::Path| p.to_string_lossy().replace('\'', "''");
         let ps = format!(
             "$i=[IO.File]::OpenRead('{}');$g=New-Object IO.Compression.GZipStream($i,[IO.Compression.CompressionMode]::Decompress);$o=[IO.File]::Create('{}');$g.CopyTo($o);$o.Close();$g.Close();$i.Close()",
-            gz.display(),
-            out.display()
+            esc(&gz),
+            esc(&out)
         );
         let ok = no_window(Command::new("powershell").args(["-NoProfile", "-Command", &ps])).status().is_ok_and(|s| s.success());
         let _ = std::fs::remove_file(&gz);
@@ -323,6 +324,8 @@ pub fn start(app: &AppHandle) {
                 Ok(p) => {
                     st.refresh_runner(&app);
                     let _ = app.emit("setup", json!({"step": "uv", "state": "done", "path": p}));
+                    crate::watcher::initial_scan(&app);
+                    crate::team_sync::pull_now(&app, false);
                 }
                 Err(e) => {
                     eprintln!("blurt: uv not installed: {e}");
@@ -330,7 +333,6 @@ pub fn start(app: &AppHandle) {
                         "setup",
                         json!({"step": "uv", "state": "failed", "message": e}),
                     );
-                    return;
                 }
             }
         }

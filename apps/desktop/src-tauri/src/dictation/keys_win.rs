@@ -55,6 +55,17 @@ static HOOK: OnceLock<Hook> = OnceLock::new();
 static ALONE: std::sync::Mutex<AltAlone> = std::sync::Mutex::new(AltAlone { alone: None, held: [false; 2] });
 /// The dictation key is either Alt (record.dictation.key), not right Alt only: the left one is then masked too.
 pub static EITHER_ALT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// True only when signed into Team Cloud and Dictation is enabled.
+pub static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_active(on: bool) {
+    let was = ACTIVE.swap(on, std::sync::atomic::Ordering::SeqCst);
+    if was && !on {
+        if let Ok(mut a) = ALONE.lock() {
+            *a = AltAlone { alone: None, held: [false; 2] };
+        }
+    }
+}
 /// Esc is Blurt's (a voice note's first seconds, voice.rs): it is reported but never reaches the app in front
 pub static ESC_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Esc is Blurt's while a dictation listens (the Mac's Esc hotkey, held from the start to the stop): it cancels the
@@ -110,7 +121,7 @@ pub fn start(tx: Sender<KeyEvent>) -> Result<(), String> {
 }
 
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 {
+    if code >= 0 && ACTIVE.load(std::sync::atomic::Ordering::SeqCst) {
         let k = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
         let injected = (k.flags.0 & LLKHF_INJECTED.0) != 0;
         if !(injected && (k.dwExtraInfo == INJECT_TAG || k.dwExtraInfo == PHONE_TAG))

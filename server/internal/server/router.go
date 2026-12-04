@@ -49,6 +49,7 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 	proxySvc := proxy.NewService(pool, userSvc, assetPipe)
 	collabSvc := collab.NewService(pool)
 	collabSvc.SetStorage(storeSvc)
+	collabSvc.SetHandoffConfig(authSvc, cfg.PublicBaseURL, cfg.HandoffTokenTTL)
 	storeSvc.SetSharedFileChecker(collabSvc.CanUserAccessSharedFile)
 	orgSvc := organize.NewService(pool, proxySvc, collabSvc, storeSvc, cfg.OrganizeWorkers, logger)
 	mcpSrv := mcp.NewServer(collabSvc, storeSvc)
@@ -92,6 +93,12 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 	r.Group(func(mr chi.Router) {
 		mr.Use(authSvc.RequireMCPToken)
 		mcpSrv.RegisterRoutes(mr)
+	})
+
+	// Scoped Agent HTTP API authenticated by temporary `blt_ho_...` Bearer token (no MCP required)
+	r.Group(func(ar chi.Router) {
+		ar.Use(authSvc.RequireHandoffToken)
+		collabSvc.RegisterAgentRoutes(ar)
 	})
 
 	// Embedded Admin & Member Web Portal (SPA)

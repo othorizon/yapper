@@ -9,7 +9,7 @@
 import { resolveLang, systemLanguages } from "@blurt/i18n";
 import { actionForKey, canDo, isInbox, KINDS, menuCase, migrate, stateOf, targetOf, type Action, type State } from "@blurt/ui";
 import { MissingHandoffFiles } from "./host";
-import type { BlurtHost, Item, MountOptions, ProjectRef, ReviewDoc, UserOp } from "./host";
+import type { BlurtHost, Item, MountOptions, ProjectRef, ReviewDoc, SessionContext, UserOp } from "./host";
 import { fieldLabel, humanizeKey } from "./fields";
 import { makeI18n, SEVERITIES, TYPES, type I18n } from "./i18n";
 import { imeBusy, isEnter } from "./ime";
@@ -56,6 +56,10 @@ export interface Media {
   rel?: string;
   label: string;
   cap?: string;
+  t?: number | null;
+  text?: string;
+  note?: string;
+  voice?: string;
   start?: number;
   end?: number;
 }
@@ -112,6 +116,10 @@ export class ReviewStore {
 
   cur = 0;
   mediaSel: string | null = null;
+  origOpen = false;
+  origUrl: string | null = null;
+  origLoading = false;
+  origError = false;
   dir: "up" | "down" = "up";
   /** bumps when the stage should slide in */
   slideKey = 0;
@@ -263,8 +271,38 @@ export class ReviewStore {
     }
     return { k, d, p, n: this.data.items.length };
   }
+  isSharedViewer(i: Item | undefined): boolean {
+    return !!i && typeof i.cloud_permission === "string" && i.cloud_permission !== "" && i.cloud_permission !== "owner";
+  }
+  sessionContext(i: Item | undefined): SessionContext | null {
+    if (!i || this.isSharedViewer(i)) return null;
+    if (i._session_context) return i._session_context;
+    // Legacy v2 session review fallback (when items.py didn't emit _session_context)
+    if (this.data._video !== false && this.data.source_video) {
+      const siblings = this.data.items
+        .filter((x) => this.st(x) !== "drop" || x === i)
+        .map((x) => ({
+          uid: x.uid || x.id,
+          id: x.id,
+          title: x.title || x.id,
+          state: this.stateOf(x),
+          time: x.time ?? null,
+        }));
+      return {
+        session_id: this.data.session ?? null,
+        video: this.data.source_video,
+        video_available: true,
+        video_file_id: null,
+        duration: null,
+        siblings,
+      };
+    }
+    return null;
+  }
   hasVideo(i: Item) {
-    return this.data._video !== false && !!this.data.source_video && !!i.time && i.time.start != null;
+    const ctx = this.sessionContext(i);
+    if (!ctx) return false;
+    return ctx.video_available || !!ctx.video_file_id;
   }
   mediaItems(i: Item | undefined): Media[] {
     if (!i) return [];
@@ -274,14 +312,13 @@ export class ReviewStore {
       rel: f.path,
       label: f.t != null ? this.clock(f.t) : this.t("media.frame", { n: k + 1 }),
       cap: f.caption,
+      t: f.t,
+      text: f.text,
+      note: f.note,
+      voice: f.voice,
     }));
     if (!m.length && this.data.processing) m.push({ kind: "wait", src: "wait:" + this.key(i), label: "…" });
     if (i.clip) m.push({ kind: "clip", src: this.host.fileUrl(i.clip), rel: i.clip, label: this.t("media.clip") });
-    if (this.hasVideo(i))
-      m.push({
-        kind: "orig", src: this.host.fileUrl(String(this.data.source_video)), rel: String(this.data.source_video),
-        label: this.t("media.recording"), start: i.time!.start, end: i.time!.end,
-      });
     return m;
   }
   mediaIndex(items: Media[]) {
@@ -328,7 +365,10 @@ export class ReviewStore {
       void this.handoff(ok, "instruction");
       return 0;
     }
-    const moves = items.map((i) => ({ i, from: this.stateOf(i), to: targetOf(action, i) })).filter((m): m is { i: Item; from: State; to: State } => !!m.to);
+    const moves = items
+      .filter((i) => !this.readOnly(i))
+      .map((i) => ({ i, from: this.stateOf(i), to: targetOf(action, i) }))
+      .filter((m): m is { i: Item; from: State; to: State } => !!m.to);
     if (!moves.length) return 0;
     const snap = this.snapString();
     const steps = moves.map(({ i }): StateStep => ({ k: this.key(i), from: this.stateAt(i), to: this.stateAt(i) }));
@@ -711,6 +751,7 @@ export class ReviewStore {
       this.cur = this.legacy || k < 0 ? Math.min(o.cur, this.data.items.length - 1) : k;
     }
     this.mediaSel = null;
+    this.resetOrig();
     this.menuOpen = false;
     this.dir = "down";
     this.slideKey++;
@@ -718,11 +759,19 @@ export class ReviewStore {
     this.showToast(this.t(toast));
   }
 
+  private resetOrig() {
+    this.origOpen = false;
+    this.origUrl = null;
+    this.origLoading = false;
+    this.origError = false;
+  }
+
   go = (k: number, d?: "up" | "down") => {
     if (k < 0 || k >= this.data.items.length) return;
     this.dir = d || (k > this.cur ? "up" : "down");
     this.cur = k;
     this.mediaSel = null;
+    this.resetOrig();
     this.menuOpen = false;
     this.slideKey++;
     this.emit();
@@ -735,7 +784,7 @@ export class ReviewStore {
       that is already past new just moves on. */
   decide = (kind: "keep" | "discard") => {
     const i = this.item;
-    if (!i) return;
+    if (!i || this.readOnly(i)) return;
     const s = this.stateOf(i);
     if (s === "discarded") return; // R restores it
     if (kind === "discard" || s === "new") this.act([i], kind);
@@ -749,7 +798,7 @@ export class ReviewStore {
   /** A chip's pick (kind, severity, type) on the current item: one undoable step. Nothing when it is the value already. */
   private setChip(k: "kind" | "severity" | "type", v: string) {
     const i = this.item;
-    if (!i || (k !== "kind" && kindOf(i) !== "issue") || (k === "kind" ? kindOf(i) : String(i[k] ?? "")) === v) return;
+    if (!i || this.readOnly(i) || (k !== "kind" && kindOf(i) !== "issue") || (k === "kind" ? kindOf(i) : String(i[k] ?? "")) === v) return;
     this.snapshot(k === "kind" ? "undo.kind" : k === "severity" ? "undo.severity" : "undo.type");
     if (v) i[k] = v;
     else delete i[k];
@@ -759,10 +808,10 @@ export class ReviewStore {
   setSev = (v: string) => this.setChip("severity", v);
   setType = (v: string) => this.setChip("type", v);
   mergePrev = () => {
-    if (this.mode === "item") return;
+    if (this.mode === "item" || !this.item || this.readOnly(this.item)) return;
     let j = this.cur - 1;
     while (j >= 0 && this.st(this.data.items[j]) === "drop") j--;
-    if (j < 0) return;
+    if (j < 0 || this.readOnly(this.data.items[j])) return;
     this.snapshot("undo.merge");
     const p = this.data.items[j];
     const i = this.data.items[this.cur];
@@ -776,6 +825,7 @@ export class ReviewStore {
   };
   /** a field edit from the inspector (value already parsed); false (nothing changed or sent) for an empty title */
   setField = (i: Item, k: string, v: unknown): boolean => {
+    if (this.readOnly(i)) return false;
     if (k === "title" && !isTitle(v)) return false;
     if (k === "source") i.source = { ...(i.source || {}), url: String(v).trim() };
     else i[k] = v;
@@ -972,10 +1022,68 @@ export class ReviewStore {
     const k = items.findIndex((m) => m.kind === "clip" || m.kind === "orig");
     if (k >= 0) this.playAt(items[k].src);
   };
+  toggleOrig = () => {
+    if (this.origOpen) {
+      this.origOpen = false;
+      this.emit();
+      return;
+    }
+    void this.openOrig(false);
+  };
+  openOrig = async (autoPlay = false) => {
+    const it = this.item;
+    const ctx = this.sessionContext(it);
+    if (!it || !ctx) return;
+    this.origOpen = true;
+    this.origError = false;
+    if (ctx.video_available && ctx.video) {
+      this.origUrl = this.host.fileUrl(ctx.video);
+      this.origLoading = false;
+      this.emit();
+    } else if (ctx.video_file_id && this.host.presignFile) {
+      if (!this.origUrl) {
+        this.origLoading = true;
+        this.emit();
+        const keyAtStart = this.key(it);
+        const url = await this.host.presignFile(ctx.video_file_id).catch(() => null);
+        if (!this.item || this.key(this.item) !== keyAtStart) return;
+        this.origLoading = false;
+        if (url) {
+          this.origUrl = url;
+        } else {
+          this.origError = true;
+        }
+        this.emit();
+      } else {
+        this.emit();
+      }
+    } else {
+      this.origUrl = null;
+      this.origLoading = false;
+      this.emit();
+    }
+    if (autoPlay) {
+      setTimeout(() => {
+        const v = document.querySelector<HTMLVideoElement>("#origVideo");
+        if (!v) return;
+        if (it.time && it.time.start != null) {
+          v.currentTime = Math.max(0, it.time.start - 1.5);
+        }
+        void v.play().catch(() => {});
+      }, 80);
+    }
+  };
+  seekOrig = (startSec: number, autoPlay = true) => {
+    const v = document.querySelector<HTMLVideoElement>("#origVideo");
+    if (!v) {
+      void this.openOrig(autoPlay);
+      return;
+    }
+    v.currentTime = Math.max(0, startSec);
+    if (autoPlay) void v.play().catch(() => {});
+  };
   playOrig = () => {
-    const items = this.mediaItems(this.item);
-    const m = items.find((x) => x.kind === "orig");
-    if (m) this.playAt(m.src);
+    void this.openOrig(true);
   };
   private playAt(src: string) {
     this.selectMedia(src);
@@ -983,6 +1091,7 @@ export class ReviewStore {
   }
   /** E: the title, all of it selected; `atEnd` (the host's Return from its list): the caret after the last character */
   editTitle = (atEnd = false) => {
+    if (this.item && this.readOnly(this.item)) return;
     const ta = document.querySelector<HTMLTextAreaElement>(".insp .title");
     if (!ta) return;
     ta.focus();
@@ -1074,35 +1183,44 @@ export class ReviewStore {
       if (this.view !== "focus") return;
     }
     const review = this.mode === "review";
+    const ro = !this.item || this.readOnly(this.item);
     const map: Record<string, (() => void) | undefined> = {
       ArrowLeft: () => this.stepMedia(-1),
       ArrowRight: () => this.stepMedia(1),
       " ": this.togglePlay,
       o: this.playOrig,
-      e: () => this.editTitle(),
-      s: () => this.item && this.setMenuOpen(true),
-      // 1–4 set the kind, as in the Mac app's list (severity is the chip's menu)
-      ...Object.fromEntries(KINDS.map((kd, n) => [String(n + 1), () => this.setKind(kd)])),
+      ...(!ro
+        ? {
+            e: () => this.editTitle(),
+            s: () => this.item && this.setMenuOpen(true),
+            // 1–4 set the kind, as in the Mac app's list (severity is the chip's menu)
+            ...Object.fromEntries(KINDS.map((kd, n) => [String(n + 1), () => this.setKind(kd)])),
+          }
+        : {}),
       ...(review
         ? {
             j: () => this.go(this.cur + 1, "up"),
             ArrowDown: () => this.go(this.cur + 1, "up"),
             k: () => this.go(this.cur - 1, "down"),
             ArrowUp: () => this.go(this.cur - 1, "down"),
-            // the review's own keep / discard go on to the next new item
-            a: () => this.decide("keep"),
-            Enter: () => this.decide("keep"),
-            x: () => this.decide("discard"),
-            Backspace: () => this.decide("discard"),
-            Delete: () => this.decide("discard"),
             z: this.undoLast,
             u: this.undoLast,
-            m: this.mergePrev,
+            ...(!ro
+              ? {
+                  // the review's own keep / discard go on to the next new item
+                  a: () => this.decide("keep"),
+                  Enter: () => this.decide("keep"),
+                  x: () => this.decide("discard"),
+                  Backspace: () => this.decide("discard"),
+                  Delete: () => this.decide("discard"),
+                  m: this.mergePrev,
+                }
+              : {}),
           }
         : {}),
     };
     // the rest of K3's keys (D done, R back, W won't do; A and X in item mode): whatever is valid for the state
-    const action = this.item ? actionForKey(this.stateOf(this.item), k) : null;
+    const action = !ro && this.item ? actionForKey(this.stateOf(this.item), k) : null;
     const f = map[k] || map[k.toLowerCase?.()] || (action && action !== "hand_off" ? () => this.actOnCurrent(action) : undefined);
     if (f) {
       e.preventDefault();
@@ -1148,7 +1266,7 @@ export class ReviewStore {
       case "x":
       case "Backspace":
       case "Delete": {
-        const items = this.selected.size ? this.selectedItems() : n >= 0 ? [vis[n].i] : [];
+        const items = (this.selected.size ? this.selectedItems() : n >= 0 ? [vis[n].i] : []).filter((i) => !this.readOnly(i));
         if (items.length) this.act(items, k === "a" ? "keep" : "discard");
         return items.length > 0;
       }

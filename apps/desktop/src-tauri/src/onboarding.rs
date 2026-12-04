@@ -55,9 +55,17 @@ pub fn needed() -> bool {
     needed_from(std::fs::read(paths::config_file()).ok().as_deref())
 }
 
+fn last_step() -> u64 {
+    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+        2
+    } else {
+        LAST_STEP
+    }
+}
+
 /// The step a quit left it on (0 when none).
 pub fn step_from(cfg: &Value) -> u64 {
-    cfg.pointer("/app/onboarding_step").and_then(Value::as_u64).unwrap_or(0).min(LAST_STEP)
+    cfg.pointer("/app/onboarding_step").and_then(Value::as_u64).unwrap_or(0).min(last_step())
 }
 
 /// A launch from the login entry: Blurt starts in the tray (unless the Welcome is still to show).
@@ -85,6 +93,8 @@ pub fn onboarding_get(app: AppHandle) -> Value {
         "step": step_from(&cfg),
         "uv": uv,
         "uv_state": uv_state,
+        // Pure Team Cloud uses built-in native Rust ASR: dictation is ready as soon as signed in (mirrors macOS Onboarding.swift)
+        "team_cloud": crate::team_auth::current_credentials().is_some(),
         // nothing downloads unasked any more (setup.rs): there is never a first download to wait for
         "first_download_pending": false,
         // the capabilities turned off (capabilities.rs ids): the first step's switches, and whether dictation's steps show
@@ -101,7 +111,7 @@ pub fn onboarding_get(app: AppHandle) -> Value {
 /// The step showing, so a quit brings the Welcome back there.
 #[tauri::command]
 pub fn onboarding_step(step: u64) -> R<()> {
-    settings::merge(json!({"app": {"onboarding_step": step.min(LAST_STEP)}})).map(|_| ())
+    settings::merge(json!({"app": {"onboarding_step": step.min(last_step())}})).map(|_| ())
 }
 
 /// Done or Skip Setup: shown once from now on. `login`: "Open Blurt at login" as the last step left it.

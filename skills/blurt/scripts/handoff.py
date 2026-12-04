@@ -30,7 +30,7 @@ sys.path.insert(0, str(SCRIPTS))
 import items as item_storage
 import jobs  # noqa: E402
 import oss_sync  # noqa: E402
-from _common import real  # noqa: E402
+from _common import read_stdin_utf8, real, replace_atomic  # noqa: E402
 
 ITEMS_PY = SCRIPTS / "items.py"
 PROJECTS_PY = SCRIPTS / "projects.py"
@@ -129,7 +129,7 @@ T = {
     "en": {
         "title_one": "{id} for {project}", "title_many": "{n} items for {project}", "title_bare": "{n} items",
         "folder": "Project folder: {path}",
-        "mcp": "Report on each item in Blurt as you go: call the blurt MCP tool `mark_fixed` with its uid, state "
+        "mcp": "Report on each item in Yapper as you go: call the blurt MCP tool `mark_fixed` with its uid, state "
                "\"fixing\" when you start, then state \"fixed\" or \"wontfix\" with a one-line note when you finish.",
         "nomcp": "If that tool isn't there or a call fails (for example because it needs approval), run these instead. "
                  "When you start: `{start}`. When you finish: `{end}` (`--claim wontfix` if you won't fix it). Put your own "
@@ -139,7 +139,8 @@ T = {
         "rule_external": "Don't push, and don't commit unless the user asks you to.",
         "said": "They said", "summary": "Summary", "why": "Why", "inspired_by": "Inspired by", "actual": "Actual",
         "expected": "Expected", "done_when": "Done when", "steps": "Steps", "details": "Details", "next_steps": "Next steps",
-        "open_questions": "Open questions", "answer": "Their answer", "code": "Suspected code", "frame": "Frame", "files": "Files", "missing": "not found",
+        "open_questions": "Open questions", "answer": "Their answer", "code": "Suspected code", "frame": "Frame", "clip": "Video clip", "span": "Recording span", "files": "Files", "missing": "not found",
+        "shot_note": "Screenshot note", "typed_note": "Typed note", "voice": "Voice note",
         "module": "module", "project": "project",
         "kind": {"issue": "issue", "idea": "idea", "note": "note", "task": "task"},
         "severity": {},
@@ -164,7 +165,7 @@ T = {
     "zh": {
         "title_one": "{project} · {id}", "title_many": "{project} 的 {n} 个事项", "title_bare": "{n} 个事项",
         "folder": "项目文件夹：{path}",
-        "mcp": "边做边在口喷鸡里报告每一条：用它的 uid 调用 blurt MCP 工具 `mark_fixed`，开始时 state 填 \"fixing\"，"
+        "mcp": "边做边在 Yapper 里报告每一条：用它的 uid 调用 blurt MCP 工具 `mark_fixed`，开始时 state 填 \"fixing\"，"
                "做完时填 \"fixed\" 或 \"wontfix\"，附一句说明。",
         "nomcp": "如果没有这个工具，或者调用失败（比如需要批准），改为运行下面的命令。开始时：`{start}`。做完时：`{end}`"
                  "（不修就用 `--claim wontfix`）。--agent 后面填你自己的名字（codex、claude…）。",
@@ -173,7 +174,8 @@ T = {
         "rule_external": "不要推送；除非用户要求，也不要提交。",
         "said": "原话", "summary": "概要", "why": "为什么", "inspired_by": "灵感来源", "actual": "实际效果",
         "expected": "预期效果", "done_when": "完成标准", "steps": "复现步骤", "details": "详情", "next_steps": "下一步", "open_questions": "待定问题",
-        "answer": "用户的回答", "code": "疑似代码位置", "frame": "截图", "files": "文件", "missing": "找不到", "module": "模块", "project": "项目",
+        "answer": "用户的回答", "code": "疑似代码位置", "frame": "截图", "clip": "视频片段", "span": "录屏区间", "files": "文件", "missing": "找不到", "module": "模块", "project": "项目",
+        "shot_note": "截图备注", "typed_note": "文字备注", "voice": "语音备注",
         "kind": {"issue": "问题", "idea": "想法", "note": "笔记", "task": "待办"},
         "severity": {"critical": "严重", "high": "高", "medium": "中", "low": "低"},
         "instr_one": "请处理 {id}，详情和截图见 {path}。开始和做完时用 blurt MCP 工具 mark_fixed 报告；调用失败就运行说明里的命令。",
@@ -249,6 +251,13 @@ def render_item(
         meta.append(f"{t['module']} {it['module']}")
     if show_project and isinstance(it.get("_project"), dict) and it["_project"].get("name"):
         meta.append(f"{t['project']} {it['_project']['name']}")
+    t_obj = it.get("time")
+    if isinstance(t_obj, dict):
+        s_str, e_str = _mmss(t_obj.get("start")), _mmss(t_obj.get("end"))
+        if s_str and e_str:
+            meta.append(f"{t['span']} {s_str}–{e_str}")
+        elif s_str:
+            meta.append(f"{t['span']} {s_str}")
     title = _text(it.get("title")) or _text(it.get("summary"))[:80] or it.get("id") or it["uid"]
     head = f"## {n}. {it.get('id') or it['uid']} · {title}"
     parts = [head, " · ".join(meta)]
@@ -279,6 +288,16 @@ def render_item(
     refs = [r for r in (it.get("code_refs") or []) if _text(r)] if isinstance(it.get("code_refs"), list) else []
     if refs:
         parts.append(f"**{t['code']}** " + ", ".join(f"`{_text(r)}`" for r in refs))
+    clip_ref = it.get("clip")
+    if isinstance(clip_ref, str) and clip_ref:
+        cp = Path(clip_ref)
+        if not cp.is_absolute() and it.get("store"):
+            cp = Path(it["store"]) / cp
+        clip_target = url_map.get(real(cp)) if url_map is not None else None
+        if clip_target:
+            parts.append(f"**{t['clip']}**\n- `{cp.name}`: {clip_target}")
+        else:
+            parts.append(f"**{t['clip']}**\n- `{cp}`" + ("" if cp.exists() else f" ({t['missing']})"))
     # v1.0.23: files the user dropped on the item (a PDF, a video…), referenced where they are (or presigned OSS URLs)
     files = [a for a in (it.get("attachments") or []) if isinstance(a, str) and a] if isinstance(it.get("attachments"), list) else []
     if files:
@@ -300,7 +319,24 @@ def render_item(
         if cap:
             label += f" — {cap}"
         target = url_map.get(real(p)) if url_map is not None else None
-        parts.append(f"![{label}]({target or _link(p)})")
+        frame_block = [f"![{label}]({target or _link(p)})"]
+        ftext = _text(f.get("text"))
+        fnote = _text(f.get("note"))
+        if ftext:
+            frame_block.append(f"- {t['typed_note']}: {ftext}")
+        if fnote:
+            frame_block.append(f"> {t['shot_note']}: {fnote}")
+        vref = f.get("voice")
+        if isinstance(vref, str) and vref.strip():
+            vp = Path(vref)
+            if not vp.is_absolute() and it.get("store"):
+                vp = Path(it["store"]) / vp
+            vtarget = url_map.get(real(vp)) if url_map is not None else None
+            if vtarget:
+                frame_block.append(f"- {t['voice']}: {vtarget}")
+            elif vp.is_file():
+                frame_block.append(f"- {t['voice']}: `{vp}`")
+        parts.append("\n".join(frame_block))
     return "\n\n".join(parts)
 
 
@@ -387,7 +423,7 @@ def next_id() -> str:
             n += 1
         tmp = d / f".seq.{os.getpid()}.tmp"
         tmp.write_text(str(n), encoding="utf-8")
-        os.replace(tmp, d / ".seq")
+        replace_atomic(tmp, d / ".seq")
     return f"H-{n:04d}"
 
 
@@ -419,8 +455,20 @@ def front_matter(text: str) -> dict:
 def _referenced_files(items: list[dict]) -> list[Path]:
     paths = {}
     for it in items:
-        for path, _ in frames_of(it, include_archived=True):
+        for path, f in frames_of(it, include_archived=True):
             paths[real(path)] = None
+            vref = f.get("voice")
+            if isinstance(vref, str) and vref.strip():
+                vp = Path(vref)
+                if not vp.is_absolute() and it.get("store"):
+                    vp = Path(it["store"]) / vp
+                paths[real(vp)] = None
+        clip_ref = it.get("clip")
+        if isinstance(clip_ref, str) and clip_ref:
+            cp = Path(clip_ref)
+            if not cp.is_absolute() and it.get("store"):
+                cp = Path(it["store"]) / cp
+            paths[real(cp)] = None
         for path in it.get("attachments") or []:
             if isinstance(path, str) and path:
                 paths[real(path)] = None
@@ -469,7 +517,7 @@ def create(refs: list[str], lang: str | None = None, to: str = "external", mark:
     text = render(hid, created_iso, uniq, proj, lang, to)
     tmp = note.with_name(f".{note.name}.tmp")
     tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, note)
+    replace_atomic(tmp, note)
 
     mark_uids = [it["uid"] for it in uniq if mark and it.get("state") in ("new", "todo", "handed_off")]
     try:
@@ -658,7 +706,7 @@ def main(argv: list[str] | None = None) -> None:
     try:
         if a.cmd == "create":
             if a.team_stdin:
-                raw = sys.stdin.read().strip()
+                raw = read_stdin_utf8().strip()
                 team_in = {}
                 if raw:
                     try:
@@ -669,7 +717,7 @@ def main(argv: list[str] | None = None) -> None:
                 return
             oss_override = None
             if a.oss_stdin:
-                raw = sys.stdin.read().strip()
+                raw = read_stdin_utf8().strip()
                 if raw:
                     try:
                         oss_override = json.loads(raw)

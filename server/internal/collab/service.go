@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/blurt/team-server/internal/auth"
 	"github.com/blurt/team-server/internal/httpx"
 	"github.com/blurt/team-server/internal/storage"
 )
@@ -68,11 +69,14 @@ type Project struct {
 
 // AttachmentRef links an OSS file_id (screenshot, frame, voice memo, attachment) to an item.
 type AttachmentRef struct {
-	FileID   string  `json:"file_id"`
-	Kind     string  `json:"kind,omitempty"` // "frame" | "voice" | "file"
-	Filename string  `json:"filename,omitempty"`
-	Caption  string  `json:"caption,omitempty"`
-	TimeSec  float64 `json:"t,omitempty"`
+	FileID      string  `json:"file_id"`
+	Kind        string  `json:"kind,omitempty"` // "frame" | "clip" | "voice" | "file"
+	Filename    string  `json:"filename,omitempty"`
+	Caption     string  `json:"caption,omitempty"`
+	TimeSec     float64 `json:"t,omitempty"`
+	Text        string  `json:"text,omitempty"`
+	Note        string  `json:"note,omitempty"`
+	VoiceFileID string  `json:"voice_file_id,omitempty"`
 }
 
 // Item represents a cloud collaborative Blurt item.
@@ -102,8 +106,11 @@ type Item struct {
 
 // Service manages cloud projects, items, and two-level ACL sharing.
 type Service struct {
-	pool    *pgxpool.Pool
-	storage *storage.Service
+	pool            *pgxpool.Pool
+	storage         *storage.Service
+	auth            *auth.Service
+	publicBaseURL   string
+	handoffTokenTTL time.Duration
 }
 
 // NewService constructs a collaboration service.
@@ -114,6 +121,13 @@ func NewService(pool *pgxpool.Pool) *Service {
 // SetStorage attaches the storage service for cloud hand-off note publishing and presigned attachment links.
 func (s *Service) SetStorage(st *storage.Service) {
 	s.storage = st
+}
+
+// SetHandoffConfig wires scoped temporary hand-off token issuance and public API base URL.
+func (s *Service) SetHandoffConfig(authSvc *auth.Service, publicBaseURL string, tokenTTL time.Duration) {
+	s.auth = authSvc
+	s.publicBaseURL = strings.TrimRight(strings.TrimSpace(publicBaseURL), "/")
+	s.handoffTokenTTL = tokenTTL
 }
 
 // CreateProjectInput creates a private cloud project.
@@ -500,9 +514,18 @@ func (s *Service) ListItems(ctx context.Context, userID uuid.UUID, q ListItemsQu
 		if err != nil {
 			return nil, err
 		}
+		sanitizeItemForViewer(it)
 		out = append(out, *it)
 	}
 	return out, rows.Err()
+}
+
+// sanitizeItemForViewer strips owner-only session media pointers when the viewer is not the item owner.
+func sanitizeItemForViewer(it *Item) {
+	if it == nil || it.Permission == "owner" || len(it.SourceMeta) == 0 {
+		return
+	}
+	delete(it.SourceMeta, "source_video_file_id")
 }
 
 // GetItem fetches one item if userID has read access.
@@ -524,7 +547,12 @@ func (s *Service) GetItem(ctx context.Context, userID uuid.UUID, itemID string) 
 		LEFT JOIN projects p ON p.id = i.project_id AND p.deleted_at IS NULL
 		WHERE i.id = $1 AND i.deleted_at IS NULL
 	`, itemID, acc.String())
-	return scanItem(row)
+	it, err := scanItem(row)
+	if err != nil {
+		return nil, err
+	}
+	sanitizeItemForViewer(it)
+	return it, nil
 }
 
 // UpdateItemInput patches an item with optional optimistic concurrency check.

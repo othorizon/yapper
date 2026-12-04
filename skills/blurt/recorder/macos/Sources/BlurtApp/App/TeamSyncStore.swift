@@ -329,7 +329,8 @@ final class TeamSyncStore: ObservableObject {
                 return
             }
 
-            let attachments = try await uploadLocalAttachments(for: item)
+            let localAttachments = try await uploadLocalAttachments(for: item)
+            let attachments = Self.mergeAttachmentsForPush(local: localAttachments, remote: existing?.remoteAttachments ?? [])
             let projectIDRaw = item["project"] as? String ?? "inbox"
             let projectID: String? = (projectIDRaw == "inbox" || projectIDRaw.isEmpty || projectsByID[projectIDRaw] == nil) ? nil : projectIDRaw
             let title = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -342,11 +343,12 @@ final class TeamSyncStore: ObservableObject {
 
             let syncedItem: TeamItem
             if let ver = existing?.cloudVersion {
+                let patchProjectID = existing?.permission == .owner ? (projectID ?? "inbox") : nil
                 do {
                     syncedItem = try await TeamAPI.updateItem(
                         itemID: uid,
                         expectedVersion: ver,
-                        projectID: projectID ?? "inbox",
+                        projectID: patchProjectID,
                         kind: kind,
                         state: state,
                         title: effectiveTitle,
@@ -381,7 +383,7 @@ final class TeamSyncStore: ObservableObject {
                     syncedItem = try await TeamAPI.updateItem(
                         itemID: uid,
                         expectedVersion: latest.version,
-                        projectID: projectID ?? "inbox",
+                        projectID: patchProjectID,
                         kind: kind,
                         state: state,
                         title: effectiveTitle,
@@ -463,20 +465,25 @@ final class TeamSyncStore: ObservableObject {
         var result: [TeamAttachment] = []
         var seenFileIDs = Set<String>()
 
-        func uploadOne(_ url: URL, category: String, kind: String, caption: String? = nil, timeSec: Double? = nil) async throws {
-            guard FileManager.default.fileExists(atPath: url.path) else { return }
+        func uploadFileID(_ url: URL, category: String) async throws -> String? {
+            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
             let sha = try TeamAPI.sha256Hex(of: url)
-            let fid: String
             if let cached = uploadedFiles[sha], !cached.isEmpty {
-                fid = cached
-            } else {
-                let uploaded = try await TeamAPI.uploadFileDirect(url: url, category: category)
-                uploadedFiles[sha] = uploaded.fileID
-                fid = uploaded.fileID
+                return cached
             }
+            let uploaded = try await TeamAPI.uploadFileDirect(url: url, category: category)
+            uploadedFiles[sha] = uploaded.fileID
+            return uploaded.fileID
+        }
+
+        func uploadOne(_ url: URL, category: String, kind: String, caption: String? = nil, timeSec: Double? = nil,
+                       text: String? = nil, note: String? = nil, voiceFileID: String? = nil) async throws {
+            guard let fid = try await uploadFileID(url, category: category) else { return }
             guard !seenFileIDs.contains(fid) else { return }
             seenFileIDs.insert(fid)
-            result.append(TeamAttachment(fileID: fid, kind: kind, filename: url.lastPathComponent, caption: caption, timeSec: timeSec))
+            result.append(TeamAttachment(fileID: fid, kind: kind, filename: url.lastPathComponent,
+                                         caption: caption, timeSec: timeSec,
+                                         text: text, note: note, voiceFileID: voiceFileID))
         }
 
         if let frames = item["frames"] as? [[String: Any]] {
@@ -485,8 +492,22 @@ final class TeamSyncStore: ObservableObject {
                 let u = URL(fileURLWithPath: path)
                 let cap = f["caption"] as? String
                 let t = (f["t"] as? NSNumber)?.doubleValue
-                try await uploadOne(u, category: "screenshot", kind: "frame", caption: cap, timeSec: t)
+                let text = (f["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let note = (f["note"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                var voiceFID: String? = nil
+                if let voicePath = f["voice"] as? String, !voicePath.isEmpty {
+                    voiceFID = try await uploadFileID(URL(fileURLWithPath: voicePath), category: "voice_memo")
+                }
+                try await uploadOne(u, category: "screenshot", kind: "frame", caption: cap, timeSec: t,
+                                    text: (text?.isEmpty == false) ? text : nil,
+                                    note: (note?.isEmpty == false) ? note : nil,
+                                    voiceFileID: voiceFID)
             }
+        }
+        if let clipPath = item["clip"] as? String, !clipPath.isEmpty {
+            let u = URL(fileURLWithPath: clipPath)
+            let startSec = ((item["time"] as? [String: Any])?["start"] as? NSNumber)?.doubleValue
+            try await uploadOne(u, category: "item_media", kind: "clip", timeSec: startSec)
         }
         if let src = item["source"] as? [String: Any], let voicePath = src["voice"] as? String, !voicePath.isEmpty {
             let u = URL(fileURLWithPath: voicePath)
@@ -506,6 +527,22 @@ final class TeamSyncStore: ObservableObject {
         return result
     }
 
+    /// Preserve remote non-preview (`voice`/`file`) attachments that are not mirrored to local disk on pull
+    /// so collaborator or multi-device PATCH updates never wipe them on the server.
+    static func mergeAttachmentsForPush(local: [TeamAttachment], remote: [TeamAttachment]) -> [TeamAttachment] {
+        var merged = local
+        var seen = Set(local.map(\.fileID))
+        for att in remote {
+            let k = (att.kind ?? "").lowercased()
+            if k == "frame" || k == "clip" { continue }
+            if !seen.contains(att.fileID) {
+                seen.insert(att.fileID)
+                merged.append(att)
+            }
+        }
+        return merged
+    }
+
     private func buildCloudContent(from item: [String: Any]) -> (bodyMD: String, sourceMeta: [String: Any]) {
         let fieldKeys = ["summary", "why", "inspired_by", "actual", "expected", "steps", "details",
                          "done_when", "next_steps", "open_questions", "answer", "code_refs", "module"]
@@ -522,11 +559,62 @@ final class TeamSyncStore: ObservableObject {
             }
         }
         var meta: [String: Any] = [:]
-        if let src = item["source"] as? [String: Any], let st = src["type"] as? String {
-            meta["source_type"] = st
+        if let src = item["source"] as? [String: Any] {
+            if let st = src["type"] as? String {
+                meta["source_type"] = st
+            }
+            if let sp = src["split"] as? Bool {
+                meta["split"] = sp
+            }
+            if let sess = src["session"] as? String, !sess.isEmpty {
+                let sessURL = URL(fileURLWithPath: sess)
+                meta["session_id"] = sessURL.lastPathComponent
+                if let vfid = Self.archivedVideoFileID(for: sessURL) {
+                    meta["source_video_file_id"] = vfid
+                }
+            }
+        }
+        if let t = item["time"] as? [String: Any], let start = (t["start"] as? NSNumber)?.doubleValue {
+            var timeDict: [String: Any] = ["start": start]
+            if let end = (t["end"] as? NSNumber)?.doubleValue { timeDict["end"] = end }
+            meta["time"] = timeDict
         }
         if !fields.isEmpty { meta["fields"] = fields }
         return (bodyParts.joined(separator: "\n\n"), meta)
+    }
+
+    private static func archivedVideoFileID(for sessionURL: URL) -> String? {
+        let stateURL = BlurtPaths.home.appendingPathComponent("oss-state.json")
+        guard let data = try? Data(contentsOf: stateURL),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let videoPath = sessionURL.appendingPathComponent("recording.mp4").resolvingSymlinksInPath().path
+        let suffix = "/sessions/\(sessionURL.lastPathComponent)/recording.mp4"
+        var tables: [[String: Any]] = []
+        if let f = raw["files"] as? [String: Any] { tables.append(f) }
+        if let others = raw["other_targets"] as? [String: Any] {
+            for v in others.values { if let t = v as? [String: Any] { tables.append(t) } }
+        }
+        for table in tables {
+            if let direct = table[videoPath] as? [String: Any], let fid = direct["file_id"] as? String, !fid.isEmpty {
+                return fid
+            }
+            for (k, v) in table {
+                guard let entry = v as? [String: Any], let fid = entry["file_id"] as? String, !fid.isEmpty else { continue }
+                let logical = entry["logical"] as? String ?? ""
+                if k == videoPath || k.hasSuffix(suffix) || logical.hasSuffix(suffix) {
+                    return fid
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Re-syncs owner recording items after OSS archival finishes so `source_video_file_id` is backfilled.
+    func backfillArchivedVideoMetadata() {
+        guard isSignedIn else { return }
+        let ownerUIDs = records.values.filter { $0.permission == .owner && $0.syncStatus == "synced" }.map(\.uid)
+        guard !ownerUIDs.isEmpty else { return }
+        enqueueSync(uids: ownerUIDs)
     }
 
     // MARK: Pull Engine (Cloud -> Local Mirror)
@@ -657,6 +745,7 @@ final class TeamSyncStore: ObservableObject {
                 if let wm = it.workMeta { obj["work_meta"] = wm.mapValues(\.anyValue) }
                 if let sm = it.sourceMeta { obj["source_meta"] = sm.mapValues(\.anyValue) }
                 if !localFrames.isEmpty { obj["local_frames"] = localFrames }
+                if let localClip = await downloadClipPreview(for: it) { obj["local_clip"] = localClip }
                 mirrorPayload.append(obj)
             }
 
@@ -714,16 +803,51 @@ final class TeamSyncStore: ObservableObject {
             let suffix = ext.isEmpty ? "png" : ext
             let dest = mediaCacheDir.appendingPathComponent("\(att.fileID).\(suffix)")
             if !FileManager.default.fileExists(atPath: dest.path) {
-                _ = try? await TeamAPI.downloadFile(fileID: att.fileID, to: dest)
+                do {
+                    _ = try await TeamAPI.downloadFile(fileID: att.fileID, to: dest)
+                } catch {
+                    AppLogFile.error("team-sync", "download frame \(att.fileID) failed: \(error.localizedDescription)")
+                }
             }
             if FileManager.default.fileExists(atPath: dest.path) {
                 var frame: [String: Any] = ["path": dest.path]
                 if let cap = att.caption, !cap.isEmpty { frame["caption"] = cap }
                 if let t = att.timeSec, t > 0 { frame["t"] = t }
+                if let text = att.text, !text.isEmpty { frame["text"] = text }
+                if let note = att.note, !note.isEmpty { frame["note"] = note }
+                if let vfid = att.voiceFileID, !vfid.isEmpty {
+                    let vdest = mediaCacheDir.appendingPathComponent("\(vfid).wav")
+                    if !FileManager.default.fileExists(atPath: vdest.path) {
+                        do {
+                            _ = try await TeamAPI.downloadFile(fileID: vfid, to: vdest)
+                        } catch {
+                            AppLogFile.error("team-sync", "download frame voice \(vfid) failed: \(error.localizedDescription)")
+                        }
+                    }
+                    if FileManager.default.fileExists(atPath: vdest.path) {
+                        frame["voice"] = vdest.path
+                    }
+                }
                 out.append(frame)
             }
         }
         return out
+    }
+
+    private func downloadClipPreview(for item: TeamItem) async -> String? {
+        guard let atts = item.attachments, !atts.isEmpty else { return nil }
+        for att in atts where att.kind == "clip" && !att.fileID.isEmpty {
+            let ext = URL(fileURLWithPath: att.filename ?? "").pathExtension.lowercased()
+            let suffix = ext.isEmpty ? "mp4" : ext
+            let dest = mediaCacheDir.appendingPathComponent("\(att.fileID).\(suffix)")
+            if !FileManager.default.fileExists(atPath: dest.path) {
+                _ = try? await TeamAPI.downloadFile(fileID: att.fileID, to: dest)
+            }
+            if FileManager.default.fileExists(atPath: dest.path) {
+                return dest.path
+            }
+        }
+        return nil
     }
 
     // MARK: Cloud Project CRUD

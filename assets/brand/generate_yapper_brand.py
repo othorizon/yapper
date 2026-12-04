@@ -840,6 +840,35 @@ def build_static_and_platform_icons(composer: YapperComposer) -> None:
                 shutil.copy2(src, gen_skill_assets / name)
 
 
+def generate_windows_installer_bitmaps() -> None:
+    """Generate 24-bit RGB NSIS welcome sidebar (164x314) and header (150x57) BMP assets for Yapper."""
+    sq = Image.open(YAPPER_SQUIRCLE).convert("RGBA")
+
+    # 1. Sidebar BMP (164 x 314, 24-bit RGB)
+    sidebar = Image.new("RGBA", (164, 314), BG_SLATE)
+    draw_s = ImageDraw.Draw(sidebar)
+    top_rgb, bot_rgb = BG_SLATE[:3], (70, 78, 108)
+    for y in range(314):
+        t = y / 313.0
+        row_col = (
+            int(top_rgb[0] * (1.0 - t) + bot_rgb[0] * t),
+            int(top_rgb[1] * (1.0 - t) + bot_rgb[1] * t),
+            int(top_rgb[2] * (1.0 - t) + bot_rgb[2] * t),
+            255,
+        )
+        draw_s.line([(0, y), (163, y)], fill=row_col)
+    logo_side = sq.resize((96, 96), Image.Resampling.LANCZOS)
+    sidebar.alpha_composite(logo_side, ((164 - 96) // 2, 48))
+    draw_s.rounded_rectangle([62, 158, 102, 161], radius=1, fill=FACE_CREAM)
+    sidebar.convert("RGB").save(TAURI_ICONS_DIR / "installer-sidebar.bmp", format="BMP")
+
+    # 2. Header BMP (150 x 57, 24-bit RGB)
+    header = Image.new("RGBA", (150, 57), (255, 255, 255, 255))
+    logo_head = sq.resize((41, 41), Image.Resampling.LANCZOS)
+    header.alpha_composite(logo_head, (150 - 41 - 10, (57 - 41) // 2))
+    header.convert("RGB").save(TAURI_ICONS_DIR / "installer-header.bmp", format="BMP")
+
+
 # ---------------------------------------------------------------------------
 # 5. Verification matching PeepTests.swift & test_icons.py
 # ---------------------------------------------------------------------------
@@ -1018,6 +1047,14 @@ def main() -> None:
     # 6. Static & platform icons (README, Review Done, iOS, Android, Demo crate)
     if only in ("all", "static"):
         build_static_and_platform_icons(composer)
+
+    # 6b. Windows NSIS installer BMPs
+    if only in ("all", "static", "installer"):
+        generate_windows_installer_bitmaps()
+
+    if only == "installer":
+        print("Wrote Windows installer BMPs.")
+        return
 
     # 7. Preview contact sheet in scratch dir if available
     preview = Path("/data/home/.gemini/antigravity-cli/brain/191597d3-3752-4228-baa6-e404ac3ac181/scratch/yapper-brand-preview.png")

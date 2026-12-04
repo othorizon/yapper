@@ -659,7 +659,10 @@ def swift_build(scratch: Path, triple: str | None = None) -> Path | None:
         cmd += ["--triple", triple]
     r = run(cmd, check=False)
     if r.returncode:
-        print(f"native recorder build failed{f' for {triple}' if triple else ''}:\n{(r.stderr or r.stdout)[-2500:]}",
+        out = "\n".join(s for s in (r.stderr, r.stdout) if s)
+        err_lines = [ln for ln in out.splitlines() if ": error:" in ln or "error:" in ln.lower()]
+        head = ("\n".join(err_lines[:40]) + "\n---\n") if err_lines else ""
+        print(f"native recorder build failed{f' for {triple}' if triple else ''}:\n{head}{out[-2500:]}",
               file=sys.stderr)
         return None
     r = run(cmd + ["--show-bin-path"], check=False)
@@ -754,6 +757,15 @@ def native_binary(build: bool = True) -> Path | None:
         d.pop("CFBundleURLTypes", None)
         # and says it's a test copy wherever macOS names it (a crash dialog, the menu bar), never "Blurt" beside the user's own
         d["CFBundleName"] = d["CFBundleDisplayName"] = "Yapper Test"
+        # Allow local CI mock OSS virtual-hosted HTTP (`http://test-bucket.oss-local.test:9009`) in test-hook builds only
+        ats = dict(d.get("NSAppTransportSecurity") or {})
+        exc = dict(ats.get("NSExceptionDomains") or {})
+        exc["oss-local.test"] = {
+            "NSIncludesSubdomains": True,
+            "NSExceptionAllowsInsecureHTTPLoads": True,
+        }
+        ats["NSExceptionDomains"] = exc
+        d["NSAppTransportSecurity"] = ats
         ip.write_bytes(plistlib.dumps(d))
     make_icns(APP_BUNDLE / "Contents" / "Resources" / "AppIcon.icns")
     for lproj in sorted((SWIFT_DIR / "Sources" / "BlurtApp" / "Resources").glob("*.lproj")):   # K10 string tables

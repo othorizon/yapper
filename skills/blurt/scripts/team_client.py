@@ -23,9 +23,29 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
-from _common import global_config, use_system_certs  # noqa: E402
+from _common import global_config, read_stdin_utf8, use_system_certs  # noqa: E402
 
 use_system_certs()
+
+_MIME_BY_EXT = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg",
+    ".json": "application/json",
+    ".jsonl": "application/json",
+    ".md": "text/markdown",
+    ".txt": "text/plain",
+    ".pdf": "application/pdf",
+}
 
 
 class TeamError(Exception):
@@ -153,12 +173,15 @@ class TeamClient:
         category: str,
         local_meta: dict | None = None,
         progress_cb=None,
+        check_active=None,
     ) -> dict:
         """Obtain presigned OSS PUT URL(s), upload directly to OSS (single or multipart), and commit."""
+        if check_active:
+            check_active()
         st = path.stat()
         size_bytes = st.st_size
         sha = _file_sha256(path)
-        ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        ctype = _MIME_BY_EXT.get(path.suffix.lower()) or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
 
         pre = self.presign_upload(
             category=category,
@@ -188,6 +211,8 @@ class TeamClient:
             completed_parts: list[dict] = []
             with path.open("rb") as fh:
                 for p in parts_spec:
+                    if check_active:
+                        check_active()
                     part_num = int(p["part_number"])
                     offset = int(p["offset"])
                     part_size = int(p["size"])
@@ -197,8 +222,12 @@ class TeamClient:
                     completed_parts.append({"part_number": part_num, "etag": etag})
                     if progress_cb:
                         progress_cb()
+            if check_active:
+                check_active()
             committed = self.commit_upload(file_id=file_id, size_bytes=size_bytes, parts=completed_parts)
         else:
+            if check_active:
+                check_active()
             data = path.read_bytes()
             headers = dict(pre.get("headers") or {})
             etag = _put_presigned(pre["upload_url"], data, headers, timeout=max(self.timeout, 120.0))
@@ -284,8 +313,16 @@ def _file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+class _PresignedPutRequest(urllib.request.Request):
+    def add_unredirected_header(self, key: str, val: str) -> None:
+        # urllib adds a form Content-Type to requests with a body. OSS only expects
+        # the Content-Type supplied in the presigned headers (none for an upload part).
+        if key.lower() != "content-type":
+            super().add_unredirected_header(key, val)
+
+
 def _put_presigned(url: str, data: bytes, headers: dict[str, str], timeout: float = 120.0) -> str:
-    req = urllib.request.Request(url, data=data, headers=headers, method="PUT")
+    req = _PresignedPutRequest(url, data=data, headers=headers, method="PUT")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return (resp.headers.get("ETag") or "").strip().strip('"')
@@ -325,7 +362,7 @@ def main(argv: list[str] | None = None) -> None:
         elif args.cmd == "upload":
             out = client.upload_file_direct(Path(args.file), args.category)
         elif args.cmd == "finalize-voice":
-            body = json.loads(sys.stdin.read() or "{}") if args.stdin else {}
+            body = json.loads(read_stdin_utf8() or "{}") if args.stdin else {}
             out = client.finalize_voice_asset(body)
         else:
             raise TeamError(f"unknown command {args.cmd}", "bad_args")

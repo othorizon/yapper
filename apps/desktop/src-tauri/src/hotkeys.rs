@@ -631,7 +631,7 @@ pub mod portal {
     fn describe(a: &str) -> &'static str {
         match a {
             "record" => "Start / finish recording",
-            "menu" => "Open Blurt",
+            "menu" => "Open Yapper",
             "snap" => "Snap",
             "pause" => "Pause / resume",
             "marker" => "Marker",

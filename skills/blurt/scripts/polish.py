@@ -56,9 +56,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 import dictation_vocab as vocab  # noqa: E402
 from _common import uv_bin  # noqa: E402
 from _common import (BLURT_HOME, MODELS_DIR, SERVE_IDLE, global_config, landed_in, load_json, progress_line,  # noqa: E402
-                     save_config_if_readable, save_json, server_exit, serve_exit_reason, serve_said, disk_full)
+                     read_stdin_utf8, save_config_if_readable, save_json, server_exit, serve_exit_reason, serve_said, disk_full)
 from _common import (begin_download, download_lock, download_path, end_download, fetch, folder_complete,  # noqa: E402
-                     safetensors_complete, watch_parent)
+                     safetensors_complete, use_system_certs, watch_parent)
 
 HERE = Path(__file__).parent
 RUN_DIR = BLURT_HOME / "run"
@@ -1904,7 +1904,7 @@ def cmd_serve(a):
 def cmd_translate(a):
     text, target, cloud, extra, raw = a.text or "", a.target, None, {}, None
     if a.stdin:
-        raw = sys.stdin.read()
+        raw = read_stdin_utf8()
         try:
             o = json.loads(raw)
             text, target, cloud = o.get("text", ""), o.get("target", target), o.get("cloud")
@@ -1931,7 +1931,7 @@ def cmd_translate(a):
 
 
 def cmd_run(a):
-    raw = sys.stdin.read() if a.stdin else None
+    raw = read_stdin_utf8() if a.stdin else None
     text = raw if raw is not None else (a.text or "")
     timeout = a.timeout or timeout_s()
     terms = [] if a.no_vocab else None
@@ -2250,6 +2250,7 @@ def main():
     e.add_argument("--priority", choices=["utility", "background", "user-initiated", "default"])
     e.add_argument("--style", choices=["light", "structured"], default="light")
     a = p.parse_args()
+    use_system_certs()
     try:
         {"models": cmd_models, "setup": cmd_setup, "serve": cmd_serve, "run": cmd_run, "guard": cmd_guard,
          "eval": cmd_eval, "translate": cmd_translate}[a.cmd](a)

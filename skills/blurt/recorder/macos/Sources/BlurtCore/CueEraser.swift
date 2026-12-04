@@ -1,9 +1,9 @@
-// Takes Blurt's own start cue (Peep's peep, DictationSound) back out of the microphone's audio.
+// Takes Blurt's own start cue (the fawn's call, DictationSound) back out of the microphone's audio.
 //
-// The peep plays when the mic's first audio arrives ("talk now"), so on the Mac's speakers the mic records it: it was in
-// 203 of the founder's last 300 kept takes, 0.20 s in, around −30 dBFS (2026-11-12, docs/design/dictation.md §Start
-// cue). It doesn't change what the recognizer writes, but it is in every kept recording, in the audio a personal model is
-// trained on, and in what the voiceprint and the endpointer hear.
+// The cue plays when the mic's first audio arrives ("talk now"), so on the Mac's speakers the mic records it: the peep
+// before it was in 203 of the founder's last 300 kept takes, 0.20 s in, around −30 dBFS (2026-11-12,
+// docs/design/dictation.md §Start cue). It doesn't change what the recognizer writes, but it is in every kept recording,
+// in the audio a personal model is trained on, and in what the voiceprint and the endpointer hear.
 //
 // The app knows what it played and roughly when. From `armed(at:)` the samples are held for `searchSeconds` + the cue's
 // length (about 0.85 s, once a take): the cue is found by normalized cross-correlation, a short FIR from the clip to

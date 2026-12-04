@@ -52,6 +52,7 @@ describe('team desktop bridge', () => {
 
   it('enforces Sync Copy Gate in handOffBlock and surfaces amber retry banner on sync failure', () => {
     const row = sampleItem();
+    expect(handOffBlock([row], {})).toEqual({ why: 'syncing' });
     expect(handOffBlock([row], { [row.uid]: { syncStatus: 'syncing' } })).toEqual({ why: 'syncing' });
     expect(handOffBlock([row], { [row.uid]: { syncStatus: 'failed', syncError: 'unreadable' } })).toEqual({
       why: 'sync_failed',

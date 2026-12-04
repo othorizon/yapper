@@ -154,19 +154,27 @@ public struct TeamAttachment: Codable, Equatable, Sendable {
     public let filename: String?
     public let caption: String?
     public let timeSec: Double?
+    public let text: String?
+    public let note: String?
+    public let voiceFileID: String?
 
-    public init(fileID: String, kind: String? = nil, filename: String? = nil, caption: String? = nil, timeSec: Double? = nil) {
+    public init(fileID: String, kind: String? = nil, filename: String? = nil, caption: String? = nil,
+                timeSec: Double? = nil, text: String? = nil, note: String? = nil, voiceFileID: String? = nil) {
         self.fileID = fileID
         self.kind = kind
         self.filename = filename
         self.caption = caption
         self.timeSec = timeSec
+        self.text = text
+        self.note = note
+        self.voiceFileID = voiceFileID
     }
 
     enum CodingKeys: String, CodingKey {
-        case kind, filename, caption
+        case kind, filename, caption, text, note
         case fileID = "file_id"
         case timeSec = "t"
+        case voiceFileID = "voice_file_id"
     }
 
     public var jsonObject: [String: Any] {
@@ -175,6 +183,9 @@ public struct TeamAttachment: Codable, Equatable, Sendable {
         if let filename, !filename.isEmpty { o["filename"] = filename }
         if let caption, !caption.isEmpty { o["caption"] = caption }
         if let timeSec, timeSec > 0 { o["t"] = timeSec }
+        if let text, !text.isEmpty { o["text"] = text }
+        if let note, !note.isEmpty { o["note"] = note }
+        if let voiceFileID, !voiceFileID.isEmpty { o["voice_file_id"] = voiceFileID }
         return o
     }
 }

@@ -784,6 +784,8 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, any> = {})
       return r({ ok: true });
     case 'handoff_create':
       return r({ id: 'H-0032', path: `${H}/.blurt/handoff/H-0032.md`, text: 'Please handle SF-12 — details and screenshots are in …' });
+    case 'team_presign_file':
+      return r({ url: '' });
     case 'agents_detect': {
       // as agents.py detect: order = record.agents (else every headless agent); without ids only that order is listed.
       // ?agents=none: no command-line agent (the Windows user who reported "录屏之后啥也没有")
@@ -1141,6 +1143,9 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, any> = {})
       return r({ active: false, agent: null, steps: [] });
     case 'save_to_downloads':
       return r(String(args.path ?? '').split(/[\\/]/).pop() ?? '');
+    case 'welcome_window':
+    case 'login_window':
+      return r(undefined);
     case 'feedback_send':
       await new Promise((ok) => setTimeout(ok, 800));
       return r({ ok: true, id: 'FB-7Q2K', bytes: 412000, takes: (args.ids ?? []).length });

@@ -112,7 +112,7 @@ fn joined(texts: &[Option<String>], pauses: &[Option<f64>], upto_done: bool) -> 
 
 fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value)) -> Option<Take> {
     let (ftx, frx) = channel::<Vec<f32>>();
-    let m = match Mic::open(ftx) {
+    let m = match Mic::open_configured(ftx) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("snap note: mic: {e}");
@@ -132,8 +132,9 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
     }
     emit(json!({"op": "voice", "state": "listening"}));
     let runner = app.state::<AppState>().runner();
-    // its words come from the warm server, not a cold model load
-    {
+    let team_cloud = crate::team_auth::current_credentials().is_some();
+    // its words come from the warm server (local/BYOK mode only; Team Cloud calls the proxy directly)
+    if !team_cloud {
         let runner = runner.clone();
         std::thread::spawn(move || {
             let _ = server::ensure(&runner, server::ASR, "transcribe.py", &["--preload", "--purpose", "dictation", "--no-download"]);
@@ -155,7 +156,7 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
     let tmp = crate::paths::blurt_home().join("dictation").join("audio").join("pieces");
     let _ = std::fs::create_dir_all(&tmp);
     let started = Instant::now();
-    let tag = format!("n{}-{}", std::process::id(), started.elapsed().as_nanos() ^ 0x5eed);
+    let tag = format!("n-{}-{}", std::process::id(), started.elapsed().as_nanos() ^ 0x5eed);
     let mut audio: Vec<f32> = vec![];
     let mut seg = DictationSegmenter::new(SR as f64);
     // the first piece is cut early, so the first grey words show within ~3 s of talking without a pause (the Mac's
@@ -191,14 +192,20 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
                 first_audio.get_or_insert(last_audio);
                 let lvl = mic::level(&f);
                 audio.extend_from_slice(&f);
-                for cut in seg.feed(&f) {
-                    seg.max_segment = PIECE;
-                    let start = next_start.min(cut.end);
-                    next_start = cut.next_start;
-                    pieces.push((start, cut.end));
-                    hard.push(cut.hard);
-                    texts.push(None);
-                    queue(&audio, &texts, pieces.len() - 1, start, cut.end);
+                if team_cloud {
+                    for _cut in seg.feed(&f) {
+                        seg.max_segment = PIECE;
+                    }
+                } else {
+                    for cut in seg.feed(&f) {
+                        seg.max_segment = PIECE;
+                        let start = next_start.min(cut.end);
+                        next_start = cut.next_start;
+                        pieces.push((start, cut.end));
+                        hard.push(cut.hard);
+                        texts.push(None);
+                        queue(&audio, &texts, pieces.len() - 1, start, cut.end);
+                    }
                 }
                 if seg.piece_has_speech() && !heard {
                     heard = true;
@@ -249,41 +256,58 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
     if !keep || audio.len() < SR / 3 {
         return None;
     }
-    // the last piece, then every piece's words
-    let (start, end) = (next_start, audio.len());
-    if end > start + SR / 5 {
-        pieces.push((start, end));
-        hard.push(false);
-        texts.push(None);
-        queue(&audio, &texts, pieces.len() - 1, start, end);
-    }
-    let deadline = Instant::now() + Duration::from_secs(90);
-    while texts.iter().any(Option::is_none) && Instant::now() < deadline {
-        match rx.recv_timeout(Duration::from_millis(250)) {
-            Ok(Ev::Piece(i, r)) => match r {
-                Ok(s) => texts[i] = Some(super::engine::after_hard_cut(&hard, &texts, i, s)),
-                Err(_) => {
-                    texts[i] = Some(String::new());
-                    failed = true;
-                }
-            },
-            // not kept after all (the note discarded, or typed over): nothing more to recognise
-            Ok(Ev::Stop(false)) => return None,
-            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
-        }
-    }
-    let mut said = joined(&texts, seg.pauses(), false).trim().to_string();
-    if said.is_empty() || failed || texts.iter().any(Option::is_none) {
-        // the whole take once more (Fun-ASR cuts a long one into its own windows)
+    let mut said = String::new();
+    if team_cloud {
         let wav = tmp.join(format!("{tag}-all.wav"));
         if mic::write_wav(&wav, &audio).is_ok() {
-            if let Ok(t) = super::engine::recognise(&runner, &wav, "", None) {
+            let ctx = super::team_asr::Context {
+                take_id: Some(tag.clone()),
+                ..Default::default()
+            };
+            if let Ok(t) = super::team_asr::transcribe(&wav, Some("voice_memo"), &ctx, None) {
                 if !t.trim().is_empty() {
                     said = t.trim().to_string();
                 }
             }
             let _ = std::fs::remove_file(&wav);
+        }
+    } else {
+        // the last piece, then every piece's words
+        let (start, end) = (next_start, audio.len());
+        if end > start + SR / 5 {
+            pieces.push((start, end));
+            hard.push(false);
+            texts.push(None);
+            queue(&audio, &texts, pieces.len() - 1, start, end);
+        }
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while texts.iter().any(Option::is_none) && Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(Ev::Piece(i, r)) => match r {
+                    Ok(s) => texts[i] = Some(super::engine::after_hard_cut(&hard, &texts, i, s)),
+                    Err(_) => {
+                        texts[i] = Some(String::new());
+                        failed = true;
+                    }
+                },
+                // not kept after all (the note discarded, or typed over): nothing more to recognise
+                Ok(Ev::Stop(false)) => return None,
+                Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        said = joined(&texts, seg.pauses(), false).trim().to_string();
+        if said.is_empty() || failed || texts.iter().any(Option::is_none) {
+            // the whole take once more (Fun-ASR cuts a long one into its own windows)
+            let wav = tmp.join(format!("{tag}-all.wav"));
+            if mic::write_wav(&wav, &audio).is_ok() {
+                if let Ok(t) = super::engine::recognise(&runner, &wav, "", None) {
+                    if !t.trim().is_empty() {
+                        said = t.trim().to_string();
+                    }
+                }
+                let _ = std::fs::remove_file(&wav);
+            }
         }
     }
     let said = Some(said).filter(|s| !s.is_empty());

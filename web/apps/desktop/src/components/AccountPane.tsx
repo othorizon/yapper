@@ -72,7 +72,7 @@ export function AccountPane({
     if (creating) return;
     setCreating(true);
     try {
-      const res = await teamApi.createMCPToken('Windows Agent');
+      const res = await teamApi.createMCPToken(navigator.userAgent.includes('Windows') ? 'Windows Agent' : 'Linux Agent');
       setFreshToken(res.token);
       setFreshTokenId(res.token_info.id);
       setCopiedToken(false);

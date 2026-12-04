@@ -76,18 +76,22 @@ function Field({ i, k, label, type = "area", cls, title, placeholder, onFocus }:
     ro.observe(el);
     return () => ro.disconnect();
   }, [multiline, title]);
+  const ro = s.readOnly(i);
   const props = {
     ref,
     value,
+    readOnly: ro,
     "data-k": k,
     placeholder: title ? undefined : placeholder,
     onFocus: () => {
+      if (ro) return;
       onFocus?.();
       atFocus.current = format(i, k, type);
       setDraft(atFocus.current);
       s.beginEdit(i, k); // focus to blur is one undo step
     },
     onBlur: () => {
+      if (ro) return;
       // an emptied title is never saved (setField refuses it): put back the one it had when editing began
       if (title && draft !== null && !isTitle(draft) && isTitle(atFocus.current) && i.title !== atFocus.current) {
         s.setField(i, k, atFocus.current);
@@ -96,6 +100,7 @@ function Field({ i, k, label, type = "area", cls, title, placeholder, onFocus }:
       s.endEdit(i);
     },
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (ro) return;
       setDraft(e.target.value);
       s.setField(i, k, parse(e.target.value, type));
     },
@@ -172,9 +177,16 @@ function Field({ i, k, label, type = "area", cls, title, placeholder, onFocus }:
 /** A property (kind, severity, type): a quiet button — its icon and value — that opens a menu of its values with the
     current one checked. A native <select> under it, so the host draws its own menu (arrow keys, Return picks, Esc
     closes). A pick is one undoable step. The chevron shows on hover only. */
-function ChipSelect({ id, cls, label, value, options, onPick, children }: {
-  id: string; cls?: string; label: string; value: string; options: [string, string][]; onPick: (v: string) => void; children: React.ReactNode;
+function ChipSelect({ id, cls, label, value, options, onPick, disabled, children }: {
+  id: string; cls?: string; label: string; value: string; options: [string, string][]; onPick: (v: string) => void; disabled?: boolean; children: React.ReactNode;
 }) {
+  if (disabled) {
+    return (
+      <span className={cx("prop static", cls)} title={label}>
+        {children}
+      </span>
+    );
+  }
   return (
     <label className={cx("prop chip-pick", cls)} title={label}>
       {children}
@@ -212,7 +224,7 @@ export function voiceAudio(i: Item): string | null {
 /** Voice Memos' row for the recording itself: play, the waveform as a scrubber (brand ink: blurt's own capture), the
     length in tabular digits, and a ⋯ menu (Show in Finder, Download). The waveform is read from the wav; until then
     (or where it can't be read) a flat line holds its place — never a made-up shape. */
-function VoiceCard({ rel }: { rel: string }) {
+export function VoiceCard({ rel, compact = false }: { rel: string; compact?: boolean }) {
   const s = useStore();
   const h = s.host;
   const src = h.fileUrl(rel);
@@ -222,6 +234,7 @@ function VoiceCard({ rel }: { rel: string }) {
   const [playing, setPlaying] = useState(false);
   const [peaks, setPeaks] = useState<number[] | null>(null);
   const [gone, setGone] = useState(false);
+  const barCount = compact ? 48 : 72;
   useEffect(() => {
     let off = false;
     const AC = typeof window !== "undefined" ? window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext : undefined;
@@ -234,7 +247,7 @@ function VoiceCard({ rel }: { rel: string }) {
         const data = await ctx.decodeAudioData(await r.arrayBuffer());
         void ctx.close?.();
         const ch = data.getChannelData(0);
-        const N = 72;
+        const N = barCount;
         const step = Math.max(1, Math.floor(ch.length / N));
         const out: number[] = [];
         for (let b = 0; b < N; b++) {
@@ -254,7 +267,7 @@ function VoiceCard({ rel }: { rel: string }) {
     return () => {
       off = true;
     };
-  }, [src]);
+  }, [src, barCount]);
   if (gone) return null;
   const total = dur ?? 0;
   const frac = total > 0 ? Math.min(1, at / total) : 0;
@@ -271,13 +284,13 @@ function VoiceCard({ rel }: { rel: string }) {
     a.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * total;
     setAt(a.currentTime);
   };
-  const bars = peaks ?? Array.from({ length: 72 }, () => 0.08);
+  const bars = peaks ?? Array.from({ length: barCount }, () => 0.08);
   const reveal = h.reveal ? (h.host === "macos" ? s.label("media.reveal_mac") : s.label("media.reveal")) : null;
   const dl = h.download || h.downloadUrl ? s.label("media.download") : null;
   return (
-    <div className={cx("voice", playing && "playing")} id="voiceCard" role="group" aria-label={s.t("voice.label")}>
-      <button className="vplay" id="voicePlay" onClick={toggle} aria-label={s.t(playing ? "voice.pause" : "voice.play")} title={s.t(playing ? "voice.pause" : "voice.play")}>
-        <Icon name={playing ? "pause-fill" : "play-fill"} size={14} />
+    <div className={cx("voice", compact && "voice-mini", playing && "playing")} id={compact ? undefined : "voiceCard"} data-testid={compact ? "frame-voice" : undefined} role="group" aria-label={s.t("voice.label")}>
+      <button type="button" className="vplay" id={compact ? undefined : "voicePlay"} onClick={toggle} aria-label={s.t(playing ? "voice.pause" : "voice.play")} title={s.t(playing ? "voice.pause" : "voice.play")}>
+        <Icon name={playing ? "pause-fill" : "play-fill"} size={compact ? 12 : 14} />
       </button>
       <div className="vwave" onClick={seek} role="slider" aria-label={s.t("voice.position")} aria-valuemin={0}
         aria-valuemax={Math.round(total)} aria-valuenow={Math.round(at)} aria-valuetext={s.clock(at)} tabIndex={-1}>
@@ -288,8 +301,8 @@ function VoiceCard({ rel }: { rel: string }) {
       <span className="vtime">{dur == null ? "" : playing || at > 0 ? `${s.clock(at)} / ${s.clock(total)}` : s.clock(total)}</span>
       {(reveal || dl) && (
         <label className="pick vmore" title={s.t("voice.more")}>
-          <Icon name="more" size={16} />
-          <select id="voiceMore" value="" aria-label={s.t("voice.more")} onChange={(e) => {
+          <Icon name="more" size={compact ? 15 : 16} />
+          <select id={compact ? undefined : "voiceMore"} value="" aria-label={s.t("voice.more")} onChange={(e) => {
             const v = e.target.value;
             e.target.value = "";
             if (v === "reveal") h.reveal?.(rel);
@@ -943,10 +956,13 @@ export function Inspector({ media }: { media?: React.ReactNode } = {}) {
       n++;
     } else body.push(F(f));
   }
+  const ro = s.readOnly(i);
   const typeChoices: [string, string][] = kind === "issue" && !i.type ? s.types.map((t) => [t, s.typeLabel(t)]) : [];
-  body.push(<AddField key="add" specs={[...(mainShown ? [] : [main]), ...rest.filter((f) => !shown.includes(f))]} types={typeChoices} onAdd={(k) => open(k, true)} onType={s.setType} />);
+  if (!ro) {
+    body.push(<AddField key="add" specs={[...(mainShown ? [] : [main]), ...rest.filter((f) => !shown.includes(f))]} types={typeChoices} onAdd={(k) => open(k, true)} onType={s.setType} />);
+  }
   // …and next to it, the way in for a picture or a file from disk (the host's picker; a drop or a paste does the same)
-  if (s.host.addFiles && i.uid && !s.readOnly(i))
+  if (s.host.addFiles && i.uid && !ro)
     body.push(
       <button key="addfile" id="addFiles" className="btn sm ghost addf addfile" onClick={() => s.host.addFiles!(String(i.uid))}>
         <Icon name="plus" size={14} />
@@ -957,8 +973,8 @@ export function Inspector({ media }: { media?: React.ReactNode } = {}) {
   const item = s.mode === "item";
   const props = (
     <div className="props" role="group" aria-label={s.t("chip.properties")}>
-      <StateControl i={i} id="statePill" shortcuts controlled />
-      <ChipSelect id="kindChip" cls="kind-chip" label={s.t("chip.kind")} value={kind} onPick={s.setKind}
+      <StateControl i={i} id="statePill" shortcuts={!ro} controlled />
+      <ChipSelect id="kindChip" cls="kind-chip" label={s.t("chip.kind")} value={kind} onPick={s.setKind} disabled={ro}
         options={[...KINDS, ...(KINDS.includes(kind as never) ? [] : [kind])].map((k) => [k, s.kindLabel(k)])}>
         {/* a spoken note wears the recording's mark, in the note's colour */}
         {voice && kind === "note" ? (
@@ -970,14 +986,14 @@ export function Inspector({ media }: { media?: React.ReactNode } = {}) {
       </ChipSelect>
       {kind === "issue" && (
         <>
-          <ChipSelect id="sevChip" cls={"sev-" + sev} label={s.t("chip.severity")} value={sev} onPick={s.setSev}
+          <ChipSelect id="sevChip" cls={"sev-" + sev} label={s.t("chip.severity")} value={sev} onPick={s.setSev} disabled={ro}
             options={SEV.map((v) => [v, s.t("severity." + v)])}>
             <SevBars sev={sev} />
             <span className="prop-l">{s.t("severity." + sev)}</span>
           </ChipSelect>
           {/* the issue's type (Bug, UI, Copy…) is optional: unset, it waits in Add Field under the fields */}
           {i.type ? (
-            <ChipSelect id="typeChip" cls="type-chip" label={s.t("chip.type")} value={String(i.type)} onPick={s.setType}
+            <ChipSelect id="typeChip" cls="type-chip" label={s.t("chip.type")} value={String(i.type)} onPick={s.setType} disabled={ro}
               options={[...[...new Set([...s.types, String(i.type)])].map((t): [string, string] => [t, s.typeLabel(t)]), ["", s.t("chip.type_none")]]}>
               <Icon name="tag" size={15} />
               <span className="prop-l">{s.typeLabel(String(i.type))}</span>
@@ -999,7 +1015,7 @@ export function Inspector({ media }: { media?: React.ReactNode } = {}) {
       onScroll={item ? (e) => e.currentTarget.classList.toggle("scrolled", e.currentTarget.scrollTop > 2) : undefined}>
       <div className="idrow">
         <span className="iid">{i.id || ""}</span>
-        {s.canMove && (
+        {s.canMove && !ro && (
           <>
             <span className="crumb-dot" aria-hidden="true">·</span>
             <MovePicker items={[i]} id="projectPick" current={i.project || "inbox"} />

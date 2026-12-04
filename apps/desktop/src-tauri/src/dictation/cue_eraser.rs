@@ -1,7 +1,7 @@
-//! Takes Blurt's own start cue (Peep's peep, `sounds/start.wav`) back out of the microphone's audio — the Mac's
+//! Takes Blurt's own start cue (the fawn's call, `sounds/start.wav`) back out of the microphone's audio — the Mac's
 //! BlurtCore `CueEraser`, ported (docs/design/dictation.md §Sounds, "Start cue out of the take").
 //!
-//! The peep plays when the take's first audio arrives ("talk now", engine.rs `frame`), so on speakers the mic records
+//! The cue plays when the take's first audio arrives ("talk now", engine.rs `frame`), so on speakers the mic records
 //! it: on the Mac it was in 203 of the founder's last 300 kept takes, 0.20 s in, around −30 dBFS. It is in every kept
 //! recording, in the audio a personal model is trained on, and in what the endpointer and the stream hear.
 //!
@@ -502,14 +502,16 @@ mod tests {
         assert_eq!(e.process(vec![0.1; 10]), vec![0.1; 10]);
     }
 
-    /// The bundled peep, read and brought to 16 kHz, then found in a synthetic take the way the app records it.
+    /// The bundled cue (the fawn's call), read and brought to 16 kHz, then found in a synthetic take the way the app
+    /// records it.
     #[test]
-    fn the_bundled_peep_at_the_mic_rate() {
+    fn the_bundled_cue_at_the_mic_rate() {
         let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/sounds/start.wav")).unwrap();
         let c = clip_from_wav(&bytes, 16000).expect("start.wav");
-        // 0.22 s at 48 kHz → 3520 samples at 16 kHz, its level kept (≈ −27 dBFS; the band is 2–4 kHz)
-        assert!(c.len().abs_diff(3520) <= 1, "{}", c.len());
-        assert!((db(&c) + 27.2).abs() < 1.0, "{}", db(&c));
+        // 0.2 s at 48 kHz → 3200 samples at 16 kHz, its level kept (≈ −23 dBFS; the voice is 0.6–2.6 kHz, all of it
+        // under the mic rate's 8 kHz)
+        assert!(c.len().abs_diff(3200) <= 1, "{}", c.len());
+        assert!((db(&c) + 23.3).abs() < 1.0, "{}", db(&c));
         let mut e = CueEraser::new(c.clone(), RATE);
         let mut y = noise(24000, 0.002, 3);
         recorded(&c, 3300, &mut y, 1.0);

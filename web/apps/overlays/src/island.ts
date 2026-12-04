@@ -447,7 +447,9 @@ function ears(): { l: string; r: string } {
   if (S.recording) {
     const r = S.recording;
     // the level: four bars resting at staggered heights in silence, lit with the voice (system.md "Recording ear")
-    let right = r.shots > 0 ? `${ic('snap', 15)}<span class="num">${num(r.shots)}</span>` : r.paused ? '' : `<span class="meter ear-meter" data-meter>${'<i></i>'.repeat(4)}</span>`;
+    let right = r.shots > 0 ? `${ic('snap', 15)}<span class="num">${num(r.shots)}</span>`
+      : r.split_items && !open ? `<span class="ear-split">${esc(t('island.rec.split_badge'))}</span>`
+      : r.paused ? '' : `<span class="meter ear-meter" data-meter>${'<i></i>'.repeat(4)}</span>`;
     // the pen on: its pencil in mint leads the right ear (the Mac's C36), in the meter's place
     if (r.pen && !r.paused) right = `${ic('pencil', 15, 'mint')}${r.shots > 0 ? right : ''}`;
     // paused: the pause bars, not the dot (never colour alone)
@@ -649,7 +651,12 @@ function recBody() {
   // first), Save Video Only a quiet pill beside Finish; the ··· menu keeps the pen and where the take goes
   const bin = `<button class="circle" data-a="rec.discard" aria-label="${esc(t('island.rec.discard_menu'))}" data-tip="${esc(t('island.rec.discard_menu'))}">${ic('trash', 15)}</button>`;
   const vo = `<button class="pillbtn" data-a="rec.videoonly">${esc(t('island.rec.video_only'))}</button>`;
-  return `<div class="rec-body"><div class="controls">${pause}${snap}${bin}<span class="grow"></span>${more}${vo}${fin}</div>${penLine()}</div>`;
+  const splitRow = r.organizes === false ? '' : (() => {
+    const on = !!r.split_items;
+    const toggle = `<button class="split-pill${on ? ' on' : ''}" data-a="rec.split" aria-pressed="${on ? 'true' : 'false'}" data-tip="${esc(t('island.rec.split_items_tip'))}"><i class="split-dot" aria-hidden="true"></i><span>${esc(t('island.rec.split_items'))}</span></button>`;
+    return `<div class="rec-meta"><span class="where">${esc(where)}</span>${toggle}</div>`;
+  })();
+  return `<div class="rec-body"><div class="controls">${pause}${snap}${bin}<span class="grow"></span>${more}${vo}${fin}</div>${penLine()}${splitRow}</div>`;
 }
 
 /** The pen's quiet key line under the controls (the Mac's KeyLine): on — "Pen on · [Esc] Pen off"; off — its key and
@@ -1108,7 +1115,7 @@ function choose(id: string) {
     return render();
   }
   if (id === 'add') {
-    void host.emit(EV.action, { action: 'project.open' });
+    void host.emit(EV.action, { action: 'project.new' });
     closeSwitcher();
     open = false;
     return render();
@@ -1219,6 +1226,12 @@ island.addEventListener('click', (e) => {
     case 'rec.videoonly':
       void host.emit(EV.action, { action: 'videoonly' });
       return;
+    case 'rec.split': {
+      const next = !(S.recording?.split_items);
+      if (S.recording) S.recording = { ...S.recording, split_items: next };
+      void host.emit(EV.action, { action: 'rec.split', split: next });
+      return render();
+    }
     case 'cards.reveal':
       e.stopPropagation();
       // the ear's count: the cards come down and stay; the open island's cards row: the Cards panel
@@ -1260,7 +1273,7 @@ island.addEventListener('click', (e) => {
     default:
       void host.emit(EV.action, { action });
   }
-  if (['open.inbox', 'open.job', 'record', 'snap', 'voice', 'project.open'].includes(action)) {
+  if (['open.inbox', 'open.job', 'record', 'snap', 'voice', 'project.new', 'project.open'].includes(action)) {
     toastNow = null;
     open = false;
     closeSwitcher();

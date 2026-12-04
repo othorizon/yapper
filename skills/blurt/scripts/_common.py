@@ -84,12 +84,34 @@ CONTRACT = 1
 
 
 def ensure_utf8_stdio() -> None:
-    # Windows consoles default to a legacy code page; keep CJK output intact.
-    for s in (sys.stdout, sys.stderr):
+    # Windows consoles default to a legacy code page; keep CJK output and piped input intact.
+    for s in (sys.stdin, sys.stdout, sys.stderr):
         try:
             s.reconfigure(encoding="utf-8")
         except Exception:
             pass
+
+
+def read_stdin_utf8() -> str:
+    """Read piped stdin as UTF-8 (stripping any leading BOM) regardless of Windows console code page."""
+    buf = getattr(sys.stdin, "buffer", None)
+    if buf is not None:
+        return buf.read().decode("utf-8-sig", errors="replace")
+    return sys.stdin.read().lstrip("\ufeff")
+
+
+def replace_atomic(src: Path, dst: Path) -> None:
+    """Replace `dst` with `src`, retrying briefly when a Windows reader holds the target open."""
+    src, dst = Path(src), Path(dst)
+    for attempt in range(20):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == 19:
+                src.unlink(missing_ok=True)
+                raise
+            time.sleep(0.05)
 
 
 ensure_utf8_stdio()
@@ -206,6 +228,52 @@ def probe_duration(video: Path) -> float:
     return float(out or 0)
 
 
+def cut_clip(video: Path, start: float, end: float, out: Path, *, max_width: int = 1280, max_mb: float = 20.0) -> dict:
+    """Cut a compressed, fast-start MP4 clip atomically with a size safeguard (`max_mb`)."""
+    ff = find_tool("ffmpeg")
+    if not ff:
+        raise RuntimeError("ffmpeg not found on PATH")
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    s = max(0.0, float(start))
+    dur = max(0.5, float(end) - s)
+    tmp = out.with_name(f".{out.stem}.{os.getpid()}.tmp.mp4")
+
+    def _run(width: int, crf: int | None = None, v_kbps: int | None = None) -> None:
+        cmd = [
+            ff, "-nostdin", "-loglevel", "error", "-y",
+            "-ss", f"{s:.2f}", "-i", str(video), "-t", f"{dur:.2f}",
+            "-vf", f"scale='min({width},iw)':-2",
+            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+        ]
+        if v_kbps is not None:
+            cmd += ["-b:v", f"{v_kbps}k", "-maxrate", f"{int(v_kbps * 1.25)}k", "-bufsize", f"{int(v_kbps * 2)}k"]
+        else:
+            cmd += ["-crf", str(crf if crf is not None else 30)]
+        cmd += ["-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", str(tmp)]
+        r = subprocess.run(cmd, capture_output=True)
+        if r.returncode:
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError(r.stderr.decode(errors="replace")[-800:] or "ffmpeg clip failed")
+
+    try:
+        if max_mb > 0 and dur > 180.0:
+            v_kbps = max(180, int((max_mb * 8192.0 / dur) * 0.88 - 64))
+            width = min(max_width, 960 if v_kbps < 450 else max_width)
+            _run(width, v_kbps=v_kbps)
+        else:
+            _run(max_width, crf=30)
+            if max_mb > 0 and tmp.stat().st_size > max_mb * (2**20):
+                v_kbps = max(180, int((max_mb * 8192.0 / dur) * 0.85 - 64))
+                width = min(max_width, 960 if v_kbps < 450 else max_width)
+                _run(width, v_kbps=v_kbps)
+        replace_atomic(tmp, out)
+        return {"clip": str(out), "seconds": round(dur, 1), "mb": round(out.stat().st_size / 2**20, 2)}
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def probe_size(video: Path) -> tuple[int, int]:
     out = run([ffmpeg_bin("ffprobe"), "-v", "error", "-select_streams", "v:0",
                "-show_entries", "stream=width,height", "-of", "csv=p=0", str(video)]).stdout.strip()
@@ -254,18 +322,12 @@ def save_json(path: Path, data) -> None:
         os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
         tmp.chmod(0o600)  # an older leftover tmp keeps its mode otherwise
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    for attempt in range(20):  # Windows: replace fails while a reader has the target open
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            if attempt == 19:
-                raise
-            time.sleep(0.05)
+    replace_atomic(tmp, path)
 
 
 def _config_path() -> Path:
-    return Path(os.environ["BLURT_HOME"]) / "config.json" if os.environ.get("BLURT_HOME") else GLOBAL_CONFIG
+    env_home = os.environ.get("YAPPER_HOME") or os.environ.get("BLURT_HOME")
+    return Path(env_home) / "config.json" if env_home else GLOBAL_CONFIG
 
 
 def drop_trailing_commas(text: str) -> str:
@@ -698,15 +760,7 @@ def write_text_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(text, encoding="utf-8", newline="\n")
-    for attempt in range(20):  # Windows: replace fails while a reader has the target open
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            if attempt == 19:
-                tmp.unlink(missing_ok=True)
-                raise
-            time.sleep(0.05)
+    replace_atomic(tmp, path)
 
 
 # ------------------------------------------------------------------ model downloads (transcribe.py / polish.py setup)

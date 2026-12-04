@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { api } from '../api';
 import { t } from '../i18n';
 import { teamApi, type TeamProviders, type TeamSessionStatus } from '../team';
 
@@ -15,12 +16,27 @@ export function TeamLoginGate({
   initialUrl: string;
   onSignedIn: (st: TeamSessionStatus) => void;
 }) {
-  const [serverUrl, setServerUrl] = useState(initialUrl || ENV_DEFAULT_SERVER_URL || 'http://localhost:8080');
+  const [serverUrl, setServerUrl] = useState(initialUrl || ENV_DEFAULT_SERVER_URL || '');
   const [providers, setProviders] = useState<TeamProviders | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [devEmail, setDevEmail] = useState('');
   const [devName, setDevName] = useState('');
+  const cardRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el) return;
+    const syncSize = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height + 48);
+      void api.loginWindow(true, h).catch(() => {});
+    };
+    syncSize();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     if (initialUrl && !serverUrl) setServerUrl(initialUrl);
@@ -77,7 +93,7 @@ export function TeamLoginGate({
 
   return (
     <div className="team-login-gate" data-testid="team-login-gate">
-      <div className="team-login-card">
+      <div className="team-login-card" ref={cardRef}>
         <div className="team-login-brand">
           <img src="/yapper-logo.png" alt="Yapper" width={48} height={48} style={{ borderRadius: 12 }} />
           <div>

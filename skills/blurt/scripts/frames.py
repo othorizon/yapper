@@ -42,7 +42,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _common import die, ffmpeg_bin, fmt_ts, probe_duration, probe_size  # noqa: E402
+from _common import cut_clip, die, ffmpeg_bin, fmt_ts, probe_duration, probe_size  # noqa: E402
 
 SCAN_FPS = 2
 THUMB_W = 192
@@ -298,6 +298,8 @@ def marks(video: Path) -> dict:
         o = {"n": sh.get("n"), "t": None if t is None else round(t, 2), "file": sh.get("file"),
              "marked": sh.get("marked"), "text": sh.get("text"), "said_note": sh.get("said"),
              "has_voice": bool(sh.get("voice")), "ink": len(sh.get("strokes") or [])}
+        if isinstance(sh.get("voice"), str) and sh["voice"]:
+            o["voice"] = sh["voice"]
         if sh.get("kind") in ("issue", "idea", "note", "task"):
             o["kind"] = sh["kind"]  # the type the user gave it in the note bubble: its item's kind
         if t is not None:
@@ -314,8 +316,21 @@ def marks(video: Path) -> dict:
             "said": said(g[0]["t0"], g[-1]["t"])} for m, g in groups.items()]
     ev = load_events(video)
     mk = [{"t": round(e["t"], 2), "said": said(e["t"], e["t"])} for e in ev if e.get("type") == "marker"]
-    sn = [snap({**shots.get(e.get("n"), {}), "n": e.get("n"), "file": shots.get(e.get("n"), {}).get("file", e.get("file"))}, e["t"])
-          for e in ev if e.get("type") == "snap" and not shots.get(e.get("n"), {}).get("deleted")]
+    sn = []
+    seen_snaps: set = set()
+    for e in ev:
+        if e.get("type") != "snap":
+            continue
+        n = e.get("n")
+        sh = shots.get(n, {})
+        if sh.get("deleted"):
+            continue
+        if n is not None:
+            seen_snaps.add(n)
+        sn.append(snap({**sh, "n": n, "file": sh.get("file", e.get("file"))}, e["t"]))
+    for n, sh in sorted(shots.items()):
+        if n not in seen_snaps and not sh.get("deleted"):
+            sn.append(snap(sh, sh.get("t")))
     return {"marks": out, "markers": mk, "snaps": sn}
 
 
@@ -478,6 +493,7 @@ def main():
     cl.add_argument("--to", dest="end", type=float, required=True)
     cl.add_argument("-o", "--out", required=True)
     cl.add_argument("--max-width", type=int, default=1280)
+    cl.add_argument("--max-mb", type=float, default=20.0)
     a = p.parse_args()
     paths = [Path(v) for v in (a.video if isinstance(a.video, list) else [a.video])]
     for v in paths:
@@ -559,15 +575,11 @@ def main():
         im.save(a.out, quality=90)
         print(json.dumps({"frame": a.out, "t": a.at, "size": im.size}))
     elif a.cmd == "clip":
-        Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-        dur = max(0.5, a.end - a.start)
-        r = subprocess.run([ffmpeg_bin(), "-nostdin", "-loglevel", "error", "-y", "-ss", f"{max(0, a.start):.2f}",
-                            "-i", str(video), "-t", f"{dur:.2f}", "-vf", f"scale='min({a.max_width},iw)':-2",
-                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p",
-                            "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", a.out], capture_output=True)
-        if r.returncode:
-            die(r.stderr.decode(errors="replace")[-800:])
-        print(json.dumps({"clip": a.out, "seconds": round(dur, 1), "mb": round(Path(a.out).stat().st_size / 2**20, 2)}))
+        try:
+            info = cut_clip(video, a.start, a.end, Path(a.out), max_width=a.max_width, max_mb=a.max_mb)
+        except RuntimeError as e:
+            die(str(e))
+        print(json.dumps(info))
 
 
 if __name__ == "__main__":

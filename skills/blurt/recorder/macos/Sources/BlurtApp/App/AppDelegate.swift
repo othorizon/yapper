@@ -698,6 +698,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func takeEnded(_ code: Int32, _ event: [String: Any]) {
         let videoOnly = rec?.videoOnly ?? false
+        let splitItems = rec?.splitItems ?? (recordConfig()["split_items"] as? Bool ?? false)
         rec = nil
         busy = false
         picker = nil
@@ -731,6 +732,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let e = event["ended_early"] { m["ended_early"] = e }
         // Save Video Only (BA-66): kept, not handed to an agent — the skill can still organize it later
         if videoOnly { m["video_only"] = true }
+        m["organize"] = ["split": splitItems]
         if let d = try? JSONSerialization.data(withJSONObject: m, options: [.prettyPrinted, .sortedKeys]) {
             if (try? d.write(to: dir.appendingPathComponent("meta.json"), options: .atomic)) != nil {
                 try? FileManager.default.removeItem(at: dir.appendingPathComponent(".recording-pending"))

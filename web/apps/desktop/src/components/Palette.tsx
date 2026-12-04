@@ -18,6 +18,7 @@ export interface PaletteEntry {
   hint?: string;
   section?: 'selected' | 'capture' | 'go';
   pinned?: boolean;
+  disabled?: boolean;
   run: () => void;
 }
 
@@ -101,7 +102,7 @@ export function Palette({ entries, chip, onClose, onItem }: {
     }
   }, [rows]);
   const run = (r: Row | undefined) => {
-    if (!r || 'header' in r) return;
+    if (!r || 'header' in r || ('entry' in r && r.entry.disabled)) return;
     onClose();
     if ('item' in r) onItem(r.item);
     else r.entry.run();
@@ -150,11 +151,20 @@ export function Palette({ entries, chip, onClose, onItem }: {
             'header' in r ? (
               <li key={`h${i}`} className="mw-pal-head" role="presentation">{r.header}</li>
             ) : (
-              <li key={'item' in r ? r.item.uid : r.entry.id} role="option" aria-selected={i === cur} className={i === cur ? 'sel' : ''} onMouseMove={(e) => {
-                if (!moved.current && !(e.movementX || e.movementY)) return;
-                moved.current = true;
-                if (ix !== i) setIx(i);
-              }} onClick={() => run(r)}>
+              <li
+                key={'item' in r ? r.item.uid : r.entry.id}
+                role="option"
+                aria-selected={i === cur}
+                aria-disabled={'entry' in r && r.entry.disabled ? true : undefined}
+                className={`${i === cur ? 'sel' : ''}${'entry' in r && r.entry.disabled ? ' disabled' : ''}`.trim()}
+                style={'entry' in r && r.entry.disabled ? { opacity: 0.45, cursor: 'default' } : undefined}
+                onMouseMove={(e) => {
+                  if (!moved.current && !(e.movementX || e.movementY)) return;
+                  moved.current = true;
+                  if (ix !== i) setIx(i);
+                }}
+                onClick={() => run(r)}
+              >
                 {'item' in r ? (
                   <>
                     <KindIcon kind={r.item.kind} size={16} />
@@ -177,7 +187,9 @@ export function Palette({ entries, chip, onClose, onItem }: {
         </ul>
         <div className="mw-pal-foot">
           <span className="dim small mw-pal-hint">{hint}</span>
-          <span className="dim small"><kbd>Enter</kbd> {chosen && 'item' in chosen ? t('main.palette.footer.open') : t('main.palette.footer.run')}</span>
+          {!(chosen && 'entry' in chosen && chosen.entry.disabled) && (
+            <span className="dim small"><kbd>Enter</kbd> {chosen && 'item' in chosen ? t('main.palette.footer.open') : t('main.palette.footer.run')}</span>
+          )}
           <span className="dim small"><kbd>Esc</kbd> {t('main.palette.footer.close')}</span>
         </div>
       </div>

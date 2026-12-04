@@ -13,7 +13,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Icon, type IconName } from '@blurt/icons';
 import { api, onStorageMove, type AppStatus, type LocationCheck, type MoveProgress, type Settings, type StorageLocation, type StorageScan } from '../api';
 import { i18n, plural, t } from '../i18n';
-import { Group, Line, Page, Popup, Row, S, Switch } from '../settings/kit';
+import { Group, Line, Page, Popup, Row, S, Switch, Toggle } from '../settings/kit';
 import { teamApi, type TeamSessionStatus, type TeamSyncSnapshot } from '../team';
 import { revealLabel } from '../reveal';
 
@@ -286,6 +286,14 @@ export function StoragePane({
             {syncing ? t('team.storage.syncing') : t('team.storage.sync_now')}
           </button>
         </Row>
+        <Toggle
+          id="storage.cloud_archive_video"
+          on={(cfg.storage?.oss?.archive_original_video ?? true) !== false}
+          set={(v) => {
+            const curOss = (cfg.storage?.oss ?? {}) as Record<string, unknown>;
+            void save({ storage: { oss: { ...curOss, archive_original_video: v } } });
+          }}
+        />
       </Group>
       <LocationGroup onToast={onToast} />
       <Group id="storage.recordings" accessory={scan ? <span className="st-size">{size(recBytes)}</span> : undefined}>

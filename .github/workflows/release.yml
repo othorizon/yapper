@@ -141,6 +141,33 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          VERSION="${{ inputs.version }}"
+          if [ -z "$VERSION" ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          fi
+          if [ -z "$VERSION" ]; then
+            VERSION=$(python3 -c "import plistlib; print(plistlib.load(open('skills/blurt/recorder/macos/Info.plist','rb'))['CFBundleShortVersionString'])")
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Building Yapper Windows $VERSION"
+      - name: Stamp Windows version
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          python3 - "$VERSION" <<'PY'
+          import json, re, sys
+          ver = sys.argv[1].lstrip("v")
+          conf_p = "apps/desktop/src-tauri/tauri.conf.json"
+          conf = json.loads(open(conf_p, encoding="utf-8").read())
+          conf["version"] = ver
+          open(conf_p, "w", encoding="utf-8").write(json.dumps(conf, ensure_ascii=False, indent=2) + "\n")
+          cargo_p = "apps/desktop/src-tauri/Cargo.toml"
+          cargo = open(cargo_p, encoding="utf-8").read()
+          cargo = re.sub(r'(\[package\][\s\S]*?^version\s*=\s*)"[^"]+"', rf'\1"{ver}"', cargo, count=1, flags=re.M)
+          open(cargo_p, "w", encoding="utf-8").write(cargo)
+          PY
       - uses: pnpm/action-setup@v4
         with:
           version: 10.22.0
@@ -155,9 +182,13 @@ jobs:
             crates/blurt-remote
 
       - name: Install JS deps and build frontend
+        env:
+          YAPPER_DEFAULT_SERVER_URL: ${{ vars.YAPPER_DEFAULT_SERVER_URL }}
+          VITE_YAPPER_SERVER_URL: ${{ vars.YAPPER_DEFAULT_SERVER_URL }}
         run: |
           pnpm -C web install --no-frozen-lockfile
           pnpm -C apps/desktop install --no-frozen-lockfile
+          pnpm -C web --filter @blurt/review build
           pnpm -C web --filter @blurt/overlays build
           pnpm -C web --filter @blurt/desktop build
 
@@ -170,6 +201,9 @@ jobs:
 
       - name: Build Windows installers (NSIS + MSI)
         working-directory: apps/desktop
+        env:
+          YAPPER_DEFAULT_SERVER_URL: ${{ vars.YAPPER_DEFAULT_SERVER_URL }}
+          VITE_YAPPER_SERVER_URL: ${{ vars.YAPPER_DEFAULT_SERVER_URL }}
         run: pnpm tauri build --bundles nsis,msi
 
       - name: Collect installers and SHA-256 checksums

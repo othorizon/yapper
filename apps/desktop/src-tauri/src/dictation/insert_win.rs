@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HGLOBAL, HWND};
+use windows::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
@@ -194,7 +194,17 @@ unsafe fn file_icon_png(path: &str) -> Option<Vec<u8>> {
     // some came back empty when they raced)
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { windows::Win32::System::Com::CoUninitialize() };
+            }
+        }
+    }
+    let _com = ComGuard(
+        windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED).is_ok(),
+    );
     let w: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
     let mut info = SHFILEINFOW::default();
     let r = SHGetFileInfoW(windows::core::PCWSTR(w.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut info),
@@ -387,8 +397,11 @@ pub fn save() -> Saved {
             let Ok(h) = GetClipboardData(f) else { continue };
             let g = HGLOBAL(h.0);
             let size = GlobalSize(g);
+            if size == 0 {
+                continue;
+            }
             let p = GlobalLock(g);
-            if p.is_null() || size == 0 {
+            if p.is_null() {
                 continue;
             }
             items.push((f, std::slice::from_raw_parts(p as *const u8, size).to_vec()));
@@ -413,6 +426,7 @@ fn put(items: &[(u32, Vec<u8>)]) -> bool {
             };
             let p = GlobalLock(g);
             if p.is_null() {
+                let _ = GlobalFree(Some(g));
                 ok = false;
                 continue;
             }
@@ -420,6 +434,7 @@ fn put(items: &[(u32, Vec<u8>)]) -> bool {
             let _ = GlobalUnlock(g);
             // the clipboard owns the memory once SetClipboardData succeeds
             if SetClipboardData(*f, Some(HANDLE(g.0))).is_err() {
+                let _ = GlobalFree(Some(g));
                 ok = false;
             }
         }

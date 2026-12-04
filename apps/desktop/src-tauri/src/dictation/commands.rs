@@ -80,9 +80,68 @@ fn remember_models(v: &Value) {
     *MODELS.lock().unwrap() = Some(v.clone());
 }
 
-/// Ask `dictation-models` (a `uv run`, ~1 s) and remember whether a dictation can run. The cloud speech keys go with
-/// it (a cloud model is ready only with its key: cloud.rs `speech_env`).
+/// Pure Team Cloud `dictation_models` payload built directly in Rust (no `uv` / `transcribe.py` required).
+pub fn team_dictation_models(defaults: &crate::team_auth::TeamModelDefaults) -> Value {
+    let asr_model = if defaults.asr.trim().is_empty() {
+        "qwen3-asr-flash"
+    } else {
+        defaults.asr.trim()
+    };
+    json!({
+        "ok": true,
+        "configured": Value::Null,
+        "configured_installed": false,
+        "recommended": "qwen3-asr-flash",
+        "selected": "qwen3-asr-flash",
+        "selected_installed": true,
+        "selected_cloud": true,
+        "weak": false,
+        "cloud_allowed": true,
+        "ready": true,
+        "missing": [],
+        "vad": true,
+        "models": [
+            {
+                "id": "qwen3-asr-flash",
+                "name": asr_model,
+                "backend": "dashscope",
+                "size_mb": 0,
+                "ram_mb": 0,
+                "installed": true,
+                "files": true,
+                "builtin": false,
+                "vocab": "context",
+                "recommended": true,
+                "fits": true
+            }
+        ],
+        "downloading": Value::Null,
+        "dashscope_model": asr_model,
+        "free_mb": free_mb(&crate::paths::blurt_home().join("models")),
+    })
+}
+
+/// Sync in-memory `READY` / `MODELS` immediately when Team Cloud auth state changes.
+pub fn sync_team_ready() {
+    if let Some((_, _, defaults, _)) = crate::team_auth::current_credentials() {
+        let v = team_dictation_models(&defaults);
+        remember_models(&v);
+    } else {
+        *READY.lock().unwrap() = None;
+        *MODELS.lock().unwrap() = None;
+    }
+    #[cfg(dict)]
+    super::engine::sync_keys_active();
+}
+
+/// Ask `dictation-models` (a `uv run`, ~1 s) and remember whether a dictation can run. In Team Cloud mode,
+/// native Rust ASR handles dictation directly with zero `uv` / Python startup cost.
 pub fn refresh_ready(runner: &crate::scripts::Runner) {
+    if let Some((_, _, defaults, _)) = crate::team_auth::current_credentials() {
+        let v = team_dictation_models(&defaults);
+        remember_models(&v);
+        return;
+    }
     if let Ok(v) = runner.run_env(
         "transcribe.py",
         &["dictation-models".into()],
@@ -146,6 +205,11 @@ fn clean_partial(dir: &std::path::Path) {
 
 #[tauri::command(async)]
 pub fn dictation_models(state: tauri::State<'_, AppState>) -> R<Value> {
+    if let Some((_, _, defaults, _)) = crate::team_auth::current_credentials() {
+        let v = team_dictation_models(&defaults);
+        remember_models(&v);
+        return Ok(v);
+    }
     let mut v = state
         .runner()
         .run_env(
@@ -168,6 +232,9 @@ pub fn dictation_models(state: tauri::State<'_, AppState>) -> R<Value> {
 /// it; the Mac's CloudSpeech.saveDashScope. The speech server holds the model it started with: it restarts.
 #[tauri::command]
 pub fn dictation_dashscope_model(model: Option<String>) -> R<()> {
+    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+        return Ok(());
+    }
     let m = model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty() && m != "qwen3-asr-flash");
     settings::update(|cfg| {
         if cfg.get("asr").and_then(Value::as_object).is_none() {
@@ -192,6 +259,9 @@ pub fn dictation_dashscope_model(model: Option<String>) -> R<()> {
 /// Start downloading a speech model; progress arrives as `model-download` events {id, done_mb, total_mb, state}.
 #[tauri::command]
 pub fn model_download(app: AppHandle, id: String) -> R<()> {
+    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+        return Err("Models are managed by your team".into());
+    }
     // the size Download… promised (the catalogue's size_mb): the bar counts up to it even when the archive itself is
     // smaller, so "x / y" never names a second size (the Mac's max(p.total, sizeMB))
     let promised = MODELS
@@ -323,6 +393,9 @@ pub fn model_download(app: AppHandle, id: String) -> R<()> {
 /// Use this model for dictation (None: Automatic).
 #[tauri::command]
 pub fn dictation_use(id: Option<String>) -> R<()> {
+    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+        return Ok(());
+    }
     // the merge is two levels deep: record.dictation as a whole, or its other settings (key, mode, …) would go
     let mut d = settings::read_config()
         .pointer("/record/dictation")

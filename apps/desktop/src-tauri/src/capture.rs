@@ -45,6 +45,7 @@ pub mod portal_linux;
 mod organize;
 
 struct Take {
+    app: AppHandle,
     session: PathBuf,
     project: Option<String>,
     job: Arc<JobWriter>,
@@ -59,6 +60,8 @@ struct Take {
     countdown: bool,
     /// Save Video Only: kept, not organized (the Mac's Recorder.videoOnly)
     video_only: bool,
+    /// Per-take split-items toggle (defaults to config `/record/split_items`, false = single item)
+    split_items: bool,
     /// Start Over: once this take is discarded, the same area again
     restart: bool,
     /// the pen is latched (its key / the ··· menu; the Mac's ⌥D): on while not paused
@@ -205,7 +208,14 @@ impl Capture {
             // the 3-2-1 before a take: the take exists (Finish / Discard cancel it) but nothing is recorded yet
             "countdown": take.as_ref().is_some_and(|t| t.countdown),
             "pen": take.as_ref().is_some_and(|t| t.pen),
+            "split_items": take.as_ref().is_some_and(|t| t.split_items),
         })
+    }
+
+    pub fn set_split(&self, split: bool) {
+        if let Some(t) = self.take.lock().unwrap().as_mut() {
+            t.split_items = split;
+        }
     }
 
     pub fn recording(&self) -> bool {
@@ -214,15 +224,20 @@ impl Capture {
 
     pub fn control(&self, c: Control) -> Result<(), String> {
         let h = self.handle.lock().unwrap().clone().ok_or("not recording")?;
+        let mut commit_target: Option<(AppHandle, PathBuf)> = None;
         if matches!(c, Control::Stop | Control::VideoOnly | Control::Discard) {
             if let Some(t) = self.take.lock().unwrap().as_mut() {
                 t.video_only |= c == Control::VideoOnly;
+                commit_target = Some((t.app.clone(), t.session.clone()));
                 // what the PC played is complete before record.py reads it
                 #[cfg(windows)]
                 if let Some(l) = t.system.take() {
                     l.stop();
                 }
             }
+        }
+        if let Some((app, session)) = commit_target {
+            snap::commit_for_take(&app, &session);
         }
         let r = h.lock().unwrap().send(c.verb());
         r.map_err(|e| e.to_string())
@@ -388,6 +403,7 @@ impl Capture {
         let (app_ev, app_done, sdir2) = (app.clone(), app.clone(), sdir.clone());
         // the take exists before the recorder does: its first status line ("started") must find it
         *self.take.lock().unwrap() = Some(Take {
+            app: app.clone(),
             session: session.clone(),
             project,
             job: job.clone(),
@@ -398,6 +414,7 @@ impl Capture {
             region,
             countdown: opts.countdown.is_some_and(|n| n > 0),
             video_only: false,
+            split_items: settings::read_config().pointer("/record/split_items").and_then(Value::as_bool).unwrap_or(false),
             restart: false,
             pen: false,
             #[cfg(windows)]
@@ -739,6 +756,37 @@ fn finished(app: &AppHandle, session: &str, res: Result<StatusEvent, blurt_captu
     island::refresh(app);
     match v["ev"].as_str() {
         Some("stopped") => {
+            // Wait for any in-take snap note bubble / voice note to commit & settle into shots.jsonl before sync/organize.
+            snap::wait_take_settled(app, Path::new(session), Duration::from_secs(8));
+            // Persist per-take organize.split into meta.json before organizing starts.
+            let split_items = take.as_ref().map(|t| t.split_items).unwrap_or_else(|| {
+                settings::read_config().pointer("/record/split_items").and_then(Value::as_bool).unwrap_or(false)
+            });
+            let meta_path = Path::new(session).join("meta.json");
+            let mut m = settings::read_json(&meta_path)
+                .filter(|v| v.is_object())
+                .unwrap_or_else(|| json!({}));
+            if let Some(obj) = m.as_object_mut() {
+                let mut org = obj
+                    .get("organize")
+                    .filter(|v| v.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                if let Some(org_obj) = org.as_object_mut() {
+                    org_obj.insert("split".into(), json!(split_items));
+                }
+                obj.insert("organize".into(), org);
+                if let Ok(s) = serde_json::to_string_pretty(&m) {
+                    let tmp = meta_path.with_extension("json.tmp");
+                    if std::fs::write(&tmp, &s).is_ok() {
+                        if std::fs::rename(&tmp, &meta_path).is_err() {
+                            let _ = std::fs::write(&meta_path, &s);
+                            let _ = std::fs::remove_file(&tmp);
+                        }
+                    }
+                }
+            }
+            crate::team_oss::trigger_sync(app);
             // the take's end in the ears (the Mac's RecordingDone: ✓ and its length); an island without it ignores it
             island::send(app, json!({"op": "rec_done", "length": clock(duration)}));
             chrome::sound(app, "rec-done");
@@ -932,8 +980,24 @@ pub(crate) fn file_now(app: &AppHandle, session: &Path, ns: Vec<u64>, project: &
         let reg = Registry::load();
         let entry = (project != "inbox").then(|| reg.project(&project).cloned()).flatten();
         let name = organize::name(Some(&project));
-        if entry.as_ref().is_some_and(|p| !p["path"].as_str().is_some_and(|x| Path::new(x).is_dir())) {
-            return kept_as_cards(&app, &session, &ns, &project, &name);
+        if entry.as_ref().is_some_and(|p| p["permission"].as_str() == Some("read")) {
+            island::refresh_cards(&app);
+            island::send(&app, json!({"op": "toast", "kind": "capture", "msg": "snap.file_failed", "ms": 6000, "mark": "warning"}));
+            return;
+        }
+        if let Some(p) = entry.as_ref() {
+            let is_cloud = p["cloud"].as_bool().unwrap_or(false);
+            let path_ok = p["path"].as_str().is_some_and(|x| {
+                if is_cloud {
+                    let _ = std::fs::create_dir_all(Path::new(x).join(".blurt"));
+                    true
+                } else {
+                    Path::new(x).is_dir()
+                }
+            });
+            if !path_ok {
+                return kept_as_cards(&app, &session, &ns, &project, &name);
+            }
         }
         if let Some(by) = by {
             for n in &ns {
@@ -1008,14 +1072,16 @@ fn refile_items(app: &AppHandle, from: &str, uids: &str, to: &str) {
     }
     let (app, from, uids, to) = (app.clone(), from.to_string(), uids.to_string(), to.to_string());
     std::thread::spawn(move || {
+        let uids_vec: Vec<String> = uids.split(',').filter(|u| !u.is_empty()).map(str::to_owned).collect();
         let mut args = vec!["move".to_string()];
-        args.extend(uids.split(',').filter(|u| !u.is_empty()).map(str::to_owned));
+        args.extend(uids_vec.iter().cloned());
         args.extend(["--project".into(), to.clone(), "--from".into(), from.clone()]);
         if app.state::<AppState>().runner().run("items.py", &args, None, Duration::from_secs(60)).is_err() {
             island::send(&app, json!({"op": "toast", "kind": "capture", "msg": "rec.move_failed", "ms": 6000, "mark": "warning"}));
             return;
         }
         crate::items::bump();
+        crate::team_sync::enqueue_sync(&app, &uids_vec);
         island::send(&app, json!({"op": "toast", "kind": "capture", "msg": "rec.moved", "vars": {"project": organize::name(Some(&to))},
             "key": "refile.items", "ms": 6000, "mark": "check", "project": to,
             "action": {"a": format!("rec.move:{from}|items:{to}|{uids}"), "label": "island.undo"}}));
@@ -1045,7 +1111,10 @@ pub fn voice_start(app: &AppHandle, hold: bool) {
         return;
     }
     let reg = Registry::load();
-    let (project, session) = projects::shots_session(&reg);
+    let (mut project, session) = projects::shots_session(&reg);
+    if project.is_none() && crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+        project = Some("inbox".into());
+    }
     *cap.voice.lock().unwrap() = Some(Voice { stdin: None, started: Instant::now(), hold });
     let job = Arc::new(JobWriter::new("voice", project.as_deref(), Some(&session), None, None, &["listen", "transcribe", "file"]));
     job.step("listen", "running", None);
@@ -1152,7 +1221,10 @@ pub fn voice_start(app: &AppHandle, hold: bool) {
     }
     let runner = app.state::<AppState>().runner();
     let reg = Registry::load();
-    let (project, session) = projects::shots_session(&reg);
+    let (mut project, session) = projects::shots_session(&reg);
+    if project.is_none() && crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+        project = Some("inbox".into());
+    }
     let cfg = settings::read_config();
     let silence = cfg.pointer("/record/voice/silence_ms").and_then(Value::as_u64).unwrap_or(1500);
     let mut args = vec!["voice".to_string(), scripts::s(&session), "--silence-ms".into(), silence.to_string(), "--max".into(), "120".into()];
@@ -1212,11 +1284,30 @@ pub fn voice_start(app: &AppHandle, hold: bool) {
         job.set_captures(&[n]);
         let wav = session.join(d["file"].as_str().unwrap_or(""));
         let runner = app.state::<AppState>().runner();
-        let said = runner
-            .run("transcribe.py", &["note".into(), scripts::s(&wav), "--language".into(), "auto".into()], None, Duration::from_secs(120))
-            .ok()
-            .and_then(|r| r["text"].as_str().map(str::to_owned))
-            .filter(|t| !t.trim().is_empty());
+        let said = if crate::team_auth::current_credentials().is_some() {
+            #[cfg(dict)]
+            {
+                let tid = format!(
+                    "v-{}-{n:03}",
+                    session.file_name().and_then(|s| s.to_str()).unwrap_or("note")
+                );
+                let ctx = crate::dictation::team_asr::Context {
+                    take_id: Some(tid),
+                    ..Default::default()
+                };
+                crate::dictation::team_asr::transcribe(&wav, Some("voice_memo"), &ctx, None)
+                    .ok()
+                    .filter(|t| !t.trim().is_empty())
+            }
+            #[cfg(not(dict))]
+            None
+        } else {
+            runner
+                .run("transcribe.py", &["note".into(), scripts::s(&wav), "--language".into(), "auto".into()], None, Duration::from_secs(120))
+                .ok()
+                .and_then(|r| r["text"].as_str().map(str::to_owned))
+                .filter(|t| !t.trim().is_empty())
+        };
         if let Some(t) = &said {
             append_line(&session, &json!({"n": n, "said": t}));
         }
@@ -1241,6 +1332,12 @@ pub fn voice_stop(app: &AppHandle, cancel: bool) {
         let _ = stdin.write_all(if cancel { b"cancel\n" } else { b"stop\n" });
         let _ = stdin.flush();
     }
+}
+
+/// Sign-out cleanup: stop any running screen recording or voice note without filing items.
+pub fn cancel_if_active(app: &AppHandle) {
+    voice_stop(app, true);
+    let _ = app.state::<AppState>().capture.control(Control::Discard);
 }
 
 /// The push-to-talk key went up: ends a held note (a quick press keeps listening until silence).
@@ -1304,9 +1401,7 @@ pub fn load_card_values() -> Vec<Value> {
     open_shots_batches().iter().flat_map(|s| card_lines(s)).filter(|l| l.taken.is_none()).map(|l| l.to_json()).collect()
 }
 
-/// One batch's unfiled, undeleted captures with when each was dragged out into another app (`taken`, epoch seconds;
-/// None: it hangs) — the Mac's Recently Taken; captures.py skips a taken one too.
-pub fn card_lines(session: &Path) -> Vec<CardLine> {
+fn fold_shots(session: &Path) -> std::collections::BTreeMap<u64, serde_json::Map<String, Value>> {
     let raw = std::fs::read_to_string(session.join("shots.jsonl")).unwrap_or_default();
     let mut by_n: std::collections::BTreeMap<u64, serde_json::Map<String, Value>> = Default::default();
     for line in raw.lines() {
@@ -1317,7 +1412,36 @@ pub fn card_lines(session: &Path) -> Vec<CardLine> {
             e.insert(k, v);
         }
     }
-    by_n.into_iter()
+    by_n
+}
+
+pub fn raw_card_entries(session: &Path) -> Vec<(u64, serde_json::Map<String, Value>)> {
+    fold_shots(session)
+        .into_iter()
+        .filter(|(n, m)| {
+            m.get("deleted") != Some(&Value::Bool(true))
+                && m.get("project").is_none_or(Value::is_null)
+                && m.get("taken").is_none_or(Value::is_null)
+                && !snap::noting(session, *n)
+        })
+        .collect()
+}
+
+pub fn mark_cards_assigned(session: &Path, ns: &[u64], project: &str, by: &str) {
+    for n in ns {
+        append_line(session, &json!({"n": n, "project": project, "assigned_by": by}));
+    }
+}
+
+pub(crate) fn project_name(project: Option<&str>) -> String {
+    organize::name(project)
+}
+
+/// One batch's unfiled, undeleted captures with when each was dragged out into another app (`taken`, epoch seconds;
+/// None: it hangs) — the Mac's Recently Taken; captures.py skips a taken one too.
+pub fn card_lines(session: &Path) -> Vec<CardLine> {
+    fold_shots(session)
+        .into_iter()
         .filter(|(_, m)| m.get("deleted") != Some(&Value::Bool(true)) && m.get("project").is_none_or(Value::is_null))
         // a snap whose note is still open is no card yet (it flies in when the note is done)
         .filter(|(n, _)| !snap::noting(session, *n))

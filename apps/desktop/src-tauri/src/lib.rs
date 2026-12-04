@@ -182,6 +182,10 @@ pub fn handle_url(app: &AppHandle, raw: &str) {
     if !matches!(url.scheme(), "yapper" | "yapper-app" | "blurt") {
         return;
     }
+    if !team_auth::is_signed_in() {
+        show_main(app);
+        return;
+    }
     let host = url.host_str().unwrap_or("").to_string();
     let rest = percent_decode(url.path().trim_start_matches('/'));
     match host.as_str() {
@@ -765,12 +769,9 @@ fn agents_detect(state: tauri::State<'_, AppState>, login: Option<bool>, ids: Op
     agents::detect_fresh(&state.runner(), login.unwrap_or(true), ids.as_deref(), fresh.unwrap_or(false))
 }
 
-/// An agent can organise recordings in the background now (Team Cloud always organizes on server; local fallback uses agents::ready).
+/// Can a local agent organise recordings in the background now (the window's Retry / Organize / Set Up an Agent…).
 #[tauri::command(async)]
 fn agents_ready(state: tauri::State<'_, AppState>) -> R<bool> {
-    if team_auth::is_signed_in() && !team_auth::gate_bypassed() {
-        return Ok(true);
-    }
     agents::ready(&state.runner())
 }
 
@@ -787,14 +788,19 @@ async fn handoff_create(app: AppHandle, state: tauri::State<'_, AppState>, uids:
                     return Err(format!("sync_failed: {err}"));
                 }
                 team_sync::SyncState::Syncing => {
-                    return Err("sync_pending: Items are still syncing to the cloud.".into());
+                    return Err(crate::l10n::t("team.handoff.blocked.syncing"));
                 }
             }
         }
         let lang = if l10n::lang().starts_with("zh") { "zh" } else { "en" };
-        let res = team_cloud::create_handoff(&uids, lang, true, None)
-            .await
-            .map_err(|e| e.message)?;
+        let res = team_cloud::create_handoff(&uids, lang, true, None).await.map_err(|e| {
+            app_log::error("handoff", &format!("create_handoff failed ({}): {}", e.code, e.message));
+            if e.code == "attachments_not_ready" {
+                crate::l10n::t("team.handoff.blocked.syncing")
+            } else {
+                e.message
+            }
+        })?;
         let text = if want_full {
             res["full"].as_str().or_else(|| res["instruction"].as_str()).unwrap_or("")
         } else {
@@ -806,6 +812,7 @@ async fn handoff_create(app: AppHandle, state: tauri::State<'_, AppState>, uids:
         team_sync::pull_now(&app, false);
         return Ok(json!({
             "id": res["handoff_id"].as_str().or_else(|| res["id"].as_str()).unwrap_or(""),
+            "path": "",
             "url": res["url"].as_str().unwrap_or(""),
             "text": text,
             "instruction": res["instruction"].as_str().unwrap_or(""),
@@ -824,6 +831,108 @@ async fn handoff_create(app: AppHandle, state: tauri::State<'_, AppState>, uids:
     Ok(r)
 }
 
+/// Organize hanging cards across `batches` via Team Server Cloud Organize (`POST /api/v1/organize/jobs`).
+/// Returns `true` if at least one matching card was dispatched to cloud organize.
+pub(crate) fn organize_cards_in_cloud(
+    app: &AppHandle,
+    batches: Vec<(std::path::PathBuf, Option<Vec<u64>>)>,
+    project: Option<String>,
+) -> bool {
+    let mut cards: Vec<Value> = Vec::new();
+    let mut assigned: Vec<(std::path::PathBuf, Vec<u64>)> = Vec::new();
+    for (session_path, wanted_opt) in batches {
+        let wanted: Option<std::collections::HashSet<u64>> =
+            wanted_opt.filter(|v| !v.is_empty()).map(|v| v.into_iter().collect());
+        let mut matched_ns = Vec::new();
+        for (n, m) in capture::raw_card_entries(&session_path) {
+            if wanted.as_ref().is_some_and(|w| !w.contains(&n)) {
+                continue;
+            }
+            matched_ns.push(n);
+            let pick = |key: &str| {
+                m.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(|s| {
+                    let p = std::path::Path::new(s);
+                    if p.is_absolute() {
+                        s.to_string()
+                    } else {
+                        session_path.join(s).to_string_lossy().into_owned()
+                    }
+                })
+            };
+            let mut card = json!({
+                "type": m.get("type").and_then(Value::as_str).unwrap_or("shot"),
+                "text": m.get("text").and_then(Value::as_str).unwrap_or(""),
+                "said": m.get("said").and_then(Value::as_str).unwrap_or(""),
+                "kind": m.get("kind").and_then(Value::as_str).unwrap_or(""),
+                "marked": pick("marked"),
+                "image": pick("file"),
+                "voice": pick("voice"),
+            });
+            if let Some(t) = m.get("t").and_then(Value::as_f64) {
+                card["t"] = json!(t);
+            }
+            if let Some(r) = m.get("ref").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                card["ref"] = json!(r);
+            }
+            cards.push(card);
+        }
+        if !matched_ns.is_empty() {
+            assigned.push((session_path, matched_ns));
+        }
+    }
+    if cards.is_empty() {
+        return false;
+    }
+
+    let proj_name = capture::project_name(project.as_deref());
+    island::send(
+        app,
+        json!({
+            "op": "toast",
+            "kind": "capture",
+            "msg": "rec.organizing",
+            "vars": {"project": proj_name},
+            "key": "cloud-organize",
+            "mark": "spinner",
+            "ms": 30000,
+        }),
+    );
+
+    let h = app.clone();
+    let proj = project;
+    let lang = if l10n::lang().starts_with("zh") { "zh" } else { "en" }.to_string();
+    tauri::async_runtime::spawn(async move {
+        match team_sync::organize_cards_cloud(&h, cards, proj.as_deref(), &lang).await {
+            Ok(ids) => {
+                let target_proj = proj.as_deref().unwrap_or("inbox");
+                for (sess, ns) in &assigned {
+                    capture::mark_cards_assigned(sess, ns, target_proj, "ai");
+                }
+                items::bump();
+                island::refresh_cards(&h);
+                island::refresh(&h);
+                let _ = h.emit("index://changed", json!({}));
+                let msg = if ids.is_empty() { "island.toast.organized_none" } else { "island.toast.organized" };
+                island::send(
+                    &h,
+                    json!({"op": "toast", "kind": "capture", "msg": msg, "key": "cloud-organize", "ms": 5000, "mark": "check"}),
+                );
+            }
+            Err(e) => {
+                app_log::error("cloud-organize", &format!("organize cards failed: {e}"));
+                island::refresh_cards(&h);
+                island::refresh(&h);
+                island::send(
+                    &h,
+                    json!({"op": "toast", "kind": "capture", "msg": "snap.file_failed", "key": "cloud-organize", "ms": 6000, "mark": "warning"}),
+                );
+            }
+        }
+    });
+    island::refresh_cards(app);
+    true
+}
+
 /// K7 / Team Cloud Organize: file captures into a chosen project immediately (`captures.py file`),
 /// or organize hanging cards via Team Server (`POST /api/v1/organize/jobs`) when signed in.
 #[tauri::command(async)]
@@ -836,53 +945,7 @@ fn process_captures(app: AppHandle, session: String, captures: Option<Vec<u64>>,
     }
     if team_auth::is_signed_in() && !team_auth::gate_bypassed() {
         let session_path = std::path::PathBuf::from(&session);
-        let wanted: Option<std::collections::HashSet<u64>> = captures.as_ref().map(|v| v.iter().copied().collect());
-        let cards: Vec<Value> = capture::card_lines(&session_path)
-            .into_iter()
-            .filter(|l| wanted.as_ref().is_none_or(|w| w.contains(&u64::from(l.card.n))))
-            .map(|l| {
-                let v = l.to_json();
-                let dir = &session_path;
-                let pick = |key: &str| {
-                    v.get(key)
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(|s| {
-                            let p = std::path::Path::new(s);
-                            if p.is_absolute() {
-                                s.to_string()
-                            } else {
-                                dir.join(s).to_string_lossy().into_owned()
-                            }
-                        })
-                };
-                json!({
-                    "type": if v["kind"].as_str() == Some("voice") { "voice" } else { "shot" },
-                    "text": v["note"].as_str().or_else(|| v["text"].as_str()).unwrap_or(""),
-                    "said": v["said"].as_str().unwrap_or(""),
-                    "kind": v["item_kind"].as_str().unwrap_or(""),
-                    "marked": pick("marked"),
-                    "image": pick("image").or_else(|| pick("file")),
-                    "voice": pick("audio").or_else(|| pick("voice")),
-                })
-            })
-            .collect();
-        if !cards.is_empty() {
-            let h = app.clone();
-            let proj = project.clone();
-            let lang = if l10n::lang().starts_with("zh") { "zh" } else { "en" }.to_string();
-            tauri::async_runtime::spawn(async move {
-                match team_sync::organize_cards_cloud(&h, cards, proj.as_deref(), &lang).await {
-                    Ok(_) => {
-                        island::refresh_cards(&h);
-                        let _ = h.emit("index://changed", json!({}));
-                    }
-                    Err(e) => {
-                        app_log::error("cloud-organize", &format!("organize cards failed: {e}"));
-                    }
-                }
-            });
-            island::refresh_cards(&app);
+        if organize_cards_in_cloud(&app, vec![(session_path, captures.clone())], project.clone()) {
             return Ok(String::new());
         }
     }
@@ -955,6 +1018,11 @@ fn shortcuts_reset(app: AppHandle) -> R<Vec<Value>> {
 
 #[tauri::command(async)]
 fn asr_models(state: tauri::State<'_, AppState>) -> R<Value> {
+    if team_auth::is_signed_in() && !team_auth::gate_bypassed() {
+        if let Some((_, _, defaults, _)) = team_auth::current_credentials() {
+            return Ok(dictation::commands::team_dictation_models(&defaults));
+        }
+    }
     state.runner().run("transcribe.py", &["models".into()], None, Duration::from_secs(60)).map_err(String::from)
 }
 
@@ -1216,6 +1284,8 @@ fn test_channel(app: &AppHandle) {
                 return;
             }
             if let Some(dest) = body_trimmed.strip_prefix("!SNAPSHOT ") {
+                #[cfg(not(windows))]
+                let _ = dest;
                 #[cfg(windows)]
                 if let Some(w) = app.get_webview_window(label.trim()) {
                     capture_webview_snapshot(&w, std::path::PathBuf::from(dest.trim()), out_poll.clone());
@@ -1326,12 +1396,15 @@ pub fn run() {
             let _ = handle.asset_protocol_scope().allow_directory(&cloud_dir, true);
             team_auth::start(&handle);
             team_sync::start(&handle);
-            // the first run opens on the setup assistant: the window is its size from the start, not after a jump
-            if onboarding::needed() {
+            team_oss::start(&handle);
+            if !team_auth::is_signed_in() {
+                mainwin::login_frame(&handle, true, None);
+            } else if onboarding::needed() {
                 mainwin::welcome_frame(&handle, true);
             }
-            // a login launch (onboarding.rs "Open Blurt at login") starts in the tray
-            if onboarding::launched_at_login() && handle.tray_by_id("main").is_some() {
+            // a login launch starts in the tray only when signed in or restoring a stored session
+            let may_restore = dictation::cloud::read_team_secret("team-refresh-token").is_some();
+            if onboarding::launched_at_login() && (team_auth::is_signed_in() || may_restore) && handle.tray_by_id("main").is_some() {
                 if let Some(w) = handle.get_webview_window("main") {
                     let _ = w.hide();
                 }
@@ -1490,6 +1563,7 @@ pub fn run() {
             items_enrich,
             save_temp_image,
             mainwin::items_drag_out,
+            mainwin::login_window,
             mainwin::welcome_window,
             mainwin::items_drag_out_available,
             jobs_list,
@@ -1614,6 +1688,7 @@ pub fn run() {
             team_sync::team_sync_create_project,
             team_sync::team_sync_update_project,
             team_sync::team_sync_delete_project,
+            team_sync::team_presign_file,
             team_cloud::team_members_list,
             team_cloud::team_projects_list,
             team_cloud::team_projects_create,

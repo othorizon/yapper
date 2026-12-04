@@ -342,6 +342,7 @@ public enum SettingsCatalog {
             row("recording.system_audio", "recording.capture", "settings.general.system_audio"),
             row("recording.hide_notch", "recording.capture", "settings.general.hide_notch", detail: S("settings.general.hide_notch.detail")),
             row("recording.after_recording", "recording.items", "settings.general.after_recording"),
+            row("recording.split_items", "recording.items", "settings.recording.split_items", detail: S("settings.recording.split_items.detail")),
 
             // Projects
             row("projects.capture_into", "projects.capture", "settings.projects.capture_row"),
@@ -461,6 +462,7 @@ public enum SettingsCatalog {
             // Storage
             whole("storage.cloud"),
             row("storage.cloud_sync", "storage.cloud", "settings.storage.cloud.sync", detail: S("settings.storage.cloud.sync.detail")),
+            row("storage.cloud_archive_video", "storage.cloud", "settings.storage.cloud.archive_video", detail: S("settings.storage.cloud.archive_video.detail")),
             whole("storage.recordings"),
             row("storage.auto_delete", "storage.recordings", "settings.storage.videos.auto", detail: S("settings.storage.videos.footer")),
             whole("storage.files"),

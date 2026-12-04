@@ -25,12 +25,14 @@ func (s *Service) RegisterPublicRoutes(r chi.Router) {
 	r.Post("/api/v1/auth/dev-login", s.handleDevLogin)
 }
 
-// RegisterProtectedRoutes registers authenticated user & MCP token endpoints.
+// RegisterProtectedRoutes registers authenticated user, MCP token, and hand-off token endpoints.
 func (s *Service) RegisterProtectedRoutes(r chi.Router) {
 	r.Get("/api/v1/auth/me", s.handleMe)
 	r.Get("/api/v1/auth/mcp-tokens", s.handleListMCPTokens)
 	r.Post("/api/v1/auth/mcp-tokens", s.handleCreateMCPToken)
 	r.Delete("/api/v1/auth/mcp-tokens/{id}", s.handleRevokeMCPToken)
+	r.Get("/api/v1/auth/handoff-tokens", s.handleListHandoffTokens)
+	r.Delete("/api/v1/auth/handoff-tokens/{id}", s.handleRevokeHandoffToken)
 }
 
 func (s *Service) handleProviders(w http.ResponseWriter, r *http.Request) {
@@ -263,6 +265,30 @@ func (s *Service) handleRevokeMCPToken(w http.ResponseWriter, r *http.Request) {
 	p, _ := FromContext(r.Context())
 	id := chi.URLParam(r, "id")
 	if err := s.RevokeMCPToken(r.Context(), p.UserID, id); err != nil {
+		httpx.WriteError(w, http.StatusNotFound, "not_found", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Service) handleListHandoffTokens(w http.ResponseWriter, r *http.Request) {
+	p, _ := FromContext(r.Context())
+	tokens, err := s.ListHandoffTokens(r.Context(), p.UserID)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "list_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"api_base_url": s.cfg.PublicBaseURL,
+		"tokens":       tokens,
+	})
+}
+
+func (s *Service) handleRevokeHandoffToken(w http.ResponseWriter, r *http.Request) {
+	p, _ := FromContext(r.Context())
+	id := chi.URLParam(r, "id")
+	if err := s.RevokeHandoffToken(r.Context(), p.UserID, id); err != nil {
 		httpx.WriteError(w, http.StatusNotFound, "not_found", err.Error())
 		return
 	}

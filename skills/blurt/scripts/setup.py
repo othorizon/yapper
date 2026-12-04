@@ -482,7 +482,8 @@ def _read_secret(preset: str) -> dict:
         if pair:
             return {"app_id": input("App ID: ").strip(), "access_token": getpass.getpass("Access Token: ").strip()}
         return {"key": getpass.getpass("API key: ").strip()}
-    raw = sys.stdin.read().strip()
+    buf = getattr(sys.stdin, "buffer", None)
+    raw = (buf.read().decode("utf-8-sig", errors="replace") if buf is not None else sys.stdin.read().lstrip("\ufeff")).strip()
     if raw.startswith("{"):
         try:
             o = json.loads(raw)

@@ -1,24 +1,24 @@
-// The sounds of a take, for dictation (Fn) and voice notes (⌥V): Peep's peep when the mic is really listening, a
+// The sounds of a take, for dictation (Fn) and voice notes (⌥V): the fawn's call when the mic is really listening, a
 // double peck when the take stops and its words are on their way, one softer peck when it is cancelled.
 //
 // v1.0.6, the founder: a Fn press that didn't register went unnoticed — they talked, pressed again to stop, and that
 // press started the take instead. With a cue for each edge, silence after a press says nothing started, and a start
-// peep where a stop peck was expected says the same, before the words are lost.
+// call where a stop peck was expected says the same, before the words are lost.
 //
-// The start's peep on unless turned off, the stop's off unless turned on (v1.0.8: two cues on every take were too
+// The start's call on unless turned off, the stop's off unless turned on (v1.0.8: two cues on every take were too
 // much on a fresh install; the start alone still tells a missed press) — record.dictation.sounds / stop_sound;
 // Settings → Dictation; the cancel peck goes with the stop's. Never while a screen recording runs: the cue
 // would be in it. The start cue waits for the first audio (Dictation.micStarted, NoteVoice.onFirstAudio), so it means
 // "talk now", not "key seen" — so on the Mac's speakers the mic records it: NoteVoice takes it back out (BlurtCore
-// CueEraser, `NoteVoice.cueStarted`). The clips: assets/sounds/build.py → Resources/Sounds (the film's peep and peck, both
-// synthesized), copied into Blurt.app by record.py.
+// CueEraser, `NoteVoice.cueStarted`). The clips: assets/sounds/build.py → Resources/Sounds (a fawn's "you↗" since 2026-12-04, Peep's peep before it, and
+// the film's peck, all synthesized), copied into Blurt.app by record.py.
 import AppKit
 import AVFoundation
 
 enum DictationSound: String, CaseIterable {
     case start, stop, cancel
 
-    /// the start's peep (the key `sounds` predates the stop's own switch)
+    /// the start's call (the key `sounds` predates the stop's own switch)
     static var startOn: Bool { Dictation.settings["sounds"] as? Bool ?? true }
     /// the stop's peck, and the cancel's
     static var stopOn: Bool { Dictation.settings["stop_sound"] as? Bool ?? false }
@@ -35,7 +35,7 @@ enum DictationSound: String, CaseIterable {
         return true
     }
 
-    /// The start's peep as the microphone's samples are (16 kHz mono), for CueEraser; nil when the clip is missing.
+    /// The start's call as the microphone's samples are (16 kHz mono), for CueEraser; nil when the clip is missing.
     static let startClip: [Float]? = {
         guard let dir = dir, let f = try? AVAudioFile(forReading: dir.appendingPathComponent("start.wav")),
               let inBuf = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)),

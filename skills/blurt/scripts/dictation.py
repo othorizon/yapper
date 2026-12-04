@@ -34,7 +34,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _common import BLURT_HOME, file_lock, global_config  # noqa: E402
+from _common import BLURT_HOME, file_lock, global_config, read_stdin_utf8  # noqa: E402
 
 DIR = BLURT_HOME / "dictation"
 HISTORY = DIR / "history.jsonl"
@@ -340,7 +340,7 @@ def main(argv: list[str] | None = None) -> None:
             out = {"ok": True, "deleted": delete(a.ids)}
         elif a.cmd == "restore":
             try:
-                body = json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}")
+                body = json.loads(read_stdin_utf8() or "{}")
             except ValueError as e:
                 raise Fail(f"stdin is not JSON: {e}", "bad_input") from e
             es = body.get("entries") if isinstance(body, dict) else body

@@ -60,14 +60,15 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from _common import (ACTIONS, FIX_STATES, FIX_TO_WORK, LEGACY_WORK, REVIEW_STATES, STATES, WORK_BY,  # noqa: E402
                      WORK_KEYS, WORK_TRACKED, InvalidEdit, action_target, append_job_event, blurt_home,
-                     check_item_fields, file_etag, items_lock, legacy_filter_states, legacy_uid, load_json,
-                     may_move, migrate_state, new_ulid, now_iso, real, state_of, to_epoch, write_text_atomic)
+                     check_item_fields, cut_clip, file_etag, find_tool, items_lock, legacy_filter_states, legacy_uid,
+                     load_json, may_move, migrate_state, new_ulid, now_iso, real, state_of, to_epoch, write_text_atomic)
 import store as st  # noqa: E402
 from store import Store, Unparseable  # noqa: E402
 
@@ -139,7 +140,7 @@ def _index_path(uid: str) -> Path | None:
         return None
     try:
         import sqlite3  # noqa: PLC0415
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)
+        con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=1)
         try:
             r = con.execute("SELECT path FROM items WHERE uid = ?", (uid,)).fetchone()
         finally:
@@ -195,6 +196,8 @@ def present(item: dict, path: Path, s: Store | None = None, names: dict | None =
     for f in item.get("frames") or []:
         if isinstance(f, dict) and isinstance(f.get("path"), str):
             f = {**f, "path": _abs(s, f["path"])}
+            if isinstance(f.get("voice"), str) and f["voice"]:
+                f["voice"] = _abs(s, f["voice"])
         frames.append(f)
     if "frames" in item:
         out["frames"] = frames
@@ -207,6 +210,113 @@ def present(item: dict, path: Path, s: Store | None = None, names: dict | None =
     if item.get("cloud_permission") == "read":
         out["_readonly"] = True
     return out
+
+
+def _is_owner_item(item: dict) -> bool:
+    perm = item.get("cloud_permission")
+    return not perm or perm == "owner"
+
+
+def _session_video_path(session_dir: Path | None, batch: dict | None = None, meta: dict | None = None) -> Path | None:
+    if session_dir is None or not session_dir.is_dir():
+        return None
+    video = (batch or {}).get("source_video") or (meta or {}).get("video") or "recording.mp4"
+    if not isinstance(video, str) or not video:
+        return None
+    vp = Path(video) if os.path.isabs(video) else session_dir / video
+    return vp if vp.is_file() else None
+
+
+def _lookup_session_video_file_id(item: dict, session_dir: Path | None) -> str | None:
+    fid = item.get("cloud_source_video_file_id")
+    if isinstance(fid, str) and fid.strip():
+        return fid.strip()
+    if session_dir is None:
+        return None
+    try:
+        import oss_sync  # noqa: PLC0415
+        return oss_sync.session_video_file_id(session_dir)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _build_session_context(item: dict, *, sibling_pool: list[dict] | None = None) -> dict | None:
+    """Owner-only original recording context + sibling timeline for a recording item."""
+    if not _is_owner_item(item):
+        return None
+    src = item.get("source") if isinstance(item.get("source"), dict) else {}
+    src_type = src.get("type")
+    sess_raw = src.get("session")
+    session_dir = Path(sess_raw) if isinstance(sess_raw, str) and sess_raw else None
+    batch = load_batch(session_dir) if session_dir and session_dir.is_dir() else None
+    meta = load_json(session_dir / "meta.json", {}) if session_dir and (session_dir / "meta.json").is_file() else {}
+    if not isinstance(meta, dict):
+        meta = {}
+    vpath = _session_video_path(session_dir, batch, meta)
+    vfid = _lookup_session_video_file_id(item, session_dir)
+    session_id = item.get("cloud_session_id") or (session_dir.name if session_dir else None)
+    if src_type != "recording" and vpath is None and not vfid:
+        return None
+    siblings = []
+    seen_uids: set[str] = set()
+    if batch and isinstance(batch.get("items"), list) and session_dir:
+        home = st.store_of_session(session_dir)
+        for uid in batch["items"]:
+            if not isinstance(uid, str) or uid in seen_uids:
+                continue
+            p = find_path(uid, home)
+            if p is None:
+                continue
+            try:
+                hdr = st.read_header(p)
+            except Exception:  # noqa: BLE001
+                continue
+            if not isinstance(hdr, dict) or (hdr.get("state") == "discarded" and hdr.get("merged_into")):
+                continue
+            seen_uids.add(uid)
+            siblings.append({
+                "uid": uid,
+                "id": hdr.get("id"),
+                "title": hdr.get("title") or hdr.get("id") or uid,
+                "state": hdr.get("state") or "new",
+                "time": hdr.get("time") if isinstance(hdr.get("time"), dict) else None,
+            })
+    elif sibling_pool and session_id:
+        for other in sibling_pool:
+            if not isinstance(other, dict) or not _is_owner_item(other):
+                continue
+            osrc = other.get("source") if isinstance(other.get("source"), dict) else {}
+            osess = other.get("cloud_session_id") or (Path(osrc["session"]).name if isinstance(osrc.get("session"), str) and osrc.get("session") else None)
+            uid = other.get("uid")
+            if osess != session_id or not isinstance(uid, str) or uid in seen_uids:
+                continue
+            if other.get("state") == "discarded" and other.get("merged_into"):
+                continue
+            seen_uids.add(uid)
+            siblings.append({
+                "uid": uid,
+                "id": other.get("id"),
+                "title": other.get("title") or other.get("id") or uid,
+                "state": other.get("state") or "new",
+                "time": other.get("time") if isinstance(other.get("time"), dict) else None,
+            })
+    if not siblings and item.get("uid"):
+        siblings.append({
+            "uid": item["uid"],
+            "id": item.get("id"),
+            "title": item.get("title") or item.get("id") or item["uid"],
+            "state": item.get("state") or "new",
+            "time": item.get("time") if isinstance(item.get("time"), dict) else None,
+        })
+    duration = meta.get("duration") if isinstance(meta.get("duration"), (int, float)) else None
+    return {
+        "session_id": session_id,
+        "video": str(vpath) if vpath else None,
+        "video_available": vpath is not None,
+        "video_file_id": vfid,
+        "duration": duration,
+        "siblings": siblings,
+    }
 
 
 def _abs(s: Store, p: str) -> str:
@@ -411,10 +521,15 @@ def _session_of(item: dict) -> Path | None:
     return Path(s) if s else None
 
 
-def _asset_name(adir: Path, src: Path, clip: bool = False, *, item: dict) -> Path:
+def _asset_name(adir: Path, src: Path, clip: bool = False, *, voice: bool = False, item: dict) -> Path:
     ext = src.suffix.lower() or ".bin"
     names = [p.name for p in adir.glob("*")]
-    names.extend(Path(f["path"]).name for f in item.get("frames") or [] if isinstance(f, dict) and f.get("path"))
+    for f in item.get("frames") or []:
+        if isinstance(f, dict):
+            if f.get("path"):
+                names.append(Path(f["path"]).name)
+            if f.get("voice"):
+                names.append(Path(f["voice"]).name)
     if item.get("clip"):
         names.append(Path(item["clip"]).name)
     if clip:
@@ -422,6 +537,12 @@ def _asset_name(adir: Path, src: Path, clip: bool = False, *, item: dict) -> Pat
         while name in names:
             name, n = f"clip-{n}{ext}", n + 1
         return adir / name
+    if voice:
+        n = 1
+        while f"voice-{n}{ext}" in names:
+            n += 1
+        adir.mkdir(parents=True, exist_ok=True)
+        return adir / f"voice-{n}{ext}"
     marked = ".marked" if src.name.endswith(f".marked{src.suffix}") else ""
     # Keep the high-water mark even when cleanup removes every numbered picture or Undo drops its reference.
     counter = media_path(adir, ".frame-sequence")
@@ -432,8 +553,86 @@ def _asset_name(adir: Path, src: Path, clip: bool = False, *, item: dict) -> Pat
     return adir / f"{n}{marked}{ext}"
 
 
+_SHOT_FILE_RE = re.compile(r"^(\d+)(?:\.marked)?\.[A-Za-z0-9]+$")
+
+
+def _is_recording_ctx(item: dict, ctx: Path | None) -> bool:
+    if ctx is None or not ctx.is_dir():
+        return False
+    src = item.get("source") if isinstance(item.get("source"), dict) else {}
+    stype = src.get("type")
+    if stype == "recording":
+        return True
+    if stype in ("snap", "voice", "text", "file"):
+        return False
+    return any(ctx.glob("recording.*"))
+
+
+def _match_shot(path_str: str, ctx: Path, shots: dict[int, dict]) -> tuple[int, dict] | None:
+    if not path_str or not shots:
+        return None
+    p = Path(path_str)
+    src = real(p) if p.is_absolute() else real(ctx / p)
+    shots_dir = real(ctx / "shots")
+    if not src.is_relative_to(shots_dir):
+        return None
+    rel = f"shots/{src.relative_to(shots_dir).as_posix()}"
+    for n, sh in shots.items():
+        if sh.get("deleted"):
+            continue
+        if sh.get("file") == rel or sh.get("marked") == rel:
+            return n, sh
+    m = _SHOT_FILE_RE.match(src.name)
+    if m:
+        n = int(m.group(1))
+        sh = shots.get(n)
+        if sh and not sh.get("deleted"):
+            return n, sh
+    return None
+
+
+def _shot_voice_path(ctx: Path, n: int, sh: dict) -> Path | None:
+    v = sh.get("voice")
+    if isinstance(v, str) and v:
+        p = Path(v) if os.path.isabs(v) else ctx / v
+        if not p.is_file() and (ctx / "shots" / Path(v).name).is_file():
+            p = ctx / "shots" / Path(v).name
+        return p if p.is_file() else None
+    if v is False:
+        return None
+    p = ctx / "shots" / f"{int(n):03d}.wav"
+    return p if p.is_file() else None
+
+
+def _enrich_shot_frame(f: dict, ctx: Path, shots: dict[int, dict]) -> dict:
+    """Backfill a recording frame taken from `shots/NNN[.marked].png` with its typed remark (`text`),
+    voice transcript (`note`), audio (`voice`), and timestamp (`t`) from `shots.jsonl`."""
+    hit = _match_shot(f.get("path", ""), ctx, shots)
+    if hit is None:
+        return f
+    n, sh = hit
+    out = dict(f)
+    if out.get("t") is None and isinstance(sh.get("t"), (int, float)):
+        out["t"] = round(float(sh["t"]), 2)
+    typed = sh.get("text").strip() if isinstance(sh.get("text"), str) else ""
+    said = sh.get("said").strip() if isinstance(sh.get("said"), str) else ""
+    wav = _shot_voice_path(ctx, n, sh)
+    if typed and said and typed == said:
+        if wav is not None:
+            typed = ""
+        else:
+            said = ""
+    if typed and not (isinstance(out.get("text"), str) and out["text"].strip()):
+        out["text"] = typed
+    if said and not (isinstance(out.get("note"), str) and out["note"].strip()):
+        out["note"] = said
+    if wav is not None and not (isinstance(out.get("voice"), str) and out["voice"].strip()):
+        out["voice"] = str(wav)
+    return out
+
+
 def import_media(item: dict, key: str, value, ctx: Path | None, root: Path, *, allow_external: bool = False,
-                 own_assets: bool = False):
+                 own_assets: bool = False, shots: dict[int, dict] | None = None):
     """frames / clip given relative to the session (or absolute) → copied into assets/<uid>/, stored relative to the
     store root. Only explicit CLI imports may read outside the store or the supplied session; a session's own
     metadata cannot grant that access. Paths already in assets are kept; missing references remain confined.
@@ -445,7 +644,7 @@ def import_media(item: dict, key: str, value, ctx: Path | None, root: Path, *, a
             return (Path("assets") / item["uid"] / p.relative_to(owned)).as_posix()
         return os.path.relpath(p, root).replace(os.sep, "/")
 
-    def one(p, clip=False):
+    def one(p, clip=False, voice=False):
         if not isinstance(p, str) or not p:
             return p
         if not own_assets and not os.path.isabs(p) and p.startswith("assets/"):
@@ -458,7 +657,7 @@ def import_media(item: dict, key: str, value, ctx: Path | None, root: Path, *, a
             fail(f"{p}: media path is outside its store or session", "bad_media_path")
         if not src.is_file():
             if owned is not None:
-                return stored(_asset_name(owned, src, clip, item=item))
+                return stored(_asset_name(owned, src, clip, voice=voice, item=item))
             if src.is_relative_to(real(root)):
                 return os.path.relpath(src, root).replace(os.sep, "/")
             # An unfinished/legacy session can name a frame before it is written. Keep a missing assets reference;
@@ -467,15 +666,36 @@ def import_media(item: dict, key: str, value, ctx: Path | None, root: Path, *, a
         assets = media_path(root, "assets")
         if assets in src.parents and (owned is None or src.is_relative_to(owned)):
             return stored(src)
-        dst = media_path(root, str(_asset_name(_asset_dir(root, item["uid"]), src, clip, item=item)))
+        dst = media_path(root, str(_asset_name(_asset_dir(root, item["uid"]), src, clip, voice=voice, item=item)))
         st.link_or_copy(src, dst)
         return stored(dst)
     if key == "clip":
         return one(value, clip=True)
     if not isinstance(value, list):
         return value
-    return [{**f, "path": one(f["path"])} if isinstance(f, dict) and isinstance(f.get("path"), str) else f
-            for f in value]
+    enrich_shots = None
+    if not own_assets and ctx is not None and _is_recording_ctx(item, ctx):
+        enrich_shots = shots if shots is not None else read_shots(ctx)
+    out = []
+    for f in value:
+        if not (isinstance(f, dict) and isinstance(f.get("path"), str)):
+            out.append(f)
+            continue
+        cur = _enrich_shot_frame(f, ctx, enrich_shots) if enrich_shots else dict(f)
+        cur["path"] = one(cur["path"])
+        if isinstance(cur.get("voice"), str) and cur["voice"].strip():
+            cur["voice"] = one(cur["voice"], voice=True)
+        else:
+            cur.pop("voice", None)
+        for tk in ("text", "note"):
+            if tk in cur:
+                tv = cur[tk].strip() if isinstance(cur[tk], str) else ""
+                if tv:
+                    cur[tk] = tv
+                else:
+                    cur.pop(tk, None)
+        out.append(cur)
+    return out
 
 
 def parse_frame(spec: str) -> dict:
@@ -679,6 +899,9 @@ def build_item(fields: dict, uid: str, s: Store, *, project_by: str, created: st
               "app": src.pop("app", None), "url": src.pop("url", None),
               "session": str(session) if session else src.pop("session", None),
               "shot": shot, "local_id": local, **{k: v for k, v in src.items() if k not in ("shot", "local_id")}}
+    org_meta = meta.get("organize") if isinstance(meta.get("organize"), dict) else {}
+    if isinstance(org_meta.get("split"), bool) and "split" not in source:
+        source["split"] = org_meta["split"]
     item["source"] = source
     lang = fields.get("language") or language
     if lang:
@@ -694,7 +917,7 @@ def build_item(fields: dict, uid: str, s: Store, *, project_by: str, created: st
                          "kind": round(to_epoch(now_iso()) or 0, 1)}
     if fields.get("frames") is not None:
         item["frames"] = import_media(item, "frames", fields["frames"], session, s.root,
-                                      allow_external=allow_external_media)
+                                      allow_external=allow_external_media, shots=shots)
     if fields.get("clip"):
         item["clip"] = import_media(item, "clip", fields["clip"], session, s.root,
                                     allow_external=allow_external_media)
@@ -841,11 +1064,114 @@ def ingest(session: Path, mode: str = "ingest") -> dict:
         dest = session / ("items.v2.json" if mode == "migrate" else "items.ingested.json")
         os.replace(src, dest)
         save_batch(session, b)
+    if mode == "ingest":
+        _auto_generate_clips(session, meta, b)
     job = os.environ.get("BLURT_JOB") or os.environ.get("BLURT_RUN_ID")
     if mode == "ingest" and job:
         append_job_event(job, {"event": "step", "step": {"id": "write", "state": "done"},
                                "items": [r["uid"] for r in results]})
     return {"ok": True, "items": results, "inbox": sum(1 for r in results if r["project"] == st.INBOX)}
+
+
+def _probe_duration(video: Path, meta: dict) -> float | None:
+    d = meta.get("duration")
+    if isinstance(d, (int, float)) and not isinstance(d, bool) and d > 0:
+        return float(d)
+    ffprobe = find_tool("ffprobe")
+    if not ffprobe:
+        return None
+    try:
+        r = subprocess.run(
+            [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1",
+             str(video)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            v = float(r.stdout.strip())
+            if v > 0:
+                return v
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _auto_generate_clips(session: Path, meta: dict, b: dict) -> None:
+    """Best-effort automatic compressed clip generation for recording items lacking a clip."""
+    if os.environ.get("BLURT_SKIP_AUTO_CLIP") == "1":
+        return
+    video = _session_video_path(session, b, meta)
+    if video is None:
+        return
+    uids = [u for u in (b.get("items") or []) if isinstance(u, str) and u]
+    if not uids or not find_tool("ffmpeg"):
+        return
+    home = st.store_of_session(session)
+    org_meta = meta.get("organize") if isinstance(meta.get("organize"), dict) else {}
+    split_mode = org_meta.get("split") if isinstance(org_meta.get("split"), bool) else None
+    duration = _probe_duration(video, meta)
+
+    live_entries: list[tuple[str, Path, dict]] = []
+    for uid in uids:
+        p = find_path(uid, home)
+        if p is None:
+            continue
+        try:
+            it = st.read_item(p)
+        except Exception:  # noqa: BLE001
+            continue
+        if it.get("state") == "discarded":
+            continue
+        live_entries.append((uid, p, it))
+    if not live_entries:
+        return
+
+    single_mode = split_mode is False and len(live_entries) == 1
+    for uid, path, it in live_entries:
+        store = st.store_of_item(path)
+        existing_clip = it.get("clip")
+        if isinstance(existing_clip, str) and existing_clip:
+            try:
+                if media_path(store.root, existing_clip).is_file():
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+        t_obj = it.get("time") if isinstance(it.get("time"), dict) else None
+        t_start = float(t_obj["start"]) if t_obj and isinstance(t_obj.get("start"), (int, float)) else None
+        t_end = float(t_obj["end"]) if t_obj and isinstance(t_obj.get("end"), (int, float)) else None
+        if single_mode:
+            if duration and duration > 0:
+                c_start, c_end = 0.0, duration
+            elif t_start is not None and t_end is not None and t_end > t_start:
+                c_start, c_end = max(0.0, t_start), t_end
+            else:
+                continue
+        else:
+            if t_start is None:
+                continue
+            raw_end = t_end if (t_end is not None and t_end > t_start) else (t_start + 5.0)
+            c_start = max(0.0, t_start - 2.0)
+            c_end = raw_end + 2.0
+            if duration and duration > 0:
+                c_end = min(duration, c_end)
+            if c_end - c_start < 0.5:
+                c_end = min(duration, c_start + 1.0) if (duration and duration > 0) else (c_start + 1.0)
+        lid = str((it.get("source") or {}).get("local_id") or it.get("id") or uid)
+        safe_lid = re.sub(r"[^A-Za-z0-9._-]", "_", lid) or uid
+        out_clip = session / "clips" / f"{safe_lid}.mp4"
+        try:
+            cut_clip(video, c_start, c_end, out_clip)
+            with store.lock():
+                fresh = st.read_item(path)
+                if fresh.get("state") == "discarded" or fresh.get("clip"):
+                    continue
+                fresh["clip"] = import_media(fresh, "clip", str(out_clip), session, store.root, allow_external=False)
+                if single_mode and not fresh.get("time") and duration and duration > 0:
+                    fresh["time"] = {"start": 0.0, "end": round(duration, 1)}
+                fresh["updated"] = now_iso()
+                st.write_item(path, fresh)
+                TOUCHED.append(real(path))
+        except Exception as e:  # noqa: BLE001
+            print(f"blurt: auto-clip skipped for {uid}: {e}", file=sys.stderr)
 
 
 def add(session: Path | None, project: str | None, fields: dict, after: str | None) -> dict:
@@ -913,6 +1239,8 @@ def done(session: Path) -> dict:
         b["processing"] = False
         b["agent_at"] = now_iso()
         save_batch(session, b)
+        meta = load_json(session / "meta.json", {}) or {}
+    _auto_generate_clips(session, meta if isinstance(meta, dict) else {}, b)
     live, missing = 0, []
     for uid in b.get("items") or []:
         p = find_path(uid, st.store_of_session(session))
@@ -1262,6 +1590,7 @@ def make_doc(scope: dict, kinds=(), states=None, include: str | None = None) -> 
     names = _project_names()
     removed = dict((b or {}).get("removed") or {})
     items = []
+    all_raw_items = [it for _, it in pairs]
     for p, it in pairs:
         if it.get("state") == "discarded" and it.get("merged_into"):
             removed.setdefault(it["uid"], it["merged_into"])
@@ -1271,7 +1600,11 @@ def make_doc(scope: dict, kinds=(), states=None, include: str | None = None) -> 
         wanted = include is not None and include in (it.get("uid"), it.get("id"), *(it.get("aliases") or []))
         if not wanted and (b is None or states is not None or kinds) and not _matches(it, kinds, states):
             continue
-        items.append(present(it, p, names=names))
+        pres = present(it, p, names=names)
+        sctx = _build_session_context(it, sibling_pool=all_raw_items)
+        if sctx is not None:
+            pres["_session_context"] = sctx
+        items.append(pres)
     plist = [{"id": e["id"], "name": e.get("name"), "key": e.get("key"), "path": e["path"]}
              for e in [*projects.entries(), projects.inbox_entry()]]
     if b is not None:
@@ -1395,7 +1728,16 @@ def _relativize(v, root: Path):
             return os.path.relpath(media_path(root, p), root).replace(os.sep, "/")
         return p
     if isinstance(v, list):
-        return [{**f, "path": one(f.get("path"))} if isinstance(f, dict) else f for f in v]
+        out = []
+        for f in v:
+            if isinstance(f, dict):
+                nf = {**f, "path": one(f.get("path"))}
+                if isinstance(nf.get("voice"), str) and nf["voice"]:
+                    nf["voice"] = one(nf["voice"])
+                out.append(nf)
+            else:
+                out.append(f)
+        return out
     return one(v)
 
 
@@ -1990,6 +2332,20 @@ def cloud_mirror(payload: dict) -> dict:
             item["cloud_owner_id"] = str(raw["owner_id"])
         if item_code:
             item["cloud_code"] = item_code
+        if isinstance(src_meta.get("session_id"), str) and src_meta["session_id"].strip():
+            item["cloud_session_id"] = src_meta["session_id"].strip()
+        if item["cloud_permission"] == "owner":
+            svfid = src_meta.get("source_video_file_id")
+            if isinstance(svfid, str) and svfid.strip():
+                item["cloud_source_video_file_id"] = svfid.strip()
+        t_meta = src_meta.get("time")
+        if isinstance(t_meta, dict) and isinstance(t_meta.get("start"), (int, float)):
+            t_entry: dict = {"start": float(t_meta["start"])}
+            if isinstance(t_meta.get("end"), (int, float)):
+                t_entry["end"] = float(t_meta["end"])
+            item["time"] = t_entry
+        elif existing_item and isinstance(existing_item.get("time"), dict):
+            item["time"] = existing_item["time"]
 
         quote = str(raw.get("quote") or "").strip()
         if quote:
@@ -2001,6 +2357,8 @@ def cloud_mirror(payload: dict) -> dict:
         src_type = str(src_meta.get("source_type") or ((existing_item or {}).get("source") or {}).get("type") or "import")
         source = dict((existing_item or {}).get("source") or {})
         source["type"] = src_type
+        if isinstance(src_meta.get("split"), bool):
+            source["split"] = src_meta["split"]
         if raw.get("owner_name"):
             source["by"] = str(raw["owner_name"])
         item["source"] = source
@@ -2044,6 +2402,23 @@ def cloud_mirror(payload: dict) -> dict:
                     frame_entry["caption"] = str(lf["caption"])
                 if lf.get("t"):
                     frame_entry["t"] = lf["t"]
+                if isinstance(lf.get("text"), str) and lf["text"].strip():
+                    frame_entry["text"] = lf["text"].strip()
+                if isinstance(lf.get("note"), str) and lf["note"].strip():
+                    frame_entry["note"] = lf["note"].strip()
+                if isinstance(lf.get("voice"), str) and lf["voice"].strip():
+                    vp = Path(str(lf["voice"]))
+                    if vp.is_file():
+                        try:
+                            vrel = os.path.relpath(real(vp), real(target.root)).replace(os.sep, "/")
+                            if vrel.startswith(".."):
+                                raise ValueError("outside store")
+                        except ValueError:
+                            vdst = adir / f"cloud-voice-{idx:02d}{vp.suffix or '.wav'}"
+                            if not vdst.exists() or vdst.stat().st_size != vp.stat().st_size:
+                                shutil.copy2(vp, vdst)
+                            vrel = os.path.relpath(real(vdst), real(target.root)).replace(os.sep, "/")
+                        frame_entry["voice"] = vrel
                 copied_frames.append(frame_entry)
             if copied_frames:
                 item["frames"] = copied_frames
@@ -2051,6 +2426,26 @@ def cloud_mirror(payload: dict) -> dict:
             # Keep existing local frames when mirroring metadata updates
             if existing_path and st.store_of_item(existing_path).root == target.root:
                 item["frames"] = existing_item["frames"]
+
+        local_clip = raw.get("local_clip")
+        if isinstance(local_clip, str) and local_clip:
+            cp = Path(local_clip)
+            if cp.is_file():
+                adir = _asset_dir(target.root, uid)
+                adir.mkdir(parents=True, exist_ok=True)
+                try:
+                    rel = os.path.relpath(real(cp), real(target.root)).replace(os.sep, "/")
+                    if rel.startswith(".."):
+                        raise ValueError("outside store")
+                except ValueError:
+                    dst = adir / f"clip{cp.suffix or '.mp4'}"
+                    if not dst.exists() or dst.stat().st_size != cp.stat().st_size:
+                        shutil.copy2(cp, dst)
+                    rel = os.path.relpath(real(dst), real(target.root)).replace(os.sep, "/")
+                item["clip"] = rel
+        elif existing_item and existing_item.get("clip"):
+            if existing_path and st.store_of_item(existing_path).root == target.root:
+                item["clip"] = existing_item["clip"]
 
         local_atts = raw.get("local_attachments")
         if isinstance(local_atts, list) and local_atts:

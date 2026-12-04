@@ -31,6 +31,32 @@ const SAMPLE_PNG = Buffer.from(
   'base64',
 );
 
+function makeSampleWav(seconds = 0.25, sampleRate = 16000) {
+  const numSamples = Math.floor(seconds * sampleRate);
+  const dataSize = numSamples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16); // PCM chunk size
+  buf.writeUInt16LE(1, 20); // PCM format
+  buf.writeUInt16LE(1, 22); // mono
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(dataSize, 40);
+  for (let i = 0; i < numSamples; i++) {
+    const sample = Math.round(Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 6000);
+    buf.writeInt16LE(sample, 44 + i * 2);
+  }
+  return buf;
+}
+
+const SAMPLE_WAV = makeSampleWav();
+
 const manifest = [];
 
 async function apiJson(url, opts = {}) {
@@ -57,32 +83,38 @@ async function seedCloudData() {
     'Content-Type': 'application/json',
   };
 
-  // Upload a real screenshot attachment to Mock OSS V4
-  const sha = crypto.createHash('sha256').update(SAMPLE_PNG).digest('hex');
-  const pre = await apiJson(`${SERVER_URL}/api/v1/storage/presign-upload`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      category: 'screenshot',
-      filename: 'win-seed.png',
-      content_type: 'image/png',
-      size_bytes: SAMPLE_PNG.length,
-      sha256: sha,
-    }),
-  });
-  assert.equal(pre.status, 200, `seed presign failed: ${pre.text}`);
-  const put = await fetch(pre.json.upload_url, {
-    method: 'PUT',
-    headers: pre.json.headers || { 'Content-Type': 'image/png' },
-    body: SAMPLE_PNG,
-  });
-  assert.equal(put.status, 200, `seed OSS PUT failed: ${put.status}`);
-  const etag = (put.headers.get('etag') || '').replace(/"/g, '');
-  await apiJson(`${SERVER_URL}/api/v1/storage/commit`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ file_id: pre.json.file_id, etag, size_bytes: SAMPLE_PNG.length }),
-  });
+  // Upload a real screenshot + per-frame voice memo WAV to Mock OSS V4
+  const uploadSeedFile = async (category, filename, contentType, data) => {
+    const sha = crypto.createHash('sha256').update(data).digest('hex');
+    const pre = await apiJson(`${SERVER_URL}/api/v1/storage/presign-upload`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        category,
+        filename,
+        content_type: contentType,
+        size_bytes: data.length,
+        sha256: sha,
+      }),
+    });
+    assert.equal(pre.status, 200, `seed presign (${filename}) failed: ${pre.text}`);
+    const put = await fetch(pre.json.upload_url, {
+      method: 'PUT',
+      headers: pre.json.headers || { 'Content-Type': contentType },
+      body: data,
+    });
+    assert.equal(put.status, 200, `seed OSS PUT (${filename}) failed: ${put.status}`);
+    const etag = (put.headers.get('etag') || '').replace(/"/g, '');
+    await apiJson(`${SERVER_URL}/api/v1/storage/commit`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ file_id: pre.json.file_id, etag, size_bytes: data.length }),
+    });
+    return pre.json.file_id;
+  };
+
+  const frameFileId = await uploadSeedFile('screenshot', 'win-seed.png', 'image/png', SAMPLE_PNG);
+  const voiceFileId = await uploadSeedFile('voice_memo', 'win-seed-voice.wav', 'audio/wav', SAMPLE_WAV);
 
   const proj = await apiJson(`${SERVER_URL}/api/v1/projects`, {
     method: 'POST',
@@ -99,7 +131,17 @@ async function seedCloudData() {
       title: 'Windows E2E Synced Item',
       kind: 'issue',
       body_md: 'Verified synced from local Team Cloud server onto Windows desktop client.',
-      attachments: [{ file_id: pre.json.file_id, kind: 'frame' }],
+      attachments: [
+        {
+          file_id: frameFileId,
+          kind: 'frame',
+          filename: 'win-seed.png',
+          t: 14,
+          text: 'Modal stays open',
+          note: 'Save button contrast is too low in dark mode.',
+          voice_file_id: voiceFileId,
+        },
+      ],
     }),
   });
   assert.equal(item.status, 201, `seed item failed: ${item.text}`);
@@ -312,20 +354,41 @@ async function run() {
     await new Promise((r) => setTimeout(r, 1200));
     await bridge.snap('04-windows-project-created.png', 'Cloud project created and listed in sidebar');
 
-    // 5. Open seeded cloud project and click synced item in Review pane
-    await bridge.evalJS(
+    // 5. Open seeded cloud project, click synced item, and verify per-frame screenshot note + voice player
+    const shotVoiceCheck = await bridge.evalJS(
       `
         const nav = await __waitSel('[data-testid="nav-project-${seeded.project.id}"]', 30000);
         nav.click();
         const row = await __waitSel('[data-testid="item-row"]', 30000);
         row.click();
-        return 'item-opened';
+        const noteCard = await __waitSel('[data-testid="frame-note"]', 25000);
+        const typedEl = await __waitSel('[data-testid="frame-note-typed"]', 10000);
+        const bodyEl = await __waitSel('[data-testid="frame-note-body"]', 10000);
+        const audioEl = await __waitSel('[data-testid="frame-voice"] audio', 10000);
+        noteCard.scrollIntoView({ block: 'center' });
+        return {
+          typed: (typedEl.textContent || '').trim(),
+          body: (bodyEl.textContent || '').trim(),
+          audioSrc: audioEl.getAttribute('src') || '',
+        };
       `,
-      'open seeded item',
+      'open seeded item and verify frame voice note',
       45000,
     );
-    await new Promise((r) => setTimeout(r, 1200));
-    await bridge.snap('05-windows-item-detail.png', 'Synced Team Cloud item opened in Review pane');
+    assert.ok(
+      shotVoiceCheck.typed.includes('Modal stays open'),
+      `expected typed frame note, got: ${JSON.stringify(shotVoiceCheck)}`,
+    );
+    assert.ok(
+      shotVoiceCheck.body.includes('Save button contrast is too low in dark mode.'),
+      `expected voice transcript note, got: ${JSON.stringify(shotVoiceCheck)}`,
+    );
+    assert.ok(
+      shotVoiceCheck.audioSrc.includes('cloud-voice-01.wav'),
+      `expected downloaded frame voice wav src, got: ${JSON.stringify(shotVoiceCheck)}`,
+    );
+    await new Promise((r) => setTimeout(r, 800));
+    await bridge.snap('05-windows-item-detail.png', 'Synced Team Cloud item opened in Review pane with per-frame screenshot note and voice player');
 
     // 6. Open Settings -> Account and mint a fresh MCP token
     const freshToken = await bridge.evalJS(

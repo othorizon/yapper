@@ -961,6 +961,7 @@ final class Island: NSObject, IslandHosting {
             // while the pen is latched (⌥D) it takes the clicks and Esc — or its key is held — the ear shows the pen
             let snaps = rec.snaps?.count ?? 0
             right.set(rec.penSticky || rec.inkOn ? .glyph(.pencil, pulse: false, lit: true) : snaps > 0 ? .count(icon: .snap, n: snaps, tint: nil)
+                : rec.splitItems && !open ? .text(Loc.t("capture.rec.split_badge", table: "Capture"), mono: false)
                 : rec.isPaused ? .none : .level(rec.micLevel))
         } else if VoiceInput.shared.active {
             // one live meter at a time: the open island has the big waveform, so the ear shows the mic there

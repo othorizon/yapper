@@ -19,10 +19,11 @@ export function ProjectSettingsSheet({ project, onSave, onClose }: {
   const [key, setKey] = useState(project.key);
   const [desc, setDesc] = useState(project.description ?? '');
   // items already use the key (ItemRow ids are made with it): it stays
-  const keyLocked = project.items > 0;
+  const canEdit = !project.permission || project.permission === 'owner';
+  const keyLocked = !canEdit || project.items > 0;
   const keyOk = keyLocked || keyValid(key);
   const save = () => {
-    if (!name.trim() || !keyOk) return;
+    if (!canEdit || !name.trim() || !keyOk) return;
     const patch: Record<string, unknown> = {};
     if (name.trim() !== project.name) patch.name = name.trim();
     if (!keyLocked && key !== project.key) patch.key = key;
@@ -48,7 +49,7 @@ export function ProjectSettingsSheet({ project, onSave, onClose }: {
         <div className="mw-form">
           <label className="mw-form-row">
             <span>{t('main.project.name')}</span>
-            <input className="mw-field" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !isImeKey(e) && save()} />
+            <input className="mw-field" autoFocus readOnly={!canEdit} value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !isImeKey(e) && save()} />
           </label>
           <div className="mw-form-row mw-key-row">
             <span>{t('main.project.key')}</span>
@@ -67,19 +68,21 @@ export function ProjectSettingsSheet({ project, onSave, onClose }: {
           <label className="mw-form-row mw-top">
             <span>{t('main.project.description')}</span>
             <span>
-              <textarea className="mw-field mw-details" value={desc} placeholder={t('main.project.description.placeholder')} onChange={(e) => setDesc(e.target.value)} />
+              <textarea className="mw-field mw-details" readOnly={!canEdit} value={desc} placeholder={t('main.project.description.placeholder')} onChange={(e) => setDesc(e.target.value)} />
               <span className="dim small mw-note">{t('main.project.description.note')}</span>
             </span>
           </label>
         </div>
         <div className="mw-sheet-foot">
-          <span className="dim small mw-sheet-path" data-tip={project.path}>
-            <Icon name="folder" size={13} />
-            <span>{project.path.split(/[\\/]/).filter(Boolean).pop() ?? project.path}</span>
-          </span>
+          {!project.cloud && (
+            <span className="dim small mw-sheet-path" data-tip={project.path}>
+              <Icon name="folder" size={13} />
+              <span>{project.path.split(/[\\/]/).filter(Boolean).pop() ?? project.path}</span>
+            </span>
+          )}
           <span className="grow" />
           <button onClick={onClose}>{t('action.cancel')}</button>
-          <button className="primary" disabled={!name.trim() || !keyOk} onClick={save}>{t('action.save')}</button>
+          <button className="primary" disabled={!canEdit || !name.trim() || !keyOk} onClick={save}>{t('action.save')}</button>
         </div>
       </div>
     </div>

@@ -183,6 +183,7 @@ B = {
     "en": {"title": "{project} hand-off", "title_bare": "Hand-off", "n_items": "{n} items", "n_item": "{n} item",
            "file_n": "{n}-items", "file_1": "1-item", "by_kind": "By kind", "by_state": "By state",
            "state": "State", "project": "Project", "full": "All fields", "frame": "Frame", "clip": "Clip",
+           "shot_note": "Screenshot note", "typed_note": "Typed note", "voice": "Voice note",
            "read": "Each item also has its own file in items/ with every field; screenshots are in frames/, clips in "
                    "clips/.",
            "made": "Made with Blurt on {date}.",
@@ -203,6 +204,7 @@ B = {
     "zh": {"title": "{project} 交接包", "title_bare": "交接包", "n_items": "{n} 条", "n_item": "{n} 条",
            "file_n": "{n}条", "file_1": "1条", "by_kind": "按类型", "by_state": "按状态",
            "state": "状态", "project": "项目", "full": "全部字段", "frame": "截图", "clip": "录屏片段",
+           "shot_note": "截图备注", "typed_note": "文字备注", "voice": "语音备注",
            "read": "items/ 里每一条还有单独的文件，字段齐全；截图在 frames/，录屏片段在 clips/。",
            "made": "{date} 用口喷鸡整理。",
            "para": "{title}：{n}（{kinds}；{states}）。解压后打开 summary.md：每一条都有状态、原话、复现步骤、疑似代码位置和截图。"
@@ -376,9 +378,19 @@ def _refs(i: dict, L: dict) -> list[str]:
 
 def _media(m: dict, t: dict, up: str) -> list[str]:
     out = [f"_{t['missing'].format(files=t['comma'].join(m['missing']))}_", ""] if m.get("missing") else []
-    for n, (rel, f) in enumerate(m.get("frames", []), 1):
+    for n, entry in enumerate(m.get("frames", []), 1):
+        rel, f, vrel = entry if len(entry) == 3 else (entry[0], entry[1], None)
         cap = str(f.get("caption") or "").replace("[", "(").replace("]", ")").replace("\n", " ").strip()
-        out += [f"![{t['frame']} {n}{' — ' + cap if cap else ''}](<{up}{rel}>)", ""]
+        out.append(f"![{t['frame']} {n}{' — ' + cap if cap else ''}](<{up}{rel}>)")
+        ftext = str(f.get("text") or "").strip()
+        fnote = str(f.get("note") or "").strip()
+        if ftext:
+            out.append(f"- {t['typed_note']}: {ftext}")
+        if fnote:
+            out.append(f"> {t['shot_note']}: {fnote}")
+        if vrel:
+            out.append(f"[{t['voice']}](<{up}{vrel}>)")
+        out.append("")
     if m.get("clip"):
         out += [f"[{t['clip']}](<{up}{m['clip']}>)", ""]
     return out
@@ -486,8 +498,15 @@ def bundle(items: list[dict], out: Path, *, title: str | None = None, lang: str 
                 cap = str(f.get("caption") or "").replace("\n", " ").strip()
                 m["missing"].append(f"{t['frame']} {n}{' — ' + cap if cap else ''}")
                 continue
-            m["frames"].append(("frames/" + unique(f"{ident}-{n}{src.suffix.lower() or '.png'}"), f))
-            copies.append((src, m["frames"][-1][0], Path(i["store"])))
+            rel = "frames/" + unique(f"{ident}-{n}{src.suffix.lower() or '.png'}")
+            copies.append((src, rel, Path(i["store"])))
+            vrel = None
+            if isinstance(f.get("voice"), str) and f["voice"].strip():
+                vsrc = media_file(i, f["voice"])
+                if vsrc.is_file():
+                    vrel = "voices/" + unique(f"{ident}-{n}{vsrc.suffix.lower() or '.wav'}")
+                    copies.append((vsrc, vrel, Path(i["store"])))
+            m["frames"].append((rel, f, vrel))
         if isinstance(i.get("clip"), str) and i["clip"]:
             src = media_file(i, i["clip"])
             if src.is_file():

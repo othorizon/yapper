@@ -122,7 +122,7 @@ pub fn update(f: impl FnOnce(&mut Value)) -> Result<Value, String> {
 
 /// `_common.file_lock`: an exclusive lock on the lock file (flock / LockFileEx — msvcrt.locking's byte 0 overlaps it),
 /// tried for up to 15 s; past that the write goes ahead unlocked rather than losing the user's setting.
-fn file_lock(p: &Path) -> Option<std::fs::File> {
+pub fn file_lock(p: &Path) -> Option<std::fs::File> {
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
     }

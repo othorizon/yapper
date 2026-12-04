@@ -42,6 +42,34 @@
         "candidates": "   "
       },
       "prompt": "Use the blurt skill to process this recording: C:\\Users\\a\\Blurt\\inbox\\sessions\\{scripts} 20261118\nThis is an unattended background run started by the Blurt app: don't ask questions and don't start the review page. Write items.json and run items.py ingest as SKILL.md says, then summarise in 2–3 sentences. If a script stops because a tool it needs isn't installed (its line says which one and how to install it), go no further: write no items.json, and end with that line.\nThe blurt skill: C:\\Users\\a\\.blurt\\skill\\SKILL.md\nRun the skill's scripts exactly as `uv run C:\\Users\\a\\.blurt\\skill\\scripts/<name>.py …` (no other form, no other command is allowed)."
+    },
+    {
+      "name": "recording in single-item mode",
+      "input": {
+        "session": "/Users/a/r/atlas/.blurt/sessions/20261118-103000",
+        "shots": false,
+        "captures": null,
+        "split": false,
+        "skill_md": "/Users/a/.blurt/skill/SKILL.md",
+        "scripts": "/Users/a/.blurt/skill/scripts",
+        "code": "/Users/a/r/atlas",
+        "candidates": null
+      },
+      "prompt": "Use the blurt skill to process this recording: /Users/a/r/atlas/.blurt/sessions/20261118-103000\nKeep this entire recording as a single item (do not split into multiple items): combine all points, steps, and key frames under one item and set its time to cover the full relevant recording span.\nThis is an unattended background run started by the Blurt app: don't ask questions and don't start the review page. Write items.json and run items.py ingest as SKILL.md says, then summarise in 2–3 sentences. If a script stops because a tool it needs isn't installed (its line says which one and how to install it), go no further: write no items.json, and end with that line.\nThe blurt skill: /Users/a/.blurt/skill/SKILL.md\nRun the skill's scripts exactly as `uv run /Users/a/.blurt/skill/scripts/<name>.py …` (no other form, no other command is allowed).\nThe project's code (read it, change nothing there): /Users/a/r/atlas"
+    },
+    {
+      "name": "recording in split-items mode",
+      "input": {
+        "session": "/Users/a/r/atlas/.blurt/sessions/20261118-104500",
+        "shots": false,
+        "captures": null,
+        "split": true,
+        "skill_md": "/Users/a/.blurt/skill/SKILL.md",
+        "scripts": "/Users/a/.blurt/skill/scripts",
+        "code": null,
+        "candidates": null
+      },
+      "prompt": "Use the blurt skill to process this recording: /Users/a/r/atlas/.blurt/sessions/20261118-104500\nSplit this recording into separate items by distinct topic (one item per issue, idea, task, or note) and set an accurate time range {\"start\": ..., \"end\": ...} in seconds on every item.\nThis is an unattended background run started by the Blurt app: don't ask questions and don't start the review page. Write items.json and run items.py ingest as SKILL.md says, then summarise in 2–3 sentences. If a script stops because a tool it needs isn't installed (its line says which one and how to install it), go no further: write no items.json, and end with that line.\nThe blurt skill: /Users/a/.blurt/skill/SKILL.md\nRun the skill's scripts exactly as `uv run /Users/a/.blurt/skill/scripts/<name>.py …` (no other form, no other command is allowed)."
     }
   ]
 }

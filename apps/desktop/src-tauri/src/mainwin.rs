@@ -151,17 +151,28 @@ static GEN: AtomicU64 = AtomicU64::new(0);
 /// The setup assistant shows: the window is the assistant's own size (the Mac's is a window of its own, 840×560;
 /// here 880×600 with Windows' larger text), not resizable, and its frame isn't saved meanwhile.
 static WELCOME: AtomicBool = AtomicBool::new(false);
+static LOGIN: AtomicBool = AtomicBool::new(false);
 const WELCOME_SIZE: (f64, f64) = (880.0, 600.0);
+const LOGIN_WIDTH: f64 = 420.0;
+const LOGIN_DEFAULT_HEIGHT: f64 = 360.0;
+
+fn clamp_size(w: &WebviewWindow, mut lw: f64, mut lh: f64) -> LogicalSize<f64> {
+    if let Ok(Some(m)) = w.current_monitor() {
+        let (a, k, c) = (m.work_area(), m.scale_factor(), chrome(w));
+        lw = lw.min((a.size.width as f64 / k - c.0).max(200.0));
+        lh = lh.min((a.size.height as f64 / k - c.1).max(200.0));
+    }
+    LogicalSize::new(lw, lh)
+}
 
 /// The assistant's size, no larger than the screen's work area (logical px).
 fn welcome_size(w: &WebviewWindow) -> LogicalSize<f64> {
-    let (mut lw, mut lh) = WELCOME_SIZE;
-    if let Ok(Some(m)) = w.current_monitor() {
-        let (a, k, c) = (m.work_area(), m.scale_factor(), chrome(w));
-        lw = lw.min(a.size.width as f64 / k - c.0);
-        lh = lh.min(a.size.height as f64 / k - c.1);
-    }
-    LogicalSize::new(lw, lh)
+    clamp_size(w, WELCOME_SIZE.0, WELCOME_SIZE.1)
+}
+
+fn login_size(w: &WebviewWindow, height: Option<f64>) -> LogicalSize<f64> {
+    let h = height.unwrap_or(LOGIN_DEFAULT_HEIGHT).clamp(300.0, 620.0);
+    clamp_size(w, LOGIN_WIDTH, h)
 }
 
 /// The island's strip at the top centre of the screen (island.rs: a 30 px capsule 6 px down, its bubble under it) in
@@ -188,29 +199,61 @@ pub fn welcome_frame(app: &AppHandle, on: bool) {
         return;
     }
     if on {
+        LOGIN.store(false, Ordering::SeqCst);
         let _ = w.unmaximize();
         let _ = w.set_min_size(None::<LogicalSize<f64>>);
         let _ = w.set_size(welcome_size(&w));
         center_below_island(&w);
         let _ = w.set_resizable(false);
         let _ = w.set_maximizable(false);
+    } else if !LOGIN.load(Ordering::SeqCst) {
+        restore_main_frame(app, &w);
+    }
+}
+
+fn restore_main_frame(app: &AppHandle, w: &WebviewWindow) {
+    let _ = w.set_resizable(true);
+    let _ = w.set_maximizable(true);
+    let _ = w.set_min_size(Some(LogicalSize::new(MIN.0, MIN.1)));
+    if saved_frame().is_some() {
+        restore(app);
     } else {
-        let _ = w.set_resizable(true);
-        let _ = w.set_maximizable(true);
-        let _ = w.set_min_size(Some(LogicalSize::new(MIN.0, MIN.1)));
-        if saved_frame().is_some() {
-            restore(app);
-        } else {
-            // the window's first size (tauri.conf.json), within the screen
-            let mut size = LogicalSize::<f64>::new(1280.0, 800.0);
-            if let Ok(Some(m)) = w.current_monitor() {
-                let (a, k, c) = (m.work_area(), m.scale_factor(), chrome(&w));
-                size.width = size.width.min(a.size.width as f64 / k - c.0).max(MIN.0);
-                size.height = size.height.min(a.size.height as f64 / k - c.1).max(MIN.1);
-            }
+        // the window's first size (tauri.conf.json), within the screen
+        let mut size = LogicalSize::<f64>::new(1280.0, 800.0);
+        if let Ok(Some(m)) = w.current_monitor() {
+            let (a, k, c) = (m.work_area(), m.scale_factor(), chrome(w));
+            size.width = size.width.min(a.size.width as f64 / k - c.0).max(MIN.0);
+            size.height = size.height.min(a.size.height as f64 / k - c.1).max(MIN.1);
+        }
+        let _ = w.set_size(size);
+        center_below_island(w);
+    }
+}
+
+/// Compact non-resizable Team Cloud login window (`on`), or back to main workspace frame.
+pub fn login_frame(app: &AppHandle, on: bool, height: Option<f64>) {
+    let Some(w) = app.get_webview_window("main") else { return };
+    if on {
+        WELCOME.store(false, Ordering::SeqCst);
+        let was = LOGIN.swap(true, Ordering::SeqCst);
+        let size = login_size(&w, height);
+        if !was {
+            let _ = w.unmaximize();
+            let _ = w.set_min_size(None::<LogicalSize<f64>>);
             let _ = w.set_size(size);
             center_below_island(&w);
+            let _ = w.set_resizable(false);
+            let _ = w.set_maximizable(false);
+        } else if height.is_some() {
+            let k = w.scale_factor().unwrap_or(1.0);
+            let cur = w.inner_size().ok().map(|s| (s.width as f64 / k, s.height as f64 / k));
+            if cur.is_none_or(|(cw, ch)| (cw - size.width).abs() > 2.0 || (ch - size.height).abs() > 2.0) {
+                let _ = w.set_size(size);
+                center_below_island(&w);
+            }
         }
+    } else if LOGIN.swap(false, Ordering::SeqCst) && !WELCOME.load(Ordering::SeqCst) {
+        restore_main_frame(app, &w);
     }
 }
 
@@ -225,10 +268,15 @@ pub fn welcome_window(app: AppHandle, on: bool) {
     welcome_frame(&app, on);
 }
 
+#[tauri::command]
+pub fn login_window(app: AppHandle, on: bool, height: Option<f64>) {
+    login_frame(&app, on, height);
+}
+
 /// The window moved or was resized: its frame saved a moment later (once a drag of its edge settles). A minimized
 /// window keeps the last frame it had; a maximized one keeps its normal frame and says it was maximized.
 pub fn changed(w: &tauri::Window) {
-    if w.label() != "main" || WELCOME.load(Ordering::SeqCst) {
+    if w.label() != "main" || WELCOME.load(Ordering::SeqCst) || LOGIN.load(Ordering::SeqCst) {
         return;
     }
     let g = GEN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -239,7 +287,7 @@ pub fn changed(w: &tauri::Window) {
             return;
         }
         let Some(w) = app.get_webview_window("main") else { return };
-        if WELCOME.load(Ordering::SeqCst) || w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(false) {
+        if WELCOME.load(Ordering::SeqCst) || LOGIN.load(Ordering::SeqCst) || w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(false) {
             return;
         }
         let maximized = w.is_maximized().unwrap_or(false);

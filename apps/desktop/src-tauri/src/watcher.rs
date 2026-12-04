@@ -186,6 +186,8 @@ pub fn refresh(app: &AppHandle) {
         let _ = scope.allow_directory(r, true);
     }
     let _ = scope.allow_directory(paths::handoff_dir(), true);
+    let _ = scope.allow_directory(paths::blurt_home().join("cloud").join("media"), true);
+    let _ = scope.allow_directory(paths::legacy_recordings(), true);
     *old = new;
 }
 

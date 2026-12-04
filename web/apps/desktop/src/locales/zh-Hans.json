@@ -442,7 +442,7 @@
   "main.empty.no_results": "没有找到「{a}」",
   "main.empty.no_results_in": "「{b}」里没有找到「{a}」",
   "main.empty.no_scripts": "Yapper 的安装不完整",
-  "main.empty.no_scripts.detail": "请从 blurt.work 重新安装，然后重新打开此窗口。",
+  "main.empty.no_scripts.detail": "请重新安装 Yapper，然后重新打开此窗口。",
   "main.empty.nothing_in_progress": "没有进行中的事项",
   "main.empty.nothing_in_progress.detail": "标为要做和已交给 Agent 的事项显示在此处，直到完成。",
   "main.empty.project": "这个项目里还没有事项",
@@ -1187,6 +1187,7 @@
   "team.server_url": "服务器地址",
   "team.login.title": "登录团队账号",
   "team.login.subtitle": "使用团队模型、云存储和共享事项。",
+  "team.login.restoring": "正在登录…",
   "team.login.oidc_button": "在浏览器中登录",
   "team.login.waiting": "请在浏览器中完成登录",
   "team.login.dev_title": "邮箱登录",
@@ -1252,7 +1253,7 @@
   "main.banner.sync_failed": "云端同步失败。",
   "main.banner.sync_failed_detail": "云端同步失败：{a}",
   "main.banner.retry_sync": "重试",
-  "main.handoff.syncing": "请等待云端同步完成后再复制。",
+  "main.handoff.syncing": "正在同步到云端，完成后可复制。",
   "main.handoff.sync_failed": "云端同步失败，请重新同步后再复制。",
   "main.handoff.sync_failed_detail": "云端同步失败：{a}",
   "settings.general.projects.hint": "项目和事项同步到团队云存储，可共享给团队成员。",
@@ -1280,5 +1281,7 @@
   "settings.account.mcp.empty": "尚未创建 MCP 令牌。",
   "settings.account.mcp.created": "创建于 {a}",
   "settings.account.mcp.last_used": "上次使用：{a}",
-  "settings.account.mcp.revoke": "移除"
+  "settings.account.mcp.revoke": "移除",
+  "main.toast.downloaded": "已保存到「下载」：{name}",
+  "main.toast.download_failed": "无法保存到「下载」"
 }

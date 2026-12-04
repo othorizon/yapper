@@ -782,3 +782,11 @@
 "settings.kw.account.user" = "账号, 退出登录, 服务器, 邮箱";
 "settings.kw.account.quota" = "额度, 用量, Token, 语音, 限额";
 "settings.kw.account.mcp" = "MCP, 令牌, 密钥, Agent, 远端, 服务地址, 删除, 移除";
+
+/* 录屏拆分与原录屏同步 */
+"settings.recording.split_items" = "默认拆成多条事项";
+"settings.recording.split_items.detail" = "关闭时，每次录屏整理为一条事项。";
+"settings.kw.recording.split_items" = "拆分, 多条, 单事项, 录屏, 整理";
+"settings.storage.cloud.archive_video" = "同步完整录屏";
+"settings.storage.cloud.archive_video.detail" = "关闭后，仅同步事项的截图和视频片段。";
+"settings.kw.storage.cloud_archive_video" = "同步, 完整录屏, 原录屏, 视频, 云存储";

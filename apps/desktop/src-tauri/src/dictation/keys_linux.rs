@@ -33,6 +33,12 @@ pub static ESC_DICTATION: AtomicBool = AtomicBool::new(false);
 pub static CANCEL_MODS: AtomicU8 = AtomicU8::new(0);
 /// The dictation key is either Alt (record.dictation.key), not right Alt only: the left one is then masked too.
 pub static EITHER_ALT: AtomicBool = AtomicBool::new(false);
+/// True only when signed into Team Cloud and Dictation is enabled.
+pub static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_active(on: bool) {
+    ACTIVE.store(on, SeqCst);
+}
 
 static TX: OnceLock<Mutex<Sender<KeyEvent>>> = OnceLock::new();
 /// "evdev" | "portal"
@@ -220,6 +226,9 @@ fn read_device(mut f: File) {
             }
             let down = value == 1;
             set_held(code, down);
+            if !ACTIVE.load(SeqCst) {
+                continue;
+            }
             // right Alt, and left Alt (56) when either one is the dictation key
             if down && (code == 100 || (code == 56 && EITHER_ALT.load(SeqCst))) {
                 super::insert_linux::mask_alt();

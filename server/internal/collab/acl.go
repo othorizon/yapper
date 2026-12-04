@@ -123,7 +123,10 @@ func (s *Service) CanUserAccessSharedFile(ctx context.Context, userID uuid.UUID,
 	rows, err := s.pool.Query(ctx, `
 		SELECT id FROM items
 		WHERE deleted_at IS NULL
-		  AND attachments @> jsonb_build_array(jsonb_build_object('file_id', $1::text))
+		  AND (
+		    attachments @> jsonb_build_array(jsonb_build_object('file_id', $1::text))
+		    OR attachments @> jsonb_build_array(jsonb_build_object('voice_file_id', $1::text))
+		  )
 		LIMIT 20
 	`, fileID)
 	if err != nil {

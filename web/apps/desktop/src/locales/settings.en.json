@@ -265,7 +265,7 @@
   "st.dictation.feedback.error.other": "Couldn’t send. Try again later.",
   "st.dictation.feedback.error.rate": "Too many reports at once. Try again in a minute.",
   "st.dictation.feedback.id": "Report",
-  "st.dictation.feedback.id.detail": "To have it deleted, open an issue on AGIHunt/blurt on GitHub with this report number.",
+  "st.dictation.feedback.id.detail": "To have it deleted, open an issue on othorizon/yapper on GitHub with this report number.",
   "st.dictation.feedback.note": "Choose dictations with mistakes and send them to improve dictation.",
   "st.dictation.feedback.send": "Send",
   "st.dictation.feedback.send.n": "Send {1}",
@@ -1349,6 +1349,7 @@
   "st.win.n.videos_other": "{n} videos",
   "st.win.privacy.lead": "Everything is stored on this PC. If you connect a cloud service, the recordings, text or screenshots it needs are sent to it.",
   "st.win.privacy.lead_short": "Everything is stored on this PC. If you connect a cloud service, the recordings, text or screenshots it needs are sent to it.",
+  "st.win.privacy.lead_team": "Dictations, snaps, voice notes and recordings are saved to your team’s cloud storage. Speech, text and screenshots use your team’s cloud models.",
   "st.win.privacy.mic.detail": "Used for narration, voice notes and dictation.",
   "st.win.privacy.mic.none": "No microphone found.",
   "st.win.privacy.mic.off": "Turned off in Windows Settings.",
@@ -1488,5 +1489,11 @@
   "st.settings.kw.account.mcp": "MCP, token, key, agent, remote, endpoint, revoke",
   "st.settings.storage.cloud": "Cloud Storage",
   "st.settings.storage.cloud.detail": "Sync status with your team’s cloud storage.",
-  "st.settings.kw.storage.cloud": "cloud, sync, storage, OSS, upload"
+  "st.settings.kw.storage.cloud": "cloud, sync, storage, OSS, upload",
+  "st.settings.recording.split_items": "Split into multiple items by default",
+  "st.settings.recording.split_items.detail": "When off, each recording becomes one item.",
+  "st.settings.kw.recording.split_items": "split, multiple, items, single, recording, organize",
+  "st.settings.storage.cloud.archive_video": "Sync full recordings",
+  "st.settings.storage.cloud.archive_video.detail": "When off, only each item’s pictures and clips are synced.",
+  "st.settings.kw.storage.cloud_archive_video": "sync, full, recording, video, cloud, archive"
 }

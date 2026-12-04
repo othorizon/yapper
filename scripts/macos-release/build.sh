@@ -64,7 +64,9 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/yapper-release-build.XXXXXXXX")
 TMP_DMG=""
 cleanup() {
     rm -rf "$WORK"
-    [ -n "$TMP_DMG" ] && rm -f "$TMP_DMG"
+    if [ -n "$TMP_DMG" ]; then
+        rm -f "$TMP_DMG"
+    fi
 }
 trap cleanup EXIT
 

@@ -462,6 +462,21 @@ body {
   background: linear-gradient(transparent, rgba(0, 0, 0, 0.75));
   text-align: center;
 }
+.th .th-mic {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(18, 18, 22, 0.72);
+  backdrop-filter: blur(6px);
+  color: var(--brand);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.15);
+  pointer-events: none;
+}
 .th.vid {
   width: auto;
   padding: 0 14px;
@@ -2561,6 +2576,86 @@ html.mode-item[data-host="macos"] body,
   font-size: 12px;
   color: var(--mute);
 }
+.att-note {
+  margin-top: 10px;
+  max-width: 560px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px 11px;
+  background: var(--panel);
+  text-align: left;
+}
+.att-note.in-stage {
+  margin: 10px auto 0;
+  width: min(560px, 100%);
+}
+.att-note-h {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mute);
+  margin-bottom: 6px;
+}
+.att-note-h .mic-ic {
+  color: var(--brand-ink);
+}
+.att-note-t {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+}
+.att-note-typed {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--ink-2);
+  background: var(--panel-2);
+  padding: 2px 8px;
+  border-radius: 5px;
+  margin-bottom: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.att-note-body {
+  margin: 0 0 9px;
+  font-size: 13px;
+  line-height: 1.58;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.att-note-body:last-child {
+  margin-bottom: 0;
+}
+.voice.voice-mini {
+  height: 38px;
+  gap: 10px;
+  padding: 0 8px 0 6px;
+  margin: 0;
+  border-radius: 9px;
+}
+.voice.voice-mini .vplay {
+  width: 28px;
+  height: 28px;
+}
+.voice.voice-mini .vplay .ico {
+  width: 12px;
+  height: 12px;
+}
+.voice.voice-mini .vwave {
+  height: 22px;
+}
+.voice.voice-mini .vtime {
+  font-size: 11.5px;
+}
+.voice.voice-mini .vmore {
+  width: 24px;
+  height: 24px;
+}
 .strip.att-strip {
   margin: 8px 0 0;
   width: auto;
@@ -2964,3 +3059,113 @@ html.mode-item[data-host="macos"] body,
   opacity: 1;
   cursor: default;
 }
+
+/* owner-only private original recording bar + session timeline (Stage.tsx OriginalRecordingBar) */
+.orig-bar {
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface, var(--bg2));
+  overflow: hidden;
+}
+.orig-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: transparent;
+  border: 0;
+  color: var(--ink);
+  font: 500 12.5px/1.3 var(--font);
+  text-align: left;
+  cursor: pointer;
+}
+.orig-toggle:hover {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+.orig-toggle .ic {
+  color: var(--ink2);
+  flex-shrink: 0;
+}
+.orig-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink2);
+}
+.orig-count {
+  font-size: 11.5px;
+  color: var(--ink3);
+}
+.orig-grow {
+  flex: 1;
+}
+.orig-ch {
+  color: var(--ink3);
+}
+.orig-drawer {
+  border-top: 1px solid var(--line);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.orig-video {
+  width: 100%;
+  max-height: 260px;
+  border-radius: 6px;
+  background: #000;
+}
+.orig-state {
+  font-size: 12px;
+  color: var(--ink2);
+  padding: 6px 2px;
+}
+.orig-timeline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.orig-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink2);
+  font: 400 11.5px/1.3 var(--font);
+  cursor: pointer;
+}
+.orig-seg:hover {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  color: var(--ink);
+}
+.orig-seg.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--ink);
+  font-weight: 500;
+}
+.orig-seg.dropped {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+.orig-seg-t {
+  color: var(--ink3);
+  flex-shrink: 0;
+}
+.orig-seg.active .orig-seg-t {
+  color: var(--accent);
+}
+.orig-seg-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 200px;
+}
+

@@ -32,7 +32,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data: blob:; media-src 'self' asset: http://asset.localhost blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost",
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data: blob:; media-src 'self' asset: http://asset.localhost https: http: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost",
       "assetProtocol": {
         "enable": true,
         "scope": [
@@ -141,13 +141,14 @@
     "deep-link": {
       "desktop": {
         "schemes": [
-          "yapper"
+          "yapper",
+          "yapper-app"
         ]
       }
     },
     "updater": {
       "endpoints": [],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI5M0U2Rjg0Q0FGQUQyNjYKUldSbTB2cktoRzgrdWVncnlhSWhya1djZEt4K1BkWmJVeWlXekxYZzZ2UlAvTHlNS0daL1RQKy8K",
+      "pubkey": "",
       "windows": {
         "installMode": "passive"
       }

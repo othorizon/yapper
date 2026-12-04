@@ -15,6 +15,7 @@
 //! Nothing listens until Settings shows a code or a phone is paired. Test builds (debug, BLURT_TEST_COMMANDS=1) keep keys in a
 //! file and may answer the pairing question by themselves (BLURT_TEST_PAIR_ANSWER=yes|no), as the Mac's test hooks do.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 
@@ -24,7 +25,7 @@ use blurt_remote::wire::{BlurtCommand, DictationPhase, Front};
 use blurt_remote::{App, Host, HostConfig, KeyStore};
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Listener};
 
 static HOST: OnceLock<Host> = OnceLock::new();
 static APP: OnceLock<AppHandle> = OnceLock::new();
@@ -47,10 +48,21 @@ fn zh() -> bool {
 /// At launch: the host, idle until a code shows or a phone is paired. With the Phone capability off (capabilities.rs)
 /// nothing of it starts: it does when Phone is turned on (`capability_changed`). Called on the main thread.
 pub fn start(app: &AppHandle) {
+    let _ = APP.set(app.clone());
     if HOST.get().is_some() || std::env::var_os("BLURT_NO_REMOTE").is_some() {
         return;
     }
-    let _ = APP.set(app.clone());
+    static AUTH_LISTENER_INSTALLED: AtomicBool = AtomicBool::new(false);
+    if !AUTH_LISTENER_INSTALLED.swap(true, Ordering::SeqCst) {
+        let h = app.clone();
+        app.listen_any("team://auth-changed", move |_| {
+            let _ = &h;
+            capability_changed();
+        });
+    }
+    if !crate::team_auth::is_signed_in() {
+        return;
+    }
     if !crate::capabilities::on_now(crate::capabilities::Capability::Phone) {
         return;
     }
@@ -166,7 +178,7 @@ fn linux_paste(text: &str) -> bool {
 /// The Phone capability was turned on or off: off, the host lets go of everything and listens for nothing (the paired
 /// phones are kept); on, it listens again — or starts, when Phone was off at launch.
 pub fn capability_changed() {
-    let on = crate::capabilities::on_now(crate::capabilities::Capability::Phone);
+    let on = crate::capabilities::on_now(crate::capabilities::Capability::Phone) && crate::team_auth::is_signed_in();
     match host() {
         Some(h) => h.set_off(!on),
         None if on => {
@@ -181,6 +193,15 @@ pub fn capability_changed() {
         }
         None => {}
     }
+    emit_now();
+}
+
+pub fn on_sign_out(app: &AppHandle) {
+    if let Some(h) = host() {
+        h.set_off(true);
+    }
+    *PHONE.lock().unwrap() = None;
+    banner(app, None);
     emit_now();
 }
 
@@ -851,6 +872,9 @@ impl App for Desktop {
     /// A new phone waits for a yes: the main window comes forward (the app-wide dialog shows the digits), and a notification
     /// says so in case the window can't take the focus.
     fn asking(&self, device: &str, digits: &str) {
+        if !crate::team_auth::is_signed_in() {
+            return;
+        }
         let app = self.app.clone();
         let _ = self.app.run_on_main_thread(move || crate::show_main(&app));
         use tauri_plugin_notification::NotificationExt;
@@ -863,12 +887,18 @@ impl App for Desktop {
     }
 
     fn dictation_key(&self, down: bool, phone_mic: bool) {
+        if !crate::team_auth::is_signed_in() {
+            return;
+        }
         #[cfg(dict)]
         crate::dictation::engine::remote_key(down, phone_mic);
         let _ = (down, phone_mic);
     }
 
     fn blurt(&self, c: BlurtCommand, phone_mic: bool) {
+        if !crate::team_auth::is_signed_in() {
+            return;
+        }
         let action = match c {
             BlurtCommand::Snap => "snap",
             BlurtCommand::Record => "record",

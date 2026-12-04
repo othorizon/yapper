@@ -71,6 +71,15 @@ PY
     chmod 644 "$out_dir/yapper-local-signing.meta.json"
 }
 
+run_openssl_pkcs12() {
+    local help_out
+    help_out=$(openssl pkcs12 -help 2>&1 || true)
+    case "$help_out" in
+        *-legacy*) openssl pkcs12 -legacy "$@" ;;
+        *) openssl pkcs12 "$@" ;;
+    esac
+}
+
 ensure_local_identity() {
     mkdir -p "$KEYCHAIN_DIR"
     [ -O "$KEYCHAIN_DIR" ] && [ ! -L "$KEYCHAIN_DIR" ] || {
@@ -121,7 +130,7 @@ ensure_local_identity() {
             if [ -f "$src_restore/yapper-local-signing.pem" ]; then
                 cp "$src_restore/yapper-local-signing.pem" "$KEYCHAIN_DIR/certificate.pem"
             else
-                openssl pkcs12 -legacy -in "$p12_in" -passin "file:$pass_in" -clcerts -nokeys -out "$KEYCHAIN_DIR/certificate.pem" 2>/dev/null
+                run_openssl_pkcs12 -in "$p12_in" -passin "file:$pass_in" -clcerts -nokeys -out "$KEYCHAIN_DIR/certificate.pem"
             fi
             security create-keychain -p "$(cat "$KEYCHAIN_DIR/unlock")" "$KC"
             security unlock-keychain -p "$(cat "$KEYCHAIN_DIR/unlock")" "$KC"
@@ -137,7 +146,7 @@ ensure_local_identity() {
                 -out "$KEYCHAIN_DIR/certificate.pem" 2>/dev/null
             openssl rand -hex 32 > "$tmp/backup-pass"
             chmod 600 "$tmp/backup-pass"
-            openssl pkcs12 -export -legacy \
+            run_openssl_pkcs12 -export \
                 -in "$KEYCHAIN_DIR/certificate.pem" \
                 -inkey "$tmp/key.pem" \
                 -name "Yapper Local Code Signing" \
@@ -236,7 +245,7 @@ fi
 ensure_local_identity
 security unlock-keychain -p "$(cat "$KEYCHAIN_DIR/unlock")" "$KC"
 FINGERPRINT=$(openssl x509 -in "$KEYCHAIN_DIR/certificate.pem" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d :)
-[[ "$FINGERPRINT" =~ ^[0-9A-Fa-f]{40}$ ]]
+[[ "$FINGERPRINT" =~ ^[0-9A-Fa-f]{40}$ ]] || { echo "Failed to parse signing certificate SHA-1 fingerprint" >&2; exit 1; }
 
 if [ "$#" = 0 ]; then
     echo "$FINGERPRINT"
@@ -256,7 +265,7 @@ esac
 
 HELPER="$KEYCHAIN_DIR/signer"
 HELPER_HASH=$(codesign -dvvv "$HELPER" 2>&1 | sed -n 's/^CDHash=//p')
-[[ "$HELPER_HASH" =~ ^[0-9A-Fa-f]{40}$ ]]
+[[ "$HELPER_HASH" =~ ^[0-9A-Fa-f]{40}$ ]] || { echo "Failed to read signing helper CDHash from $HELPER" >&2; exit 1; }
 security set-key-partition-list -S "cdhash:$HELPER_HASH" -s -k "$(cat "$KEYCHAIN_DIR/unlock")" "$KC" >/dev/null
 "$HELPER" "$KC" "$TARGET" "$ID" "$FINGERPRINT"
 

@@ -124,7 +124,9 @@ when several people's recordings are combined.
 
 `transcribe.py run <session>/recording.mp4` → `transcript.json` + `transcript.txt` (`[mm:ss.s-mm:ss.s] text`).
 Recordings made with Blurt are usually transcribed *while* they record (`live/`): then it returns at once with
-`"live": true` — same text as a whole-file run; `--force` redoes it (e.g. with a `--prompt` glossary). A shots
+`"live": true` — same text as a whole-file run; `--force` redoes it (e.g. with a `--prompt` glossary). If the
+recording also has in-recording screenshots with un-transcribed voice memos (`shots.jsonl` / `shots/*.wav`),
+`transcribe.py run` transcribes those into `"said"` in `shots.jsonl` automatically. A shots
 session (`meta.json` `"mode": "shots"`): `transcribe.py run <session>` turns each voice note into `"said"` in
 `shots.jsonl`.
 Recorded with system audio (`record.py start --system-audio`, or the app's Settings → General toggle — calls, product demos),
@@ -133,7 +135,8 @@ repeat a system line on the mic.
 For Whisper/API backends pass `--prompt` with a short glossary (product, page/module names, people) from the repo.
 Also run `frames.py scan <video>` (visual-activity index for candidates/sheets) and `frames.py marks <video>`: what
 the user drew with the pen — when, where (box), what was being said — plus markers (Windows/Linux Alt+Shift+M; macOS
-recordings made before 1.0.7, with ⌥M).
+recordings made before 1.0.7, with ⌥M) and in-recording screenshots (`snaps`, each with `t`, `file`, `marked`, typed
+`text`, voice memo `said_note`, and `voice`).
 A `warning` in the output, or a transcript that reads as nonsense (SenseVoice turns unsupported languages such as
 French into fake English), means the language needs another backend: set it up (`reference/asr.md`) and re-run.
 
@@ -152,13 +155,16 @@ it is — the recording decides, not a mode switch:
 | custom | a lens in `.blurt/lenses/` or `~/.blurt/lenses/` fits, or the user asked for it | that file |
 
 Principles — judgement, not rules:
-- A pen mark or a snap (screenshot in `shots.jsonl`) is the user saying "this, exactly": it anchors an item's time
-  and subject. What they marked outranks your reading of a vague sentence — but a mark is not an item by itself,
-  and items without marks are normal. A snap's image is its item's first frame: put it in `frames` right away.
+- A pen mark or a snap (screenshot in `shots.jsonl` / `frames.py marks` → `snaps`) is the user saying "this, exactly":
+  it anchors an item's time and subject. Read every snap's `text` and `said_note` (its own voice memo) alongside
+  `transcript.txt` before writing item text — details the user gave in a screenshot voice memo must be reflected in the
+  item's fields (`actual`, `expected`, `steps`, `details`, etc.). What they marked outranks your reading of a vague
+  sentence — but a mark is not an item by itself, and items without marks are normal. A snap's image (`marked` when
+  present, else `file`) goes in its item's `frames` right away; `items.py` automatically attaches its `text`, `note`
+  (`said`), and `voice` audio to that frame.
   A snap with a `kind` in `shots.jsonl` (issue / idea / note / task) is one the user typed in its note: its item is
   that kind (ingest keeps it so); without one, decide as usual.
-- One item = one thing. People jump around, revisit, correct themselves ("不对，是…"), or say two things in one
-  sentence: merge revisits, drop retracted remarks, split compounds. Pure narration is not an item.
+- Check `meta.json` → `organize.split` on screen recordings: when `"split": false`, keep the entire recording as **one** item (combine all points, steps, and key frames under that item, with `time` covering the recording span). When `"split": true` (or absent), one item = one thing: merge revisits, drop retracted remarks, split compounds, ignore pure narration, and always set an accurate `time: {"start": ..., "end": ...}` in seconds on every item.
 - Fix ASR errors from context (repo vocabulary, what's on screen). Keep `quote` close to what was said.
 - Don't invent. When unsure, write your best guess, set `confidence: "low"`, add a short `questions` entry.
 - Give the session a `title`. For idea-heavy or exploratory recordings a `digest` (markdown: themes, the strongest
@@ -207,12 +213,13 @@ top-down — the user reviews from the top — and write each item as soon as it
   3. **Look at every annotated frame before using it.** Box not on the point → fix and re-grab.
 - **Shots** (`shots.jsonl`; later lines per `n` win; skip `"deleted": true`): the shot *is* the frame — use
   `shots/NNN.marked.png` when it exists (the user's ink is already on it, add no box), else `NNN.png`; no picking.
-  Its note is `text` / `said` (voice) — plus, for a snap while recording, what was said around its `t` (a snap
-  taken with a note while recording: that note is what the item is about; its `project`, when set, is where the
-  user wants it). `frames.py
-  grab|grid shots/NNN.png` work on stills (`--crop stroke` = around their ink; `--ring cursor` for snaps while
-  recording); `frames.py marks <video or session>` lists every snap.
-- Animations / flows / timing: `frames.py clip --from --to -o <session>/clips/<id>.mp4` (< 20 MB) → `patch --set clip=…`.
+  Its note is `text` (typed) and `said` / `said_note` (voice memo) — plus, for a snap while recording, what was said
+  around its `t` (a snap taken with a note while recording: that note is what the item is about; its `project`, when
+  set, is where the user wants it). When you reference `shots/NNN.png` or `shots/NNN.marked.png` in `items.json` or
+  `items.py set-frames`, `items.py` automatically carries over its `text`, `note` (`said`), and `voice` (`shots/NNN.wav`)
+  onto that frame in `assets/<uid>/`. `frames.py grab|grid shots/NNN.png` work on stills (`--crop stroke` = around their
+  ink; `--ring cursor` for snaps while recording); `frames.py marks <video or session>` lists every snap.
+- Video clips: `items.py ingest` / `done` automatically cuts a compressed `clip.mp4` (< 20 MB) for each recording item using its `time` range (or the full recording in single-item mode). Run `frames.py clip --from --to -o <session>/clips/<id>.mp4` → `patch --set clip=…` only when you want to override that auto-cut range.
 - Same pass, via `items.py patch`: `source` (URL / product read off the frame), `code_refs` (issues, inside a repo:
   grep the visible text / route / component → likely `path:line`s), the `digest`, a better `confidence`.
 - **Fan out** if your harness has subagents: split the items into 3–4 contiguous batches and run them all at once.

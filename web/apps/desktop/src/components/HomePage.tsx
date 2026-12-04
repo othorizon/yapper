@@ -55,7 +55,7 @@ const PLACE: Record<Capability, Place | null> = { dictation: 'dictation', cards:
 /** Its Settings pane. */
 const PANE: Record<Capability, string> = { dictation: 'dictation', cards: 'cards', screen_text: 'screentext', recording: 'recording', phone: 'phone' };
 
-export function HomePage({ status, hotkeys, summary, cardsWaiting, onGo, onReveal, onToast, onSettings, tick, recordings, recAgent, recHandlers }: {
+export function HomePage({ status, hotkeys, summary, cardsWaiting, onGo, onReveal, onToast, onSettings, tick, recordings, recAgent, recHandlers, teamManaged = false }: {
   status: AppStatus;
   hotkeys: HotkeyRow[];
   summary: Summary | null;
@@ -71,6 +71,7 @@ export function HomePage({ status, hotkeys, summary, cardsWaiting, onGo, onRevea
   /** an agent can organise in the background (null: not known yet) */
   recAgent: boolean | null;
   recHandlers: RecHandlers;
+  teamManaged?: boolean;
 }) {
   const { off } = useOff();
   const remote = useRemoteStatus();
@@ -178,7 +179,7 @@ export function HomePage({ status, hotkeys, summary, cardsWaiting, onGo, onRevea
   /** What stands in a capability's way now, and its one fix (only while it is on). */
   const fix = (c: Capability): ReactNode => {
     if (off.has(c)) return null;
-    if (c === 'dictation') {
+    if (c === 'dictation' && !teamManaged) {
       const m = dict.models;
       if (dict.dl) return <ModelProgress dl={dict.dl} total={m?.models.find((x) => x.id === dict.dl!.id)?.size_mb} onStop={() => void api.modelDownloadCancel().catch(() => {})} />;
       if (m && !m.ready) {
@@ -211,7 +212,7 @@ export function HomePage({ status, hotkeys, summary, cardsWaiting, onGo, onRevea
           <button className="pg-small" onClick={() => void api.screenTextAllow().then((r) => setShotsAllowed(r.ok), () => {})}>{t('st.screentext.allow.button')}</button>
         </FixLine>
       );
-    if (c === 'recording' && agentReady === false)
+    if (c === 'recording' && !teamManaged && agentReady === false)
       return (
         <FixLine text={t('home.recording.no_agent')} quiet>
           <button className="pg-small" onClick={() => onSettings('agents')}>{t('home.recording.set_up_agent')}</button>

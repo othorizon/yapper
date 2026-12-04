@@ -420,7 +420,7 @@ func TestEndToEndTeamServer(t *testing.T) {
 		t.Fatalf("expected 403 on read-only edit, got %d", resp.StatusCode)
 	}
 
-	// Bob CAN hand off a read-only shared item and gets presigned attachment & note URLs without mutating state
+	// Bob CAN hand off a read-only shared item and gets presigned attachment & note URLs plus a read-only handoff token without mutating state
 	resp, bobHandoff := doJSON("POST", "/api/v1/handoff", bobJWT, map[string]any{
 		"item_ids": []string{itemID},
 		"lang":     "zh",
@@ -435,9 +435,43 @@ func TestEndToEndTeamServer(t *testing.T) {
 	if !strings.Contains(bobHandoff["full"].(string), "https://mock-oss.local/get/") {
 		t.Fatalf("expected presigned attachment URL in full text, got %v", bobHandoff["full"])
 	}
+	bobHandoffToken, _ := bobHandoff["token"].(string)
+	if !strings.HasPrefix(bobHandoffToken, "blt_ho_") || bobHandoff["allow_write"] != false {
+		t.Fatalf("expected read-only blt_ho_ token for bob handoff, got %v", bobHandoff)
+	}
+	if strings.Contains(bobHandoff["instruction"].(string), "mark_fixed") || !strings.Contains(bobHandoff["instruction"].(string), bobHandoffToken) {
+		t.Fatalf("expected MCP-free instruction carrying scoped token, got %v", bobHandoff["instruction"])
+	}
+	// Read-only handoff token can fetch fresh links via Agent API, but cannot report or patch
+	resp, bobAgentHandoff := doJSON("GET", "/api/v1/agent/handoff", bobHandoffToken, nil, nil)
+	if resp.StatusCode != 200 || bobAgentHandoff["allow_write"] != false {
+		t.Fatalf("expected 200 read-only agent handoff, got %d %v", resp.StatusCode, bobAgentHandoff)
+	}
+	resp, bobAgentReport := doJSON("POST", "/api/v1/agent/items/"+itemID+"/report", bobHandoffToken, map[string]any{"status": "fixed", "note": "should fail"}, nil)
+	if resp.StatusCode != 403 || bobAgentReport["code"] != "read_only_token" {
+		t.Fatalf("expected 403 read_only_token on read-only report, got %d %v", resp.StatusCode, bobAgentReport)
+	}
+	resp, bobAgentPatch := doJSON("PATCH", "/api/v1/agent/items/"+itemID, bobHandoffToken, map[string]any{"body_md": "illegal"}, nil)
+	if resp.StatusCode != 403 || bobAgentPatch["code"] != "read_only_token" {
+		t.Fatalf("expected 403 read_only_token on read-only patch, got %d %v", resp.StatusCode, bobAgentPatch)
+	}
 	_, itemAfterBobHandoff := doJSON("GET", "/api/v1/items/"+itemID, adminJWT, nil, nil)
 	if itemAfterBobHandoff["item"].(map[string]any)["state"] != "new" {
 		t.Fatalf("read-only handoff must not mutate state, got %v", itemAfterBobHandoff["item"])
+	}
+	// Real-time ACL enforcement: removing Bob's item share immediately revokes access via Bob's existing handoff token
+	resp, _ = doJSON("DELETE", "/api/v1/items/"+itemID+"/shares/"+bobID, adminJWT, nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("remove item share failed: %d", resp.StatusCode)
+	}
+	resp, _ = doJSON("GET", "/api/v1/agent/items/"+itemID, bobHandoffToken, nil, nil)
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 after revoking share for existing handoff token, got %d", resp.StatusCode)
+	}
+	// Restore Bob's read share for subsequent project-level upgrade check
+	resp, _ = doJSON("PUT", "/api/v1/items/"+itemID+"/shares", adminJWT, map[string]any{"target_user_id": bobID, "permission": "read"}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("restore read share failed: %d", resp.StatusCode)
 	}
 
 	// Pending attachment blocks handoff with 409 attachments_not_ready
@@ -484,9 +518,121 @@ func TestEndToEndTeamServer(t *testing.T) {
 	if resp.StatusCode != 200 || ownerHandoff["ok"] != true {
 		t.Fatalf("owner handoff failed: %d %v", resp.StatusCode, ownerHandoff)
 	}
+	ownerHandoffToken, _ := ownerHandoff["token"].(string)
+	ownerHandoffTokenID, _ := ownerHandoff["token_id"].(string)
+	if !strings.HasPrefix(ownerHandoffToken, "blt_ho_") || ownerHandoff["allow_write"] != true || ownerHandoffTokenID == "" {
+		t.Fatalf("expected writable blt_ho_ token on owner handoff, got %v", ownerHandoff)
+	}
 	_, clientAfterHandoff := doJSON("GET", "/api/v1/items/"+clientULID, adminJWT, nil, nil)
 	if clientAfterHandoff["item"].(map[string]any)["state"] != "handed_off" {
 		t.Fatalf("expected owner handoff to mark handed_off, got %v", clientAfterHandoff["item"])
+	}
+	// Verify plaintext bearer token is NOT persisted inside OSS object storage
+	ossNoteKey := strings.TrimPrefix(ownerHandoff["url"].(string), "https://mock-oss.local/get/")
+	if noteBytes, _, err := ossMock.GetObject(ctx, ossNoteKey); err != nil {
+		t.Fatalf("expected handoff note stored in OSS at %s: %v", ossNoteKey, err)
+	} else if strings.Contains(string(noteBytes), ownerHandoffToken) {
+		t.Fatalf("OSS handoff note must not persist raw handoff bearer token")
+	}
+	// Verify scoped Agent HTTP API full lifecycle (no MCP required)
+	resp, agHandoff := doJSON("GET", "/api/v1/agent/handoff", ownerHandoffToken, nil, nil)
+	if resp.StatusCode != 200 || agHandoff["allow_write"] != true || len(agHandoff["items"].([]any)) != 1 {
+		t.Fatalf("agent GET /handoff failed: %d %v", resp.StatusCode, agHandoff)
+	}
+	// Markdown format works too
+	mdReq, _ := http.NewRequest("GET", ts.URL+"/api/v1/agent/handoff?format=markdown&lang=zh", nil)
+	mdReq.Header.Set("Authorization", "Bearer "+ownerHandoffToken)
+	mdResp, err := http.DefaultClient.Do(mdReq)
+	if err != nil {
+		t.Fatalf("agent markdown request failed: %v", err)
+	}
+	mdBody, _ := io.ReadAll(mdResp.Body)
+	_ = mdResp.Body.Close()
+	if mdResp.StatusCode != 200 || !strings.Contains(string(mdBody), "## Agent API") {
+		t.Fatalf("expected 200 markdown handoff, got %d %s", mdResp.StatusCode, string(mdBody))
+	}
+	// Out-of-scope item is forbidden
+	resp, _ = doJSON("GET", "/api/v1/agent/items/"+itemID, ownerHandoffToken, nil, nil)
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 for out-of-scope item via handoff token, got %d", resp.StatusCode)
+	}
+	// In-scope item fetch returns fresh attachment link
+	resp, agItem := doJSON("GET", "/api/v1/agent/items/"+clientULID, ownerHandoffToken, nil, nil)
+	if resp.StatusCode != 200 || agItem["can_write"] != true || len(agItem["attachment_links"].([]any)) != 1 {
+		t.Fatalf("agent GET /items/{id} failed: %d %v", resp.StatusCode, agItem)
+	}
+	// Token isolation: handoff token cannot hit /mcp or /api/v1/items
+	resp, _ = doJSON("GET", "/api/v1/items", ownerHandoffToken, nil, nil)
+	if resp.StatusCode != 401 {
+		t.Fatalf("expected 401 using handoff token on member API, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON("POST", "/mcp", ownerHandoffToken, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize"}, nil)
+	if resp.StatusCode != 401 {
+		t.Fatalf("expected 401 using handoff token on /mcp, got %d", resp.StatusCode)
+	}
+	// Report fixing -> in_progress
+	resp, agFixing := doJSON("POST", "/api/v1/agent/items/"+clientULID+"/report", ownerHandoffToken, map[string]any{
+		"status": "fixing",
+		"note":   "Investigating",
+		"agent":  "codex",
+	}, nil)
+	if resp.StatusCode != 200 || agFixing["item"].(map[string]any)["state"] != "in_progress" {
+		t.Fatalf("expected in_progress on report fixing, got %d %v", resp.StatusCode, agFixing)
+	}
+	// PATCH updates body_md with optimistic version check and forbids human-only states
+	curVer := int(agFixing["item"].(map[string]any)["version"].(float64))
+	resp, agBadState := doJSON("PATCH", "/api/v1/agent/items/"+clientULID, ownerHandoffToken, map[string]any{"state": "done"}, nil)
+	if resp.StatusCode != 403 || agBadState["code"] != "forbidden_state" {
+		t.Fatalf("expected 403 forbidden_state when agent PATCHes done, got %d %v", resp.StatusCode, agBadState)
+	}
+	resp, agPatched := doJSON("PATCH", "/api/v1/agent/items/"+clientULID, ownerHandoffToken, map[string]any{
+		"body_md":          "Added root cause notes",
+		"expected_version": curVer,
+	}, nil)
+	if resp.StatusCode != 200 || agPatched["item"].(map[string]any)["body_md"] != "Added root cause notes" {
+		t.Fatalf("agent PATCH failed: %d %v", resp.StatusCode, agPatched)
+	}
+	// Report invalid status "done" -> 400
+	resp, agBadReport := doJSON("POST", "/api/v1/agent/items/"+clientULID+"/report", ownerHandoffToken, map[string]any{"status": "done"}, nil)
+	if resp.StatusCode != 400 || agBadReport["code"] != "invalid_status" {
+		t.Fatalf("expected 400 invalid_status on report done, got %d %v", resp.StatusCode, agBadReport)
+	}
+	// Report fixed -> to_verify
+	resp, agFixed := doJSON("POST", "/api/v1/agent/items/"+clientULID+"/report", ownerHandoffToken, map[string]any{
+		"status": "fixed",
+		"note":   "Patched via Agent API",
+		"commit": "def456",
+		"pr":     "https://github.com/org/repo/pull/42",
+		"agent":  "codex",
+	}, nil)
+	if resp.StatusCode != 200 || agFixed["item"].(map[string]any)["state"] != "to_verify" {
+		t.Fatalf("expected to_verify on report fixed, got %d %v", resp.StatusCode, agFixed)
+	}
+	// Human marks item done -> subsequent agent writes return 409 item_closed
+	resp, _ = doJSON("POST", "/api/v1/items/"+clientULID+"/state", adminJWT, map[string]any{"state": "done"}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("human mark done failed: %d", resp.StatusCode)
+	}
+	resp, agClosed := doJSON("POST", "/api/v1/agent/items/"+clientULID+"/report", ownerHandoffToken, map[string]any{"status": "fixed"}, nil)
+	if resp.StatusCode != 409 || agClosed["code"] != "item_closed" {
+		t.Fatalf("expected 409 item_closed after human done, got %d %v", resp.StatusCode, agClosed)
+	}
+	resp, agClosedPatch := doJSON("PATCH", "/api/v1/agent/items/"+clientULID, ownerHandoffToken, map[string]any{"body_md": "late edit"}, nil)
+	if resp.StatusCode != 409 || agClosedPatch["code"] != "item_closed" {
+		t.Fatalf("expected 409 item_closed on PATCH after human done, got %d %v", resp.StatusCode, agClosedPatch)
+	}
+	// Member can list and revoke handoff tokens
+	resp, hoList := doJSON("GET", "/api/v1/auth/handoff-tokens", adminJWT, nil, nil)
+	if resp.StatusCode != 200 || len(hoList["tokens"].([]any)) == 0 {
+		t.Fatalf("expected active handoff tokens list, got %d %v", resp.StatusCode, hoList)
+	}
+	resp, _ = doJSON("DELETE", "/api/v1/auth/handoff-tokens/"+ownerHandoffTokenID, adminJWT, nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("revoke handoff token failed: %d", resp.StatusCode)
+	}
+	resp, _ = doJSON("GET", "/api/v1/agent/handoff", ownerHandoffToken, nil, nil)
+	if resp.StatusCode != 401 {
+		t.Fatalf("expected 401 after revoking handoff token, got %d", resp.StatusCode)
 	}
 
 	// Upgrade project share to write -> Bob can edit via 2-level ACL (max of item=read, project=write -> write)
@@ -514,6 +660,11 @@ func TestEndToEndTeamServer(t *testing.T) {
 	resp, mcpInit := doJSON("POST", "/mcp", bobMCPToken, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize"}, nil)
 	if resp.StatusCode != 200 || mcpInit["error"] != nil {
 		t.Fatalf("mcp initialize failed: %d %v", resp.StatusCode, mcpInit)
+	}
+	// MCP token cannot authenticate against scoped Agent HTTP API
+	resp, _ = doJSON("GET", "/api/v1/agent/handoff", bobMCPToken, nil, nil)
+	if resp.StatusCode != 401 {
+		t.Fatalf("expected 401 using MCP token on /api/v1/agent/handoff, got %d", resp.StatusCode)
 	}
 	resp, mcpMark := doJSON("POST", "/mcp", bobMCPToken, map[string]any{
 		"jsonrpc": "2.0",
@@ -586,5 +737,101 @@ func TestEndToEndTeamServer(t *testing.T) {
 	}
 	if err := auth.ValidateDesktopCallback("http://127.0.0.1:43210/callback"); err != nil {
 		t.Fatalf("expected loopback callback accepted, got %v", err)
+	}
+
+	// 9. Per-frame screenshot voice memo (text + note + voice_file_id): 2-level ACL, pending check, Cloud Handoff & Agent API
+	resp, svFramePre := doJSON("POST", "/api/v1/storage/presign-upload", adminJWT, map[string]any{
+		"category": "screenshot", "filename": "shot-001.marked.png", "content_type": "image/png", "size_bytes": 128,
+	}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("shot frame presign failed: %d %v", resp.StatusCode, svFramePre)
+	}
+	svFrameFID := svFramePre["file_id"].(string)
+	_, _ = ossMock.PutObject(ctx, svFramePre["object_key"].(string), "image/png", []byte("png-bytes"))
+	resp, _ = doJSON("POST", "/api/v1/storage/commit", adminJWT, map[string]any{"file_id": svFrameFID, "etag": "ef1", "size_bytes": 128}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("commit shot frame failed: %d", resp.StatusCode)
+	}
+
+	resp, svVoicePre := doJSON("POST", "/api/v1/storage/presign-upload", adminJWT, map[string]any{
+		"category": "voice_memo", "filename": "voice-1.wav", "content_type": "audio/wav", "size_bytes": 256,
+	}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("shot voice presign failed: %d %v", resp.StatusCode, svVoicePre)
+	}
+	svVoiceFID := svVoicePre["file_id"].(string)
+
+	resp, svItemResp := doJSON("POST", "/api/v1/items", adminJWT, map[string]any{
+		"title": "Recording with screenshot voice memo",
+		"kind":  "issue",
+		"attachments": []map[string]any{
+			{
+				"file_id":       svFrameFID,
+				"kind":          "frame",
+				"filename":      "shot-001.marked.png",
+				"t":             14.0,
+				"text":          "Modal stays open",
+				"note":          "Save button contrast is too low in dark mode.",
+				"voice_file_id": svVoiceFID,
+			},
+		},
+	}, nil)
+	if resp.StatusCode != 201 {
+		t.Fatalf("create shot-voice item failed: %d %v", resp.StatusCode, svItemResp)
+	}
+	svItemID := svItemResp["item"].(map[string]any)["id"].(string)
+
+	// Uncommitted voice_file_id blocks handoff with 409 attachments_not_ready
+	resp, svPending := doJSON("POST", "/api/v1/handoff", adminJWT, map[string]any{"item_ids": []string{svItemID}, "lang": "en"}, nil)
+	if resp.StatusCode != 409 || svPending["code"] != "attachments_not_ready" {
+		t.Fatalf("expected 409 attachments_not_ready for pending voice_file_id, got %d %v", resp.StatusCode, svPending)
+	}
+
+	// Commit voice_file_id
+	_, _ = ossMock.PutObject(ctx, svVoicePre["object_key"].(string), "audio/wav", []byte("RIFF-wav-bytes"))
+	resp, _ = doJSON("POST", "/api/v1/storage/commit", adminJWT, map[string]any{"file_id": svVoiceFID, "etag": "ev1", "size_bytes": 256}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("commit shot voice failed: %d", resp.StatusCode)
+	}
+
+	// Unshared collaborator (Bob) gets 403 on voice_file_id
+	resp, _ = doJSON("GET", "/api/v1/storage/presign-download?file_id="+svVoiceFID, bobJWT, nil, nil)
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 for unshared frame voice_file_id, got %d", resp.StatusCode)
+	}
+
+	// Share item to Bob (read) -> Bob can download voice_file_id via CanUserAccessSharedFile JSONB check
+	resp, _ = doJSON("PUT", "/api/v1/items/"+svItemID+"/shares", adminJWT, map[string]any{"target_user_id": bobID, "permission": "read"}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("share shot-voice item failed: %d", resp.StatusCode)
+	}
+	resp, bobVoiceDL := doJSON("GET", "/api/v1/storage/presign-download?file_id="+svVoiceFID, bobJWT, nil, nil)
+	if resp.StatusCode != 200 || !strings.Contains(bobVoiceDL["download_url"].(string), "https://mock-oss.local/get/") {
+		t.Fatalf("expected 200 downloading shared frame voice_file_id, got %d %v", resp.StatusCode, bobVoiceDL)
+	}
+
+	// Cloud Handoff & Agent API include typed note, screenshot note, and presigned voice_file_id link
+	resp, svHandoff := doJSON("POST", "/api/v1/handoff", bobJWT, map[string]any{"item_ids": []string{svItemID}, "lang": "zh"}, nil)
+	if resp.StatusCode != 200 || svHandoff["ok"] != true {
+		t.Fatalf("shot-voice handoff failed: %d %v", resp.StatusCode, svHandoff)
+	}
+	svFull := svHandoff["full"].(string)
+	for _, want := range []string{
+		"- 文字备注: Modal stays open",
+		"> 截图备注: Save button contrast is too low in dark mode.",
+		"- 语音备注: https://mock-oss.local/get/",
+	} {
+		if !strings.Contains(svFull, want) {
+			t.Fatalf("shot-voice cloud handoff missing %q:\n%s", want, svFull)
+		}
+	}
+	svToken := svHandoff["token"].(string)
+	resp, svAgentItem := doJSON("GET", "/api/v1/agent/items/"+svItemID, svToken, nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("agent GET shot-voice item failed: %d %v", resp.StatusCode, svAgentItem)
+	}
+	svLinks := svAgentItem["attachment_links"].([]any)
+	if len(svLinks) != 2 {
+		t.Fatalf("expected 2 attachment links (frame + frame voice), got %d: %v", len(svLinks), svLinks)
 	}
 }

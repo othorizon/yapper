@@ -38,16 +38,24 @@ type KeyframeInput struct {
 	TimeSec float64 `json:"t"`
 }
 
+// TimeRange is a segment within a recording in seconds.
+type TimeRange struct {
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
+}
+
 // JobInput is sent by clients to POST /api/v1/organize/jobs.
 type JobInput struct {
-	JobType       string          `json:"job_type"` // "cards" | "recording"
-	ProjectID     *string         `json:"project_id,omitempty"`
-	Language      string          `json:"language,omitempty"`
-	Transcript    string          `json:"transcript,omitempty"`
-	VideoFileID   string          `json:"video_file_id,omitempty"`
-	Keyframes     []KeyframeInput `json:"keyframes,omitempty"`
-	Cards         []CardInput     `json:"cards,omitempty"`
-	TakeIDs       []string        `json:"take_ids,omitempty"`
+	JobType     string          `json:"job_type"` // "cards" | "recording"
+	ProjectID   *string         `json:"project_id,omitempty"`
+	Language    string          `json:"language,omitempty"`
+	Transcript  string          `json:"transcript,omitempty"`
+	VideoFileID string          `json:"video_file_id,omitempty"`
+	SessionID   string          `json:"session_id,omitempty"`
+	SplitItems  *bool           `json:"split_items,omitempty"`
+	Keyframes   []KeyframeInput `json:"keyframes,omitempty"`
+	Cards       []CardInput     `json:"cards,omitempty"`
+	TakeIDs     []string        `json:"take_ids,omitempty"`
 }
 
 // JobRow represents one Cloud Organize job status record.
@@ -187,16 +195,75 @@ func (s *Service) worker() {
 	}
 }
 
+type organizedDraftItem struct {
+	Title         string     `json:"title"`
+	Kind          string     `json:"kind"`
+	BodyMD        string     `json:"body_md"`
+	Quote         string     `json:"quote"`
+	Severity      string     `json:"severity"`
+	Time          *TimeRange `json:"time,omitempty"`
+	AttachFileIDs []string   `json:"attach_file_ids"`
+}
+
 type organizedDraft struct {
-	Summary string `json:"summary"`
-	Items   []struct {
-		Title         string   `json:"title"`
-		Kind          string   `json:"kind"`
-		BodyMD        string   `json:"body_md"`
-		Quote         string   `json:"quote"`
-		Severity      string   `json:"severity"`
-		AttachFileIDs []string `json:"attach_file_ids"`
-	} `json:"items"`
+	Summary string               `json:"summary"`
+	Items   []organizedDraftItem `json:"items"`
+}
+
+func coalesceSingleItem(items []organizedDraftItem) []organizedDraftItem {
+	if len(items) <= 1 {
+		return items
+	}
+	merged := items[0]
+	var bodies []string
+	var quotes []string
+	seenFiles := make(map[string]struct{})
+	var files []string
+	var hasTime bool
+	var minStart, maxEnd float64
+
+	for _, it := range items {
+		if b := strings.TrimSpace(it.BodyMD); b != "" {
+			if len(bodies) > 0 && strings.TrimSpace(it.Title) != "" {
+				bodies = append(bodies, fmt.Sprintf("### %s\n%s", strings.TrimSpace(it.Title), b))
+			} else {
+				bodies = append(bodies, b)
+			}
+		}
+		if q := strings.TrimSpace(it.Quote); q != "" {
+			quotes = append(quotes, q)
+		}
+		for _, fid := range it.AttachFileIDs {
+			fid = strings.TrimSpace(fid)
+			if fid == "" {
+				continue
+			}
+			if _, ok := seenFiles[fid]; !ok {
+				seenFiles[fid] = struct{}{}
+				files = append(files, fid)
+			}
+		}
+		if it.Time != nil {
+			if !hasTime {
+				minStart, maxEnd = it.Time.Start, it.Time.End
+				hasTime = true
+			} else {
+				if it.Time.Start < minStart {
+					minStart = it.Time.Start
+				}
+				if it.Time.End > maxEnd {
+					maxEnd = it.Time.End
+				}
+			}
+		}
+	}
+	merged.BodyMD = strings.Join(bodies, "\n\n")
+	merged.Quote = strings.Join(quotes, "\n")
+	merged.AttachFileIDs = files
+	if hasTime {
+		merged.Time = &TimeRange{Start: minStart, End: maxEnd}
+	}
+	return []organizedDraftItem{merged}
 }
 
 func (s *Service) runTask(ctx context.Context, task queuedTask) {
@@ -210,7 +277,8 @@ func (s *Service) runTask(ctx context.Context, task queuedTask) {
 			"role": "system",
 			"content": `You organize captured screen recordings, screenshots, and voice memos into concise actionable team items.
 Respond with valid JSON ONLY (no markdown fences):
-{"summary":"1-2 sentence summary","items":[{"title":"short title","kind":"issue|task|idea|note","body_md":"structured details / repro steps","quote":"original spoken note","severity":"low|medium|high|","attach_file_ids":["file_id"]}]}`,
+{"summary":"1-2 sentence summary","items":[{"title":"short title","kind":"issue|task|idea|note","body_md":"structured details / repro steps","quote":"original spoken note","severity":"low|medium|high|","time":{"start":0.0,"end":10.0},"attach_file_ids":["file_id"]}]}
+For screen recordings, always populate "time" (start/end seconds). Follow any single-item vs split-items instruction strictly.`,
 		},
 		{"role": "user", "content": prompt},
 	}, 2048)
@@ -225,14 +293,7 @@ Respond with valid JSON ONLY (no markdown fences):
 		// Graceful fallback: create a single item with the raw summary/transcript so nothing is lost.
 		draft = &organizedDraft{
 			Summary: "Organized capture",
-			Items: []struct {
-				Title         string   `json:"title"`
-				Kind          string   `json:"kind"`
-				BodyMD        string   `json:"body_md"`
-				Quote         string   `json:"quote"`
-				Severity      string   `json:"severity"`
-				AttachFileIDs []string `json:"attach_file_ids"`
-			}{
+			Items: []organizedDraftItem{
 				{
 					Title:  fallbackTitle(task.input),
 					Kind:   "note",
@@ -240,6 +301,18 @@ Respond with valid JSON ONLY (no markdown fences):
 					Quote:  strings.TrimSpace(task.input.Transcript),
 				},
 			},
+		}
+	}
+
+	if task.input.JobType == "recording" && task.input.SplitItems != nil && !*task.input.SplitItems && len(draft.Items) > 1 {
+		draft.Items = coalesceSingleItem(draft.Items)
+	}
+
+	// Verify ownership of VideoFileID before storing it in private source_meta (never in shared attachments).
+	var verifiedVideoFileID string
+	if vid := strings.TrimSpace(task.input.VideoFileID); vid != "" && s.storage != nil {
+		if rec, err := s.storage.GetFileByID(ctx, vid); err == nil && rec != nil && rec.UserID == task.userID {
+			verifiedVideoFileID = vid
 		}
 	}
 
@@ -256,6 +329,26 @@ Respond with valid JSON ONLY (no markdown fences):
 				atts = append(atts, collab.AttachmentRef{FileID: fid, Kind: "frame"})
 			}
 		}
+		srcMeta := map[string]any{
+			"organize_job_id": task.jobID,
+			"job_type":        task.input.JobType,
+			"take_ids":        task.input.TakeIDs,
+		}
+		if task.input.JobType == "recording" {
+			srcMeta["source_type"] = "recording"
+		}
+		if sid := strings.TrimSpace(task.input.SessionID); sid != "" {
+			srcMeta["session_id"] = sid
+		}
+		if task.input.SplitItems != nil {
+			srcMeta["split"] = *task.input.SplitItems
+		}
+		if d.Time != nil && d.Time.End >= d.Time.Start {
+			srcMeta["time"] = map[string]any{"start": d.Time.Start, "end": d.Time.End}
+		}
+		if verifiedVideoFileID != "" {
+			srcMeta["source_video_file_id"] = verifiedVideoFileID
+		}
 		it, err := s.collab.CreateItem(ctx, task.userID, collab.CreateItemInput{
 			ProjectID:   task.input.ProjectID,
 			Kind:        normalizeKind(d.Kind),
@@ -265,11 +358,7 @@ Respond with valid JSON ONLY (no markdown fences):
 			Quote:       d.Quote,
 			Severity:    d.Severity,
 			Attachments: atts,
-			SourceMeta: map[string]any{
-				"organize_job_id": task.jobID,
-				"job_type":        task.input.JobType,
-				"take_ids":        task.input.TakeIDs,
-			},
+			SourceMeta:  srcMeta,
 		})
 		if err != nil {
 			s.logger.Error("failed creating organized item", "job_id", task.jobID, "err", err)
@@ -339,6 +428,13 @@ func (s *Service) describeImages(ctx context.Context, userID uuid.UUID, in JobIn
 func buildOrganizePrompt(in JobInput, visualNotes map[string]string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Job Type: %s\n", in.JobType)
+	if in.JobType == "recording" && in.SplitItems != nil {
+		if !*in.SplitItems {
+			b.WriteString("Mode: single-item (REQUIRED: return exactly ONE item in \"items\" combining all points, steps, and key frames from this recording, with \"time\" covering the full relevant span).\n")
+		} else {
+			b.WriteString("Mode: split-items (split distinct topics into separate items and include accurate \"time\": {\"start\", \"end\"} in seconds for every item).\n")
+		}
+	}
 	if in.Language != "" {
 		fmt.Fprintf(&b, "Preferred Output Language: %s\n", in.Language)
 	}

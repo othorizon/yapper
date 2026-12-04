@@ -123,5 +123,7 @@ release (`python3 tools/copy-check.py v<last release>`), and the founder reads t
 | Cloud item scopes & sharing | 全部 · 我的 · 共享给我 · 共享项目 · 共享 · 已共享 · 来自 %@ | All · Mine · Shared with Me · Shared Projects · Share · Shared · Shared by %@ |
 | Sharing permissions & read-only banner | 可查看 · 可编辑 · 共享给你 · 仅可查看 | Can View · Can Edit · Shared with you · View only |
 | Account, quota & MCP settings | 账号 · 用量与额度 · MCP 访问 · 新建 MCP 令牌 · 服务地址 | Account · Usage & Quota · MCP Access · New MCP Token · Endpoint |
+| Recording split toggle & default | 拆成多条事项 · 拆分 · 默认拆成多条事项 | Split into multiple items · Split · Split into multiple items by default |
+| Full recording sync & private bar | 同步完整录屏 · 原录屏 · 仅自己可见 · 录屏时间轴 | Sync full recordings · Original recording · Only visible to you · Recording timeline |
 
 Add to this table whenever a new concept reaches the UI.

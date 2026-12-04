@@ -264,7 +264,20 @@ pronoun + verb; `promo/cases/v0.8-dictation-speed/results/clipped-start.jsonl`):
      didn't register went unnoticed — they talked, pressed again to stop, and that press started the take. Silence
      after a press now says nothing started. The clips are the film's (`assets/sounds/build.py`: its synthesized peep, at
      1:34, and peck; the founder chose the peep over a recorded hen's cluck), level-matched (−24.4 / −24.5 LUFS). Replaces v0.9's optional Tink (`start_sound`, off).
-   - **Start cue out of the take** (2026-11-12, macOS; BlurtCore `CueEraser`, `NoteVoice.cueStarted`): the peep plays
+     **The fawn's call** (2026-12-04): the mascot is a deer now, so the start cue is a fawn's "you↗" instead of the
+     peep — one voiced syllable, 0.20 s, the pitch rising 600 → 900 Hz as the mouth opens (formants F1 0.9 → 1.4 kHz,
+     F2 2.2 → 2.6 kHz over a band-limited glottal source, a breath at the onset, a 25 Hz flutter after 40 ms;
+     `build.py` `fawn()`, stdlib, seeded). Why one syllable: rising reads as "start" (a stop cue could be the same call
+     falling) and it is the shortest of the options. The founder picked it from seven options heard against the peep: two-beat calls that copied the peep's rhythm, a small collar bell, and the bell with a soft call. Its loudest
+     400 ms is −26.6 LUFS, the same as the peep's (ffmpeg ebur128, the clip padded to 0.6 s; peak −16.7 dBFS against
+     the peep's −19: a voice is less peaky than a pure tone). At 16 kHz it is −23.3 dBFS mean-square over 3200
+     samples, all of it under the mic rate's Nyquist (the peep's 2.5–4 kHz was too). In a synthetic take (the clip
+     through a 5-tap room into −65 dBFS noise; a Python copy of `CueEraser`) it is found at its sample and turned
+     down 70 dB, and found at its sample under a 180 Hz tone standing in for speech, the tone kept. Not yet measured
+     on real takes: the 279 / 300 figures below are the peep's. `build.py` now writes the Windows / Linux copies of
+     the three take cues too (`apps/desktop/src-tauri/sounds`; they had been copied by hand).
+   - **Start cue out of the take** (2026-11-12, macOS; BlurtCore `CueEraser`, `NoteVoice.cueStarted`; measured with the
+     peep, the start cue then): the peep plays
      while the mic already records, so on the Mac's speakers it was in the take — in 203 of the founder's last 300 kept
      takes, 0.20 s in, around −30 dBFS (headphones: not there). Heard while reviewing pieces for personal ASR; it is
      in every kept recording, in the audio a personal model is trained on, and in what the endpointer and voiceprint
@@ -2599,7 +2612,7 @@ never touched.
 | `live_partial` | automatic (unset: on from 16 GB, off on the light / minimal tiers) \| `true` \| `false`: the live text also shows the piece still being said (§Live text; needs `record.live_text`) |
 | `precapture` | `true`: open the mic on the key-down, before the trigger has decided |
 | `builtin_mic` | automatic (unset: on while the default input is Bluetooth) \| `true` \| `false` |
-| `sounds` | `true`: the peep / peck / soft peck when a take starts, stops, is cancelled (`false` = silent) |
+| `sounds` | `true`: the fawn's call / peck / soft peck when a take starts, stops, is cancelled (`false` = silent) |
 | `polish_priority` | unset: the speech server's (`asr.limits.priority.note`, user-initiated) for `polish.py serve`, `utility` for its CLI runs |
 | `retention_days` | `30` |
 | `no_interim` | unset: the speech models that answered a live-text request with `interim_unsupported` (Whisper); their live text comes from macOS's recogniser (`AppleSpeech.forLiveText`), the final text still from them |

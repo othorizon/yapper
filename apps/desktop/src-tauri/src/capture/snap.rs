@@ -40,6 +40,55 @@ static DISCARDED: Mutex<Option<Discarded>> = Mutex::new(None);
 /// discarded one never counts. Set before the shot is taken (`n` None: any capture from `floor` on — the line can be
 /// written, and the island refreshed, before the shot's own n comes back), then narrowed to its n.
 static NOTING: Mutex<Option<(std::ffi::OsString, u64, Option<u32>)>> = Mutex::new(None);
+/// in-take snaps currently open or settling (`mic_finish` + writing `shots.jsonl`), keyed by session folder name.
+/// Stopping a recording commits any open note bubble and waits until these finish (up to a cap) before organizing.
+static TAKE_SETTLING: Mutex<Vec<std::ffi::OsString>> = Mutex::new(Vec::new());
+
+struct TakeSettleGuard(std::ffi::OsString);
+
+impl TakeSettleGuard {
+    fn enter(session: &Path) -> Option<Self> {
+        let key = session.file_name()?.to_os_string();
+        TAKE_SETTLING.lock().unwrap().push(key.clone());
+        Some(Self(key))
+    }
+}
+
+impl Drop for TakeSettleGuard {
+    fn drop(&mut self) {
+        let mut list = TAKE_SETTLING.lock().unwrap();
+        if let Some(pos) = list.iter().position(|k| k == &self.0) {
+            list.remove(pos);
+        }
+    }
+}
+
+fn is_take_settling(session: &Path) -> bool {
+    let Some(name) = session.file_name() else {
+        return false;
+    };
+    TAKE_SETTLING.lock().unwrap().iter().any(|k| k.as_os_str() == name)
+}
+
+/// Recording is stopping: commit any note bubble open on one of its snaps so its voice & text go into `shots.jsonl`.
+pub fn commit_for_take(app: &AppHandle, session: &Path) {
+    let matches_session = session.file_name().is_some_and(|name| {
+        NOTING.lock().unwrap().as_ref().is_some_and(|(s, _, _)| s.as_os_str() == name)
+    });
+    if matches_session && OPEN.lock().unwrap().is_some() {
+        let _ = app.emit_to(Kind::Note.label(), overlay::ev::NOTE, json!({"op": "commit"}));
+    }
+}
+
+/// Recording finished: commit any still-open note for `session` and wait up to `timeout` for in-take snaps to finish
+/// `mic_finish()` and write `shots.jsonl` before organizing starts (mirroring macOS `Captures.takeEnded`).
+pub fn wait_take_settled(app: &AppHandle, session: &Path, timeout: Duration) {
+    commit_for_take(app, session);
+    let t0 = Instant::now();
+    while is_take_settling(session) && t0.elapsed() < timeout {
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
 
 pub(super) fn set_noting(v: Option<(&Path, u32)>) {
     *NOTING.lock().unwrap() = v.and_then(|(s, n)| Some((s.file_name()?.to_os_string(), u64::from(n), Some(n))));
@@ -127,10 +176,14 @@ fn flow(app: &AppHandle, take: Option<TakeSnap>) {
     let (project, session, shoot_in_take) = match take {
         Some(t) => (t.project, t.session, Some(t.shoot)),
         None => {
-            let (p, s) = projects::shots_session(&reg);
+            let (mut p, s) = projects::shots_session(&reg);
+            if p.is_none() && crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+                p = Some("inbox".into());
+            }
             (p, s, None)
         }
     };
+    let _take_guard = if in_take { TakeSettleGuard::enter(&session) } else { None };
     let _ = app.asset_protocol_scope().allow_directory(&session, true);
 
     // the picture, while the stage opens over the frozen picker
@@ -795,9 +848,13 @@ fn projects_json(reg: &Registry) -> String {
     let v: Vec<Value> = reg
         .projects
         .iter()
-        .filter(|p| p["id"].as_str().is_some_and(|id| id != "inbox"))
+        .filter(|p| {
+            p["id"].as_str().is_some_and(|id| id != "inbox")
+                && p["permission"].as_str() != Some("read")
+        })
         .map(|p| {
-            let missing = !p["path"].as_str().is_some_and(|x| Path::new(x).is_dir());
+            let is_cloud = p["cloud"].as_bool().unwrap_or(false);
+            let missing = !(is_cloud || p["path"].as_str().is_some_and(|x| Path::new(x).is_dir()));
             json!({"id": p["id"], "name": p["name"], "key": p["key"], "missing": missing})
         })
         .collect();
@@ -1179,5 +1236,24 @@ mod tests {
         assert_eq!(merged(Some("the button is faint"), Some("button")).as_deref(), Some("the button is faint"));
         assert_eq!(merged(None, Some(" said ")).as_deref(), Some("said"));
         assert_eq!(merged(Some(" "), None), None);
+    }
+
+    #[test]
+    fn take_settle_guard_tracks_active_session_snaps() {
+        let s1 = Path::new("/tmp/20261204-120000-take");
+        let s2 = Path::new("/tmp/20261204-120500-other");
+        assert!(!is_take_settling(s1));
+        {
+            let _g1 = TakeSettleGuard::enter(s1).unwrap();
+            assert!(is_take_settling(s1));
+            assert!(!is_take_settling(s2));
+            {
+                let _g2 = TakeSettleGuard::enter(s1).unwrap();
+                assert!(is_take_settling(s1));
+            }
+            // one guard still active
+            assert!(is_take_settling(s1));
+        }
+        assert!(!is_take_settling(s1));
     }
 }

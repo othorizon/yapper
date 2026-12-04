@@ -11,6 +11,7 @@ import (
 )
 
 type ctxKey struct{}
+type handoffCtxKey struct{}
 
 // WithPrincipal attaches Principal to the request context.
 func WithPrincipal(ctx context.Context, p *Principal) context.Context {
@@ -21,6 +22,17 @@ func WithPrincipal(ctx context.Context, p *Principal) context.Context {
 func FromContext(ctx context.Context) (*Principal, bool) {
 	p, ok := ctx.Value(ctxKey{}).(*Principal)
 	return p, ok && p != nil
+}
+
+// WithHandoffPrincipal attaches a scoped HandoffPrincipal to the request context.
+func WithHandoffPrincipal(ctx context.Context, hp *HandoffPrincipal) context.Context {
+	return context.WithValue(ctx, handoffCtxKey{}, hp)
+}
+
+// HandoffFromContext retrieves the authenticated HandoffPrincipal from ctx.
+func HandoffFromContext(ctx context.Context) (*HandoffPrincipal, bool) {
+	hp, ok := ctx.Value(handoffCtxKey{}).(*HandoffPrincipal)
+	return hp, ok && hp != nil
 }
 
 // RequireUser authenticates via Bearer JWT or HttpOnly web session cookie.
@@ -89,6 +101,23 @@ func (s *Service) RequireMCPToken(next http.Handler) http.Handler {
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), u)))
+	})
+}
+
+// RequireHandoffToken authenticates scoped Agent HTTP API calls via temporary `blt_ho_...` Bearer token.
+func (s *Service) RequireHandoffToken(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw := extractBearer(r)
+		if raw == "" {
+			httpx.WriteError(w, http.StatusUnauthorized, "unauthorized", "missing handoff bearer token")
+			return
+		}
+		hp, err := s.AuthenticateHandoffToken(r.Context(), raw)
+		if err != nil {
+			httpx.WriteError(w, http.StatusUnauthorized, "unauthorized", err.Error())
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(WithHandoffPrincipal(r.Context(), hp)))
 	})
 }
 

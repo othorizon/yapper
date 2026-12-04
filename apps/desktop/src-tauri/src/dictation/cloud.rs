@@ -38,6 +38,8 @@ pub fn job_list(job: Option<&str>, jobs: Option<&[String]>) -> Result<Vec<String
 }
 #[cfg(windows)]
 const TARGET: &str = "Yapper Cloud Polish";
+#[cfg(windows)]
+const TEAM_TARGET: &str = "Yapper Team Auth";
 
 /// A service's preset (the Mac's CloudPreset.all, CloudServices.swift): its protocol and its address per region —
 /// one address, a mainland-China and an international one, or none (the user's own: custom-openai / custom-anthropic,
@@ -236,8 +238,29 @@ fn save(cloud: Value) -> Result<(), String> {
     .map(|_| ())
 }
 
+fn team_managed() -> bool {
+    crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed()
+}
+
+fn team_model_for(job: &str, defaults: &crate::team_auth::TeamModelDefaults) -> String {
+    let m = match job {
+        "vision" => defaults.vision.trim(),
+        "translate" => defaults.translate.trim(),
+        _ => defaults.polish.trim(),
+    };
+    if m.is_empty() {
+        if job == "vision" { "qwen3.6-flash" } else { "deepseek-v4.1-flash" }.to_string()
+    } else {
+        m.to_string()
+    }
+}
+
 /// The service and model a job runs on, or None (local / nothing connected).
 pub fn route(job: &str) -> Option<(Value, String)> {
+    if team_managed() {
+        let (_, _, defaults, _) = crate::team_auth::current_credentials()?;
+        return Some((json!({"id": "team", "preset": "team"}), team_model_for(job, &defaults)));
+    }
     let s = setup();
     let services: Vec<Value> = s["services"].as_array().cloned().unwrap_or_default();
     let find = |id: &str| services.iter().find(|x| x["id"] == json!(id)).cloned();
@@ -263,15 +286,11 @@ pub fn route(job: &str) -> Option<(Value, String)> {
 }
 
 /// The request's `cloud` object for polish.py (polish_cloud.settings), with the key; None: the job stays local.
-/// In Blurt Cloud Team Edition, when a Team session is active, all polish/translate/vision jobs automatically route
-/// through the Team Server's Bailian proxy using the server-configured defaults (`deepseek-v4.1-flash`, `qwen3.6-flash`).
+/// In Yapper Team Cloud, all polish/translate/vision jobs route exclusively through the Team Server's proxy.
 pub fn payload(job: &str) -> Option<Value> {
-    if let Some((server_url, token, defaults, _)) = crate::team_auth::current_credentials() {
-        let model = match job {
-            "vision" => defaults.vision.as_str(),
-            "translate" => defaults.translate.as_str(),
-            _ => defaults.polish.as_str(),
-        };
+    if team_managed() {
+        let (server_url, token, defaults, _) = crate::team_auth::current_credentials()?;
+        let model = team_model_for(job, &defaults);
         return Some(json!({
             "provider": "team",
             "service": "team",
@@ -279,8 +298,8 @@ pub fn payload(job: &str) -> Option<Value> {
             "model": model,
             "protocol": "openai",
             "key": token,
-            "translate_model": defaults.translate,
-            "vision_model": defaults.vision,
+            "translate_model": team_model_for("translate", &defaults),
+            "vision_model": team_model_for("vision", &defaults),
             "job": job,
         }));
     }
@@ -289,18 +308,46 @@ pub fn payload(job: &str) -> Option<Value> {
     Some(request(&svc, &model, &k))
 }
 
+/// Like `payload`, attaching Team Cloud header metadata (`take_id`, `source_type`, `stage`) when active.
+pub fn payload_with_meta(
+    job: &str,
+    take_id: Option<&str>,
+    source_type: Option<&str>,
+    stage: Option<&str>,
+) -> Option<Value> {
+    let mut v = payload(job)?;
+    if v["provider"] == json!("team") {
+        if let Some(tid) = take_id.map(str::trim).filter(|s| !s.is_empty()) {
+            v["take_id"] = json!(tid);
+        }
+        if let Some(st) = source_type.map(str::trim).filter(|s| !s.is_empty()) {
+            v["source_type"] = json!(st);
+        }
+        if let Some(sg) = stage.map(str::trim).filter(|s| !s.is_empty()) {
+            v["stage"] = json!(sg);
+        }
+    }
+    Some(v)
+}
+
 /// The cloud speech keys for the speech server (transcribe.py reads them from its environment, as the Mac's app sets
 /// them from the Keychain): a connected Model Studio service is Qwen3-ASR Flash's key (`DASHSCOPE_API_KEY`, its own
 /// address when one was set), an OpenAI one the OpenAI-compatible recogniser's. Only for transcribe.py — never in the
 /// environment of anything else Blurt starts.
 pub fn speech_env() -> Vec<(&'static str, String)> {
     if let Some((server_url, token, defaults, _)) = crate::team_auth::current_credentials() {
+        let asr_model = if defaults.asr.trim().is_empty() {
+            "qwen3-asr-flash".to_string()
+        } else {
+            defaults.asr
+        };
         return vec![
             ("BLURT_TEAM_SERVER_URL", server_url.clone()),
             ("BLURT_TEAM_TOKEN", token.clone()),
             ("DASHSCOPE_API_KEY", token),
             ("DASHSCOPE_BASE_URL", format!("{server_url}/api/v1/proxy/asr")),
-            ("DASHSCOPE_ASR_MODEL", defaults.asr),
+            ("DASHSCOPE_ASR_MODEL", asr_model.clone()),
+            ("BLURT_AVAILABLE_ASR", asr_model),
         ];
     }
     let mut out = vec![];
@@ -412,6 +459,17 @@ pub fn disconnect(id: &str) -> Result<(), String> {
 
 /// What Settings shows: the services (with whether a key is stored, never the key) and each job's route.
 pub fn summary() -> Value {
+    if team_managed() {
+        let routes: serde_json::Map<String, Value> = JOBS
+            .iter()
+            .filter_map(|j| route(j).map(|(svc, m)| (j.to_string(), json!({"service": svc["id"], "model": m}))))
+            .collect();
+        return json!({
+            "services": [{"id": "team", "preset": "team", "has_key": true}],
+            "routes": routes,
+            "jobs": {},
+        });
+    }
     let s = setup();
     let services: Vec<Value> = s["services"]
         .as_array()
@@ -441,8 +499,8 @@ pub fn summary() -> Value {
 // ------------------------------------------------------------------ the key store
 
 #[cfg(windows)]
-fn target(id: &str) -> Vec<u16> {
-    format!("{TARGET}/{id}")
+fn target_for(prefix: &str, id: &str) -> Vec<u16> {
+    format!("{prefix}/{id}")
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect()
@@ -455,15 +513,53 @@ fn test_key() -> Option<String> {
         .filter(|k| !k.is_empty())
 }
 
-#[cfg(windows)]
-pub fn key(id: &str) -> Option<String> {
-    if let Some(k) = test_key() {
-        return Some(k);
+fn secret_file(id: &str) -> std::path::PathBuf {
+    crate::paths::blurt_home()
+        .join("secrets")
+        .join(format!("{}.secret", id.replace(['/', '\\', ':'], "_")))
+}
+
+fn read_secret_file(id: &str) -> Option<String> {
+    std::fs::read_to_string(secret_file(id))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn write_secret_file(id: &str, k: &str) -> Result<(), String> {
+    let p = secret_file(id);
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&p)
+            .map_err(|e| e.to_string())?;
+        return f.write_all(k.as_bytes()).map_err(|e| e.to_string());
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&p, k.as_bytes()).map_err(|e| e.to_string())
+    }
+}
+
+fn delete_secret_file(id: &str) {
+    let _ = std::fs::remove_file(secret_file(id));
+}
+
+#[cfg(windows)]
+fn cred_read(prefix: &str, id: &str) -> Option<String> {
     use windows::Win32::Security::Credentials::{
         CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC,
     };
-    let t = target(id);
+    let t = target_for(prefix, id);
     unsafe {
         let mut p: *mut CREDENTIALW = std::ptr::null_mut();
         CredReadW(
@@ -482,11 +578,11 @@ pub fn key(id: &str) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn store_key(id: &str, k: &str) -> Result<(), String> {
+fn cred_write(prefix: &str, id: &str, k: &str) -> Result<(), String> {
     use windows::Win32::Security::Credentials::{
         CredWriteW, CREDENTIALW, CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
     };
-    let mut t = target(id);
+    let mut t = target_for(prefix, id);
     let mut user: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
     let mut blob = k.as_bytes().to_vec();
     let c = CREDENTIALW {
@@ -503,12 +599,27 @@ fn store_key(id: &str, k: &str) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn delete_key(id: &str) {
+fn cred_delete(prefix: &str, id: &str) {
     use windows::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
-    let t = target(id);
+    let t = target_for(prefix, id);
     unsafe {
         let _ = CredDeleteW(windows::core::PCWSTR(t.as_ptr()), CRED_TYPE_GENERIC, None);
     }
+}
+
+#[cfg(windows)]
+pub fn key(id: &str) -> Option<String> {
+    test_key().or_else(|| cred_read(TARGET, id))
+}
+
+#[cfg(windows)]
+fn store_key(id: &str, k: &str) -> Result<(), String> {
+    cred_write(TARGET, id, k)
+}
+
+#[cfg(windows)]
+fn delete_key(id: &str) {
+    cred_delete(TARGET, id);
 }
 
 // Linux: the Secret Service (dictation/secret_linux.rs)
@@ -540,13 +651,68 @@ fn store_key(_id: &str, _k: &str) -> Result<(), String> {
 #[cfg(not(any(windows, target_os = "linux")))]
 fn delete_key(_id: &str) {}
 
+/// Dedicated Team Cloud secret readers/writers: NEVER hijacked by `BLURT_TEST_CLOUD_KEY` and fall back to a
+/// private file if Credential Manager is unavailable or blocked.
+pub fn read_team_secret(id: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        return cred_read(TEAM_TARGET, id)
+            .or_else(|| cred_read(TARGET, id))
+            .or_else(|| read_secret_file(id));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return super::secret_linux::key(id).or_else(|| read_secret_file(id));
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        read_secret_file(id)
+    }
+}
+
+pub fn store_team_secret(id: &str, k: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        if cred_write(TEAM_TARGET, id, k).is_ok() {
+            delete_secret_file(id);
+            return Ok(());
+        }
+        return write_secret_file(id, k);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if super::secret_linux::store_key(id, k).is_ok() {
+            delete_secret_file(id);
+            return Ok(());
+        }
+        return write_secret_file(id, k);
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        write_secret_file(id, k)
+    }
+}
+
+pub fn delete_team_secret(id: &str) {
+    #[cfg(windows)]
+    {
+        cred_delete(TEAM_TARGET, id);
+        cred_delete(TARGET, id);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        super::secret_linux::delete_key(id);
+    }
+    delete_secret_file(id);
+}
+
 /// Shared secret store write/delete wrappers used by `team_auth` for refresh tokens.
 pub fn store_secret(id: &str, k: &str) -> Result<(), String> {
-    store_key(id, k)
+    store_team_secret(id, k)
 }
 
 pub fn delete_secret(id: &str) {
-    delete_key(id)
+    delete_team_secret(id);
 }
 
 #[cfg(test)]
@@ -632,5 +798,23 @@ mod tests {
         assert_eq!(super::volc_split(" 123:abc:def "), Some(("123".into(), "abc:def".into())));
         assert_eq!(super::volc_split("nopair"), None);
         assert_eq!(super::volc_split(":x"), None);
+    }
+
+    #[test]
+    fn team_secret_ignores_test_cloud_key() {
+        let d = tempfile::tempdir().unwrap();
+        let prev_home = std::env::var_os("YAPPER_HOME");
+        let prev_test = std::env::var_os("BLURT_TEST_CLOUD_KEY");
+        std::env::set_var("YAPPER_HOME", d.path());
+        std::env::set_var("BLURT_TEST_CLOUD_KEY", "sk-byok-test");
+        assert_ne!(super::read_team_secret("team-refresh-token-nonexistent").as_deref(), Some("sk-byok-test"));
+        match prev_home {
+            Some(v) => std::env::set_var("YAPPER_HOME", v),
+            None => std::env::remove_var("YAPPER_HOME"),
+        }
+        match prev_test {
+            Some(v) => std::env::set_var("BLURT_TEST_CLOUD_KEY", v),
+            None => std::env::remove_var("BLURT_TEST_CLOUD_KEY"),
+        }
     }
 }

@@ -360,6 +360,8 @@ export interface Onboarding {
   uv: boolean;
   /** setup.rs's uv install as its events said */
   uv_state: 'running' | 'done' | 'failed' | null;
+  /** signed in to Yapper Team Cloud (native cloud ASR ready without local uv/model) */
+  team_cloud?: boolean;
   /** setup.rs is still to start the first model download */
   first_download_pending: boolean;
   dictation: { available: boolean; key: string; mode: 'auto' | 'tap' | 'hold' | string; enabled: boolean };
@@ -519,6 +521,8 @@ export const api = {
   suspendShortcuts: (on: boolean) => invoke<void>('shortcuts_suspend', { on }),
   /** the main window as the setup assistant (its size, not resizable) while the Welcome shows */
   welcomeWindow: (on: boolean) => invoke<void>('welcome_window', { on }),
+  /** compact Team Cloud login window (non-resizable) while signed out or restoring session */
+  loginWindow: (on: boolean, height?: number) => invoke<void>('login_window', height == null ? { on } : { on, height }),
   /** every key back to its default, in one write */
   resetShortcuts: () => invoke<HotkeyRow[]>('shortcuts_reset'),
   asrModels: () => invoke<{ models: AsrModel[] }>('asr_models'),

@@ -44,3 +44,4 @@ pub mod voice;
 #[cfg(dict)]
 pub mod snap_voice;
 pub mod server;
+pub mod team_asr;

@@ -129,6 +129,13 @@ final class OSSStore: ObservableObject {
         }
     }
 
+    func setArchiveOriginalVideo(_ enabled: Bool) {
+        var next = config
+        next.archiveOriginalVideo = enabled
+        next.revision = UUID().uuidString
+        if persist(next) { startConfiguredTransfers() }
+    }
+
     func removeConfiguration() -> Bool {
         let slot = config.credentialSlot
         // Keep the slot available for a retry if Keychain is locked.
@@ -196,6 +203,9 @@ final class OSSStore: ObservableObject {
                     self.lastSync = o["synced_at"] as? String ?? self.lastSync
                     self.lastError = nil
                     self.refreshStatus()
+                    if (o["uploaded"] as? Int ?? 0) > 0 {
+                        TeamSyncStore.shared.backfillArchivedVideoMetadata()
+                    }
                 case .failure(let f):
                     NSLog("blurt team cloud sync: %@", f.message)
                     AppLogFile.error("oss-sync", "team sync [\(f.code)]: \(f.message)")
