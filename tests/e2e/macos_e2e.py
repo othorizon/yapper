@@ -17,9 +17,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import http.cookiejar
+import io
 import json
+import math
 import os
 import secrets
+import struct
 import subprocess
 import sys
 import tempfile
@@ -28,6 +31,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import wave
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -104,37 +108,59 @@ def verify_desktop_oidc_pkce_flow():
     return payload["tokens"]["access_token"]
 
 
-def seed_cloud_workspace(token: str):
-    headers = {"Authorization": f"Bearer {token}"}
-    sha = hashlib.sha256(SAMPLE_PNG).hexdigest()
-    _, pre = http_json(
-        f"{SERVER_URL}/api/v1/storage/presign-upload",
-        method="POST",
-        headers=headers,
-        body={
-            "category": "screenshot",
-            "filename": "macos-seed.png",
-            "content_type": "image/png",
-            "size_bytes": len(SAMPLE_PNG),
-            "sha256": sha,
-        },
-    )
-    put_req = urllib.request.Request(
-        pre["upload_url"],
-        data=SAMPLE_PNG,
-        headers=pre.get("headers") or {"Content-Type": "image/png"},
-        method="PUT",
-    )
-    with urllib.request.urlopen(put_req, timeout=20) as resp:
-        assert resp.status == 200
-        etag = (resp.headers.get("ETag") or "").strip('"')
+def make_sample_wav(seconds: float = 0.25, sr: int = 16000) -> bytes:
+    buf = io.BytesIO()
+    n = int(seconds * sr)
+    samples = [int(math.sin(2.0 * math.pi * 440.0 * i / sr) * 6000) for i in range(n)]
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(struct.pack("<" + "h" * n, *samples))
+    return buf.getvalue()
 
-    http_json(
-        f"{SERVER_URL}/api/v1/storage/commit",
-        method="POST",
-        headers=headers,
-        body={"file_id": pre["file_id"], "etag": etag, "size_bytes": len(SAMPLE_PNG)},
-    )
+
+SAMPLE_WAV = make_sample_wav()
+
+
+def seed_cloud_workspace(token: str) -> dict:
+    headers = {"Authorization": f"Bearer {token}"}
+
+    def upload_seed(category: str, filename: str, content_type: str, data: bytes) -> str:
+        sha = hashlib.sha256(data).hexdigest()
+        _, pre = http_json(
+            f"{SERVER_URL}/api/v1/storage/presign-upload",
+            method="POST",
+            headers=headers,
+            body={
+                "category": category,
+                "filename": filename,
+                "content_type": content_type,
+                "size_bytes": len(data),
+                "sha256": sha,
+            },
+        )
+        put_req = urllib.request.Request(
+            pre["upload_url"],
+            data=data,
+            headers=pre.get("headers") or {"Content-Type": content_type},
+            method="PUT",
+        )
+        with urllib.request.urlopen(put_req, timeout=20) as resp:
+            assert resp.status == 200
+            etag = (resp.headers.get("ETag") or "").strip('"')
+
+        http_json(
+            f"{SERVER_URL}/api/v1/storage/commit",
+            method="POST",
+            headers=headers,
+            body={"file_id": pre["file_id"], "etag": etag, "size_bytes": len(data)},
+        )
+        return pre["file_id"]
+
+    frame_fid = upload_seed("screenshot", "macos-seed.png", "image/png", SAMPLE_PNG)
+    voice_fid = upload_seed("voice_memo", "macos-seed-voice.wav", "audio/wav", SAMPLE_WAV)
+
     _, proj = http_json(
         f"{SERVER_URL}/api/v1/projects",
         method="POST",
@@ -150,10 +176,21 @@ def seed_cloud_workspace(token: str):
             "title": "macOS E2E Synced Cloud Item",
             "kind": "issue",
             "body_md": "Verified on macOS native Yapper.app against local Team Server + Mock OSS.",
-            "attachments": [{"file_id": pre["file_id"], "kind": "frame"}],
+            "attachments": [
+                {
+                    "file_id": frame_fid,
+                    "kind": "frame",
+                    "filename": "macos-seed.png",
+                    "t": 14,
+                    "text": "Modal stays open",
+                    "note": "Save button contrast is too low in dark mode.",
+                    "voice_file_id": voice_fid,
+                }
+            ],
         },
     )
-    print(f"[ok] Seeded project {proj['project']['id']} and item {item['item']['id']} with OSS attachment")
+    print(f"[ok] Seeded project {proj['project']['id']} and item {item['item']['id']} with OSS frame + voice memo")
+    return {"project_id": proj["project"]["id"], "item_id": item["item"]["id"]}
 
 
 def post_distributed_notification(name: str, cmd: str):
@@ -168,7 +205,7 @@ def post_distributed_notification(name: str, cmd: str):
 def main():
     assert APP_EXE.is_file(), f"YAPPER_EXE not found: {APP_EXE}"
     token = verify_desktop_oidc_pkce_flow()
-    seed_cloud_workspace(token)
+    seeded = seed_cloud_workspace(token)
 
     scratch = Path(tempfile.mkdtemp(prefix="yapper-macos-e2e-"))
     yapper_home = scratch / ".yapper"
@@ -269,6 +306,20 @@ def main():
         assert login_res and login_res.get("ok") and login_res.get("signed_in"), f"teamlogin failed: {login_res}"
         send_wp6("teamsync", "teamsync")
         time.sleep(2.0)
+
+        # Verify TeamSyncStore mirrored the per-frame note + downloaded voice wav into local cloud mirror
+        mirrored_voices = list((yapper_home / "cloud").rglob("cloud-voice-01.wav"))
+        assert mirrored_voices and mirrored_voices[0].stat().st_size > 100, (
+            f"Expected downloaded per-frame voice wav under {yapper_home / 'cloud'}, found: {mirrored_voices}"
+        )
+        mirrored_mds = list((yapper_home / "cloud").rglob("*.md"))
+        assert any(
+            "Save button contrast is too low in dark mode." in p.read_text(encoding="utf-8", errors="ignore")
+            and "Modal stays open" in p.read_text(encoding="utf-8", errors="ignore")
+            for p in mirrored_mds
+        ), f"Expected mirrored item markdown to contain frame text & note; checked {len(mirrored_mds)} files"
+        print(f"[ok] Verified macOS TeamSyncStore mirrored frame text/note + {mirrored_voices[0].name}")
+
         send_wp6("mainshow", "mainshow")
         time.sleep(1.5)
         shot2 = SCREENSHOT_DIR / "02-macos-main-workspace.png"
@@ -276,6 +327,20 @@ def main():
         assert res2 and res2.get("ok"), f"main workspace snapshot failed: {res2}"
         manifest.append({"file": shot2.name, "description": "macOS Yapper.app signed-in Team Cloud workspace"})
         print(f"[screenshot] {shot2.name} ({res2.get('width')}x{res2.get('height')})")
+
+        # 2b. Open the synced cloud item directly via yapper://item/<uid> to capture per-frame voice note detail
+        send_wp6(f"url yapper://item/{seeded['item_id']}", "url")
+        time.sleep(2.5)
+        shot2b = SCREENSHOT_DIR / "02b-macos-item-detail.png"
+        res2b = send_wp6(f"snapshot main {shot2b}", "snapshot")
+        assert res2b and res2b.get("ok"), f"item detail snapshot failed: {res2b}"
+        manifest.append(
+            {
+                "file": shot2b.name,
+                "description": "macOS Yapper.app synced item detail showing per-frame screenshot note and voice player",
+            }
+        )
+        print(f"[screenshot] {shot2b.name} ({res2b.get('width')}x{res2b.get('height')})")
 
         # 3. Settings -> Account pane snapshot
         send_wp6("settings account")

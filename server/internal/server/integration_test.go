@@ -738,4 +738,100 @@ func TestEndToEndTeamServer(t *testing.T) {
 	if err := auth.ValidateDesktopCallback("http://127.0.0.1:43210/callback"); err != nil {
 		t.Fatalf("expected loopback callback accepted, got %v", err)
 	}
+
+	// 9. Per-frame screenshot voice memo (text + note + voice_file_id): 2-level ACL, pending check, Cloud Handoff & Agent API
+	resp, svFramePre := doJSON("POST", "/api/v1/storage/presign-upload", adminJWT, map[string]any{
+		"category": "screenshot", "filename": "shot-001.marked.png", "content_type": "image/png", "size_bytes": 128,
+	}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("shot frame presign failed: %d %v", resp.StatusCode, svFramePre)
+	}
+	svFrameFID := svFramePre["file_id"].(string)
+	_, _ = ossMock.PutObject(ctx, svFramePre["object_key"].(string), "image/png", []byte("png-bytes"))
+	resp, _ = doJSON("POST", "/api/v1/storage/commit", adminJWT, map[string]any{"file_id": svFrameFID, "etag": "ef1", "size_bytes": 128}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("commit shot frame failed: %d", resp.StatusCode)
+	}
+
+	resp, svVoicePre := doJSON("POST", "/api/v1/storage/presign-upload", adminJWT, map[string]any{
+		"category": "voice_memo", "filename": "voice-1.wav", "content_type": "audio/wav", "size_bytes": 256,
+	}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("shot voice presign failed: %d %v", resp.StatusCode, svVoicePre)
+	}
+	svVoiceFID := svVoicePre["file_id"].(string)
+
+	resp, svItemResp := doJSON("POST", "/api/v1/items", adminJWT, map[string]any{
+		"title": "Recording with screenshot voice memo",
+		"kind":  "issue",
+		"attachments": []map[string]any{
+			{
+				"file_id":       svFrameFID,
+				"kind":          "frame",
+				"filename":      "shot-001.marked.png",
+				"t":             14.0,
+				"text":          "Modal stays open",
+				"note":          "Save button contrast is too low in dark mode.",
+				"voice_file_id": svVoiceFID,
+			},
+		},
+	}, nil)
+	if resp.StatusCode != 201 {
+		t.Fatalf("create shot-voice item failed: %d %v", resp.StatusCode, svItemResp)
+	}
+	svItemID := svItemResp["item"].(map[string]any)["id"].(string)
+
+	// Uncommitted voice_file_id blocks handoff with 409 attachments_not_ready
+	resp, svPending := doJSON("POST", "/api/v1/handoff", adminJWT, map[string]any{"item_ids": []string{svItemID}, "lang": "en"}, nil)
+	if resp.StatusCode != 409 || svPending["code"] != "attachments_not_ready" {
+		t.Fatalf("expected 409 attachments_not_ready for pending voice_file_id, got %d %v", resp.StatusCode, svPending)
+	}
+
+	// Commit voice_file_id
+	_, _ = ossMock.PutObject(ctx, svVoicePre["object_key"].(string), "audio/wav", []byte("RIFF-wav-bytes"))
+	resp, _ = doJSON("POST", "/api/v1/storage/commit", adminJWT, map[string]any{"file_id": svVoiceFID, "etag": "ev1", "size_bytes": 256}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("commit shot voice failed: %d", resp.StatusCode)
+	}
+
+	// Unshared collaborator (Bob) gets 403 on voice_file_id
+	resp, _ = doJSON("GET", "/api/v1/storage/presign-download?file_id="+svVoiceFID, bobJWT, nil, nil)
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 for unshared frame voice_file_id, got %d", resp.StatusCode)
+	}
+
+	// Share item to Bob (read) -> Bob can download voice_file_id via CanUserAccessSharedFile JSONB check
+	resp, _ = doJSON("PUT", "/api/v1/items/"+svItemID+"/shares", adminJWT, map[string]any{"target_user_id": bobID, "permission": "read"}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("share shot-voice item failed: %d", resp.StatusCode)
+	}
+	resp, bobVoiceDL := doJSON("GET", "/api/v1/storage/presign-download?file_id="+svVoiceFID, bobJWT, nil, nil)
+	if resp.StatusCode != 200 || !strings.Contains(bobVoiceDL["download_url"].(string), "https://mock-oss.local/get/") {
+		t.Fatalf("expected 200 downloading shared frame voice_file_id, got %d %v", resp.StatusCode, bobVoiceDL)
+	}
+
+	// Cloud Handoff & Agent API include typed note, screenshot note, and presigned voice_file_id link
+	resp, svHandoff := doJSON("POST", "/api/v1/handoff", bobJWT, map[string]any{"item_ids": []string{svItemID}, "lang": "zh"}, nil)
+	if resp.StatusCode != 200 || svHandoff["ok"] != true {
+		t.Fatalf("shot-voice handoff failed: %d %v", resp.StatusCode, svHandoff)
+	}
+	svFull := svHandoff["full"].(string)
+	for _, want := range []string{
+		"- 文字备注: Modal stays open",
+		"> 截图备注: Save button contrast is too low in dark mode.",
+		"- 语音备注: https://mock-oss.local/get/",
+	} {
+		if !strings.Contains(svFull, want) {
+			t.Fatalf("shot-voice cloud handoff missing %q:\n%s", want, svFull)
+		}
+	}
+	svToken := svHandoff["token"].(string)
+	resp, svAgentItem := doJSON("GET", "/api/v1/agent/items/"+svItemID, svToken, nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("agent GET shot-voice item failed: %d %v", resp.StatusCode, svAgentItem)
+	}
+	svLinks := svAgentItem["attachment_links"].([]any)
+	if len(svLinks) != 2 {
+		t.Fatalf("expected 2 attachment links (frame + frame voice), got %d: %v", len(svLinks), svLinks)
+	}
 }
