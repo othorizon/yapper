@@ -45,6 +45,24 @@ impl Registry {
         self.current.as_deref().and_then(|id| self.project(id))
     }
 
+    /// The server project a dictation started now goes into: the current project when it is a cloud project this
+    /// member can write to; None (Unassigned) otherwise — read-only, local folder projects and `auto` included.
+    pub fn dictation_project_id(&self) -> Option<String> {
+        self.server_project_id(self.current.as_deref()?)
+    }
+
+    /// `id` as the server knows it, when it is a cloud project this member can write to (else None = Unassigned).
+    pub fn server_project_id(&self, id: &str) -> Option<String> {
+        let p = self.project(id)?;
+        if !p.get("cloud").and_then(Value::as_bool).unwrap_or(false) {
+            return None;
+        }
+        if p.get("permission").and_then(Value::as_str) == Some("read") {
+            return None;
+        }
+        p.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(String::from)
+    }
+
     /// The store captures go to now: the current writable project's, or the inbox store.
     pub fn capture_store(&self) -> (Option<String>, PathBuf) {
         let Some(p) = self.current_project() else {
@@ -258,6 +276,24 @@ mod tests {
         assert_eq!(r.store_for("a"), Some(PathBuf::from("/x/a/.blurt")));
         assert_eq!(r.project_of_path(Path::new("/x/a/.blurt/sessions/s1")).as_deref(), Some("a"));
         assert_eq!(Registry::parse(&json!({"current": "auto"})).current, None);
+    }
+
+    #[test]
+    fn dictations_name_only_a_writable_cloud_current_project() {
+        let reg = |current: &str| {
+            Registry::parse(&json!({"current": current, "projects": [
+                {"id": "01CLOUDWRITE", "cloud": true, "permission": "write", "path": "/c/w"},
+                {"id": "01CLOUDOWNER", "cloud": true, "permission": "owner", "path": "/c/o"},
+                {"id": "01CLOUDREAD", "cloud": true, "permission": "read", "path": "/c/r"},
+                {"id": "local1", "path": "/x/local"}]}))
+        };
+        assert_eq!(reg("01CLOUDWRITE").dictation_project_id().as_deref(), Some("01CLOUDWRITE"));
+        assert_eq!(reg("01CLOUDOWNER").dictation_project_id().as_deref(), Some("01CLOUDOWNER"));
+        // read-only counts as Unassigned; a local folder project has no server id; auto is Unassigned
+        assert_eq!(reg("01CLOUDREAD").dictation_project_id(), None);
+        assert_eq!(reg("local1").dictation_project_id(), None);
+        assert_eq!(reg("auto").dictation_project_id(), None);
+        assert_eq!(reg("01GONE").dictation_project_id(), None);
     }
 
     #[test]

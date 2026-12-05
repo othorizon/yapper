@@ -985,6 +985,17 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
             {language && <><dt>{t('dictation_page.info.language')}</dt><dd>{language}</dd></>}
             {!!e.terms_applied?.length && <><dt>{t('dictation_page.info.terms')}</dt><dd>{i18n().formatList(e.terms_applied)}</dd></>}
             {e.context_used === true && <><dt>{t('dictation_page.info.context')}</dt><dd>{t('dictation_page.info.context.value')}</dd></>}
+            {teamManaged && (
+              <>
+                <dt>{t('dictation_page.info.project')}</dt>
+                <dd>
+                  {(e.project_id && e.project_name) || t('team.projects.inbox')}
+                  {e.project_id && e.project_memory_status === 'filtered_non_work' && (
+                    <span className="dim"> · {t('dictation_page.info.not_in_report')}</span>
+                  )}
+                </dd>
+              </>
+            )}
           </dl>
         )}
       </div>

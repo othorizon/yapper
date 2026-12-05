@@ -256,6 +256,7 @@ struct Meta {
     style: Style,
     translate: bool,
     front: Option<Front>,
+    project: Option<String>,
 }
 
 struct Take {
@@ -264,6 +265,8 @@ struct Take {
     started: Instant,
     wall: chrono::DateTime<chrono::Local>,
     front: Option<Front>,
+    /// the server project it goes into: the current project when it started (None = Unassigned)
+    project: Option<String>,
     audio: Vec<f32>,
     seg: DictationSegmenter,
     /// sample ranges of the pieces sent so far, and where the next one starts (a hard cut overlaps)
@@ -316,6 +319,7 @@ impl Take {
             style: self.style,
             translate: self.translate,
             front: self.front.clone(),
+            project: self.project.clone(),
         }
     }
 
@@ -357,6 +361,7 @@ impl Take {
             hint: self.context.as_ref().map(Context::hint).unwrap_or_default(),
             app: self.front.as_ref().map(display_name).unwrap_or_default(),
             app_bundle: self.front.as_ref().map(|f| f.exe.clone()).unwrap_or_default(),
+            project_id: self.project.clone(),
         }
     }
 }
@@ -366,6 +371,7 @@ struct Done {
     id: String,
     wall: chrono::DateTime<chrono::Local>,
     front: Option<Front>,
+    project: Option<String>,
     raw: String,
     send: bool,
     style: Style,
@@ -1461,6 +1467,7 @@ impl Engine {
             started: Instant::now(),
             wall,
             front: front.clone(),
+            project: crate::projects::Registry::load().dictation_project_id(),
             audio,
             seg,
             pieces: vec![],
@@ -2015,6 +2022,7 @@ impl Engine {
                         id: t.id.clone(),
                         wall: t.wall,
                         front: t.front.clone(),
+                        project: t.project.clone(),
                         raw,
                         send: t.send,
                         style: t.style,
@@ -2102,6 +2110,7 @@ impl Engine {
             started: Instant::now(),
             wall: m.wall,
             front: m.front.clone(),
+            project: m.project.clone(),
             audio: vec![],
             seg: DictationSegmenter::new(SR as f64),
             pieces: vec![],
@@ -2756,6 +2765,7 @@ pub(super) struct AsrCtx {
     pub(super) hint: String,
     pub(super) app: String,
     pub(super) app_bundle: String,
+    pub(super) project_id: Option<String>,
 }
 
 /// Takes one of whose pieces came back from a cut repetition loop (`looped`), and the take the speech worker hears now.
@@ -2840,6 +2850,7 @@ pub(super) fn recognise_with(
             app_bundle: field.app_bundle.clone(),
             prior: prior.to_string(),
             take_id: None,
+            project_id: field.project_id.clone(),
         };
         return super::team_asr::transcribe(wav, purpose, &ctx, give_up);
     }
@@ -3012,7 +3023,7 @@ fn deliver(app: &AppHandle, d: Done) -> Delivered {
     let now = ins::front();
     let exe = now.as_ref().map(|f| f.exe.clone()).or_else(|| d.front.as_ref().map(|f| f.exe.clone()));
     let skip = || line().lock().unwrap().skip_polish;
-    let p = polish_full_with(&runner, &d.raw, exe.as_deref(), d.context.as_ref(), d.style, d.translate, Some(&skip), Some(&d.id), Some("dictation"), None);
+    let p = polish_full_with(&runner, &d.raw, exe.as_deref(), d.context.as_ref(), d.style, d.translate, Some(&skip), Some(&d.id), Some("dictation"), None, d.project.as_deref());
     line().lock().unwrap().polishing = false;
     let mut text = p.text.clone();
     let polish_ms = t_polish.elapsed().as_millis() as u64;
@@ -3240,6 +3251,7 @@ fn deliver(app: &AppHandle, d: Done) -> Delivered {
             "duration_ms": (d.duration * 1000.0).round() as i64,
             "app_name": app_name,
             "app_bundle": app_bundle,
+            "project_id": d.project,
             "timestamp": d.wall.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         });
         tauri::async_runtime::spawn(async move {
@@ -3358,6 +3370,8 @@ fn style_name(s: Style) -> &'static str {
 #[derive(Clone, Debug)]
 struct LastPaste {
     id: String,
+    /// the take's server project (Done::project)
+    project: Option<String>,
     /// the app it went into (an executable's stem) and its name for a line
     app: String,
     name: String,
@@ -3411,6 +3425,7 @@ fn set_last_paste(app: &AppHandle, d: &Done, p: &Polished, typed: &str, pid: u32
     let exe_name = exe.clone().unwrap_or_default();
     let mut lp = LastPaste {
         id: d.id.clone(),
+        project: d.project.clone(),
         app: apps::stem(&exe_name),
         name: ins::front().filter(|f| f.pid == pid).map(|f| display_name(&f)).unwrap_or_else(|| exe_name.trim_end_matches(".exe").trim_end_matches(".EXE").to_string()),
         at: Instant::now(),
@@ -3445,7 +3460,7 @@ fn list_chip(app: &AppHandle, id: String, src: String, exe: Option<String>) {
     let app = app.clone();
     std::thread::spawn(move || {
         let runner = app.state::<AppState>().runner();
-        let r = polish_full_with(&runner, &src, exe.as_deref(), None, Style::Structured, false, None, Some(&id), Some("dictation"), Some("window"));
+        let r = polish_full_with(&runner, &src, exe.as_deref(), None, Style::Structured, false, None, Some(&id), Some("dictation"), Some("window"), None);
         if r.fell_back || r.polished.is_none() || stitch::list_lines(&r.text) < 2 {
             return;
         }
@@ -3504,7 +3519,7 @@ fn reformat(app: AppHandle, to: Option<Style>, undo: bool) {
         let runner = app.state::<AppState>().runner();
         // the versions not made yet: polish (Light), the structuring pass (Structured), off the dictation's path
         if lp.light.is_none() && !lp.raw.is_empty() {
-            let r = polish_full_with(&runner, &lp.raw, lp.exe.as_deref(), None, Style::Light, false, None, Some(&lp.id), Some("dictation"), None);
+            let r = polish_full_with(&runner, &lp.raw, lp.exe.as_deref(), None, Style::Light, false, None, Some(&lp.id), Some("dictation"), None, lp.project.as_deref());
             if !r.fell_back && r.polished.is_some() {
                 lp.light = Some(r.text);
             }
@@ -3512,7 +3527,7 @@ fn reformat(app: AppHandle, to: Option<Style>, undo: bool) {
         if lp.structured.is_none() && !lp.structured_tried {
             lp.structured_tried = true;
             let src = lp.light.clone().unwrap_or_else(|| lp.raw.clone());
-            let r = polish_full_with(&runner, &src, lp.exe.as_deref(), None, Style::Structured, false, None, Some(&lp.id), Some("dictation"), None);
+            let r = polish_full_with(&runner, &src, lp.exe.as_deref(), None, Style::Structured, false, None, Some(&lp.id), Some("dictation"), None, lp.project.as_deref());
             if !r.fell_back && r.polished.is_some() {
                 lp.structured = Some(r.text);
             }
@@ -3549,7 +3564,7 @@ fn reformat(app: AppHandle, to: Option<Style>, undo: bool) {
             Replace::Edited(edited) => {
                 let mut out = edited.clone();
                 if style != Style::Verbatim {
-                    let r = polish_full_with(&runner, &edited, lp.exe.as_deref(), None, style, false, None, Some(&lp.id), Some("dictation"), None);
+                    let r = polish_full_with(&runner, &edited, lp.exe.as_deref(), None, style, false, None, Some(&lp.id), Some("dictation"), None, lp.project.as_deref());
                     if !r.fell_back && r.polished.is_some() {
                         out = r.text;
                     }
@@ -3742,9 +3757,10 @@ pub(super) fn polish_text_with(
     translate: bool,
     take_id: Option<&str>,
     source_type: Option<&str>,
+    project_id: Option<&str>,
 ) -> Polished {
     let style = if structured { Style::Structured } else { Style::Light };
-    polish_full_with(runner, raw, app.as_deref(), None, style, translate, None, take_id, source_type, None)
+    polish_full_with(runner, raw, app.as_deref(), None, style, translate, None, take_id, source_type, None, project_id)
 }
 
 fn call_with_team_refresh(
@@ -3780,6 +3796,7 @@ fn polish_full_with(
     take_id: Option<&str>,
     source_type: Option<&str>,
     stage_override: Option<&str>,
+    project_id: Option<&str>,
 ) -> Polished {
     let variant = apps::polish_variant(app);
     let plain = Polished {
@@ -3863,7 +3880,7 @@ fn polish_full_with(
                 let mut c = super::cloud::payload_with_meta("polish", take_id, source_type, Some(stage))?;
                 let app_bundle = app.unwrap_or("");
                 let app_name = app.map(apps::stem).unwrap_or_default();
-                super::cloud::attach_app_meta(&mut c, &app_name, app_bundle);
+                super::cloud::attach_app_meta(&mut c, &app_name, app_bundle, project_id);
                 let mut req = if structure {
                     json!({"cmd": "structure", "text": raw, "timeout": budget * 2.0, "vocab": vocab(), "context": ctx, "cloud": c, "local_fallback": false})
                 } else {

@@ -30,7 +30,7 @@
 
 可见性只改变"谁能看"，不改变数据归属，也不触发记忆、日报或全景的重算：
 
-- **扩大可见范围**（私有/邀请制 → 公开，私有 → 邀请制）：允许，但 owner 确认前先看到"已有 N 条内容将对更多人可见"（N = 项目内听写、事项、笔记、日报的条数）。N 为 0 时客户端直接带 `confirm: true` 重发，不弹确认。目前 N 只数事项与日报：听写与项目笔记有了项目归属（`voice_assets.project_id`、`memory_notes`）后，由对应工单加进 `collab.countProjectContent`。
+- **扩大可见范围**（私有/邀请制 → 公开，私有 → 邀请制）：允许，但 owner 确认前先看到"已有 N 条内容将对更多人可见"（N = 项目内听写、事项、笔记、日报的条数）。N 为 0 时客户端直接带 `confirm: true` 重发，不弹确认。N 由 `collab.countProjectContent` 计算：事项、日报，以及项目里将被或已被读者看到的听写（`project_memory_status` 为 `pending` / `processing` / `included`；被过滤的听写读者看不到，不计）。项目笔记有了 `memory_notes` 后由 #13 加进来。
 - 新建项目时可直接选可见性（默认私有），不需要确认：新项目里还没有内容。
 - 成员侧权限只有一处规则：`collab.resolveProjectPermission`（Go）与 `collab.projectPermissionSQL`（SQL，供 `ListProjects`、`ListItems`、`ListAccessibleProjectIDs` 使用）。新查询需要按项目权限过滤时用这两个，不要再写一遍。
 - **缩小可见范围**（含移除受邀人）：内容留在原项目，不自动挪走。失去访问权的作者仍能在自己的听写历史/事项列表里看到这条记录，并可随时把它移到「未归类」（§3.3）。
@@ -144,7 +144,7 @@ flowchart LR
 
 1. **Episode 切片**：
    - 个人轨：按 `user_id` 聚合 `deleted_at IS NULL AND personal_memory_status = 'pending'` 的听写（静默 ≥ 10 分钟 / 跨度 ≥ 15 分钟 / 累计 3,000 字封口），写入 `user_{uid}`（`ep_user_{episode_id}`）。
-   - 项目轨：按 `(user_id, project_id)` 聚合 `deleted_at IS NULL AND project_id IS NOT NULL AND project_memory_status = 'pending'` 的听写。
+   - 项目轨：按 `(user_id, project_id)` 聚合 `deleted_at IS NULL AND project_id IS NOT NULL AND project_memory_status = 'pending'` 的听写。两条轨各自切片、互不影响：同一成员在别的项目里说的话不会把这个项目的 Episode 切断。个人轨的文档带 `project:{pid|unassigned}` 标签。
 2. **轻度隐私与非工作过滤**：每个项目轨 Episode 调一次百炼结构化提取，同时产出**过滤后的工作内容**与**候选专名热词**：
    - 明显私人聊天、生活琐事、情绪吐槽、薪酬人事、密钥密码 → `project_memory_status = 'filtered_non_work'`；
    - 工作内容 → 不过度压缩，保留工单号 `[item_code]`、PR/模块名、现象、回应对象、决策与结论，只去掉口语填充和无关私人细节。写入 `voice_assets.project_summary`，以 `ep_proj_{episode_id}` 写入 `project_{pid}`，标 `included`、记录 `project_doc_id`。
@@ -228,7 +228,8 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
 - **菜单栏 / 系统托盘**：查看和切换当前项目；
 - **设置 → 听写**：「使用该 App 上次选择的项目」开关；「按应用指定项目」列表（从近期或已安装的应用添加，可选任意可写项目或「未归类」）；
 - **听写历史**：每条显示所属项目（或「未归类」），支持「移动到项目…」；`filtered_non_work` 显示「未计入项目日报」；
-- **请求**：ASR / 润色代理请求带 `X-Blurt-Project-Id`（未归类不传）；`POST /api/v1/assets/voice/finalize` 带 `project_id`。服务端校验写权限，无权或项目不存在时按「未归类」保存，不阻塞上屏。
+- **请求**：ASR / 润色代理请求带 `X-Blurt-Project-Id`（未归类不传；`X-Yapper-Project-Id` 同义）；`POST /api/v1/assets/voice/finalize` 带 `project_id`。语音备注同样带上（取开始录音时的项目）。服务端校验写权限，无权或项目不存在时按「未归类」保存，不阻塞上屏：代理请求的归档与校验都在后台队列里做。
+- **同一条听写的多个请求**（ASR 分片、润色、finalize 到达顺序不定）：带了可写项目的请求把它放进该项目，但只在项目轨还没开始处理之前（`project_memory_status` 为 `unassigned` / `pending`）；没带项目的请求（如之后只改文字的 finalize）不会把它移出项目。移动另走 #10 的接口。
 
 ---
 
@@ -313,7 +314,7 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
 2. **听写**（`server/internal/assets`）：
    - `POST /api/v1/assets/voice/finalize`：可带 `project_id`（无写权限则按未归类保存）；
    - `PATCH /api/v1/assets/voice/{take_id}`：`project_id` 为字符串或 `null`（未归类），仅说话人本人可调用；
-   - `GET /api/v1/assets/voice`：返回 `project_id`、`project_name`、`project_memory_status`、`project_summary`；录音下载只限本人。
+   - `GET /api/v1/assets/voice`：返回 `project_id`、`project_name`（项目已删除或未归类时为空字符串）、`project_memory_status`、`project_summary`；录音下载只限本人。
 3. **事项**：`PATCH /api/v1/items/{id}` 改 `project_id` 时，要求调用者是事项 owner 或原项目 owner，并对目标项目有写权限。
 4. **日报与全景**（`server/internal/reports`）：
    - `GET /api/v1/reports/daily`、`GET /api/v1/reports/overview`：只读，按 `CanRead()` 过滤；
@@ -503,7 +504,7 @@ CREATE TABLE IF NOT EXISTS mental_model_states (
 
 #6 已删除 `user_memory_prefs`、团队记忆库 `team_workspace`、`X-*-Team-Eligible` / `X-*-Team-Exclude-Reason` 请求头和各端的团队动态开关、App 黑名单与「纳入团队动态 / 设为仅自己可见」。在后续票合入前，以下是有意保留的过渡状态，不是终态：
 
-- 听写还不能选项目（#8），所以全部是 `unassigned`；项目轨（§3.2）已按 `project_id` 分组写 `project_{pid}`，但要等 #8 才会有数据。旧的 `PATCH /api/v1/assets/voice/{take_id}`（改团队可见性）已删除，带 `project_id` 的移动接口由 #8 / #10 重新提供。
+- 听写已按当前项目归类（#8），但还不能移动：旧的 `PATCH /api/v1/assets/voice/{take_id}`（改团队可见性）已删除，带 `project_id` 的移动接口由 #10 提供。按 App 切换当前项目的规则由 #16 补上，在那之前当前项目只在浮窗、灵动岛、菜单栏里手动切换。
 - 事项已按 §3.2 第 4 条进入项目库与 `shared_items`（#9），`recall_memory` 已是 `mine` | `project` | `all`。删除项目时把事项重同步到 `shared_items`、清掉项目库由 #15 补上；在那之前，被删项目里事项的 `item_*` 文档留在已不可检索的项目库里（检索只查可访问的项目）。
 - `get_team_daily_report` 暂留，只读 PostgreSQL，不再读写任何团队记忆库；团队日报行仍会生成，但不再含听写内容。#11 改为项目日报时一并删除。
 - 个人自动热词目前只从项目轨的听写挖掘（原来依赖团队动态开关），未归类听写暂时不贡献个人热词，由 #17 处理。

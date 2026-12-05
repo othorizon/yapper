@@ -91,6 +91,8 @@ public struct DictationEntry: Identifiable, Hashable {
     public var cloudHasAudio: Bool = false
     /// Team Cloud project the take was filed in (nil: Unassigned) and how it went into that project's memory.
     public var projectID: String? = nil
+    /// the project's name as the cloud reported it (nil: Unassigned, or not known)
+    public var projectName: String? = nil
     public var projectMemoryStatus: String? = nil
     public var projectSummary: String? = nil
 
@@ -683,7 +685,8 @@ public final class DictationHistory {
 
     /// Merges local `history.jsonl` entries with cloud `TeamVoiceAsset` rows (`source_type == "dictation"`).
     /// - Cloud tombstones (`deleted_at != nil`) exclude matching local entries.
-    /// - Matching local entries retain local timings & audio path while overlaying project memory status & summary.
+    /// - Matching local entries retain local timings & audio path while overlaying the project (id, name, project memory
+    ///   status, filtered summary).
     /// - Cloud-only entries (from other devices) are synthesized into the history list.
     public static func mergeCloudAssets(local: [DictationEntry], cloud: [TeamVoiceAsset]) -> [DictationEntry] {
         guard !cloud.isEmpty else { return local }
@@ -698,6 +701,7 @@ public final class DictationHistory {
             if let asset = byTakeID[entry.id] {
                 if asset.isDeleted { continue }
                 entry.projectID = asset.projectID
+                entry.projectName = asset.projectName.isEmpty ? nil : asset.projectName
                 entry.projectMemoryStatus = asset.projectMemoryStatus
                 entry.projectSummary = (asset.projectSummary?.isEmpty == false) ? asset.projectSummary : nil
                 entry.cloudHasAudio = asset.hasCloudAudio
@@ -734,6 +738,7 @@ public final class DictationHistory {
             entry.fromCloud = true
             entry.cloudHasAudio = asset.hasCloudAudio
             entry.projectID = asset.projectID
+            entry.projectName = asset.projectName.isEmpty ? nil : asset.projectName
             entry.projectMemoryStatus = asset.projectMemoryStatus
             entry.projectSummary = (asset.projectSummary?.isEmpty == false) ? asset.projectSummary : nil
             out.append(entry)

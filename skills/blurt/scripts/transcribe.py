@@ -2298,6 +2298,7 @@ class DashScope:
         self.source_type = ""
         self.app_name = ""
         self.app_bundle = ""
+        self.project_id = ""
         self.last: dict = {}
 
     def _headers(self) -> dict[str, str]:
@@ -2314,6 +2315,10 @@ class DashScope:
         app_bundle = (getattr(self, "app_bundle", "") or "").strip()
         if app_bundle:
             h["X-Blurt-App-Bundle"] = urllib.parse.quote(app_bundle, safe="-_.~")
+        # the take's project on the Team Server (its current project when it started); none = Unassigned
+        project_id = (getattr(self, "project_id", "") or "").strip()
+        if project_id:
+            h["X-Blurt-Project-Id"] = project_id
         return h
 
     def set_vocab(self, terms: list[dict]) -> bool:
@@ -3874,7 +3879,7 @@ class NoteEngine:
              purpose: str | None = None, prior: str | None = None, hint: str | None = None, stop=None,
              app: str | None = None, before: str | None = None, voiceprint: bool | None = None,
              take_id: str | None = None, source_type: str | None = None,
-             app_name: str | None = None, app_bundle: str | None = None) -> dict:
+             app_name: str | None = None, app_bundle: str | None = None, project_id: str | None = None) -> dict:
         """vocab: None = no words; True = the file's; a list = these (strings or term dicts). The model is biased toward
         them where it can be (Whisper's prompt, Qwen3-ASR's context / hotwords); they are hints, so `text` (and
         `asr_text`, the same) is what the model wrote. A misheard name is polish's to fix: it gets the words and sees
@@ -3955,6 +3960,8 @@ class NoteEngine:
             self.backend.app_name = (app_name or app or "").strip()
         if hasattr(self.backend, "app_bundle"):
             self.backend.app_bundle = (app_bundle or "").strip()
+        if hasattr(self.backend, "project_id"):
+            self.backend.project_id = (project_id or "").strip()
         try:
             results, _speech, _blank = transcribe_track(x, self.backend, self.name, workers, quiet=True)
             # Qwen3-ASR now and then answers nothing for a short piece that follows a whole sentence of context (a
@@ -3984,6 +3991,8 @@ class NoteEngine:
                 self.backend.app_name = ""
             if hasattr(self.backend, "app_bundle"):
                 self.backend.app_bundle = ""
+            if hasattr(self.backend, "project_id"):
+                self.backend.project_id = ""
         text, lang = note_text(results)
         out = {"ok": True, "text": text, "language": lang or language, "ms": int((time.perf_counter() - t0) * 1000),
                "model": self.model_id, "audio_seconds": round(len(x) / SR, 2), "load_ms": load_ms}
@@ -4240,14 +4249,16 @@ def cmd_note(a):
     if not a.no_server:
         r = _server_call({"cmd": "note", "wav": str(wav), "language": a.language, "model_id": a.model_id,
                           "vocab": vocab, "purpose": purpose, "no_download": bool(getattr(a, "no_download", False)),
-                          "take_id": getattr(a, "take_id", None), "source_type": getattr(a, "source_type", None)})
+                          "take_id": getattr(a, "take_id", None), "source_type": getattr(a, "source_type", None),
+                          "project_id": getattr(a, "project_id", None)})
         if r is not None:
             if not r.get("ok"):
                 raise Fail(r.get("error") or "server error", r.get("code") or "error")
             return emit({**r, "server": True})
     throttle("note")
     emit(NoteEngine().note(wav, a.language, a.model_id, vocab, purpose,
-                           take_id=getattr(a, "take_id", None), source_type=getattr(a, "source_type", None)))
+                           take_id=getattr(a, "take_id", None), source_type=getattr(a, "source_type", None),
+                           project_id=getattr(a, "project_id", None)))
 
 
 def voiceprint_verdict(wav: Path) -> dict:
@@ -4398,7 +4409,8 @@ def cmd_serve(a):
                                             app=req.get("app"), before=req.get("before"),
                                             voiceprint=req.get("voiceprint"),
                                             take_id=req.get("take_id"), source_type=req.get("source_type"),
-                                            app_name=req.get("app_name"), app_bundle=req.get("app_bundle"))
+                                            app_name=req.get("app_name"), app_bundle=req.get("app_bundle"),
+                                            project_id=req.get("project_id"))
                         if interim:
                             resp["interim"] = True
                     elif req.get("cmd") == "vp_gate":
@@ -5078,6 +5090,8 @@ def main():
     n.add_argument("--no-download", action="store_true", help="a model that isn't here is an error (model_missing), never a download")
     n.add_argument("--take-id", dest="take_id", help="optional take identifier for team voice asset archival")
     n.add_argument("--source-type", dest="source_type", help="optional source type (dictation | voice_memo) for team archival")
+    n.add_argument("--project-id", dest="project_id",
+                   help="optional Team Cloud project the take goes into (its current project when it started; none = Unassigned)")
     sv = sub.add_parser("serve")
     sv.add_argument("--preload", action="store_true", help="load the voice-note model now (e.g. when recording starts)")
     sv.add_argument("--model-id", dest="model_id", metavar="ID", help="preload this model instead")

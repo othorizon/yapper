@@ -137,7 +137,7 @@ def settings(cloud: dict | None) -> dict:
     out["protocol"] = out["protocol"] or "openai"
     out["key"] = c.get("key") or ""
     out["provider"] = c.get("provider") or "custom"
-    for meta_k in ("take_id", "source_type", "stage", "job", "app_name", "app_bundle"):
+    for meta_k in ("take_id", "source_type", "stage", "job", "app_name", "app_bundle", "project_id"):
         if c.get(meta_k):
             out[meta_k] = str(c[meta_k])
     if not out["base_url"] or not out["model"] or not out["key"]:
@@ -249,6 +249,9 @@ def request(cfg: dict, msgs: list[dict], max_tokens: int) -> tuple[str, dict, di
         headers["X-Blurt-App-Name"] = urllib.parse.quote(str(cfg["app_name"]).strip(), safe="-_.~")
     if cfg.get("app_bundle"):
         headers["X-Blurt-App-Bundle"] = urllib.parse.quote(str(cfg["app_bundle"]).strip(), safe="-_.~")
+    if cfg.get("project_id"):
+        # the take's project on the Team Server (its current project when it started); none = Unassigned
+        headers["X-Blurt-Project-Id"] = str(cfg["project_id"]).strip()
     return url, body, headers
 
 

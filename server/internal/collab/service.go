@@ -323,13 +323,17 @@ func (s *Service) UpdateProject(ctx context.Context, userID uuid.UUID, projectID
 }
 
 // countProjectContent counts the entries a project holds that its readers can see:
-// items and daily reports. (Dictations and project notes join this count once they
-// belong to projects.)
+// items, daily reports and dictations whose work content is (or will be) in the
+// project. Dictations the work filter left out are not counted: readers never see
+// them. (Project notes join this count once they are stored.)
 func countProjectContent(ctx context.Context, q pgx.Tx, projectID string) (int, error) {
 	var n int
 	err := q.QueryRow(ctx, `
 		SELECT (SELECT count(*) FROM items WHERE project_id = $1 AND deleted_at IS NULL)
 		     + (SELECT count(*) FROM daily_reports WHERE project_id = $1)
+		     + (SELECT count(*) FROM voice_assets
+		        WHERE project_id = $1 AND deleted_at IS NULL
+		          AND project_memory_status IN ('pending', 'processing', 'included'))
 	`, projectID).Scan(&n)
 	return n, err
 }

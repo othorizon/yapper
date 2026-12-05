@@ -645,6 +645,8 @@ extension Dictation {
                     "app_bundle": bundle ?? "",
                     "timestamp": ISO8601DateFormatter().string(from: take.started),
                 ]
+                // the take's project as it was at the key-down; a retry from the history leaves the server's as it is
+                if let pid = take.stream.opt.projectID { finalizePayload["project_id"] = pid }
                 if let m = r.asrModel, !m.isEmpty { finalizePayload["asr_model"] = m }
                 if let m = r.model, !m.isEmpty { finalizePayload["polish_model"] = m }
                 Task.detached(priority: .utility) {

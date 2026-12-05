@@ -23,6 +23,10 @@ import (
 // RetractHook is invoked asynchronously when a deleted or excluded voice asset was previously indexed into Hindsight.
 type RetractHook func(ctx context.Context, bankID, docID string)
 
+// ProjectWriteCheck reports whether userID may file content into projectID.
+// It must answer false (not an error) for a project that does not exist.
+type ProjectWriteCheck func(ctx context.Context, userID uuid.UUID, projectID string) bool
+
 // VoiceAsset represents one enterprise speech asset row (Hindsight-ready).
 type VoiceAsset struct {
 	ID                   string         `json:"id"`
@@ -47,6 +51,7 @@ type VoiceAsset struct {
 	PersonalMemoryStatus string         `json:"personal_memory_status"`
 	PersonalDocID        string         `json:"personal_doc_id,omitempty"`
 	ProjectID            *string        `json:"project_id"` // nil = Unassigned
+	ProjectName          string         `json:"project_name"`
 	ProjectMemoryStatus  string         `json:"project_memory_status"`
 	ProjectSummary       string         `json:"project_summary,omitempty"`
 	ProjectDocID         string         `json:"project_doc_id,omitempty"`
@@ -66,7 +71,9 @@ type ASRArchiveEvent struct {
 	ASRModel   string
 	AppName    string
 	AppBundle  string
-	Timestamp  time.Time
+	// ProjectID is the client's current project at take start ("" = Unassigned).
+	ProjectID string
+	Timestamp time.Time
 }
 
 // PolishArchiveEvent is dispatched asynchronously after a polish proxy call returns.
@@ -78,23 +85,28 @@ type PolishArchiveEvent struct {
 	PolishModel  string
 	AppName      string
 	AppBundle    string
-	Timestamp    time.Time
+	// ProjectID is the client's current project at take start ("" = Unassigned).
+	ProjectID string
+	Timestamp time.Time
 }
 
 // FinalizeInput is sent by clients at take completion or when the user edits a transcript.
 type FinalizeInput struct {
-	TakeID        string         `json:"take_id"`
-	SourceType    string         `json:"source_type,omitempty"`
-	RawText       *string        `json:"raw_text,omitempty"`
-	PolishedText  *string        `json:"polished_text,omitempty"`
-	CorrectedText *string        `json:"corrected_text,omitempty"`
-	AudioFileID   *string        `json:"audio_file_id,omitempty"`
-	AudioPath     *string        `json:"audio_path,omitempty"`
-	DurationMS    *int           `json:"duration_ms,omitempty"`
-	AppName       *string        `json:"app_name,omitempty"`
-	AppBundle     *string        `json:"app_bundle,omitempty"`
-	Metadata      map[string]any `json:"metadata,omitempty"`
-	Timestamp     *time.Time     `json:"timestamp,omitempty"`
+	TakeID        string  `json:"take_id"`
+	SourceType    string  `json:"source_type,omitempty"`
+	RawText       *string `json:"raw_text,omitempty"`
+	PolishedText  *string `json:"polished_text,omitempty"`
+	CorrectedText *string `json:"corrected_text,omitempty"`
+	AudioFileID   *string `json:"audio_file_id,omitempty"`
+	AudioPath     *string `json:"audio_path,omitempty"`
+	DurationMS    *int    `json:"duration_ms,omitempty"`
+	AppName       *string `json:"app_name,omitempty"`
+	AppBundle     *string `json:"app_bundle,omitempty"`
+	// ProjectID is the client's current project at take start. Absent or null
+	// leaves the take where it is; a project the speaker cannot write to counts as Unassigned.
+	ProjectID *string        `json:"project_id,omitempty"`
+	Metadata  map[string]any `json:"metadata,omitempty"`
+	Timestamp *time.Time     `json:"timestamp,omitempty"`
 }
 
 // UserSyncQuery filters member dictation history sync queries.
@@ -129,8 +141,9 @@ type Pipeline struct {
 	prefix string
 	logger *slog.Logger
 
-	mu          sync.RWMutex
-	retractHook RetractHook
+	mu           sync.RWMutex
+	retractHook  RetractHook
+	projectWrite ProjectWriteCheck
 
 	asrCh    chan ASRArchiveEvent
 	polishCh chan PolishArchiveEvent
@@ -168,6 +181,40 @@ func (p *Pipeline) SetRetractHook(fn RetractHook) {
 	p.mu.Lock()
 	p.retractHook = fn
 	p.mu.Unlock()
+}
+
+// SetProjectAccess registers the write check used to file a take into its project.
+// Without it every take lands in Unassigned.
+func (p *Pipeline) SetProjectAccess(fn ProjectWriteCheck) {
+	p.mu.Lock()
+	p.projectWrite = fn
+	p.mu.Unlock()
+}
+
+// writableProject returns projectID when userID can write there, else nil (Unassigned).
+func (p *Pipeline) writableProject(ctx context.Context, userID uuid.UUID, projectID string) *string {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil
+	}
+	p.mu.RLock()
+	fn := p.projectWrite
+	p.mu.RUnlock()
+	if fn == nil || !fn(ctx, userID, projectID) {
+		return nil
+	}
+	return &projectID
+}
+
+// projectMergeSQL is the ON CONFLICT rule for a take's project: an event that
+// names a writable project ($n) files the take there while its project track has
+// not started yet; an event without one never takes the take out of its project.
+func projectMergeSQL(n int) string {
+	return fmt.Sprintf(`
+			project_id = CASE WHEN $%[1]d::text IS NOT NULL AND voice_assets.project_memory_status IN ('unassigned', 'pending')
+				THEN $%[1]d::text ELSE voice_assets.project_id END,
+			project_memory_status = CASE WHEN $%[1]d::text IS NOT NULL AND voice_assets.project_memory_status IN ('unassigned', 'pending')
+				THEN 'pending' ELSE voice_assets.project_memory_status END,`, n)
 }
 
 func (p *Pipeline) triggerRetract(bankID, docID string) {
@@ -306,10 +353,11 @@ func (p *Pipeline) processASR(ctx context.Context, ev ASRArchiveEvent) error {
 	_, err := p.pool.Exec(ctx, `
 		INSERT INTO voice_assets (
 			id, take_id, user_id, timestamp, source_type, audio_path, audio_file_id, raw_text, duration_ms, asr_model,
-			memory_status, app_name, app_bundle, personal_memory_status
+			memory_status, app_name, app_bundle, personal_memory_status, project_id, project_memory_status
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending', $11, $12, 'pending')
-		ON CONFLICT (take_id) DO UPDATE SET
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending', $11, $12, 'pending', $13::text,
+			CASE WHEN $13::text IS NULL THEN 'unassigned' ELSE 'pending' END)
+		ON CONFLICT (take_id) DO UPDATE SET`+projectMergeSQL(13)+`
 			audio_path = CASE WHEN EXCLUDED.audio_path <> '' THEN EXCLUDED.audio_path ELSE voice_assets.audio_path END,
 			audio_file_id = COALESCE(EXCLUDED.audio_file_id, voice_assets.audio_file_id),
 			raw_text = CASE
@@ -323,7 +371,8 @@ func (p *Pipeline) processASR(ctx context.Context, ev ASRArchiveEvent) error {
 			app_bundle = CASE WHEN EXCLUDED.app_bundle <> '' THEN EXCLUDED.app_bundle ELSE voice_assets.app_bundle END,
 			updated_at = now()
 		WHERE voice_assets.deleted_at IS NULL
-	`, httpx.NewULID(), ev.TakeID, ev.UserID, ev.Timestamp, ev.SourceType, audioPath, audioFileID, strings.TrimSpace(ev.RawText), ev.DurationMS, ev.ASRModel, strings.TrimSpace(ev.AppName), strings.TrimSpace(ev.AppBundle))
+	`, httpx.NewULID(), ev.TakeID, ev.UserID, ev.Timestamp, ev.SourceType, audioPath, audioFileID, strings.TrimSpace(ev.RawText), ev.DurationMS, ev.ASRModel, strings.TrimSpace(ev.AppName), strings.TrimSpace(ev.AppBundle),
+		p.writableProject(ctx, ev.UserID, ev.ProjectID))
 	if err != nil {
 		p.logger.Error("failed to upsert voice_assets from ASR", "take_id", ev.TakeID, "err", err)
 	}
@@ -342,17 +391,19 @@ func (p *Pipeline) processPolish(ctx context.Context, ev PolishArchiveEvent) err
 	_, err := p.pool.Exec(ctx, `
 		INSERT INTO voice_assets (
 			id, take_id, user_id, timestamp, source_type, polished_text, polish_model,
-			memory_status, app_name, app_bundle, personal_memory_status
+			memory_status, app_name, app_bundle, personal_memory_status, project_id, project_memory_status
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9, 'pending')
-		ON CONFLICT (take_id) DO UPDATE SET
+		VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9, 'pending', $10::text,
+			CASE WHEN $10::text IS NULL THEN 'unassigned' ELSE 'pending' END)
+		ON CONFLICT (take_id) DO UPDATE SET`+projectMergeSQL(10)+`
 			polished_text = CASE WHEN EXCLUDED.polished_text <> '' THEN EXCLUDED.polished_text ELSE voice_assets.polished_text END,
 			polish_model = CASE WHEN EXCLUDED.polish_model <> '' THEN EXCLUDED.polish_model ELSE voice_assets.polish_model END,
 			app_name = CASE WHEN EXCLUDED.app_name <> '' THEN EXCLUDED.app_name ELSE voice_assets.app_name END,
 			app_bundle = CASE WHEN EXCLUDED.app_bundle <> '' THEN EXCLUDED.app_bundle ELSE voice_assets.app_bundle END,
 			updated_at = now()
 		WHERE voice_assets.deleted_at IS NULL
-	`, httpx.NewULID(), ev.TakeID, ev.UserID, ev.Timestamp, ev.SourceType, strings.TrimSpace(ev.PolishedText), ev.PolishModel, strings.TrimSpace(ev.AppName), strings.TrimSpace(ev.AppBundle))
+	`, httpx.NewULID(), ev.TakeID, ev.UserID, ev.Timestamp, ev.SourceType, strings.TrimSpace(ev.PolishedText), ev.PolishModel, strings.TrimSpace(ev.AppName), strings.TrimSpace(ev.AppBundle),
+		p.writableProject(ctx, ev.UserID, ev.ProjectID))
 	if err != nil {
 		p.logger.Error("failed to upsert voice_assets from polish", "take_id", ev.TakeID, "err", err)
 	}
@@ -388,6 +439,10 @@ func (p *Pipeline) Finalize(ctx context.Context, userID uuid.UUID, in FinalizeIn
 		appBundle = strings.TrimSpace(*in.AppBundle)
 	} else if v, ok := in.Metadata["bundle"].(string); ok {
 		appBundle = strings.TrimSpace(v)
+	}
+	var projectID *string
+	if in.ProjectID != nil {
+		projectID = p.writableProject(ctx, userID, *in.ProjectID)
 	}
 	// Check existing doc IDs if corrected_text is being updated on an already-indexed row.
 	var prevPersonalDoc, prevProjectDoc string
@@ -429,10 +484,11 @@ func (p *Pipeline) Finalize(ctx context.Context, userID uuid.UUID, in FinalizeIn
 		INSERT INTO voice_assets (
 			id, take_id, user_id, timestamp, source_type, audio_path, audio_file_id,
 			raw_text, polished_text, corrected_text, duration_ms, metadata, memory_status,
-			app_name, app_bundle, personal_memory_status
+			app_name, app_bundle, personal_memory_status, project_id, project_memory_status
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', $15, $16, 'pending')
-		ON CONFLICT (take_id) DO UPDATE SET
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', $15, $16, 'pending', $17::text,
+			CASE WHEN $17::text IS NULL THEN 'unassigned' ELSE 'pending' END)
+		ON CONFLICT (take_id) DO UPDATE SET`+projectMergeSQL(17)+`
 			source_type = CASE WHEN $5 <> '' THEN $5 ELSE voice_assets.source_type END,
 			audio_path = CASE WHEN $6 <> '' THEN $6 ELSE voice_assets.audio_path END,
 			audio_file_id = COALESCE($7, voice_assets.audio_file_id),
@@ -445,7 +501,7 @@ func (p *Pipeline) Finalize(ctx context.Context, userID uuid.UUID, in FinalizeIn
 			app_bundle = CASE WHEN $16 <> '' THEN $16 ELSE voice_assets.app_bundle END,
 			updated_at = now()
 		WHERE voice_assets.user_id = $3 AND voice_assets.deleted_at IS NULL
-	`, httpx.NewULID(), takeID, userID, ts, sourceType, audioPath, in.AudioFileID, rawVal, polVal, in.CorrectedText, durVal, metaJSON, hasRaw, hasPol, appName, appBundle)
+	`, httpx.NewULID(), takeID, userID, ts, sourceType, audioPath, in.AudioFileID, rawVal, polVal, in.CorrectedText, durVal, metaJSON, hasRaw, hasPol, appName, appBundle, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -608,19 +664,10 @@ func (p *Pipeline) GetByTakeID(ctx context.Context, userID uuid.UUID, takeID str
 	var a VoiceAsset
 	var metaBytes []byte
 	err := p.pool.QueryRow(ctx, `
-		SELECT id, take_id, user_id, timestamp, source_type, audio_path, audio_file_id,
-		       raw_text, polished_text, corrected_text, duration_ms, asr_model, polish_model,
-		       metadata, memory_status, app_name, app_bundle,
-		       personal_memory_status, personal_doc_id, project_id, project_memory_status,
-		       project_summary, project_doc_id, deleted_at, created_at, updated_at
-		FROM voice_assets WHERE take_id = $1 AND user_id = $2
-	`, takeID, userID).Scan(
-		&a.ID, &a.TakeID, &a.UserID, &a.Timestamp, &a.SourceType, &a.AudioPath, &a.AudioFileID,
-		&a.RawText, &a.PolishedText, &a.CorrectedText, &a.DurationMS, &a.ASRModel, &a.PolishModel,
-		&metaBytes, &a.MemoryStatus, &a.AppName, &a.AppBundle,
-		&a.PersonalMemoryStatus, &a.PersonalDocID, &a.ProjectID, &a.ProjectMemoryStatus,
-		&a.ProjectSummary, &a.ProjectDocID, &a.DeletedAt, &a.CreatedAt, &a.UpdatedAt,
-	)
+		SELECT `+voiceAssetColumns+`
+		FROM voice_assets v `+voiceAssetProjectJoin+`
+		WHERE v.take_id = $1 AND v.user_id = $2
+	`, takeID, userID).Scan(a.scanTargets(&metaBytes)...)
 	if err != nil {
 		return nil, err
 	}
@@ -643,38 +690,34 @@ func (p *Pipeline) ListForUserSync(ctx context.Context, userID uuid.UUID, q User
 	}
 
 	args := []any{userID}
-	conds := []string{"user_id = $1"}
+	conds := []string{"v.user_id = $1"}
 	if st := strings.TrimSpace(q.SourceType); st != "" {
 		args = append(args, normalizeSourceType(st))
-		conds = append(conds, fmt.Sprintf("source_type = $%d", len(args)))
+		conds = append(conds, fmt.Sprintf("v.source_type = $%d", len(args)))
 	}
 	if !q.IncludeDeleted {
-		conds = append(conds, "deleted_at IS NULL")
+		conds = append(conds, "v.deleted_at IS NULL")
 	}
 	if q.AfterUpdatedAt != nil {
 		args = append(args, *q.AfterUpdatedAt)
-		conds = append(conds, fmt.Sprintf("updated_at > $%d", len(args)))
+		conds = append(conds, fmt.Sprintf("v.updated_at > $%d", len(args)))
 	}
 	whereClause := strings.Join(conds, " AND ")
 
 	var total int64
-	if err := p.pool.QueryRow(ctx, `SELECT COUNT(*) FROM voice_assets WHERE `+whereClause, args...).Scan(&total); err != nil {
+	if err := p.pool.QueryRow(ctx, `SELECT COUNT(*) FROM voice_assets v WHERE `+whereClause, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
-	orderBy := "timestamp DESC"
+	orderBy := "v.timestamp DESC"
 	if q.AfterUpdatedAt != nil {
-		orderBy = "updated_at ASC"
+		orderBy = "v.updated_at ASC"
 	}
 	offset := (page - 1) * pageSize
 	queryArgs := append(append([]any{}, args...), pageSize, offset)
 	query := fmt.Sprintf(`
-		SELECT id, take_id, user_id, timestamp, source_type, audio_path, audio_file_id,
-		       raw_text, polished_text, corrected_text, duration_ms, asr_model, polish_model,
-		       metadata, memory_status, app_name, app_bundle,
-		       personal_memory_status, personal_doc_id, project_id, project_memory_status,
-		       project_summary, project_doc_id, deleted_at, created_at, updated_at
-		FROM voice_assets
+		SELECT `+voiceAssetColumns+`
+		FROM voice_assets v `+voiceAssetProjectJoin+`
 		WHERE %s
 		ORDER BY %s
 		LIMIT $%d OFFSET $%d
@@ -689,13 +732,7 @@ func (p *Pipeline) ListForUserSync(ctx context.Context, userID uuid.UUID, q User
 	for rows.Next() {
 		var a VoiceAsset
 		var metaBytes []byte
-		if err := rows.Scan(
-			&a.ID, &a.TakeID, &a.UserID, &a.Timestamp, &a.SourceType, &a.AudioPath, &a.AudioFileID,
-			&a.RawText, &a.PolishedText, &a.CorrectedText, &a.DurationMS, &a.ASRModel, &a.PolishModel,
-			&metaBytes, &a.MemoryStatus, &a.AppName, &a.AppBundle,
-			&a.PersonalMemoryStatus, &a.PersonalDocID, &a.ProjectID, &a.ProjectMemoryStatus,
-			&a.ProjectSummary, &a.ProjectDocID, &a.DeletedAt, &a.CreatedAt, &a.UpdatedAt,
-		); err != nil {
+		if err := rows.Scan(a.scanTargets(&metaBytes)...); err != nil {
 			return nil, 0, err
 		}
 		_ = json.Unmarshal(metaBytes, &a.Metadata)
@@ -766,14 +803,9 @@ func (p *Pipeline) ListAdminPaged(ctx context.Context, f AdminListFilter) ([]Voi
 	offset := (page - 1) * pageSize
 	queryArgs := append(append([]any{}, args...), pageSize, offset)
 	query := fmt.Sprintf(`
-		SELECT v.id, v.take_id, v.user_id, COALESCE(u.email, ''), COALESCE(u.display_name, ''),
-		       v.timestamp, v.source_type, v.audio_path, v.audio_file_id,
-		       v.raw_text, v.polished_text, v.corrected_text, v.duration_ms, v.asr_model, v.polish_model,
-		       v.metadata, v.memory_status, v.app_name, v.app_bundle,
-		       v.personal_memory_status, v.personal_doc_id, v.project_id, v.project_memory_status,
-		       v.project_summary, v.project_doc_id, v.deleted_at, v.created_at, v.updated_at
+		SELECT COALESCE(u.email, ''), COALESCE(u.display_name, ''), `+voiceAssetColumns+`
 		FROM voice_assets v
-		LEFT JOIN users u ON u.id = v.user_id
+		LEFT JOIN users u ON u.id = v.user_id `+voiceAssetProjectJoin+`
 		WHERE %s
 		ORDER BY v.timestamp DESC
 		LIMIT $%d OFFSET $%d
@@ -788,14 +820,7 @@ func (p *Pipeline) ListAdminPaged(ctx context.Context, f AdminListFilter) ([]Voi
 	for rows.Next() {
 		var a VoiceAsset
 		var metaBytes []byte
-		if err := rows.Scan(
-			&a.ID, &a.TakeID, &a.UserID, &a.UserEmail, &a.UserDisplayName,
-			&a.Timestamp, &a.SourceType, &a.AudioPath, &a.AudioFileID,
-			&a.RawText, &a.PolishedText, &a.CorrectedText, &a.DurationMS, &a.ASRModel, &a.PolishModel,
-			&metaBytes, &a.MemoryStatus, &a.AppName, &a.AppBundle,
-			&a.PersonalMemoryStatus, &a.PersonalDocID, &a.ProjectID, &a.ProjectMemoryStatus,
-			&a.ProjectSummary, &a.ProjectDocID, &a.DeletedAt, &a.CreatedAt, &a.UpdatedAt,
-		); err != nil {
+		if err := rows.Scan(append([]any{&a.UserEmail, &a.UserDisplayName}, a.scanTargets(&metaBytes)...)...); err != nil {
 			return nil, 0, err
 		}
 		_ = json.Unmarshal(metaBytes, &a.Metadata)
@@ -816,6 +841,26 @@ func (p *Pipeline) List(ctx context.Context, userID *uuid.UUID, memoryStatus str
 		MemoryStatus: memoryStatus,
 	})
 	return items, err
+}
+
+// voiceAssetColumns selects one VoiceAsset (alias v, joined with voiceAssetProjectJoin);
+// scan it with scanTargets.
+const voiceAssetColumns = `v.id, v.take_id, v.user_id, v.timestamp, v.source_type, v.audio_path, v.audio_file_id,
+		       v.raw_text, v.polished_text, v.corrected_text, v.duration_ms, v.asr_model, v.polish_model,
+		       v.metadata, v.memory_status, v.app_name, v.app_bundle,
+		       v.personal_memory_status, v.personal_doc_id, v.project_id, COALESCE(vp.name, ''), v.project_memory_status,
+		       v.project_summary, v.project_doc_id, v.deleted_at, v.created_at, v.updated_at`
+
+const voiceAssetProjectJoin = `LEFT JOIN projects vp ON vp.id = v.project_id AND vp.deleted_at IS NULL`
+
+func (a *VoiceAsset) scanTargets(metaBytes *[]byte) []any {
+	return []any{
+		&a.ID, &a.TakeID, &a.UserID, &a.Timestamp, &a.SourceType, &a.AudioPath, &a.AudioFileID,
+		&a.RawText, &a.PolishedText, &a.CorrectedText, &a.DurationMS, &a.ASRModel, &a.PolishModel,
+		metaBytes, &a.MemoryStatus, &a.AppName, &a.AppBundle,
+		&a.PersonalMemoryStatus, &a.PersonalDocID, &a.ProjectID, &a.ProjectName, &a.ProjectMemoryStatus,
+		&a.ProjectSummary, &a.ProjectDocID, &a.DeletedAt, &a.CreatedAt, &a.UpdatedAt,
+	}
 }
 
 func normalizeSourceType(s string) string {
