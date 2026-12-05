@@ -17,6 +17,8 @@ import shutil
 from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
+import fawn_glyphs
+
 ROOT = Path(__file__).resolve().parent.parent.parent
 YAPPER_SRC = ROOT / "assets/brand/yapper-logo.png"
 YAPPER_SQUIRCLE = ROOT / "assets/logo.png"
@@ -377,320 +379,6 @@ def build_sprite_sheet(
 
 
 # ---------------------------------------------------------------------------
-# 2. Monochrome Yapper Deer Silhouette Renderer (Menu Bar, Tray, Review Pill)
-# ---------------------------------------------------------------------------
-
-def draw_yapper_deer_silhouette(
-    w: int,
-    h: int,
-    *,
-    tx: float = 0.0,
-    ty: float = 0.0,
-    angle: float = 0.0,
-    eye_blink: float = 0.0,
-    happy_eyes: bool = False,
-    eye_dx: float = 0.0,
-    eye_dy: float = 0.0,
-    mouth_open: float = 0.55,
-    dot_dx: float = 0.0,
-    dot_dy: float = 0.0,
-    dot_scale: float = 1.0,
-    include_dot: bool = True,
-    rgb: tuple[int, int, int] = (0, 0, 0),
-    margin_px: int = 1,
-) -> Image.Image:
-    """Render a crisp supersampled monochrome Yapper deer head silhouette (black/white + alpha).
-
-    Coordinate space is normalized to a 22x18 grid (or square when w == h) with guaranteed margin.
-    Features:
-      - Iconic branched deer antlers at top
-      - Two side ears + rounded cute deer head
-      - Transparent knocked-out eyes & happy mouth (negative-space holes)
-      - Signature floating yap-dot on the right (for menu bar & wider canvases)
-    """
-    ss = 8  # 8x supersampling for ultra-crisp anti-aliasing
-    W, H = w * ss, h * ss
-    # Draw mask as grayscale (255 = ink, 0 = transparent)
-    mask = Image.new("L", (W, H), 0)
-    d = ImageDraw.Draw(mask)
-
-    # Compute drawing box inside safe margin
-    pad = (margin_px + 0.25) * ss
-    usable_w = W - 2 * pad
-    usable_h = H - 2 * pad
-
-    # Map logical coordinates (0..22, 0..18) if rectangular, or (0..18, 0..18) if square
-    is_wide = w > h
-    log_w = 22.0 if is_wide else 18.0
-    log_h = 18.0
-    scale = min(usable_w / log_w, usable_h / log_h)
-    ox = (W - log_w * scale) / 2.0 + tx * scale
-    oy = (H - log_h * scale) / 2.0 + ty * scale
-
-    def pt(x: float, y: float) -> tuple[float, float]:
-        return (ox + x * scale, oy + y * scale)
-
-    def circle(cx: float, cy: float, r: float, fill: int) -> None:
-        x0, y0 = pt(cx - r, cy - r)
-        x1, y1 = pt(cx + r, cy + r)
-        d.ellipse((x0, y0, x1, y1), fill=fill)
-
-    def ellipse(cx: float, cy: float, rx: float, ry: float, fill: int) -> None:
-        x0, y0 = pt(cx - rx, cy - ry)
-        x1, y1 = pt(cx + rx, cy + ry)
-        d.ellipse((x0, y0, x1, y1), fill=fill)
-
-    def capsule(x1: float, y1: float, x2: float, y2: float, width: float, fill: int) -> None:
-        r = width / 2.0
-        p1, p2 = pt(x1, y1), pt(x2, y2)
-        d.line([p1, p2], fill=fill, width=max(1, int(round(width * scale))))
-        circle(x1, y1, r, fill)
-        circle(x2, y2, r, fill)
-
-    # Center the deer head optically on both wide (22x18 menu bar) and square (tray) canvases
-    hx = 2.45 if is_wide else 0.55
-
-    # --- Antlers (distinctive Y-branched deer antlers at top) ---
-    # Left antler
-    capsule(6.3 + hx, 7.2, 4.1 + hx, 2.2, 1.95, 255)
-    capsule(5.3 + hx, 4.9, 6.7 + hx, 3.0, 1.65, 255)
-    # Right antler
-    capsule(11.3 + hx, 6.4, 12.1 + hx, 1.5, 1.95, 255)
-    capsule(11.6 + hx, 4.3, 9.7 + hx, 2.7, 1.65, 255)
-
-    # --- Ears ---
-    # Left ear (protruding left-up)
-    capsule(4.3 + hx, 9.0, 2.1 + hx, 7.8, 2.6, 255)
-    # Right ear (protruding right-up)
-    capsule(13.1 + hx, 8.2, 14.5 + hx, 6.4, 2.4, 255)
-
-    # --- Deer Head & Cute Snout/Cheek Silhouette ---
-    ellipse(8.8 + hx, 11.4, 6.0, 5.4, 255)
-    # Slight cute cheek/snout bulge on the right
-    ellipse(12.2 + hx, 12.0, 3.5, 3.4, 255)
-
-    # --- Knocked-out Eyes (transparent holes) ---
-    lex, ley = 7.4 + hx + eye_dx, 10.6 + eye_dy
-    rex, rey = 12.1 + hx + eye_dx, 10.1 + eye_dy
-    if happy_eyes:
-        # Cute happy upward arc eyes (^ ^)
-        for ex, ey, er in [(lex, ley, 1.25), (rex, rey, 1.1)]:
-            x0, y0 = pt(ex - er, ey - er * 0.7)
-            x1, y1 = pt(ex + er, ey + er * 1.0)
-            d.arc((x0, y0, x1, y1), start=190, end=350, fill=0, width=max(1, int(round(0.95 * scale))))
-    else:
-        ey_scale = max(0.22, 1.0 - 0.78 * eye_blink)
-        ellipse(lex, ley, 1.15, 1.25 * ey_scale, 0)
-        ellipse(rex, rey, 0.98, 1.10 * ey_scale, 0)
-
-    # --- Knocked-out Happy Open Mouth (transparent hole; ensures crisp readability & tray hole check) ---
-    m_rx = 1.45 + 0.45 * mouth_open
-    m_ry = 0.65 + 1.05 * mouth_open
-    ellipse(10.5 + hx, 13.7, m_rx, m_ry, 0)
-
-    # Optional slight rotation around canvas center
-    if abs(angle) > 0.05:
-        mask = mask.rotate(angle, resample=Image.Resampling.BICUBIC, expand=False, fillcolor=0)
-
-    # Downsample mask cleanly
-    alpha_small = mask.resize((w, h), Image.Resampling.LANCZOS)
-
-    # Strictly enforce 1px clean border margin on all 4 sides if requested (required by PeepTests @2x)
-    if margin_px > 0:
-        px = alpha_small.load()
-        for x in range(w):
-            for y in range(margin_px):
-                px[x, y] = 0
-                px[x, h - 1 - y] = 0
-        for y in range(h):
-            for x in range(margin_px):
-                px[x, y] = 0
-                px[w - 1 - x, y] = 0
-
-    out = Image.new("RGBA", (w, h), (*rgb, 0))
-    out.putalpha(alpha_small)
-    return out
-
-
-def glyph_params(state: str, i: int, n: int, open_vals: list[float] | None, blink_range: list[int] | None) -> dict:
-    u = i / max(1, n)
-    tau = 2.0 * math.pi
-
-    if state == "idle":
-        blink = 0.0
-        if blink_range and blink_range[0] <= i <= blink_range[1]:
-            lo, hi = blink_range
-            blink = math.sin((i - lo) / max(1, hi - lo) * math.pi)
-        return dict(eye_blink=blink, mouth_open=0.52)
-
-    if state == "hello":
-        hop = abs(math.sin(u * 2.0 * math.pi)) * (1.0 - u)
-        return dict(
-            ty=-1.0 * hop,
-            angle=math.sin(u * 2.5 * math.pi) * (1.0 - u * 0.6) * 5.0,
-            mouth_open=0.55 + 0.35 * hop,
-            dot_dx=0.55 * hop,
-            dot_dy=-0.9 * hop,
-            dot_scale=1.0 + 0.16 * hop,
-        )
-
-    if state == "listening":
-        pulse = math.sin(u * tau)
-        return dict(
-            ty=-0.45 * pulse,
-            angle=2.0 + 1.5 * pulse,
-            mouth_open=0.42 + 0.15 * pulse,
-            dot_scale=1.05 + 0.14 * pulse,
-            dot_dy=-0.4 * pulse,
-        )
-
-    if state == "talking":
-        if open_vals and len(open_vals) == n:
-            lo, hi = min(open_vals), max(open_vals)
-            lvl = (open_vals[i] - lo) / max(1e-6, hi - lo)
-        else:
-            lvl = 0.5 + 0.5 * math.sin(u * 3.0 * tau)
-        return dict(
-            ty=-0.35 * lvl,
-            mouth_open=0.12 + 0.92 * lvl,
-            dot_dx=-0.35 + 0.85 * lvl,
-            dot_dy=0.25 - 0.85 * lvl,
-            dot_scale=0.80 + 0.35 * lvl,
-        )
-
-    if state == "thinking":
-        return dict(
-            angle=-3.2 * math.sin(u * tau),
-            eye_dx=0.65 * math.sin(u * tau),
-            eye_dy=-0.60 * (0.5 + 0.5 * math.cos(u * tau)),
-            mouth_open=0.38,
-            dot_dy=-0.65 * math.sin(u * tau),
-        )
-
-    if state == "done":
-        if u < 0.20:
-            s = math.sin(u / 0.20 * math.pi)
-            return dict(ty=0.45 * s, mouth_open=0.55)
-        if u < 0.75:
-            t = (u - 0.20) / 0.55
-            arc = math.sin(t * math.pi)
-            return dict(
-                ty=-1.1 * arc,
-                happy_eyes=(0.15 <= t <= 0.85),
-                mouth_open=0.75,
-                dot_dx=0.45 * arc,
-                dot_dy=-1.0 * arc,
-                dot_scale=1.0 + 0.18 * arc,
-            )
-        return dict(mouth_open=0.55)
-
-    if state == "error":
-        if u < 0.55:
-            t = u / 0.55
-            shake = math.sin(t * 3.0 * tau) * (1.0 - t * 0.4)
-            return dict(tx=0.75 * shake, angle=-4.5 * shake, mouth_open=0.25, dot_dx=0.4 * shake)
-        t = (u - 0.55) / 0.45
-        droop = math.sin(min(1.0, t * 1.15) * math.pi)
-        return dict(ty=0.6 * droop, angle=-3.5 * droop, eye_dy=0.4 * droop, mouth_open=0.22, dot_dy=0.6 * droop)
-
-    return {}
-
-
-def build_mac_glyph_strips(mac_manifest: dict) -> None:
-    box_w, box_h = mac_manifest["glyph"]["box"]
-    clips = mac_manifest["glyph"]["clips"]
-
-    for state, info in clips.items():
-        n = info["frames"]
-        open_vals = info.get("open")
-        blink_range = info.get("blink")
-
-        w2, h2 = box_w * 2, box_h * 2
-        w1, h1 = box_w, box_h
-        strip2 = Image.new("RGBA", (n * w2, h2), (0, 0, 0, 0))
-        strip1 = Image.new("RGBA", (n * w1, h1), (0, 0, 0, 0))
-
-        for i in range(n):
-            p = glyph_params(state, i, n, open_vals, blink_range)
-            f2 = draw_yapper_deer_silhouette(w2, h2, margin_px=1, **p)
-            f1 = f2.resize((w1, h1), Image.Resampling.LANCZOS)
-            strip2.paste(f2, (i * w2, 0))
-            strip1.paste(f1, (i * w1, 0))
-
-        strip2.save(MAC_PEEP_DIR / f"glyph-{state}.png", format="PNG", optimize=True)
-        strip1.save(MAC_PEEP_DIR / f"glyph-{state}@1x.png", format="PNG", optimize=True)
-
-        # Also produce web/packages/review/src/assets/peep-thinking.png (15 frames, every 3rd frame of thinking)
-        # Indexed palette PNG (black + 16 alpha levels) keeps the single-file review.html well under its 420 KB budget.
-        if state == "thinking":
-            rev_frames = [i for i in range(0, n, 3)][:15]
-            rev_strip = Image.new("RGBA", (len(rev_frames) * w2, h2), (0, 0, 0, 0))
-            for idx, fi in enumerate(rev_frames):
-                crop = strip2.crop((fi * w2, 0, (fi + 1) * w2, h2))
-                rev_strip.paste(crop, (idx * w2, 0))
-            alpha_q = rev_strip.getchannel("A").point(lambda a: (a + 8) // 17)  # 0..15 -> 0..255 in 16 steps
-            pal = Image.new("P", rev_strip.size)
-            pal.putdata(list(alpha_q.getdata()))
-            pal.putpalette([0, 0, 0] * 256)
-            trns = bytes(min(255, k * 17) for k in range(16))
-            pal.save(REVIEW_ASSETS_DIR / "peep-thinking.png", format="PNG", transparency=trns, optimize=True)
-
-
-def build_tauri_tray_icons() -> None:
-    """Build crisp monochrome Yapper deer tray marks for Windows/Linux at 16, 20, 24, 32, 64 px."""
-    for size in (16, 20, 24, 32, 64):
-        if size <= 20:
-            # Dedicated crisp pixel-aligned geometry for tiny 16px / 20px Windows tray icons:
-            # bold antlers + big head + generous clear cutouts (eyes + smile) so every hole is crisp.
-            ss = 8
-            W = H = size * ss
-            mask = Image.new("L", (W, H), 0)
-            d = ImageDraw.Draw(mask)
-            s = W / 16.0
-
-            def cap(x1: float, y1: float, x2: float, y2: float, w: float, fill: int) -> None:
-                d.line([(x1 * s, y1 * s), (x2 * s, y2 * s)], fill=fill, width=max(1, int(round(w * s))))
-                r = w * s / 2.0
-                for cx, cy in ((x1 * s, y1 * s), (x2 * s, y2 * s)):
-                    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill)
-
-            # Antlers (clean Y silhouette at top)
-            cap(5.4, 5.8, 3.2, 1.3, 1.75, 255)
-            cap(4.6, 3.6, 5.9, 1.8, 1.45, 255)
-            cap(10.6, 5.4, 11.4, 1.2, 1.75, 255)
-            cap(10.8, 3.4, 9.2, 1.8, 1.45, 255)
-            # Ears
-            cap(3.2, 7.6, 1.3, 6.4, 2.2, 255)
-            cap(12.6, 7.2, 14.3, 5.8, 2.1, 255)
-            # Full rounded head filling lower 10px cleanly
-            d.ellipse((1.4 * s, 5.0 * s, 14.6 * s, 15.6 * s), fill=255)
-            # Crisp generous knocked-out eyes & happy open mouth (ensures >= 9 clear hole pixels at 16px)
-            d.ellipse((4.5 * s, 7.7 * s, 7.3 * s, 10.6 * s), fill=0)
-            d.ellipse((9.1 * s, 7.3 * s, 11.7 * s, 10.1 * s), fill=0)
-            d.ellipse((6.2 * s, 10.8 * s, 10.4 * s, 13.9 * s), fill=0)
-
-            alpha_small = mask.resize((size, size), Image.Resampling.LANCZOS)
-            # Gentle S-curve contrast on alpha so the head rim hits solid 255 while holes stay crisp < 128
-            alpha_small = alpha_small.point(lambda a: 255 if a >= 210 else (0 if a <= 45 else a))
-            black = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-            black.putalpha(alpha_small)
-        else:
-            black = draw_yapper_deer_silhouette(
-                size,
-                size,
-                include_dot=False,
-                mouth_open=0.76,
-                rgb=(0, 0, 0),
-                margin_px=1,
-            )
-        white = Image.new("RGBA", (size, size), (255, 255, 255, 0))
-        white.putalpha(black.getchannel("A"))
-        sfx = "" if size == 64 else f"-{size}"
-        black.save(TAURI_ICONS_DIR / f"tray-black{sfx}.png", format="PNG", optimize=True)
-        white.save(TAURI_ICONS_DIR / f"tray-white{sfx}.png", format="PNG", optimize=True)
-
-
-# ---------------------------------------------------------------------------
 # 3. Clean Vector Brand SVGs (Review TopBar + assets/brand/peep/*.svg)
 # ---------------------------------------------------------------------------
 
@@ -754,35 +442,11 @@ def build_brand_svgs() -> None:
 
     flat_svg = color_svg.replace('fill="url(#yb)"', 'fill="#555F82"').replace('fill="url(#yg)"', 'fill="#F0B52B"')
 
-    def mono_svg(fill: str, viewbox: str = "0 0 22 18") -> str:
-        return (
-            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{viewbox}">'
-            '<defs><mask id="ym">'
-            '<rect x="-2" y="-2" width="26" height="22" fill="#fff"/>'
-            '<ellipse cx="9.85" cy="10.6" rx="1.15" ry="1.25" fill="#000"/>'
-            '<ellipse cx="14.55" cy="10.1" rx="0.98" ry="1.10" fill="#000"/>'
-            '<ellipse cx="12.95" cy="13.7" rx="1.7" ry="1.25" fill="#000"/>'
-            '</mask></defs>'
-            f'<g fill="{fill}" mask="url(#ym)">'
-            '<path d="M8.75 7.2 L6.55 2.2" stroke="currentColor" stroke-width="1.95" stroke-linecap="round"/>'
-            '<path d="M7.75 4.9 L9.15 3.0" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/>'
-            '<path d="M13.75 6.4 L14.55 1.5" stroke="currentColor" stroke-width="1.95" stroke-linecap="round"/>'
-            '<path d="M14.05 4.3 L12.15 2.7" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/>'
-            '<path d="M6.75 9.0 L4.55 7.8" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>'
-            '<path d="M15.55 8.2 L16.95 6.4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>'
-            '<ellipse cx="11.25" cy="11.4" rx="6.0" ry="5.4"/>'
-            '<ellipse cx="14.65" cy="12.0" rx="3.5" ry="3.4"/>'
-            '</g>'
-            '</svg>'
-        ).replace('stroke="currentColor"', f'stroke="{fill}"')
-
     BRAND_PEEP_DIR.mkdir(parents=True, exist_ok=True)
     (BRAND_PEEP_DIR / "peep-vector.svg").write_text(color_svg, encoding="utf-8")
     (BRAND_PEEP_DIR / "peep-vector-dark.svg").write_text(dark_svg, encoding="utf-8")
     (BRAND_PEEP_DIR / "peep-flat.svg").write_text(flat_svg, encoding="utf-8")
-    (BRAND_PEEP_DIR / "peep-mono.svg").write_text(mono_svg("#000"), encoding="utf-8")
-    (BRAND_PEEP_DIR / "peep-mono-white.svg").write_text(mono_svg("#fff"), encoding="utf-8")
-    (BRAND_PEEP_DIR / "peep-glyph.svg").write_text(mono_svg("#000"), encoding="utf-8")
+    fawn_glyphs.write_vectors(BRAND_PEEP_DIR)
     (REVIEW_ASSETS_DIR / "peep-vector.svg").write_text(color_svg, encoding="utf-8")
 
 
@@ -984,9 +648,13 @@ def write_preview_sheet(composer: YapperComposer, out_path: Path) -> None:
 
 
 def main() -> None:
-    import sys
+    import argparse
 
-    only = sys.argv[2] if len(sys.argv) >= 3 and sys.argv[1] == "--only" else "all"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--only", choices=("all", "mac", "web", "glyphs", "tray", "svg", "static", "installer"), default="all")
+    parser.add_argument("--preview", type=Path, help="write a preview sheet to this path")
+    args = parser.parse_args()
+    only = args.only
     mac_manifest = json.loads((MAC_PEEP_DIR / "peep.json").read_text(encoding="utf-8"))
     web_manifest = json.loads((WEB_PEEP_DIR / "peep.json").read_text(encoding="utf-8"))
 
@@ -1034,11 +702,18 @@ def main() -> None:
 
     # 3. macOS Menu-bar template strips + Review thinking strip
     if only in ("all", "glyphs"):
-        build_mac_glyph_strips(mac_manifest)
+        glyph = fawn_glyphs.manifest()
+        fawn_glyphs.write_menu(MAC_PEEP_DIR, glyph)
+        fawn_glyphs.write_review(MAC_PEEP_DIR, REVIEW_ASSETS_DIR / "peep-thinking.png", glyph)
+        if mac_manifest["glyph"] != glyph:
+            mac_manifest["glyph"] = glyph
+            (MAC_PEEP_DIR / "peep.json").write_text(json.dumps(mac_manifest, indent=1) + "\n")
 
     # 4. Tauri system tray monochrome icons
     if only in ("all", "glyphs", "tray"):
-        build_tauri_tray_icons()
+        fawn_glyphs.write_tray(TAURI_ICONS_DIR)
+    if only == "glyphs":
+        fawn_glyphs.write_vectors(BRAND_PEEP_DIR)
 
     # 5. Brand SVGs
     if only in ("all", "svg"):
@@ -1056,10 +731,8 @@ def main() -> None:
         print("Wrote Windows installer BMPs.")
         return
 
-    # 7. Preview contact sheet in scratch dir if available
-    preview = Path("/data/home/.gemini/antigravity-cli/brain/191597d3-3752-4228-baa6-e404ac3ac181/scratch/yapper-brand-preview.png")
-    write_preview_sheet(composer, preview)
-    print(f"Wrote preview sheet: {preview}")
+    if args.preview:
+        write_preview_sheet(composer, args.preview)
 
     # 8. Verify invariants
     verify_all(mac_manifest, web_manifest)

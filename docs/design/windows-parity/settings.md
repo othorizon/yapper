@@ -254,12 +254,10 @@ speech,cloud-sheet,shortcuts,shortcuts-swap,shortcuts-bottom,projects,agents,pri
 ## 视觉门 r1（11-03，shell 区：托盘、欢迎、设置骨架、快捷键、搜索、Agent、项目、隐私、存储）
 
 **托盘（tray.rs、import_peep.py）**
-- **图标按真实尺寸画**：`import_peep.py --only tray` 按 Mac 菜单栏模板（`glyph/peep-glyph.svg` 的比例）画 16 / 20 / 24 / 32 px
-  四个尺寸，边缘落在整像素上：眼睛是透明方孔（16 px 3×3，20 / 24 px 4×4，32 px 5 px 圆），16 / 20 px 的嘴是一整块楔形
-  （缝只有半个像素），24 / 32 px 才分上下两片。黑白两色用同一个 alpha 生成（包里的白色标记把眼睛填死了，深色任务栏上只剩一个
-  白团）。`tray.rs` 按 `GetSystemMetrics(SM_CXSMICON)`（100/125/150/200 % → 16/20/24/32）选一张，DPI 变了也重选；64 px 的
-  留给 Linux。录屏红点 / 暂停条同样按尺寸画（点 10/12/14/18 px，暂停条在点的框里，两根宽度是偶数所以在整像素上），直通 alpha，
-  深色任务栏上没有暗边。
+- **托盘使用仰头小鹿的侧面剪影**。取菜单栏待机动画的第一帧，导出 16、20、24、32 和 64 px 五个尺寸。
+  在小尺寸上把眼睛对齐像素，保留透明眼孔。黑白两版共用透明度蒙版。Windows 根据
+  `GetSystemMetrics(SM_CXSMICON)` 选择当前 DPI 对应的尺寸，Linux 使用 64 px 版本。
+  录屏时显示红点，暂停时显示双竖条。
 - **菜单从任务栏上方弹出**（1.x 新增「保留不同」→ 对齐 Windows 11）：tray-icon 自带的弹出点在指针处、底边对齐，菜单压在任务栏上，
   盖住口喷鸡自己的图标和时钟。现在右键由 Blurt 自己 `TrackPopupMenuEx`：底边在任务栏上沿往上 8 px，以图标为中心，排除图标矩形
   （任务栏在上 / 左 / 右时对应翻转）；菜单仍是 tray-icon 的窗口所有，选中照常走 muda。
