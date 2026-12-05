@@ -1041,9 +1041,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshStatus()
     }
 
-    /// Peep at rest: the release package's menu-bar glyph (Resources/Peep, idle frame 0) — the sphere with the eye knocked
-    /// out and the beak shut, 18 pt, a monochrome template image like every other menu-bar icon: macOS tints it for light,
-    /// dark and highlighted bars, with pixels drawn for @1x and @2x. MenuGlyph moves it.
+    /// The resting profile fawn uses frame zero from the same strip as the idle blink. macOS tints the template
+    /// for light, dark and highlighted menu bars.
     static func makeMenuIcon() -> NSImage {
         let img = MenuGlyph.shared.frame(.idle, 0) ?? MenuGlyph.fallback(18)
         img.isTemplate = true
