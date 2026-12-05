@@ -547,8 +547,7 @@ pub(crate) fn cloud_check(app: &AppHandle, preset: &str, key: &str, base_url: Op
         c["base_url"] = json!(b);
     }
     let runner = app.state::<AppState>().runner();
-    server::ensure(&runner, server::POLISH, "polish.py", &[])?;
-    if !server::wait_ready(server::POLISH, Duration::from_secs(30)) {
+    if !server::start_polish(&runner)?.ready(Duration::from_secs(30)) {
         return Err("polish server didn't start".into());
     }
     server::call(
