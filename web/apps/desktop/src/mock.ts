@@ -1055,6 +1055,12 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, any> = {})
     case 'agents_test':
       await new Promise((ok) => setTimeout(ok, 800));
       return r({ ok: true, secs: 3.2 });
+    case 'dictation_recent_apps':
+      return r({ apps: [
+        { platform: 'windows', id: 'Cursor.exe', name: 'Cursor', exe_path: 'C:\\Users\\me\\AppData\\Local\\Programs\\cursor\\Cursor.exe' },
+        { platform: 'windows', id: 'WeChat.exe', name: 'WeChat', exe_path: 'C:\\Program Files\\Tencent\\WeChat\\WeChat.exe' },
+        { platform: 'windows', id: 'WindowsTerminal.exe', name: 'Terminal', exe_path: 'WindowsTerminal.exe' },
+      ] });
     case 'dictation_mics':
       return r({ default: 'Microphone (Realtek(R) Audio)', devices: ['Microphone (Realtek(R) Audio)', 'Headset (Jabra Evolve2 65)'] });
     case 'dictation_words':

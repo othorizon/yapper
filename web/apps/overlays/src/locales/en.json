@@ -476,5 +476,6 @@
   "island.toast.organized_none": "No items found",
   "island.rec.split_items": "Split into multiple items",
   "island.rec.split_items_tip": "When on, this recording is split by topic",
-  "island.rec.split_badge": "Split"
+  "island.rec.split_badge": "Split",
+  "island.project_unavailable": "Project unavailable. Using Unassigned."
 }

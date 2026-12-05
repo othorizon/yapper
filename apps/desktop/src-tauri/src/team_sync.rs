@@ -1415,6 +1415,8 @@ async fn pull_projects_inner(app: &AppHandle) -> Result<(), String> {
     }))
     .map_err(|e| e.to_string())?;
     let runner = app.state::<AppState>().runner();
+    // the current project before: when the sync takes it away (deleted, read-only now) the island says so
+    let before = crate::projects::Registry::load().current;
     tokio::task::spawn_blocking(move || {
         runner
             .run(
@@ -1428,6 +1430,7 @@ async fn pull_projects_inner(app: &AppHandle) -> Result<(), String> {
     .await
     .map_err(|e| e.to_string())??;
 
+    crate::project_rules::after_sync(app, before.as_deref());
     watcher::refresh(app);
     island::refresh(app);
     let _ = app.emit("projects://changed", json!({}));

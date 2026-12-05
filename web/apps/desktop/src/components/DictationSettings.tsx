@@ -11,9 +11,10 @@
 //                   each job uses · every speech model on this PC
 // What the Mac has here that Windows doesn't (yet): docs/design/windows-parity/settings.md.
 import { useEffect, useRef, useState } from 'react';
-import { api, builds, listen, type AgentSetupState, type AgentSetupStep, type AppStatus, type AsrModel, type CloudSummary, type CuratedOption, type DictationHistory, type VoiceprintEvent, type VoiceprintStatus } from '../api';
+import { api, builds, listen, type AgentSetupState, type AgentSetupStep, type AppStatus, type AsrModel, type CloudSummary, type CuratedOption, type DictationHistory, type ProjectRow, type RecentDictationApp, type VoiceprintEvent, type VoiceprintStatus } from '../api';
 import { plural, t } from '../i18n';
 import { wouldPrune } from '../dictation';
+import { appKey } from '../projectRules';
 import { Icon } from '@blurt/icons';
 import { Group, lang, Line, Page, Popup, Row, S, Switch, TextLink, Toggle } from '../settings/kit';
 import { Confirm } from '../settings/PhonePane';
@@ -102,6 +103,7 @@ export function useCloud() {
 
 // ------------------------------------------------------------------ Dictation
 
+
 export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalKey = null, teamManaged = false, teamTranslateModel }: {
   cfg: Record<string, any>;
   save: Save;
@@ -143,12 +145,34 @@ export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalK
     if (n > 0) setAskKeep({ days: v, n });
     else set({ retention_days: v === 30 ? undefined : v });
   };
+  // the current project by app (project_rules.rs; record.dictation.app_project_bindings): the projects one can be set
+  // to are those this member can write to, Unassigned first
+  const bindings: Record<string, string> = d.app_project_bindings && typeof d.app_project_bindings === 'object' ? d.app_project_bindings : {};
+  const [writable, setWritable] = useState<ProjectRow[]>([]);
+  const [recentApps, setRecentApps] = useState<RecentDictationApp[]>([]);
+  const [addingApp, setAddingApp] = useState(false);
+  const bind = (app: string, project: string | null) => {
+    const next = { ...bindings };
+    if (project) next[app] = project;
+    else delete next[app];
+    set({ app_project_bindings: Object.keys(next).length ? next : undefined });
+  };
+  const appName = (key: string) => recentApps.find((a) => appKey(a.id) === key)?.name ?? key;
+  const pickOtherApp = async () => {
+    const r = await api.pickAgentApps(S('dictation.projects.add_app')).catch(() => null);
+    const ids = (r?.ids ?? []).map(appKey).filter((k) => k && !bindings[k]);
+    if (!ids.length) return;
+    setAddingApp(false);
+    set({ app_project_bindings: { ...bindings, ...Object.fromEntries(ids.map((k) => [k, 'unassigned'])) } });
+  };
   const loadHist = () => api.dictationHistory().then(setHist, () => {});
   const loadWords = () => api.dictationWords().then((w) => setWords(w.terms), () => {});
   useEffect(() => {
     loadHist();
     loadWords();
     api.dictationMics().then(setMics, () => {});
+    api.projects().then((r) => setWritable((r?.projects ?? []).filter((p) => p.permission !== 'read')), () => {});
+    api.dictationRecentApps().then((r) => setRecentApps(r?.apps ?? []), () => {});
   }, []);
   const days: number = d.retention_days ?? hist?.retention_days ?? 30;
   const sel = models?.models.find((m) => m.id === models.selected);
@@ -239,6 +263,36 @@ export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalK
             {!teamManaged && <OnlyMyVoiceRow on={d.only_my_voice === true} set={(v) => set({ only_my_voice: v ? true : undefined })} />}
             <Toggle id="dictation.sounds" on={d.sounds !== false} set={(v) => set({ sounds: v ? undefined : false })} />
             <Toggle id="dictation.stop_sound" on={d.stop_sound === true} set={(v) => set({ stop_sound: v ? true : undefined })} />
+          </div>
+        )}
+      </Group>
+
+      {/* which project dictations, voice notes and recordings go into, by the app in front (hindsight-memory.md §4) */}
+      <Group id="dictation.projects">
+        <Toggle id="dictation.remember_last_project" on={d.remember_last_project_per_app === true}
+          set={(v) => set({ remember_last_project_per_app: v ? true : undefined })} />
+        <Row id="dictation.app_projects">
+          <button onClick={() => setAddingApp((x) => !x)} aria-expanded={addingApp}>{S('dictation.projects.add_app')}</button>
+        </Row>
+        {Object.entries(bindings).map(([app, project]) => {
+          const known = project === 'unassigned' || writable.some((p) => p.id === project);
+          const choices: [string, string][] = [['unassigned', S('project.inbox')], ...writable.map((p) => [p.id, p.name] as [string, string]),
+            ...(known ? [] : [[project, S('dictation.projects.unavailable')] as [string, string]])];
+          return (
+            <Line key={app} icon="screen" title={appName(app)}>
+              <Popup label={appName(app)} value={project} dividers={[1]} choices={choices} onChange={(v) => bind(app, v)} />
+              <button className="st-small" onClick={() => bind(app, null)}>{S('dictation.projects.remove_app')}</button>
+            </Line>
+          );
+        })}
+        {addingApp && (
+          <div className="st-inset">
+            {recentApps.filter((a) => !bindings[appKey(a.id)]).slice(0, 8).map((a) => (
+              <Line key={a.id} icon="screen" title={a.name}>
+                <button className="st-small" onClick={() => { setAddingApp(false); bind(appKey(a.id), 'unassigned'); }}>{S('dictation.projects.add')}</button>
+              </Line>
+            ))}
+            <p className="st-inset-foot"><TextLink onClick={() => void pickOtherApp()}>{S('dictation.projects.other_app')}</TextLink></p>
           </div>
         )}
       </Group>

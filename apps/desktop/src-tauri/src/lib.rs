@@ -27,6 +27,7 @@ pub mod location;
 pub mod onboarding;
 pub mod paths;
 pub mod projects;
+pub mod project_rules; // the current project follows the app in front (hindsight-memory.md §4.2)
 pub mod recordings;
 pub mod remote; // Blurt on the phone: this computer as its host (crates/blurt-remote)
 pub mod screen_text;
@@ -360,6 +361,7 @@ fn projects_add(app: AppHandle, state: tauri::State<'_, AppState>, path: String)
 #[tauri::command(async)]
 fn projects_use(app: AppHandle, state: tauri::State<'_, AppState>, id: String) -> R<Value> {
     let r = projects::use_project(&state.runner(), &id)?;
+    project_rules::picked(&id);
     island::refresh(&app);
     Ok(r)
 }
@@ -1461,6 +1463,7 @@ pub fn run() {
                     eprintln!("blurt: dictation key not available: {e}");
                 }
             }
+            project_rules::watch(handle.clone()); // the app in front picks the current project (Settings → Dictation)
             viewer::start(&handle); // the computers this one drives: nothing connects until a window opens
             remote::start(&handle); // Blurt on the phone: idle until a code shows or a phone is paired (and off with Phone off)
             #[cfg(windows)]
