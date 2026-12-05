@@ -1062,7 +1062,9 @@ struct DictationPageDetail: View {
 
 /// A SwiftUI List's selection drawn the way every Blurt list draws it (system.md §3.3: a rounded `brand.tint` wash,
 /// text stays ink; neutral when the window isn't key), not the filled accent: put `.background(ListWash())` on the
-/// List (its table stops drawing the highlight) and `.listRowBackground(RowWash(on: selected))` on each row.
+/// List (its table stops drawing the highlight) and `.background(RowWash(on: selected))` inside each row view
+/// (never `.listRowBackground`: macOS SwiftUI caches row-background traits on `NSTableRowView` and leaves them
+/// stale when selection changes).
 struct ListWash: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { Finder() }
     func updateNSView(_ v: NSView, context: Context) { (v as? Finder)?.apply() }
@@ -1094,11 +1096,13 @@ struct RowWash: View {
     @Environment(\.controlActiveState) private var active
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let fill: Color = on
+            ? (active == .key || BrandRowView.testKeyLook ? Color.brandTint : Color.primary.opacity(0.06))
+            : .clear
         ZStack {
-            if on { shape.fill(active == .key ? Color.brandTint : Color.primary.opacity(0.06)) }
+            shape.fill(fill)
             if working { shape.strokeBorder(Color.brandWorking, lineWidth: BrandColor.workingWidth).transition(.opacity) }
         }
-        .padding(.horizontal, 6).padding(.vertical, 1)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: working)
     }
 }
@@ -1243,13 +1247,14 @@ struct DictationListView: View {
                            speed: n == 0 && m.query.trimmingCharacters(in: .whitespaces).isEmpty
                                ? DictationSpeed(m.entries).map(DictationSpeedText.usual) : nil)
                 ForEach(group.rows) { e in
-                    DictationRow(m: m, e: e).tag(e.id)
-                        .listRowBackground(RowWash(on: m.selection.contains(e.id), working: m.working.contains(e.id)))
+                    DictationRow(m: m, e: e)
+                        .tag(e.id)
+                        .listRowInsets(EdgeInsets())
                         .listRowSeparator(.hidden)
                 }
             }
         }
-        .listStyle(.inset)
+        .listStyle(.plain)
         .background(ListWash())
         .onDeleteCommand { m.delete(m.selected, undo: undo) }        // ⌫
         .modifier(EditKeys { if let e = m.current { m.beginEdit(e) } })  // E or Return: correct the selected one
@@ -1297,7 +1302,9 @@ private struct DayHeading: View {
                 .accessibilityHint(s.tip)
             }
         }
-        .padding(.top, first ? 4 : 18).padding(.bottom, 2)
+        .padding(.horizontal, DictationPageHeader.inset)
+        .padding(.top, first ? 10 : 18).padding(.bottom, 2)
+        .listRowInsets(EdgeInsets())
         .listRowSeparator(.hidden)
         if #available(macOS 14.0, *) { t.selectionDisabled() } else { t }
     }
@@ -1424,6 +1431,8 @@ struct DictationRow: View {
 
     var body: some View {
         let app = AppNames.display(name: e.app, bundle: e.bundle) ?? T("main.dictation.unknown_app")
+        let selected = m.selection.contains(e.id)
+        let working = m.working.contains(e.id)
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 DictationAppIcon(bundle: e.bundle, name: app, size: 16)
@@ -1444,9 +1453,14 @@ struct DictationRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .padding(.horizontal, DictationPageHeader.inset - 6)
         .padding(.vertical, 5)
+        .background(RowWash(on: selected, working: working))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 1)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityValue(m.working.contains(e.id) ? T("dictation.history.making_item") : "")
+        .accessibilityValue(working ? T("dictation.history.making_item") : "")
     }
 
     /// The text with every occurrence of the search's words in semibold (Settings' search does the same; never brand).

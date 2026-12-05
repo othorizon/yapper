@@ -66,14 +66,17 @@ struct LabListView: View {
             } else {
                 List(selection: selection) {
                     ForEach(lab.cases) { c in
-                        LabCaseRow(c: c).tag(c.id)
-                            .listRowBackground(RowWash(on: selection.wrappedValue == c.id))
+                        LabCaseRow(lab: lab, c: c)
+                            .padding(.top, c.id == lab.cases.first?.id ? 4 : 0)
+                            .tag(c.id)
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
                             .contextMenu {
                                 Button(T("dictation.lab.delete")) { lab.delete(c.id) }
                             }
                     }
                 }
-                .listStyle(.inset)
+                .listStyle(.plain)
                 .background(ListWash())
             }
             if lab.keepNext > 0 { keeping }
@@ -200,7 +203,10 @@ struct LabBarButton: View {
 }
 
 struct LabCaseRow: View {
+    @ObservedObject var lab: DictationLabModel
     let c: LabCase
+
+    private var selected: Bool { !lab.isNew && lab.pane != .regression && lab.draft.id == c.id }
 
     var body: some View {
         let wer = c.metrics?["wer"] as? Double
@@ -219,7 +225,12 @@ struct LabCaseRow: View {
             Text((c.truth ?? c.finalText ?? T("dictation.lab.untitled")).trimmingCharacters(in: .whitespacesAndNewlines))
                 .font(.system(size: 13)).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.horizontal, DictationPageHeader.inset - 6)
         .padding(.vertical, 4)
+        .background(RowWash(on: selected))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 1)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 }
