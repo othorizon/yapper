@@ -258,6 +258,7 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
    - **每 30 分钟**一轮：先消费 `project_report_events`；再只为**上次生成后有新听写、新事项或刚处理过事件**的已开启项目更新今日日报（`status = 'updating'`）；
    - **次日 02:00**（团队时区，`DAILY_REPORT_FINALIZE_HOUR` 可调）：先消费事件，再定稿昨日日报（`finalized`）并写入 `daily_report:{date}`；**当天没有任何内容的项目不生成日报**；
    - 查询（`GET /api/v1/reports/daily`、MCP）只读数据库已有的日报，不触发生成。
+   - **一轮的入口**：所有定时任务按"一轮"执行，入口是 `scheduler.Scheduler.Tick(ctx, now)`（`server/internal/scheduler`），`now` 由调用方给出。生产环境每 30 分钟用真实时间调一次（`MEMORY_WORKER_ENABLED` 打开时）；测试直接传要模拟的时间（白天某一轮、次日 02:00、满 7 天），不真实等待。定稿是否到点按 `now` 在团队时区的小时判断，同一天只定稿一次（进程内记录）。事件消费、全景每日刷新和每晚团队热词重算都加进这一轮，顺序按上面的规则；个人热词的纠错挖掘与时间点无关，仍是 `vocab` 自己每 15 分钟一次。
 5. **手动刷新**：
    - 成员入口：只有项目 owner 能刷新（立即消费该项目事件、重算目标日期并级联下游）；
    - 管理后台：管理员可刷新任何已开启的项目；

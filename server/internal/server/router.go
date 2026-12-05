@@ -19,6 +19,7 @@ import (
 	"github.com/blurt/team-server/internal/organize"
 	"github.com/blurt/team-server/internal/proxy"
 	"github.com/blurt/team-server/internal/reports"
+	"github.com/blurt/team-server/internal/scheduler"
 	"github.com/blurt/team-server/internal/storage"
 	"github.com/blurt/team-server/internal/users"
 	"github.com/blurt/team-server/internal/vocab"
@@ -38,9 +39,11 @@ type App struct {
 	Organize *organize.Service
 	Memory   *memory.Service
 	Reports  *reports.Service
-	Vocab    *vocab.Service
-	MCP      *mcp.Server
-	Router   chi.Router
+	// Scheduler runs timed jobs; Tick runs one round at a given time.
+	Scheduler *scheduler.Scheduler
+	Vocab     *vocab.Service
+	MCP       *mcp.Server
+	Router    chi.Router
 }
 
 // NewApp constructs and connects all services and HTTP routes.
@@ -68,8 +71,11 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 	reportSvc := reports.NewService(pool, proxySvc, collabSvc, memSvc, reports.Options{
 		Timezone:     cfg.TeamTimezone,
 		FinalizeHour: cfg.DailyReportFinalizeHour,
-		StartWorkers: cfg.MemoryWorkerEnabled,
 	}, logger)
+	sched := scheduler.New(reportSvc, logger)
+	if cfg.MemoryWorkerEnabled {
+		sched.Start()
+	}
 	vocabSvc := vocab.NewService(pool, cfg.MemoryWorkerEnabled, logger)
 
 	memSvc.SetVocabHook(vocabSvc.IngestCandidates)
@@ -137,27 +143,28 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 	r.Handle("/*", webui.SPAHandler())
 
 	return &App{
-		Config:   cfg,
-		Pool:     pool,
-		Auth:     authSvc,
-		Users:    userSvc,
-		Storage:  storeSvc,
-		Assets:   assetPipe,
-		Proxy:    proxySvc,
-		Collab:   collabSvc,
-		Organize: orgSvc,
-		Memory:   memSvc,
-		Reports:  reportSvc,
-		Vocab:    vocabSvc,
-		MCP:      mcpSrv,
-		Router:   r,
+		Config:    cfg,
+		Pool:      pool,
+		Auth:      authSvc,
+		Users:     userSvc,
+		Storage:   storeSvc,
+		Assets:    assetPipe,
+		Proxy:     proxySvc,
+		Collab:    collabSvc,
+		Organize:  orgSvc,
+		Memory:    memSvc,
+		Reports:   reportSvc,
+		Scheduler: sched,
+		Vocab:     vocabSvc,
+		MCP:       mcpSrv,
+		Router:    r,
 	}
 }
 
 // Close gracefully stops background workers.
 func (a *App) Close() {
-	if a.Reports != nil {
-		a.Reports.Stop()
+	if a.Scheduler != nil {
+		a.Scheduler.Stop()
 	}
 	if a.Vocab != nil {
 		a.Vocab.Stop()

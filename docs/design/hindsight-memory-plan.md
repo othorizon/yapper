@@ -42,6 +42,7 @@
 - `GenerateProjectDailyReport`：时间线 + 克制归并 + 历史日报候选；校验 `referenced_report_dates` 后写 `daily_report_references`；定稿时写或删 `daily_report:{date}`。
 - `regenerateAndCascade`：按日期升序，只在上游内容变化时继续向下游传播。
 - 调度：每 30 分钟只处理有新内容或事件的项目（比较 `source_watermark`）；02:00 定稿时没有内容的项目不出日报；全景每日刷新：没变化整个跳过 → 四类内容全空则 clear → `needs_full_rebuild` 或满 7 天则 full → 否则 delta。
+- 一轮的入口在 `internal/scheduler`：`Tick(ctx, now)` 按给定时间跑一轮，生产循环每 30 分钟用真实时间调它；后续的事件消费、全景每日刷新、每晚团队热词重算都加进 `Tick`，测试用它模拟时间点。
 - 查询只读；刷新接口：成员入口仅项目 owner（不传 `project_id` 时刷新自己 owner 且已开启的项目）。
 - 项目笔记：`GET /api/v1/projects/{id}/notes`、`DELETE …/notes/{note_id}`（作者或项目 owner，写 `delete` 事件）。
 
