@@ -169,6 +169,17 @@ func (c *HTTPClient) DeleteDocument(ctx context.Context, bankID, documentID stri
 	return fmt.Errorf("hindsight delete HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 }
 
+// A bank has no memories before its first write. Other 404s are still errors.
+func isMissingBank(status int, body []byte, bankID string) bool {
+	if status != http.StatusNotFound {
+		return false
+	}
+	var response struct {
+		Detail string `json:"detail"`
+	}
+	return json.Unmarshal(body, &response) == nil && response.Detail == fmt.Sprintf("Bank '%s' not found", bankID)
+}
+
 // Recall executes hybrid retrieval against bankID.
 func (c *HTTPClient) Recall(ctx context.Context, bankID string, in RecallRequest) (*RecallResponse, error) {
 	if !c.Enabled() {
@@ -222,6 +233,9 @@ func (c *HTTPClient) Recall(ctx context.Context, bankID string, in RecallRequest
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if isMissingBank(resp.StatusCode, raw, bankID) {
+			return &RecallResponse{Results: []RecallFact{}}, nil
+		}
 		return nil, fmt.Errorf("hindsight recall HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var parsed struct {
@@ -311,6 +325,9 @@ func (c *HTTPClient) Reflect(ctx context.Context, bankID string, in ReflectReque
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if isMissingBank(resp.StatusCode, raw, bankID) {
+			return &ReflectResponse{}, nil
+		}
 		return nil, fmt.Errorf("hindsight reflect HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var parsed struct {

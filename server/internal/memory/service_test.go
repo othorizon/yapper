@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -11,6 +12,72 @@ import (
 
 	"github.com/google/uuid"
 )
+
+func TestRecallMemoryBeforeFirstPersonalMemory(t *testing.T) {
+	userID := uuid.New()
+	bankID := UserBankID(userID)
+	for _, mode := range []string{"facts", "reflect"} {
+		t.Run(mode, func(t *testing.T) {
+			endpoint := "/memories/recall"
+			teamResponse := `{"results":[{"text":"team fact"}]}`
+			if mode == "reflect" {
+				endpoint = "/reflect"
+				teamResponse = `{"text":"team answer","based_on":[{"text":"team fact"}]}`
+			}
+			for _, tc := range []struct {
+				name     string
+				scope    string
+				status   int
+				detail   string
+				wantErr  bool
+				wantTeam bool
+			}{
+				{name: "mine", scope: "mine", status: 404, detail: fmt.Sprintf("Bank '%s' not found", bankID)},
+				{name: "default scope includes team", status: 404, detail: fmt.Sprintf("Bank '%s' not found", bankID), wantTeam: true},
+				{name: "unknown endpoint", status: 404, detail: "Not Found", wantErr: true},
+				{name: "wrong bank", status: 404, detail: "Bank 'other' not found", wantErr: true},
+				{name: "server failure", status: 500, detail: fmt.Sprintf("Bank '%s' not found", bankID), wantErr: true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						switch r.URL.Path {
+						case "/v1/default/banks/" + bankID + endpoint:
+							w.WriteHeader(tc.status)
+							_ = json.NewEncoder(w).Encode(map[string]string{"detail": tc.detail})
+						case "/v1/default/banks/" + TeamBankID + endpoint:
+							_, _ = w.Write([]byte(teamResponse))
+						default:
+							t.Errorf("unexpected request to %s", r.URL.Path)
+							http.NotFound(w, r)
+						}
+					}))
+					defer srv.Close()
+					s := &Service{client: NewHTTPClient(srv.URL)}
+					res, err := s.RecallMemory(context.Background(), userID, RecallParams{Query: "work", Scope: tc.scope, Mode: mode})
+					if tc.wantErr {
+						if err == nil {
+							t.Fatal("expected recall to fail")
+						}
+						return
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tc.wantTeam {
+						if len(res.Facts) != 1 || res.Facts[0].Text != "team fact" {
+							t.Fatalf("missing team fact: %+v", res)
+						}
+						if mode == "reflect" && res.Answer != "[团队记忆]\nteam answer" {
+							t.Fatalf("unexpected team answer: %q", res.Answer)
+						}
+					} else if res.Facts == nil || len(res.Facts) != 0 || res.Answer != "" {
+						t.Fatalf("expected empty personal recall: %+v", res)
+					}
+				})
+			}
+		})
+	}
+}
 
 func TestHTTPClientContractAndStrictTags(t *testing.T) {
 	var (
