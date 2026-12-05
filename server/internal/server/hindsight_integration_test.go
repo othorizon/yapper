@@ -166,6 +166,13 @@ func (m *mockHindsightServer) DocContent(bank, docID string) string {
 	return m.docs[bank][docID].Content
 }
 
+// DocTags returns a document's tags (nil when missing).
+func (m *mockHindsightServer) DocTags(bank, docID string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.docs[bank][docID].Tags...)
+}
+
 func (m *mockHindsightServer) HasDoc(bank, docID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -506,8 +513,9 @@ func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
 	if banks := mockHS.BanksOutside("user_", "project_"); len(banks) != 0 {
 		t.Fatalf("memory must only use personal and project banks, got writes to %v", banks)
 	}
-	if mockHS.DocCount("project_"+sharedProjID) != 1 {
-		t.Fatalf("expected the project note in project_%s", sharedProjID)
+	// The project's bank holds its item and now the note.
+	if n := mockHS.DocCount("project_" + sharedProjID); n != 2 || !mockHS.HasDoc("project_"+sharedProjID, "item_"+sharedItemID) {
+		t.Fatalf("expected the item and the project note in project_%s, got %d docs", sharedProjID, n)
 	}
 
 	// Bob has only READ permission on sharedProj -> save_memory_note(scope=project) must fail; scope=mine succeeds
