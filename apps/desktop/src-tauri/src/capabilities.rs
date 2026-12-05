@@ -11,7 +11,7 @@
 //!   recording    screen recording → items, and the projects they go in  app.capabilities.recording
 //!   phone        the phone as trackpad, keys, mic and screen            app.capabilities.phone
 //!
-//! Every one is on unless config.json says `false` (an install from before the switches keeps everything it had).
+//! Available capabilities are on unless config.json says `false`. Remote Control is paused in Yapper builds.
 //! config.json is shared with the scripts and the Mac app: the same keys on every platform.
 //!
 //! Whoever changes a switch — the main window (`capability_set`), Settings' own dictation switch (`settings_set`), or
@@ -36,6 +36,8 @@ pub enum Capability {
 }
 
 pub const ALL: [Capability; 5] = [Capability::Dictation, Capability::Cards, Capability::ScreenText, Capability::Recording, Capability::Phone];
+
+pub use blurt_remote::DESKTOP_REMOTE_CONTROL_AVAILABLE as REMOTE_CONTROL_AVAILABLE;
 
 /// The shortcuts that only mean something while a recording runs: registered only then (hotkeys.rs RESIDENT).
 pub const WHILE_RECORDING: [&str; 3] = ["pause", "pen", "stop"];
@@ -76,7 +78,8 @@ impl Capability {
 }
 
 pub fn is_on(c: Capability, cfg: &Value) -> bool {
-    cfg.pointer(&c.pointer()).and_then(Value::as_bool) != Some(false)
+    (c != Capability::Phone || REMOTE_CONTROL_AVAILABLE)
+        && cfg.pointer(&c.pointer()).and_then(Value::as_bool) != Some(false)
 }
 
 /// The capabilities turned off in this config.
@@ -119,6 +122,9 @@ pub fn allows(action: &str, off: &BTreeSet<Capability>, recording: bool) -> bool
 
 /// The switch written into a config: on = the key removed (the default), off = `false`.
 pub fn apply_switch(cfg: &mut Value, c: Capability, on: bool) {
+    if c == Capability::Phone && !REMOTE_CONTROL_AVAILABLE {
+        return;
+    }
     if !cfg.is_object() {
         *cfg = json!({});
     }
@@ -149,6 +155,9 @@ pub fn apply_switch(cfg: &mut Value, c: Capability, on: bool) {
 
 /// Turn a capability on or off (config.json, read-modify-write under its lock), then make the app follow at once.
 pub fn set(app: &AppHandle, c: Capability, on: bool) -> Result<(), String> {
+    if c == Capability::Phone && !REMOTE_CONTROL_AVAILABLE {
+        return Ok(());
+    }
     settings::update(|cfg| apply_switch(cfg, c, on))?;
     changed(app);
     Ok(())
@@ -221,11 +230,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_on_by_default_and_only_false_is_off() {
-        assert!(off(&json!({})).is_empty());
+    fn available_capabilities_are_on_by_default_and_only_false_is_off() {
+        assert_eq!(off(&json!({})), BTreeSet::from([Capability::Phone]));
         let cfg = json!({"record": {"dictation": {"enabled": false}}, "app": {"capabilities": {"cards": false, "phone": true, "recording": "no", "screen_text": null}}});
-        assert_eq!(off(&cfg), BTreeSet::from([Capability::Dictation, Capability::Cards]));
-        assert_eq!(ids(&off(&cfg)), vec!["cards", "dictation"]);
+        assert_eq!(off(&cfg), BTreeSet::from([Capability::Dictation, Capability::Cards, Capability::Phone]));
+        assert_eq!(ids(&off(&cfg)), vec!["cards", "dictation", "phone"]);
         assert_eq!(Capability::from_id("screen_text"), Some(Capability::ScreenText));
     }
 
@@ -267,8 +276,16 @@ mod tests {
         apply_switch(&mut cfg, Capability::Cards, true);
         apply_switch(&mut cfg, Capability::Dictation, true);
         assert_eq!(cfg, json!({"app": {"editor": "code"}, "record": {"dictation": {"key": "right_option"}}}));
-        let mut empty = json!({});
-        apply_switch(&mut empty, Capability::Phone, false);
-        assert_eq!(off(&empty), BTreeSet::from([Capability::Phone]));
+    }
+
+    #[test]
+    fn remote_control_stays_off_and_keeps_the_saved_preference() {
+        let saved = json!({"app": {"capabilities": {"phone": true}}});
+        let mut cfg = saved.clone();
+        for on in [true, false] {
+            apply_switch(&mut cfg, Capability::Phone, on);
+            assert!(!is_on(Capability::Phone, &cfg));
+            assert_eq!(cfg, saved);
+        }
     }
 }

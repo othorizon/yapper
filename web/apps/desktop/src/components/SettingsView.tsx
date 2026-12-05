@@ -15,7 +15,7 @@ import {
   ACTIONS, ENTRIES, GROUPS, PANES, pane, paneOf, paneReason, reason, redirect, results, SECTIONS, setArguments, SHORTCUT_SECTIONS, shortcutTitle,
   SUGGESTIONS, textIn, type Entry, type Key, type PaneId, type ResultGroup,
 } from '../settings/catalog';
-import { CAPS, landing, owner, paneShown, rowShown, type Capability, type Off } from '../capabilities';
+import { AVAILABLE_CAPS, landing, owner, paneShown, rowShown, type Capability, type Off } from '../capabilities';
 import type { Place } from '../places';
 import { setCapability, useOff } from './useCapabilities';
 import { Group, Line, Page, Popup, requestFlash, Row, S, Switch, TextLink, Toggle, lang, setPlatform } from '../settings/kit';
@@ -502,7 +502,7 @@ function GeneralPane({ status, cfg, save, onToast, onLang, onWelcome, checkUpdat
     <Page id="general">
       {/* the five capabilities, each with its switch: an off one is one click from back (capabilities.md) */}
       <Group id="general.features" footer={S('settings.general.features.footer')}>
-        {CAPS.filter((c) => has(`general.feature.${c}`)).map((c) => (
+        {AVAILABLE_CAPS.filter((c) => has(`general.feature.${c}`)).map((c) => (
           <Row key={c} id={`general.feature.${c}`} icon={CAP_ICON[c]}>
             <Switch on={!off.has(c)} label={S(`feature.${c}`)} set={(v) => void setCapability(c, v).catch((e) => onToast(String(e)))} />
           </Row>

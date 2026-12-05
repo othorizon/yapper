@@ -65,9 +65,11 @@ describe('settings search', () => {
 });
 
 describe('settings by capability (capabilities.md)', () => {
-  it('the five switches are in General, and found by "turn off"', () => {
+  it('finds the available switches by "turn off", without Remote Control', () => {
     const ids = results('turn off', 'en').flatMap((g) => g.hits.map((h) => h.entry.id));
-    for (const c of ['dictation', 'cards', 'screen_text', 'recording', 'phone']) expect(ids).toContain(`general.feature.${c}`);
+    for (const c of ['dictation', 'cards', 'screen_text', 'recording']) expect(ids).toContain(`general.feature.${c}`);
+    expect(ids).not.toContain('general.feature.phone');
+    expect(results('remote control', 'en').some((g) => g.pane === 'phone')).toBe(false);
   });
   it("General's old card and recording rows land in their capability's pane", () => {
     expect(redirect('general/general.collect')).toBe('cards/cards.collect');

@@ -59,8 +59,8 @@ final class SettingsCatalogTests: XCTestCase {
         XCTAssertEqual(generated("shortcuts."), Set(HotkeyCenter.Action.allCases.map(\.rawValue)))
         XCTAssertEqual(generated("dictation.cat."), Set(DictationAppCategory.allCases.map(\.rawValue)))
         XCTAssertEqual(generated("speech."), Set(SettingsCatalog.speechPurposes))
-        // General's switches, one per capability (a ForEach over Capability.allCases)
-        XCTAssertEqual(generated("general.feature."), Set(Capability.allCases.map(\.rawValue)))
+        // General's switches, one per available capability
+        XCTAssertEqual(generated("general.feature."), Set(Capability.available.map(\.rawValue)))
     }
 
     /// The sidebar: Features (a pane per capability, named and ordered as everywhere else, Projects after the
@@ -83,11 +83,11 @@ final class SettingsCatalogTests: XCTestCase {
             XCTAssertEqual(pane?.title, SettingsText("feature.\(c.rawValue)", "Home"), c.rawValue)
         }
         XCTAssertEqual(SettingsCatalog.panes.filter { own.values.contains($0.id) }.map(\.id), Capability.allCases.map { own[$0.rawValue]! })
-        // General leads with the five switches, in the capabilities' order, each saying what the capability does
+        // General leads with the available switches, in the capabilities' order, each saying what the capability does
         XCTAssertEqual(SettingsCatalog.sections.filter { $0.pane == "general" }.first?.id, "general.features")
         let switches = SettingsCatalog.entries.filter { $0.section == "general.features" && $0.kind == .row }
-        XCTAssertEqual(switches.map(\.id), Capability.allCases.map(SettingsCatalog.featureRow))
-        for (e, c) in zip(switches, Capability.allCases) {
+        XCTAssertEqual(switches.map(\.id), Capability.available.map(SettingsCatalog.featureRow))
+        for (e, c) in zip(switches, Capability.available) {
             XCTAssertEqual(e.title, SettingsText("feature.\(c.rawValue)", "Home"))
             XCTAssertEqual(e.detail, SettingsText("feature.\(c.rawValue).what", "Home"))
         }
@@ -195,7 +195,7 @@ final class SettingsCatalogTests: XCTestCase {
         XCTAssertEqual(SettingsCatalog.landing("screentext/translate", off: [.screenText]), "general/general.feature.screen_text")
         XCTAssertEqual(SettingsCatalog.landing("projects", off: [.recording]), "general/general.feature.recording")
         XCTAssertEqual(SettingsCatalog.landing("recording/recording.countdown", off: [.recording]), "general/general.feature.recording")
-        XCTAssertEqual(SettingsCatalog.landing("remote", off: [.phone]), "general/general.feature.phone")
+        XCTAssertEqual(SettingsCatalog.landing("remote", off: [.phone]), "general")
         XCTAssertEqual(SettingsCatalog.landing("dictation/dictation.key", off: [.dictation]), "general/general.feature.dictation")
         // a row of an off capability in a pane that stays
         XCTAssertEqual(SettingsCatalog.landing("shortcuts/shortcuts.snap", off: [.cards]), "general/general.feature.cards")

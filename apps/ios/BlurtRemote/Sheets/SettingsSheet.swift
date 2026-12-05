@@ -7,10 +7,10 @@ struct SettingsSheet: View {
     @ObservedObject private var p = Prefs.shared
     @ObservedObject private var l = Link.shared
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.locale) private var locale
     @State private var pairing = false
     @State private var details: PairedMac?
     @ObservedObject private var use = ScreenStream.shared.use
+    private static let repository = URL(string: "https://github.com/othorizon/yapper")!
 
     var body: some View {
         NavigationStack {
@@ -25,8 +25,8 @@ struct SettingsSheet: View {
                     Toggle("Stay Connected in the Background", isOn: $p.staysConnected)
                 } footer: { Text("For about 25 seconds after you leave Blurt.") }
                 Section {
-                    SwiftUI.Link("Support", destination: supportURL("support"))
-                    SwiftUI.Link("Privacy Policy", destination: supportURL("privacy"))
+                    SwiftUI.Link("Support", destination: Self.repository.appendingPathComponent("issues"))
+                    SwiftUI.Link("Source Code", destination: Self.repository)
                 }
                 Section {
                     Picker("Quality", selection: $p.quality) {
@@ -128,12 +128,6 @@ struct SettingsSheet: View {
             .onAppear { l.watchNearby(true) }
             .onDisappear { l.watchNearby(false) }
         }
-    }
-
-    private func supportURL(_ page: String) -> URL {
-        let language = locale.language.languageCode?.identifier
-        let section = language == "zh" ? "#zh-Hans" : ""
-        return URL(string: "https://blurt.work/\(page)/\(section)")!
     }
 
     private func macRow(_ m: PairedMac) -> some View {

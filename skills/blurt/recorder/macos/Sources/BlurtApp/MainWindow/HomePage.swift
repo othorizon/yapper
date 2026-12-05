@@ -277,7 +277,7 @@ final class HomeModel: ObservableObject {
 
     /// The rows and the lines under them (cheap: no file is read).
     func refreshFacts() {
-        let r = Capability.allCases.map(row)
+        let r = Capability.available.map(row)
         if r != rows { rows = r }
         let w = makeWaiting()
         if w != waiting { waiting = w }

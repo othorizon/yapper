@@ -1463,6 +1463,8 @@ pub fn run() {
             }
             viewer::start(&handle); // the computers this one drives: nothing connects until a window opens
             remote::start(&handle); // Blurt on the phone: idle until a code shows or a phone is paired (and off with Phone off)
+            #[cfg(windows)]
+            remote::suspend_legacy_service(&handle);
             capabilities::watch(&handle); // the switches, whoever writes them (capabilities.rs)
             housekeeping::start(&handle); // launch messages, housekeeping, the update check
             control::start(&handle); // Set Up with Agent…'s endpoint (agent-setup.md; run/control.json)

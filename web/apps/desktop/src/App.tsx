@@ -83,7 +83,7 @@ import { DeleteProjectDialog } from './components/DeleteProjectDialog';
 import { EMPTY_SYNC_SNAPSHOT, teamApi, type TeamSessionStatus, type TeamSyncSnapshot } from './team';
 import { useOff } from './components/useCapabilities';
 import { useRemoteStatus } from './settings/phone';
-import { phoneNeedsAttention, placeShown } from './capabilities';
+import { phoneNeedsAttention, placeShown, REMOTE_CONTROL_AVAILABLE } from './capabilities';
 import './components/main-window.css';
 import { revealLabel } from './reveal';
 
@@ -156,7 +156,7 @@ export default function App() {
   useEffect(() => {
     api.agentsRegistry().then((r) => setAgentNames(Object.fromEntries(r.agents.map((a) => [a.id, a.name]))), () => {});
   }, []);
-  const [place, setPlace] = useState<Place>(saved.homeSeen ? saved.place ?? 'home' : 'home');
+  const [place, setPlace] = useState<Place>(saved.homeSeen && (saved.place !== 'phone' || REMOTE_CONTROL_AVAILABLE) ? saved.place ?? 'home' : 'home');
   const { off, known: offKnown } = useOff();
   const recordingOn = !off.has('recording');
   const remote = useRemoteStatus();
@@ -529,6 +529,7 @@ export default function App() {
   /** focusList false: a click on a sidebar row keeps the focus there (F2 renames that project, a double-click's field
       stays open), as a click in Explorer's navigation pane does; the keyboard's places (Ctrl+1…) go to the list. */
   const go = (p: Place, opts?: { focusList?: boolean }) => {
+    if (p === 'phone' && !REMOTE_CONTROL_AVAILABLE) return;
     setScreen({ kind: 'main' });
     setDetail(null);
     setRenaming(null);
@@ -2067,7 +2068,7 @@ export default function App() {
           <ScreenTextPage hotkeys={hotkeys} onToast={(m) => showToast(m)} onSettings={() => (setScreen({ kind: 'settings' }), goSettingsPane('screentext'))} />
         </main>
       )}
-      {pageShown && place === 'phone' && status && (
+      {REMOTE_CONTROL_AVAILABLE && pageShown && place === 'phone' && status && (
         <main className="mw-wide content">
           <PhonePage status={status} onSettings={(pane) => (setScreen({ kind: 'settings' }), goSettingsPane(pane))} />
         </main>

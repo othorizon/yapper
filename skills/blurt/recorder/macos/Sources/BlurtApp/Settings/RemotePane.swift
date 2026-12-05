@@ -66,6 +66,7 @@ final class RemoteModel: ObservableObject {
 
     /// Asks the relay at this address, once, for this pane's line and the Phone page's alike.
     private func check(_ a: String, good: RelayState) {
+        guard Capability.remoteControlAvailable else { return }
         relayState = .checking
         PhoneModel.shared.relayAsking(a)
         RemoteRelay.check(address: a, queue: .main) { [weak self] ok in

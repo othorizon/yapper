@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import { Icon } from '@blurt/icons';
 import { KindIcon } from '@blurt/ui/react';
 import { api, listen, type AppStatus, type CardInfo, type HotkeyRow, type ItemRow, type Summary } from '../api';
-import { CAPS, feedDays, feedId, mergeFeed, phoneHeadline, phoneNeedsAttention, SHOWN_KEYS, type Capability, type FeedEntry, type FeedKind } from '../capabilities';
+import { AVAILABLE_CAPS, feedDays, feedId, mergeFeed, phoneHeadline, phoneNeedsAttention, SHOWN_KEYS, type Capability, type FeedEntry, type FeedKind } from '../capabilities';
 import * as D from '../dictation';
 import { keyInText } from '../util';
 import { i18n, plural, t } from '../i18n';
@@ -77,7 +77,7 @@ export function HomePage({ status, hotkeys, summary, cardsWaiting, onGo, onRevea
   const remote = useRemoteStatus();
   const menu = useMenu();
   const built = { dictation: status.features?.dictation ?? status.platform === 'win', screen_text: status.features?.screen_text ?? status.platform === 'win' };
-  const shownCaps = CAPS.filter((c) => (c !== 'dictation' || built.dictation) && (c !== 'screen_text' || built.screen_text));
+  const shownCaps = AVAILABLE_CAPS.filter((c) => (c !== 'dictation' || built.dictation) && (c !== 'screen_text' || built.screen_text));
   const [cfg, setCfg] = useState<Record<string, any> | null>(null);
   const dict = useDictationModels();
   const agentReady = recAgent;

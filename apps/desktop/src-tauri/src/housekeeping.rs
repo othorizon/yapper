@@ -1265,10 +1265,15 @@ pub fn agents_test(state: tauri::State<'_, AppState>, id: String) -> R<Value> {
 
 // ------------------------------------------------------------------ feedback
 
+const MANUAL_FEEDBACK_AVAILABLE: bool = false;
+
 /// Send Feedback (docs/design/feedback.md): feedback.py bundles the chosen dictations — history lines, recordings,
 /// the device, the models — into one zip and uploads it. `preview` first says what would go.
 #[tauri::command(async)]
 pub fn feedback_send(app: AppHandle, ids: Vec<String>, context: bool, preview: Option<bool>) -> R<Value> {
+    if !MANUAL_FEEDBACK_AVAILABLE {
+        return Err("feedback_disabled".into());
+    }
     let mut args = vec![if preview == Some(true) { "preview" } else { "send" }.to_string(), "--ids".into(), ids.join(","), "--app-version".into(), app.package_info().version.to_string(), "--app-build".into(), (if cfg!(windows) { "windows" } else { "linux" }).into()];
     if !context {
         args.push("--no-context".into());

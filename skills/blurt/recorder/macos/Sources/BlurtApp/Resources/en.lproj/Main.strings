@@ -86,6 +86,7 @@
 "app.url.no_item" = "Can’t find that item. It may have been deleted or moved.";
 "app.url.no_session" = "Can’t find that recording or snap. It may have been deleted or moved.";
 
+"main.action.download_installer" = "Download Installer";
 "main.action.record" = "Start Recording";
 "main.action.snap" = "Snap";
 
@@ -147,7 +148,7 @@
 "main.empty.no_match" = "No items match these filters";
 "main.empty.no_results" = "No results for “%@”";
 "main.empty.no_scripts" = "Yapper isn’t fully installed";
-"main.empty.no_scripts.detail" = "Reinstall Yapper from blurt.work, then reopen this window.";
+"main.empty.no_scripts.detail" = "Reinstall the app, then reopen this window.";
 "main.empty.nothing_in_progress" = "Nothing in progress";
 "main.empty.nothing_in_progress.detail" = "Items marked to do or handed off appear here until they’re done.";
 "main.empty.outdated" = "Updating your items…";
@@ -173,7 +174,7 @@
 "main.error.key_in_use" = "The key can’t change once the project has items.";
 "main.error.key_taken" = "Another project already uses that key.";
 "main.error.needs_project" = "Move the items to a project first.";
-"main.error.no_scripts" = "Yapper isn’t fully installed. Reinstall it from blurt.work.";
+"main.error.no_scripts" = "The installation is incomplete. Reinstall the app.";
 "main.error.no_uv" = "A required component is missing. Install it in the setup assistant.";
 "main.error.not_found" = "That can’t be found any more.";
 "main.error.no_project" = "That project isn’t in Yapper any more.";
@@ -424,7 +425,7 @@
 
 "menu.hide" = "Hide Yapper";
 "menu.about" = "About Yapper";
-"menu.about.credits" = "Free and open source · blurt.work";
+"menu.about.credits" = "Free and open source · GitHub";
 
 "menu.item" = "Item";
 "menu.project" = "Project";

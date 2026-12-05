@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RemoteStatus } from './api';
 import {
-  CAPS, feedDays, HOTKEYS, landing, mergeFeed, offSet, owner, paneShown, phoneHeadline, phoneNeedsAttention, phoneProblems, phoneTips, placeShown, rowShown,
+  AVAILABLE_CAPS, CAPS, feedDays, HOTKEYS, landing, mergeFeed, offSet, owner, paneShown, phoneHeadline, phoneNeedsAttention, phoneProblems, phoneTips, placeShown, rowShown,
   type FeedEntry,
 } from './capabilities';
 
@@ -20,9 +20,13 @@ describe('capabilities', () => {
     expect(owner('project')).toBe('recording');
     expect(owner('menu')).toBeNull();
   });
-  it('off is only what the host names, unknown ids dropped', () => {
-    expect([...offSet(['cards', 'nonsense'])]).toEqual(['cards']);
-    expect(offSet(undefined).size).toBe(0);
+  it('drops unknown ids and keeps Remote Control off even when the host does not report it', () => {
+    expect([...offSet(['cards', 'nonsense'])]).toEqual(['cards', 'phone']);
+    expect([...offSet(undefined)]).toEqual(['phone']);
+    expect(AVAILABLE_CAPS).not.toContain('phone');
+    expect(placeShown('phone', new Set())).toBe(false);
+    expect(paneShown('phone', new Set())).toBe(false);
+    expect(landing('phone/phone.devices', new Set())).toBe('general');
   });
   it('the places follow their capability; Home is always there', () => {
     const off = offSet(['recording', 'phone']);

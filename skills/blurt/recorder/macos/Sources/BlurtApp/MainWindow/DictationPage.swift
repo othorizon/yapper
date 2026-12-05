@@ -933,7 +933,7 @@ struct DictationPageHeader: View {
                     .fixedSize()
                 Spacer(minLength: 8)
                 if m.tab == .lab { LabCommandBar(lab: lab) }
-                if m.tab == .history && !m.entries.isEmpty {
+                if DictationFeedbackModel.available && m.tab == .history && !m.entries.isEmpty {
                     // the history's one command: send chosen dictations to the developers (DictationFeedback.swift)
                     ViewThatFits(in: .horizontal) {
                         feedbackButton(titled: true)
@@ -2507,6 +2507,7 @@ final class DictationHistoryWindow: NSObject {
     /// tests: `dictation history tab history|words|lab`, then what the Words tab shows ("dictation_words")
     /// Tests: History → Send Feedback… (the sheet), as the header's button opens it.
     @MainActor func testFeedback() {
+        guard DictationFeedbackModel.available else { return }
         show()
         page.model.tab = .history
         page.model.feedbackOpen = true

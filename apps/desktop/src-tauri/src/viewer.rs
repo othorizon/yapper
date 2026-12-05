@@ -126,6 +126,9 @@ fn viewers() -> Option<&'static Viewers> {
 
 /// At launch (lib.rs setup): the list and its store; nothing connects until a window opens.
 pub fn start(app: &AppHandle) {
+    if !crate::capabilities::REMOTE_CONTROL_AVAILABLE {
+        return;
+    }
     let Ok(rt) = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("blurt-viewer").enable_all().build() else { return };
     let options = std::fs::read(dir().join("viewer.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let _ = V.set(Viewers {
@@ -608,11 +611,10 @@ pub fn computers_cancel_pairing() -> ComputersStatus {
 /// and this window closes (it has nothing more to show).
 #[tauri::command]
 pub fn computers_add_again(app: AppHandle, window: WebviewWindow) -> ComputersStatus {
+    let Some(v) = viewers() else { return status() };
     crate::show_main(&app);
     let _ = app.emit("nav", json!({"view": "phone"}));
-    if let Some(v) = viewers() {
-        v.add_requests.fetch_add(1, SeqCst);
-    }
+    v.add_requests.fetch_add(1, SeqCst);
     emit();
     if window.label().starts_with("viewer-") {
         let _ = window.close();

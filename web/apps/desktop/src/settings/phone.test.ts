@@ -105,24 +105,15 @@ describe('Phone strings', () => {
   });
 });
 
-describe('Phone in search', () => {
-  const ids = (q: string, l: 'en' | 'zh-Hans' = 'en') => results(q, l).flatMap((g) => g.hits.map((h) => h.entry.id));
-  it('finds the pane by name, the rows by their words', () => {
-    expect(results('remote control', 'en')[0]).toMatchObject({ pane: 'phone', paneHit: true });
-    expect(results('phone', 'en')[0]).toMatchObject({ pane: 'phone' });
-    expect(results('远程控制', 'zh-Hans')[0]).toMatchObject({ pane: 'phone', paneHit: true });
-    expect(results('手机', 'zh-Hans')[0]).toMatchObject({ pane: 'phone' });
-    expect(ids('relay')).toContain('phone.relay.address');
-    expect(ids('中转', 'zh-Hans')).toContain('phone.relay.address');
-    expect(ids('QR')).toContain('phone.devices');
-    expect(results('trackpad', 'en').map((g) => g.pane)).toContain('phone');
+describe('paused Phone pane', () => {
+  it('does not appear in settings search in either language', () => {
+    for (const [query, language] of [['remote control', 'en'], ['relay', 'en'], ['远程控制', 'zh-Hans'], ['中转', 'zh-Hans']] as const) {
+      expect(results(query, language).some((group) => group.pane === 'phone')).toBe(false);
+    }
   });
-  it('the Mac’s pane name for it lands here', () => {
+  it('keeps the old route aliases for when the feature returns', () => {
     expect(MOVED.remote).toBe('phone');
-    // the device lists moved to the page: their old rows land on the row that goes there
     expect([redirect('phone/phone.add'), redirect('phone/phone.computers.add')]).toEqual(['phone/phone.devices', 'phone/phone.devices']);
-    expect(ids('computer')).toContain('phone.devices');
-    expect(ids('电脑', 'zh-Hans')).toContain('phone.devices');
   });
 });
 

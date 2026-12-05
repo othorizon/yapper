@@ -9,6 +9,11 @@ import ServiceManagement
 
 // MARK: - Options & utilities
 
+enum YapperProjectLinks {
+    static let repository = URL(string: "https://github.com/othorizon/yapper")!
+    static let releases = repository.appendingPathComponent("releases")
+}
+
 struct Options {
     var out = ""
     var events: String? = nil

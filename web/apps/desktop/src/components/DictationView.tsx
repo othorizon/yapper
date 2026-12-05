@@ -9,7 +9,7 @@
 // Keys (outside a field): ↑↓ (Shift/Ctrl-click for more), Del / Backspace deletes, Ctrl+Z puts it back, Ctrl+C
 // copies, E or Enter corrects, Ctrl+Enter turns into an item, / or Ctrl+F searches (Esc clears it).
 //
-// Send Feedback… is in the header (FeedbackSheet.tsx); 历史 · 词库 under the title (the Words tab: DictationWords.tsx).
+// 历史 · 词库 under the title (the Words tab: DictationWords.tsx).
 // The rows show the app's icon (a tile with its initial where there is none). Not here (Mac-only): the Lab tab, the
 // Accessibility banner. The recording has no player here, as on the Mac: Show Recording is in ⋯.
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -20,7 +20,7 @@ import { i18n, plural, t } from '../i18n';
 import { isImeKey } from '../ime';
 import { inField, nextSelection } from '../util';
 import { S } from '../settings/kit';
-import { FeedbackSheet } from './FeedbackSheet';
+import { FeedbackSheet, MANUAL_FEEDBACK_AVAILABLE } from './FeedbackSheet';
 import { EmptyState } from './EmptyState';
 import { Menu, MenuItem } from './DictMenu';
 import { DictationWords } from './DictationWords';
@@ -654,10 +654,12 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
         <span className="grow" />
         {entries.length > 0 && tab === 'history' && (
           <>
-            <button className="link dict-feedback" title={S('dictation.feedback.button.tip')} data-testid="dictation-feedback" onClick={() => setFeedback(true)}>
-              <Icon name="send" size={13} />
-              {S('dictation.feedback.button')}
-            </button>
+            {MANUAL_FEEDBACK_AVAILABLE && (
+              <button className="link dict-feedback" title={S('dictation.feedback.button.tip')} data-testid="dictation-feedback" onClick={() => setFeedback(true)}>
+                <Icon name="send" size={13} />
+                {S('dictation.feedback.button')}
+              </button>
+            )}
             {/* how long dictations are kept, and Clear History…: the history's own housekeeping, behind ⋯ (the Mac
                 keeps them in Settings → Dictation; the list column holds only the takes) */}
             <button className="icon-btn dict-ghost" aria-label={t('dictation_page.history_menu')} title={t('dictation_page.history_menu')} data-testid="dictation-history-menu"
@@ -672,7 +674,7 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
   const list = (
     <section className={`dict-list ${undo ? 'has-undo' : ''}`} data-testid="dictation-list">
       {header}
-      {feedback && <FeedbackSheet entries={entries} selected={sel} close={() => setFeedback(false)} />}
+      {MANUAL_FEEDBACK_AVAILABLE && feedback && <FeedbackSheet entries={entries} selected={sel} close={() => setFeedback(false)} />}
       {entries.length > 0 && (
         <div className="dict-search">
           <div className="searchbox">

@@ -10,8 +10,17 @@ export const CAPS = ['dictation', 'cards', 'screen_text', 'recording', 'phone'] 
 export type Capability = (typeof CAPS)[number];
 export type Off = ReadonlySet<Capability>;
 
+// Match the native desktop gate, including when opening the UI without a native host.
+export const REMOTE_CONTROL_AVAILABLE = false;
+const available = (c: Capability) => c !== 'phone' || REMOTE_CONTROL_AVAILABLE;
+export const AVAILABLE_CAPS = CAPS.filter(available);
+
 export const isCapability = (s: string): s is Capability => (CAPS as readonly string[]).includes(s);
-export const offSet = (ids: readonly string[] | null | undefined): Set<Capability> => new Set((ids ?? []).filter(isCapability));
+export const offSet = (ids: readonly string[] | null | undefined): Set<Capability> => {
+  const off = new Set((ids ?? []).filter(isCapability));
+  if (!REMOTE_CONTROL_AVAILABLE) off.add('phone');
+  return off;
+};
 
 /** The global shortcuts that are a capability's (hotkeys.rs action names; "menu" — Open Blurt — is nobody's). */
 export const HOTKEYS: Record<Capability, readonly string[]> = {
@@ -43,7 +52,7 @@ export function placeCapability(p: Place): Capability | null {
 }
 export const placeShown = (p: Place, off: Off) => {
   const c = placeCapability(p);
-  return !c || !off.has(c);
+  return !c || (available(c) && !off.has(c));
 };
 
 /** The capability a Settings pane is the settings of (null: the app's own panes, always there). */
@@ -66,7 +75,7 @@ export function paneCapability(pane: string): Capability | null {
 }
 export const paneShown = (pane: string, off: Off) => {
   const c = paneCapability(pane);
-  return !c || !off.has(c);
+  return !c || (available(c) && !off.has(c));
 };
 
 /** The capability a row belongs to when that isn't its pane's: a shortcut's owner (the Shortcuts pane lists every
@@ -98,6 +107,7 @@ export const featureRow = (c: Capability) => `general.feature.${c}`;
 export function landing(link: string, off: Off): string {
   const [pane, rest] = link.split('/');
   const c = paneCapability(pane);
+  if (c && !available(c)) return 'general';
   if (c && off.has(c)) return `general/${featureRow(c)}`;
   if (!rest) return link;
   const row = rest.includes('.') ? rest : `${pane}.${rest}`;

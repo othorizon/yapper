@@ -11,9 +11,22 @@ final class CapabilitiesTests: XCTestCase {
         return Config(url: dir.appendingPathComponent("config.json"))
     }
 
-    func testEverythingIsOnUntilSwitchedOff() {
+    func testAvailableCapabilitiesAreOnUntilSwitchedOff() {
         let c = scratchConfig()
-        for cap in Capability.allCases { XCTAssertTrue(Capability.isOn(cap, in: c), cap.rawValue) }
+        for cap in Capability.available { XCTAssertTrue(Capability.isOn(cap, in: c), cap.rawValue) }
+    }
+
+    func testRemoteControlStaysOffAndKeepsTheSavedPreference() {
+        let c = scratchConfig()
+        XCTAssertFalse(Capability.isOn(.phone, in: c))
+        XCTAssertTrue(c.set(Capability.phone.configKey, true))
+        XCTAssertFalse(Capability.isOn(.phone, in: c))
+        XCTAssertFalse(Capability.set(.phone, on: true, in: c))
+        XCTAssertFalse(Capability.set(.phone, on: false, in: c))
+        XCTAssertEqual(c[Capability.phone.configKey] as? Bool, true)
+        XCTAssertFalse(Capability.available.contains(.phone))
+        XCTAssertFalse(SettingsCatalog.paneShown("remote", off: []))
+        XCTAssertEqual(SettingsCatalog.landing("remote", off: []), "general")
     }
 
     func testASwitchIsStoredAsFalseAndOnAsNothing() {
