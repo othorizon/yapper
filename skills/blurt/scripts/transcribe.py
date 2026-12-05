@@ -2401,7 +2401,7 @@ class DashScope:
         data = _post(dashscope_native_url(self.base), json.dumps({"model": self.model, "input": {"messages": messages},
                                                                    "parameters": params}).encode(),
                      self._headers(),
-                     retries=self.retries, timeout=self.timeout)
+                     retries=self.retries, timeout=self.timeout, team=self.team_mode)
         text = (data.get("output") or {}).get("text") if isinstance(data, dict) else None
         if text is None:
             raise Fail(f"ASR API answered without a transcript: {json.dumps(data)[:300]}", "bad_response")
@@ -2415,7 +2415,7 @@ class DashScope:
                    "asr_options": {"enable_itn": True, **({"language": self.args.language} if self.args.language else {})}}
         data = _post(f"{self.base}/chat/completions", json.dumps(payload).encode(),
                      self._headers(),
-                     retries=self.retries, timeout=self.timeout)
+                     retries=self.retries, timeout=self.timeout, team=self.team_mode)
         try:
             text = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
@@ -2787,7 +2787,7 @@ class Volcengine:
         return [(0.0, len(x) / SR, "")]
 
 
-def _post(url: str, body: bytes, headers: dict, retries: int = 4, timeout: float = 120) -> dict:
+def _post(url: str, body: bytes, headers: dict, retries: int = 4, timeout: float = 120, *, team: bool = False) -> dict:
     """One cloud request → its JSON. Every way it can fail is a Fail with a code the app words plainly (auth, quota,
     network, bad_response): an exception of any other kind came back from the speech server as a bare "error"."""
     for attempt in range(retries):
@@ -2800,10 +2800,16 @@ def _post(url: str, body: bytes, headers: dict, retries: int = 4, timeout: float
             except ValueError:
                 raise Fail(f"ASR API answered something that isn't JSON: {raw[:200]!r}", "bad_response")
         except urllib.error.HTTPError as e:
-            msg = e.read().decode(errors="replace")[:500]
+            error_body = e.read(8192)
+            msg = error_body.decode(errors="replace")[:500]
             if e.code in (429, 500, 502, 503) and attempt < retries - 1:
                 time.sleep(2 ** attempt * 2)
                 continue
+            if team:
+                from team_client import proxy_refusal
+                code = proxy_refusal(e.code, error_body)
+                if code is not None:
+                    raise Fail(f"ASR API error {e.code}: {msg}", "quota" if code == "quota_exceeded" else code)
             # 4xx: the service answered and refused the request (a model it doesn't serve this way, a wrong address):
             # not a connection problem (2026-11-11: qwen-audio-3.1-asr-flash on chat/completions read "can't connect")
             raise Fail(f"ASR API error {e.code}: {msg}", "auth" if e.code in (401, 403) else "quota" if e.code == 429

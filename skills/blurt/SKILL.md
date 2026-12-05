@@ -31,7 +31,8 @@ language; write items in the language the user spoke.
   folder: the `home` in `%APPDATA%\Blurt\location.json` / `~/.config/Blurt/location.json`): not on your PATH, so
   call `~/.blurt/bin/uv` (`uv.exe`) when `uv` isn't found. The scripts find ffmpeg / ffprobe there themselves and
   use the app's download mirrors (`$BLURT_HOME/run/env.json`). The app's copy of this skill is `$BLURT_HOME/skill`.
-- ASR: if none configured, pick from `asr_recommendations` + the language the user speaks, tell the user in one
+- Yapper desktop uses the signed-in team’s speech and AI models. Check `setup.py status` (§9).
+- Standalone Blurt only: if no ASR is configured, pick from `asr_recommendations` + the language the user speaks, tell the user in one
   line what and why (size, local vs cloud, cost), run its `setup`. Details: `reference/asr.md`. Cloud keys are set
   by the user in their env — never ask them to paste keys in chat.
 - `record.py build` — macOS: compiles the native recorder (Xcode Command Line Tools; else a Tk fallback) and
@@ -313,11 +314,7 @@ shows what changes). Prefer the tools when they are there; they write through it
 
 ## 9. Set up models
 
-When the user asks you to set up Blurt's speech and AI models (or Blurt started you with a "Set Up Models" prompt),
-follow `reference/setup-models.md`: `setup.py status` → ask at most three questions (may the voice leave the Mac, may
-the text go to a cloud model, main languages) → `setup.py recommend …` and say the plan → for each key, ask the user
-whether they have one and where, or want to create one (the provider's key page); the user signs in, verifies and
-pays — you never do those → the key goes to `setup.py connect <preset>` on stdin only (never in the chat, on a
-command line or in a log; a file with secrets is read only with the user's OK) → `download`, `use`, `verify` → a
-short summary. Blurt must be running; it tests and stores each key itself and asks the user before the first change
-unless it started you. The same operations are MCP tools (`setup_*`).
+For Yapper, run `setup.py status`. The response with `team_managed: true` names the speech recognizer and the
+models for polish, translation and screen text. Tell the user which team model handles the job they asked about.
+If the app is closed or the session has expired, ask them to open Yapper and sign in, then check again.
+For a standalone Blurt client with personal model settings, follow `reference/setup-models.md`.

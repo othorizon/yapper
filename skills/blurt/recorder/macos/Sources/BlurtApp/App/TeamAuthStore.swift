@@ -101,6 +101,11 @@ public final class TeamAuthStore: ObservableObject {
         }
     }
 
+    /// Only the UI test harness can run the desktop without a team account.
+    public nonisolated static var requiresTeam: Bool {
+        currentCredentials() != nil || ProcessInfo.processInfo.environment["BLURT_TEST_COMMANDS"] != "1"
+    }
+
     /// Non-isolated snapshot read by CloudStore, CloudSpeech, and OSSStore.
     public nonisolated static func currentCredentials() -> Credentials? {
         credBox.get()

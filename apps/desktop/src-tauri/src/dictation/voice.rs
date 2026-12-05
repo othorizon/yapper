@@ -254,7 +254,7 @@ pub fn run(app: &AppHandle, session: &Path, project: Option<&str>, hold: bool) -
     sweep_parked(session);
 
     let runner = app.state::<AppState>().runner();
-    let team_cloud = crate::team_auth::current_credentials().is_some();
+    let team_cloud = super::cloud::team_managed();
     // the model loads while the user talks (local/BYOK mode only; Team Cloud calls the proxy directly)
     if !team_cloud {
         let runner = runner.clone();
@@ -598,7 +598,7 @@ pub fn unpark(app: &AppHandle, session: &Path, n: u32, file: &str, parked: &Path
     std::fs::rename(parked, &wav).ok()?;
     let duration = std::fs::metadata(&wav).map_or(0.0, |m| m.len().saturating_sub(44) as f64 / (2.0 * SR as f64));
     let runner = app.state::<AppState>().runner();
-    let team_cloud = crate::team_auth::current_credentials().is_some();
+    let team_cloud = super::cloud::team_managed();
     let said = if team_cloud {
         let ctx = super::team_asr::Context {
             take_id: Some(format!("v-unpark-{n:03}")),

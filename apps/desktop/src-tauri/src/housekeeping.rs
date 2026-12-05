@@ -996,6 +996,7 @@ pub fn voiceprint_status(state: tauri::State<'_, AppState>) -> Value {
 /// The sheet opened: the model comes down while the passage is read. {ok, …status} or {ok: false, code: "network"}.
 #[tauri::command(async)]
 pub fn voiceprint_prepare(state: tauri::State<'_, AppState>) -> Value {
+    if crate::dictation::cloud::team_managed() { return json!({"ok": false, "code": "team_managed"}); }
     let args: Vec<String> = ["voiceprint", "prepare"].iter().map(|s| s.to_string()).collect();
     match state.runner().run("transcribe.py", &args, None, Duration::from_secs(600)) {
         Ok(r) if r["ok"] == true => {
@@ -1029,6 +1030,7 @@ pub fn voiceprint_stop(finish: bool) {
 /// it), after a minute, or when nobody reads into it.
 #[tauri::command]
 pub fn voiceprint_start(app: AppHandle) -> R<()> {
+    if crate::dictation::cloud::team_managed() { return Err("team_managed".into()); }
     let mut slot = VP_TAKE.lock().unwrap();
     if slot.is_some() {
         return Ok(());

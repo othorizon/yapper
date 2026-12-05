@@ -224,7 +224,7 @@ fn copy(app: &AppHandle, draft: &str, grab: &Grab) {
     let refine_on = crate::settings::read_config()
         .pointer("/record/screen_text/refine")
         .is_some_and(|v| v == &json!("on") || v == &json!(true));
-    let team_cloud = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
+    let team_cloud = cloud::team_managed();
     if team_cloud {
         let _ = crate::team_auth::ensure_access_token_blocking(false);
     }
@@ -336,34 +336,40 @@ fn translate_text(app: &AppHandle, text: &str) {
         direction::Plan::Send(t) => t,
     };
     line(app, "capture.text.translating", json!({}), 30_000, None);
-    let team_cloud = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
+    let team_cloud = cloud::team_managed();
     if team_cloud {
-        let _ = crate::team_auth::ensure_access_token_blocking(false);
+        if let Err(code) = cloud::refresh_team_token(false) {
+            return failed(app, text, code, team_cloud);
+        }
     }
     // Windows polishes and translates in the cloud only (no local polish model here): without one, say what it takes
     let Some(c) = cloud::payload("translate").or_else(|| cloud::payload("polish")) else {
+        if team_cloud {
+            return failed(app, text, "auth", team_cloud);
+        }
         ins::set_text(text);
         return line(app, "capture.text.translate_needs_model", json!({}), 8000, None);
     };
     let runner = app.state::<AppState>().runner();
     if server::ensure(&runner, server::POLISH, "polish.py", &[]).is_err() || !server::wait_ready(server::POLISH, Duration::from_secs(20)) {
-        return failed(app, text, "");
+        return failed(app, text, "", team_cloud);
     }
     let req = json!({"cmd": "translate", "text": text, "target": target, "cloud": c});
     let mut r = server::call(server::POLISH, &req, Duration::from_secs(40), None);
     let mut code = r.as_ref().and_then(|v| v["code"].as_str()).unwrap_or("").to_string();
     if team_cloud && r.as_ref().is_none_or(|v| v["ok"] != json!(true)) && (code == "auth" || code == "cloud_auth") {
-        if crate::team_auth::ensure_access_token_blocking(true).is_ok() {
-            if let Some(c2) = cloud::payload("translate").or_else(|| cloud::payload("polish")) {
-                let req2 = json!({"cmd": "translate", "text": text, "target": target, "cloud": c2});
-                r = server::call(server::POLISH, &req2, Duration::from_secs(40), None);
-                code = r.as_ref().and_then(|v| v["code"].as_str()).unwrap_or("").to_string();
-            }
+        if let Err(code) = cloud::refresh_team_token(true) {
+            return failed(app, text, code, team_cloud);
+        }
+        if let Some(c2) = cloud::payload("translate") {
+            let req2 = json!({"cmd": "translate", "text": text, "target": target, "cloud": c2});
+            r = server::call(server::POLISH, &req2, Duration::from_secs(40), None);
+            code = r.as_ref().and_then(|v| v["code"].as_str()).unwrap_or("").to_string();
         }
     }
     let out = r.as_ref().filter(|v| v["ok"] == json!(true)).and_then(|v| v["text"].as_str()).map(str::trim).unwrap_or("").to_string();
     if out.is_empty() {
-        return failed(app, text, &code);
+        return failed(app, text, &code, team_cloud);
     }
     // a fixed language the text was in already, which the identifier wasn't sure of ("X|keep" given back as it was)
     if let Some(lang) = target.strip_suffix("|keep").filter(|_| out == text.trim()) {
@@ -397,9 +403,8 @@ fn remember(app: &AppHandle, mut e: Entry) -> Option<String> {
 }
 
 /// The translation failed: the original is copied (never pasted), the line says why, with Try Again.
-fn failed(app: &AppHandle, text: &str, code: &str) {
+fn failed(app: &AppHandle, text: &str, code: &str, team_cloud: bool) {
     deliver(text, false);
-    let team_cloud = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
     let (key, action) = match code {
         c if c.contains("auth") || c.contains("key") => {
             if team_cloud {
@@ -418,7 +423,7 @@ fn failed(app: &AppHandle, text: &str, code: &str) {
         c if c.contains("network") || c.contains("timeout") || c.contains("offline") => {
             ("capture.text.translate_offline", Some(("text.retry", "capture.text.try_again")))
         }
-        c if c.contains("no_model") => return line(app, "capture.text.translate_needs_model", json!({}), 8000, None),
+        c if !team_cloud && c.contains("no_model") => return line(app, "capture.text.translate_needs_model", json!({}), 8000, None),
         _ => ("capture.text.translate_failed", Some(("text.retry", "capture.text.try_again"))),
     };
     line(app, key, json!({}), 8000, action);

@@ -1,4 +1,7 @@
-# Set up models (the agent's flow)
+# Set up models
+
+In Yapper, run `setup.py status` while signed in. When it returns `team_managed: true`, report the assigned
+models and finish. The setup steps below apply to standalone Blurt clients with personal model settings.
 
 Blurt's speech and AI models can be set up by hand in Settings → Models. This flow lets you, the user's agent, do it
 with them: read the Mac, ask a few questions, find or get each API key with them, hand it to Blurt, choose a model

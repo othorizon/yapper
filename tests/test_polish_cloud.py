@@ -6,6 +6,7 @@ model. A fake API on 127.0.0.1: nothing leaves the machine.
 """
 from __future__ import annotations
 
+import io
 import json
 import sys
 import threading
@@ -103,6 +104,29 @@ def test_errors_have_codes_and_never_the_key(api):
     assert C.check(cloud(api))["code"] == "rate_limited"
     r = C.check({**cloud(api), "base_url": "http://127.0.0.1:9/v1"})     # nothing listens
     assert r["code"] in ("network", "timeout") and "sk-test" not in json.dumps(r)
+
+
+@pytest.mark.parametrize(("status", "body", "expected"), [
+    (401, b'{"ok":false,"code":"auth_expired"}', "auth"),
+    (401, b'{"ok":false,"code":"unauthorized"}', "auth"),
+    (401, b'{"error":{"code":"invalid_api_key"}}', "service"),
+    (401, b"upstream error", "service"),
+    (401, b'{"code":"unauthorized"}', "service"),
+    (403, b'{"ok":false,"code":"model_not_allowed"}', "service"),
+    (403, b'{"ok":false,"code":"account_disabled"}', "service"),
+    (402, b'{"ok":false,"code":"quota_exceeded"}', "quota_exceeded"),
+    (402, b'{"error":{"code":"insufficient_balance"}}', "service"),
+    (429, b"", "busy"),
+])
+def test_team_error_refers_to_the_request_that_failed(monkeypatch, status, body, expected):
+    def fail(url, *_):
+        raise C.urllib.error.HTTPError(url, status, "failed", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(C, "_send", fail)
+    cfg = C.settings({"provider": "team", "base_url": "https://example.test/api/v1/proxy", "model": "speech", "key": "test"})
+    with pytest.raises(C.CloudError) as error:
+        C.complete(cfg, [], 1, 10)
+    assert error.value.code == expected
 
 
 def test_a_custom_models_test_runs_its_own_job(api):

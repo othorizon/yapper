@@ -486,7 +486,15 @@ pub fn notices(app: &AppHandle, list: Vec<Notice>) {
                 send(app, json!({"op": "toast", "kind": "failed", "code": code, "job": job, "type": kind}));
                 if !in_front(app) {
                     let title = l10n::tf("notify.failed", &[("title", l10n::t(&format!("job.type.{kind}")))]);
-                    system_notify(app, "failed", &title, &l10n::t(&format!("error.{}", if code == "auth" || code == "no_agent" { "no_agent" } else { "unknown" })));
+                    let body = if code == "cloud" {
+                        jobs::load(&job).and_then(|j| j["error"]["message"].as_str().map(String::from))
+                            .unwrap_or_else(|| l10n::t("error.unknown"))
+                    } else if crate::team_auth::gate_bypassed() && matches!(code.as_str(), "auth" | "no_agent") {
+                        l10n::t("error.no_agent")
+                    } else {
+                        l10n::t("error.unknown")
+                    };
+                    system_notify(app, "failed", &title, &body);
                 }
             }
         }
@@ -526,7 +534,7 @@ fn file_cards(app: &AppHandle, batches: Vec<(PathBuf, Vec<u64>)>, project: Optio
         }
         return;
     }
-    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+    if !crate::team_auth::gate_bypassed() {
         let batches = batches.into_iter().map(|(s, ns)| (s, Some(ns))).collect();
         crate::organize_cards_in_cloud(app, batches, None);
         return;
@@ -753,7 +761,7 @@ pub fn on_action(app: &AppHandle, v: &Value) {
             let _ = app.emit("nav", json!({"action": "new_project"}));
         }
         "project.open" => {
-            if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+            if !crate::team_auth::gate_bypassed() {
                 crate::show_main(app);
                 let _ = app.emit("nav", json!({"action": "new_project"}));
             } else {
@@ -813,7 +821,7 @@ pub fn on_action(app: &AppHandle, v: &Value) {
                     by_session.entry(PathBuf::from(s)).or_default().push(u64::from(c.n));
                 }
             }
-            if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+            if !crate::team_auth::gate_bypassed() {
                 let batches = by_session.into_iter().map(|(s, ns)| (s, Some(ns))).collect();
                 crate::organize_cards_in_cloud(app, batches, project);
             } else {
@@ -958,7 +966,7 @@ pub fn on_action(app: &AppHandle, v: &Value) {
             let project = j["project"].as_str().map(str::to_owned);
             let app = app.clone();
             std::thread::spawn(move || {
-                if let Err(code) = agents::process(&app, &session, captures, project, None, None) {
+                if let Err(code) = crate::organize_session(&app, &session, captures, project, None) {
                     send(&app, json!({"op": "toast", "kind": "error", "code": if code == "no_agent" { "no_agent" } else { "unknown" }}));
                 }
                 refresh(&app);

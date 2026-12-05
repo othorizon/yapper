@@ -1782,6 +1782,65 @@ pub async fn team_sync_delete_project(app: AppHandle, id: String) -> Result<Valu
     Ok(json!({ "ok": true }))
 }
 
+/// Give the remote recording job a local process row so all Retry and progress surfaces
+/// refer to the same run. The script checkpoints the server job before polling it.
+pub(crate) fn organize_recording(app: &AppHandle, session: &Path, project: Option<String>, parent: Option<String>) -> String {
+    static CLAIMS: crate::agents::Claims = crate::agents::Claims::new();
+    let key = crate::paths::normalize(session);
+    let claim = CLAIMS.claim(key.clone(), || {
+        crate::jobs::list(true, 200).into_iter().find_map(|job| {
+            (job["type"] == "process" && job["session"].as_str()
+                .is_some_and(|s| crate::paths::normalize(Path::new(s)) == key))
+                .then(|| job["id"].as_str().map(String::from)).flatten()
+        })
+    });
+    let _claim = match claim { Ok(c) => c, Err(id) => return id };
+    let project = project.or_else(|| {
+        let meta = crate::settings::read_json(&session.join("meta.json"));
+        match meta.as_ref().and_then(|m| m.get("project")) {
+            Some(p) => p.as_str().map(String::from),
+            None => crate::projects::Registry::load().project_of_path(session),
+        }
+    });
+    let job = crate::jobs::JobWriter::new("process", project.as_deref(), Some(session), parent.as_deref(), None, &[]);
+    let id = job.id.clone();
+    let app = app.clone();
+    let session = session.to_path_buf();
+    let runner = app.state::<crate::AppState>().runner();
+    let owner = crate::team_auth::current_user_id();
+    tauri::async_runtime::spawn(async move {
+        let result: Result<Vec<String>, String> = async {
+            let (url, token) = crate::team_auth::ensure_access_token().await?;
+            if owner.is_none() || owner != crate::team_auth::current_user_id() {
+                return Err(crate::l10n::t("team.login.title"));
+            }
+            let mut args = vec![crate::scripts::s(&session), "--language".into(), crate::l10n::short_lang().to_owned()];
+            if let Some(pid) = project {
+                args.extend(["--project-id".into(), pid]);
+            }
+            if let Some(fid) = archived_video_file_id(&session) {
+                args.extend(["--video-file-id".into(), fid]);
+            }
+            let reply = tokio::task::spawn_blocking(move || runner.run_env("team_recording.py", &args, None,
+                Duration::from_secs(3 * 3600), &[("YAPPER_TEAM_SERVER_URL", url), ("YAPPER_TEAM_TOKEN", token)]))
+                .await.map_err(|e| e.to_string())??;
+            if owner != crate::team_auth::current_user_id() {
+                return Err(crate::l10n::t("team.login.title"));
+            }
+            sync_now(&app).await?;
+            let ids = reply["item_ids"].as_array().ok_or("Missing organize result")?;
+            Ok(ids.iter().filter_map(Value::as_str).map(String::from).collect())
+        }.await;
+        match result {
+            Ok(ids) => { job.set_items(&ids); job.finish("done", None); }
+            Err(e) => job.finish("failed", Some(("cloud", &e))),
+        }
+        crate::watcher::update(&app, &[session]);
+        crate::island::refresh(&app);
+    });
+    id
+}
+
 /// Submit hanging cards / shots to Team Server Cloud Organize (`POST /api/v1/organize/jobs`)
 /// and poll until complete, then pull the resulting items into the local mirror.
 pub async fn organize_cards_cloud(

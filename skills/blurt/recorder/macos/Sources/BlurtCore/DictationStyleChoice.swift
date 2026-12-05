@@ -34,18 +34,18 @@ public enum DictationEntryReport {
         case short
         /// the take's style doesn't polish, or polish is off
         case off
-        /// polish was wanted but there was no model to run it
-        case noModel
+        /// Nothing polished the text; the recording does not say why.
+        case unpolished
     }
 
-    /// `hasModel`: a polish model is on this Mac now — an older take that wasn't polished, with no style saying why,
-    /// is put down to polish being off then.
-    public static func polish(_ e: DictationEntry, hasModel: Bool) -> Polish {
+    /// A history row describes the recorded outcome even if the available models have since changed.
+    public static func polish(_ e: DictationEntry) -> Polish {
+        if e.style?.rendered == true { return .model(e.model ?? "") }
         if e.fellBack { return .fellBack(e.model) }
         if e.polished != nil { return .model(e.model ?? "") }
         if e.reason == "short" { return .short }
         if let s = e.style, DictationStyle(rawValue: s.style) == .verbatim { return .off }
-        return hasModel ? .off : .noModel
+        return .unpolished
     }
 
     /// The style the typed text is in: Verbatim when nothing polished it (style, polish off, no model, a fall-back);
@@ -54,6 +54,7 @@ public enum DictationEntryReport {
     public static func styleRan(_ e: DictationEntry) -> DictationStyle? {
         guard let rec = e.style else { return nil }
         let asked = DictationStyle(rawValue: rec.style) ?? .light
+        if rec.rendered && asked.structures { return .structured }
         if asked == .verbatim || e.fellBack || e.polished == nil { return .verbatim }
         switch asked {
         case .auto: return rec.rendered ? .structured : .light

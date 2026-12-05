@@ -384,6 +384,7 @@ final class Dictation {
             Task { @MainActor in
                 await DictationModels.shared.load()
                 if let a = DictationModels.shared.asr { self.setSpeechModels(a.dictionary); then?(); return }
+                if TeamAuthStore.requiresTeam { then?(); return }
                 // the list can't be read (no speech tools yet: a first run before uv): macOS's recogniser, once its
                 // language's files are here (docs/design/first-minute-speech.md)
                 AppleSpeech.prepare(via: "no_tools") { a in
@@ -404,7 +405,7 @@ final class Dictation {
             emit(["event": "dictation_models", "selected": m.selected, "ready": m.ready, "installed": m.selectedInstalled,
                   "missing": m.missing, "recommended": m.recommended])
         }
-        if was?.ready == false, m.ready { modelArrived() }
+        if !TeamAuthStore.requiresTeam, was?.ready == false, m.ready { modelArrived() }
         // dictation runs on macOS's recogniser: its language's files asked for (once; nothing when they are here)
         // (a cloud service too: macOS's recogniser gives its live text)
         if m.selected == AppleSpeech.modelID || m.selectedCloud || Dictation.selectedHasNoLiveText, was?.selected != m.selected {
@@ -943,6 +944,7 @@ final class Dictation {
     /// Key went down alone: open the mic now (what is said while the trigger waits for the key to come up is kept),
     /// and get the models loaded while the user starts talking.
     private func arm() {
+        guard !TeamAuthStore.requiresTeam || TeamAuthStore.currentCredentials() != nil else { return }
         armedAt = CACurrentMediaTime()
         // the text around the cursor in an Electron app needs its Accessibility tree on (DictationField)
         if Dictation.contextOn { DictationField.wakeWebAccessibility(NSWorkspace.shared.frontmostApplication) }
@@ -956,13 +958,13 @@ final class Dictation {
     }
 
     /// The speech model dictation would use isn't on this Mac (known only once `dictation-models` has answered).
-    var speechModelMissing: Bool { speechModels.map { !$0.ready } ?? false }
+    var speechModelMissing: Bool { !TeamAuthStore.requiresTeam && speechModels?.ready == false }
 
     /// `dictation-models` ran and couldn't answer, and never has this run: the speech tools aren't set up (an offline
     /// first run). Nothing could be recognised — the start refuses with "isn't set up yet · Set Up…" (notSetUp)
     /// instead of listening and failing without a reason.
     var speechToolsMissing: Bool {
-        speechModels == nil && MainActor.assumeIsolated { DictationModels.shared.asrUnreadable }
+        !TeamAuthStore.requiresTeam && speechModels == nil && MainActor.assumeIsolated { DictationModels.shared.asrUnreadable }
     }
 
     /// Key went down alone: get the models loaded while the user starts talking. A server that isn't running is
@@ -970,7 +972,7 @@ final class Dictation {
     /// which is how a cold polish server missed a 19 s dictation); online only if that fails.
     func warm() {
         guard !speechModelMissing, !speechToolsMissing else { return }
-        if speechModels?.selected != AppleSpeech.modelID { VoiceInput.warmSpeechModel(dictation: true) }
+        if !AppleSpeech.forDictation { VoiceInput.warmSpeechModel(dictation: true) }
         guard Dictation.polishOn else { return }
         warmPolish()
     }
@@ -979,6 +981,7 @@ final class Dictation {
     /// switched to Structured (its words go through the same structuring pass). Nothing without a polish model.
     func warmPolish() {
         // the server runs cloud polish too: with no local model it is the cloud's alone (polish.py never downloads one)
+        if TeamAuthStore.requiresTeam, TeamAuthStore.currentCredentials() == nil { return }
         guard polishModel != nil || DictationCloud.ready else { return }
         if WarmServer.running("polish-serve") {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -987,13 +990,13 @@ final class Dictation {
                 let h = WarmServer.health("polish-serve", script: "polish.py")
                 switch h {
                 case .answers, .working:
-                    _ = WarmServer.call("polish-serve", ["cmd": "load"], timeout: 30)
+                    if !TeamAuthStore.requiresTeam { _ = WarmServer.call("polish-serve", ["cmd": "load"], timeout: 30) }
                 case .gone, .notAServer, .stuck:
                     self?.replacePolishServer(h, pid: pid)
                 }
             }
         } else if polishServer?.isRunning != true {
-            polishServer = WarmSpawn.start("polish.py", ["serve", "--preload"], server: "polish-serve")
+            polishServer = WarmSpawn.start("polish.py", TeamAuthStore.requiresTeam ? ["serve"] : ["serve", "--preload"], server: "polish-serve")
         }
     }
 
@@ -1017,8 +1020,9 @@ final class Dictation {
             if oursStuck, let s = self.polishServer, s.isRunning { kill(s.processIdentifier, SIGKILL) }
             // a server of ours still starting stays (it writes the run file in a moment)
             guard oursStuck || self.polishServer?.isRunning != true else { return }
+            if TeamAuthStore.requiresTeam, TeamAuthStore.currentCredentials() == nil { return }
             guard self.polishModel != nil || DictationCloud.ready else { return }
-            self.polishServer = WarmSpawn.start("polish.py", ["serve", "--preload"], server: "polish-serve")
+            self.polishServer = WarmSpawn.start("polish.py", TeamAuthStore.requiresTeam ? ["serve"] : ["serve", "--preload"], server: "polish-serve")
         }
     }
 
@@ -1248,7 +1252,12 @@ final class Dictation {
             emit(["event": "dictation_start_refused", "phase": phase.rawValue])
             return
         }
-        // no speech model: say so (with the way to get one) instead of listening to words that can't be recognised
+        if TeamAuthStore.requiresTeam, TeamAuthStore.currentCredentials() == nil {
+            trigger.reset(active: false, keepTap: true)
+            dropPrecapture()
+            return showTeamSignIn(key: Dictation.toastKey)
+        }
+        // The standalone UI harness can still run local recognition.
         guard !speechModelMissing else {
             trigger.reset(active: false, keepTap: true)
             dropPrecapture()
@@ -1567,7 +1576,7 @@ final class Dictation {
     /// The take that is listening now, as it goes on its way once stopped (or waits for Esc's Undo).
     private func take(duration: Double, wav url: URL, stream s: DictationStream, keyUp: CFTimeInterval,
                       switches: DictationSwitches?) -> DictationTake {
-        let polish = Dictation.polishOn && polishModel != nil
+        let polish = Dictation.polishOn && (s.opt.cloud != nil || polishModel != nil)
         // Structured / Auto (the style as the take ends: ⇧ and the island may have changed it): one structuring pass
         let structure = (styleDecision?.style == .structured || styleDecision?.style == .auto) && polish
         let take = DictationTake(id: entryID, front: front, frontKey: frontKey, started: startedAt, duration: duration,
@@ -1755,7 +1764,7 @@ final class Dictation {
             // …but one that continues the field's sentence ("I think ▮" + "Fine.") asks a model already loaded whether
             // its capital is only a sentence start's (polish.py `case`: answered at once, never a load)
             let so = (context?["dictated"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? context?["before"] as? String ?? ""
-            if let ctx = context, DictationStitch.midSentence(so),
+            if cloud?["provider"] as? String != "team", let ctx = context, DictationStitch.midSentence(so),
                WarmServer.running("polish-serve"),
                let c = WarmServer.call("polish-serve", ["cmd": "case", "text": raw, "context": ctx, "vocab": vocab], timeout: 0.6),
                c["ok"] as? Bool == true, let t = c["text"] as? String, !t.isEmpty {
@@ -1775,6 +1784,7 @@ final class Dictation {
         }
         let waited = Int(Date().timeIntervalSince(t0) * 1000)
         var req: [String: Any] = ["cmd": "polish", "text": raw, "timeout": timeout, "vocab": vocab, "context": context ?? NSNull()]
+        if cloud?["provider"] as? String == "team" { req["local_fallback"] = false }
         if let v = variant { req["variant"] = v }       // "chat": sentence-final particles stay (dictation-styles.md §3.1)
         // the user's cloud model (DictationCloud), the local one when it fails: its time comes on top
         if let c = cloud { req["cloud"] = c }
@@ -1801,7 +1811,7 @@ final class Dictation {
         guard WarmServer.running("polish-serve") else { return nil }
         var req: [String: Any] = ["cmd": "structure", "text": text, "timeout": timeout, "vocab": vocab]
         if let c = cloud { req["cloud"] = c }
-        if !localFallback { req["local_fallback"] = false }
+        if !localFallback || cloud?["provider"] as? String == "team" { req["local_fallback"] = false }
         if light { req["light"] = true }      // the take's end skipped Light: this call does its job too
         if let c = context { req["context"] = c }
         if let v = variant { req["variant"] = v }

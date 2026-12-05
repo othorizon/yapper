@@ -117,12 +117,12 @@ final class RemoteModel: ObservableObject {
 
     /// For the user's own coding agent: Blurt doesn't run a relay, and setting one up is a job for someone at a terminal.
     static let relayPrompt = """
-    Set up a relay I own for Blurt's Remote Control, then give me its address to paste into Blurt.
+    Set up a relay I own for Yapper's Remote Control, then give me its address to paste into Yapper.
 
-    Blurt lets my phones and computers show and control my computers. When two of them can't connect directly (other networks, a strict firewall) they go through a small WebSocket relay. It passes sealed bytes it can't read and stores nothing.
+    Yapper lets my phones and computers show and control my computers. When two of them can't connect directly (other networks, a strict firewall) they go through a small WebSocket relay. It passes sealed bytes it can't read and stores nothing.
 
     The code and the full steps are here; read README.md first:
-    https://github.com/AGIHunt/blurt/tree/main/tools/remote-relay
+    https://github.com/othorizon/yapper/tree/main/tools/remote-relay
 
     Ask me which of these I have, then do that one:
     A. A domain on Cloudflare: deploy the Worker on a subdomain such as relay.example.com. The free plan is enough for one person.
@@ -137,7 +137,7 @@ final class RemoteModel: ObservableObject {
 
     Don't change anything else on the server or the domain, and ask before opening a port or spending money. Keep credentials out of anything you print.
 
-    When it's up, run `node test.mjs <address>` from that folder and check it passes. Then tell me the one address with its secret, like wss://relay.example.com/<secret>, and that it goes in Blurt → Settings → Remote Control → Other networks → Own relay. Reply in the language I'm writing in.
+    When it's up, run `node test.mjs <address>` from that folder and check it passes. Then tell me the one address with its secret, like wss://relay.example.com/<secret>, and that it goes in Yapper → Settings → Remote Control → Other networks → Own relay. Reply in the language I'm writing in.
     """
 
     func setSayAsleep(_ on: Bool) {

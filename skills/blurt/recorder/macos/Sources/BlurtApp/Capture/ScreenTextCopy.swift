@@ -272,7 +272,7 @@ final class ScreenTextCopy {
     static var translateCloud: [String: Any]? { CloudStore.payload(.translate) }
 
     static func warmTranslator() {
-        guard CloudStore.route(.translate) == .local, !WarmServer.running("polish-serve") else { return }
+        guard !TeamAuthStore.requiresTeam, CloudStore.route(.translate) == .local, !WarmServer.running("polish-serve") else { return }
         if WarmSpawn.start("polish.py", ["serve", "--preload"], server: "polish-serve") != nil { warmSpawned = CACurrentMediaTime() }
     }
 
@@ -317,6 +317,9 @@ final class ScreenTextCopy {
         }
         working("capture.text.translating")
         let cloud = Self.translateCloud
+        if TeamAuthStore.requiresTeam, cloud?["provider"] as? String != "team" {
+            return failed(text, image: image, target: target, why: .key)
+        }
         // "⌥T translates into": Auto (your own language ↔ the other one, "auto:H|O"), or a language — always that
         // language: a text already in it comes back as it is (`X|keep`, 2026-10-30)
         let setting = Self.translateConfig.target
@@ -384,13 +387,7 @@ final class ScreenTextCopy {
                 guard !out.isEmpty else {
                     if serverTimedOut { return self.failed(text, image: image, target: target) }
                     let why = TranslateFailure(r?["code"] as? String)
-                    // nothing here can translate (no cloud model, no local one downloaded yet): say what it takes, with
-                    // the way there — "failed" with Try Again would only fail again
-                    if why == .noModel { return self.needsModel() }
-                    guard cloud == nil, why == .other else { return self.failed(text, image: image, target: target, why: why) }
-                    return Dictation.shared.refreshPolishModel {
-                        if Dictation.shared.polishModel == nil { self.needsModel() } else { self.failed(text, image: image, target: target) }
-                    }
+                    return self.failed(text, image: image, target: target, why: why)
                 }
                 if let x = kept { return self.alreadyIn(x, text) }
                 // the translation is on the clipboard (and pasted by dictation's rules), the island's one line says what
@@ -407,16 +404,15 @@ final class ScreenTextCopy {
 
     /// The translation failed: the text itself still helps — copied, and said so, with Try Again on the same text (a
     /// server still loading answers the next try). Never pasted: it isn't what was asked for.
-    /// `why`: the cloud's key refused (Settings, not Try Again), out of quota, unreachable — said in the line.
+    /// Authentication and quota errors open Account. A temporary failure offers another attempt on the same text.
     private func failed(_ text: String, image: CGImage?, target: Target?, why: TranslateFailure = .other) {
-        let key = [TranslateFailure.key: "capture.text.translate_key", .quota: "capture.text.translate_quota",
+        let key = [TranslateFailure.key: "capture.text.translate_team_auth", .quota: "capture.text.translate_team_quota",
                    .offline: "capture.text.translate_offline"][why] ?? "capture.text.translate_failed"
         deliver(text, target: nil) { _ in
-            if why.needsSettings {
+            if why == .key || why == .quota {
+                let recovery: CaptureAccountAction = why == .key ? .signIn : .account
                 return island.toast(Loc.t(key, table: "Capture"), key: Self.toastKey, icon: .warning, seconds: 8,
-                                    actionTitle: Loc.t("dictation.translate.toast.setup", table: "Dictation"), action: {
-                    AppEnvironment.settings?.show(pane: "speech/speech.services")
-                })
+                                    actionTitle: T(recovery.titleKey), action: recovery.open)
             }
             island.toast(Loc.t(key, table: "Capture"), key: Self.toastKey, icon: .warning, seconds: 8,
                          actionTitle: Loc.t("capture.text.try_again", table: "Capture"), action: { [weak self] in
@@ -425,15 +421,6 @@ final class ScreenTextCopy {
                 self?.translate(text, image: image, target: target)
             })
         }
-    }
-
-    /// No model to translate with: where to get one (Settings → Models, its cloud services and the download).
-    private func needsModel() {
-        emit(["event": "screen_translate_unavailable"])
-        island.toast(Loc.t("capture.text.translate_needs_model", table: "Capture"), key: Self.toastKey, icon: .warning, seconds: 8,
-                     actionTitle: Loc.t("dictation.translate.toast.setup", table: "Dictation"), action: {
-            AppEnvironment.settings?.show(pane: "speech/speech.services")
-        })
     }
 
     /// A fixed language the text is in already: the original, copied as it is (not pasted: it isn't a translation),

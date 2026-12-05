@@ -583,7 +583,7 @@ final class TeamSyncStore: ObservableObject {
         return (bodyParts.joined(separator: "\n\n"), meta)
     }
 
-    private static func archivedVideoFileID(for sessionURL: URL) -> String? {
+    static func archivedVideoFileID(for sessionURL: URL) -> String? {
         let stateURL = BlurtPaths.home.appendingPathComponent("oss-state.json")
         guard let data = try? Data(contentsOf: stateURL),
               let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }

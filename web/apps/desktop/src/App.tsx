@@ -472,7 +472,8 @@ export default function App() {
   // (recordings.ts) — while searching or filtering, only items
   const recInfos = useRecordingInfos(recordingOn, tick);
   const recs = useMemo(() => recordings(recInfos, jobs), [recInfos, jobs]);
-  const agentReady = useAgentReady(recordingOn);
+  const localAgent = useAgentReady(recordingOn && !signedIn);
+  const agentReady = signedIn || localAgent;
   const placeRecs = useMemo(() => (filtered || isPage(place) ? [] : placeRecordings(recs, place)), [recs, place, filtered]);
   const placeEmpty = loaded && !missing && emptyStateShown(rows.length, placeRecs.length) && !filtered;
   const emptyWorld = !!summary && !summary.missing && summary.items === 0 && (summary.discarded ?? 0) === 0;
@@ -1600,6 +1601,7 @@ export default function App() {
   /** A recording's place: its project, or Unassigned. */
   const placeOfProject = (id: string | null | undefined): Place => (id && id !== 'inbox' ? `project:${id}` : 'unassigned');
   const recHandlers: RecHandlers = {
+    teamManaged: signedIn,
     // from Home (a page, no detail column): the recording's place, with it in the detail
     onReview: (r: Recording) => {
       if (isPage(place)) go(placeOfProject(r.info.project_id), { focusList: false });
@@ -2218,7 +2220,7 @@ export default function App() {
           {detail?.kind === 'session' && reviewHost ? (
             <ReviewPane host={reviewHost} hostKey={detail.dir} opts={{ mode: 'review', platform, theme: 'auto', lang }} rev={tick} onHandle={onPage} />
           ) : shownJob ? (
-            <JobDetail job={shownJob} title={jobTitle(shownJob)} onItem={(u) => reveal(u)} onSettings={(pane) => (setScreen({ kind: 'settings' }), goSettingsPane(pane))}
+            <JobDetail teamManaged={signedIn} job={shownJob} title={jobTitle(shownJob)} onItem={(u) => reveal(u)} onSettings={(pane) => (setScreen({ kind: 'settings' }), goSettingsPane(pane))}
               rec={recDetailOf(shownJob)} />
           ) : shownRec ? (
             <RecordingDetail rec={{ r: shownRec, agent: agentReady, handlers: recHandlers }} />

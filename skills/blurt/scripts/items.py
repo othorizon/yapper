@@ -56,6 +56,7 @@ import argparse
 import contextlib
 import getpass
 import io
+import hashlib
 import json
 import os
 import re
@@ -1095,6 +1096,29 @@ def _probe_duration(video: Path, meta: dict) -> float | None:
     return None
 
 
+def clip_span(t_obj: dict | None, duration: float | None, single_mode: bool) -> tuple[float, float] | None:
+    t_start = float(t_obj["start"]) if t_obj and isinstance(t_obj.get("start"), (int, float)) else None
+    t_end = float(t_obj["end"]) if t_obj and isinstance(t_obj.get("end"), (int, float)) else None
+    if single_mode:
+        if duration and duration > 0:
+            c_start, c_end = 0.0, duration
+        elif t_start is not None and t_end is not None and t_end > t_start:
+            c_start, c_end = max(0.0, t_start), t_end
+        else:
+            return None
+    else:
+        if t_start is None:
+            return None
+        raw_end = t_end if (t_end is not None and t_end > t_start) else (t_start + 5.0)
+        c_start = max(0.0, t_start - 2.0)
+        c_end = raw_end + 2.0
+        if duration and duration > 0:
+            c_end = min(duration, c_end)
+        if c_end - c_start < 0.5:
+            c_end = min(duration, c_start + 1.0) if (duration and duration > 0) else (c_start + 1.0)
+    return c_start, c_end
+
+
 def _auto_generate_clips(session: Path, meta: dict, b: dict) -> None:
     """Best-effort automatic compressed clip generation for recording items lacking a clip."""
     if os.environ.get("BLURT_SKIP_AUTO_CLIP") == "1":
@@ -1136,25 +1160,10 @@ def _auto_generate_clips(session: Path, meta: dict, b: dict) -> None:
             except Exception:  # noqa: BLE001
                 pass
         t_obj = it.get("time") if isinstance(it.get("time"), dict) else None
-        t_start = float(t_obj["start"]) if t_obj and isinstance(t_obj.get("start"), (int, float)) else None
-        t_end = float(t_obj["end"]) if t_obj and isinstance(t_obj.get("end"), (int, float)) else None
-        if single_mode:
-            if duration and duration > 0:
-                c_start, c_end = 0.0, duration
-            elif t_start is not None and t_end is not None and t_end > t_start:
-                c_start, c_end = max(0.0, t_start), t_end
-            else:
-                continue
-        else:
-            if t_start is None:
-                continue
-            raw_end = t_end if (t_end is not None and t_end > t_start) else (t_start + 5.0)
-            c_start = max(0.0, t_start - 2.0)
-            c_end = raw_end + 2.0
-            if duration and duration > 0:
-                c_end = min(duration, c_end)
-            if c_end - c_start < 0.5:
-                c_end = min(duration, c_start + 1.0) if (duration and duration > 0) else (c_start + 1.0)
+        span = clip_span(t_obj, duration, single_mode)
+        if span is None:
+            continue
+        c_start, c_end = span
         lid = str((it.get("source") or {}).get("local_id") or it.get("id") or uid)
         safe_lid = re.sub(r"[^A-Za-z0-9._-]", "_", lid) or uid
         out_clip = session / "clips" / f"{safe_lid}.mp4"
@@ -2465,6 +2474,12 @@ def cloud_mirror(payload: dict) -> dict:
                 if existing_path and existing_path != dest_path and existing_path.exists():
                     existing_path.unlink(missing_ok=True)
                     TOUCHED.append(real(existing_path))
+            if src_type == "recording" and item["cloud_permission"] == "owner" and src_meta.get("organize_job_id"):
+                key = hashlib.sha256(str(src_meta["organize_job_id"]).encode()).hexdigest()
+                binding = load_json(blurt_home() / "run" / "team-recordings" / f"{key}.json", {}) or {}
+                if (binding.get("owner") == raw.get("owner_id") and uid in binding.get("items", [])
+                        and Path(binding["session"]).name == src_meta.get("session_id")):
+                    source["session"] = binding["session"]
             st.write_item(dest_path, item)
             TOUCHED.append(real(dest_path))
             paths_out[uid] = str(dest_path)

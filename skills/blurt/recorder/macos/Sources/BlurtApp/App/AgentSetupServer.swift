@@ -116,6 +116,30 @@ enum AgentSetupServer {
         case .failure(let e): return e.json
         case .success(let x): r = x
         }
+        if TeamAuthStore.requiresTeam {
+            guard let team = TeamAuthStore.currentCredentials() else {
+                return AgentSetupError("not_signed_in", "Sign in to Yapper first").json
+            }
+            switch r.op {
+            case .hello:
+                return ["ok": true, "app": "Yapper", "protocol": AgentSetup.protocolVersion, "pid": Int(getpid()),
+                        "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev",
+                        "granted": false]
+            case .status:
+                let models = ["polish": team.defaults.polish, "translate": team.defaults.translate, "vision": team.defaults.vision]
+                let jobs = models.mapValues { model -> [String: Any] in
+                    ["choice": "team", "route": ["service": "team", "model": model]]
+                }
+                return ["ok": true, "app": "Yapper", "protocol": AgentSetup.protocolVersion, "team_managed": true,
+                        "dictation": ["recognizer": team.defaults.asr, "ready": true, "choices": [],
+                                      "models": [["id": team.defaults.asr, "service": "team"]]] as [String: Any],
+                        "jobs": jobs, "services": [["id": "team", "preset": "team"]], "providers": [],
+                        "polish_local": ["supported": false], "options": [:], "downloads": [], "download_failed": [],
+                        "progress": [], "granted": false]
+            default:
+                return AgentSetupError("team_managed", "Models and speech are managed by your team").json
+            }
+        }
         // what was asked, never what was sent with it
         emit(["event": "agent_setup_request", "op": r.op.rawValue, "pid": Int(peer.pid), "job": nul(r.job),
               "preset": nul(r.preset)])

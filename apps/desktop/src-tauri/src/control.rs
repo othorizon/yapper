@@ -183,8 +183,7 @@ pub fn handle(app: &AppHandle, o: &Value) -> Value {
     if !crate::team_auth::is_signed_in() {
         return err("not_signed_in", "Sign in to Yapper first");
     }
-    if crate::team_auth::is_signed_in()
-        && !crate::team_auth::gate_bypassed()
+    if cloud::team_managed()
         && matches!(op, "connect" | "test" | "use" | "download" | "verify")
     {
         return err("team_managed", "Models and speech are managed by your team");
@@ -370,7 +369,27 @@ fn machine() -> Value {
            "os": std::env::consts::OS, "macos": null, "languages": [loc], "region": region, "ui_language": crate::l10n::lang()})
 }
 
+fn team_status(defaults: &crate::team_auth::TeamModelDefaults) -> Value {
+    let asr = cloud::team_model_for("asr", defaults);
+    let jobs: serde_json::Map<String, Value> = cloud::JOBS.iter().map(|job| {
+        let model = cloud::team_model_for(job, defaults);
+        (job.to_string(), json!({"choice": "team", "route": {"service": "team", "model": model}}))
+    }).collect();
+    json!({
+        "ok": true, "app": "Yapper", "protocol": PROTOCOL, "team_managed": true, "mac": machine(),
+        "dictation": {"recognizer": asr, "ready": true, "choices": [], "models": [{"id": asr, "service": "team"}]},
+        "polish_local": {"supported": false}, "jobs": jobs, "services": [{"id": "team", "preset": "team"}],
+        "providers": [], "options": {}, "downloads": [], "download_failed": [], "progress": [], "granted": false,
+    })
+}
+
 fn status(app: &AppHandle, granted: bool) -> Value {
+    if cloud::team_managed() {
+        return match crate::team_auth::current_credentials() {
+            Some((_, _, defaults, _)) => team_status(&defaults),
+            None => err("not_signed_in", "Sign in to Yapper first"),
+        };
+    }
     let dm = commands::dictation_models(app.state::<AppState>()).unwrap_or_else(|_| json!({}));
     let sum = cloud::summary();
     let cfg = settings::read_config();
@@ -816,6 +835,19 @@ pub fn agent_setup_dismiss(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn team_status_reports_server_models_without_personal_setup_options() {
+        let defaults = crate::team_auth::TeamModelDefaults { asr: "test-asr".into(), translate: "test-translate".into(), ..Default::default() };
+        let status = team_status(&defaults);
+        assert_eq!(status["team_managed"], true);
+        assert_eq!(status["dictation"]["recognizer"], "test-asr");
+        assert!(status["dictation"]["recommended_local"].is_null());
+        assert_eq!(status["jobs"]["translate"]["route"], json!({"service": "team", "model": "test-translate"}));
+        assert_eq!(status["jobs"]["polish"]["route"]["model"], "deepseek-v4.1-flash");
+        assert_eq!(status["providers"], json!([]));
+        assert_eq!(status["dictation"]["choices"], json!([]));
+    }
 
     #[test]
     fn verify_match_as_the_mac() {

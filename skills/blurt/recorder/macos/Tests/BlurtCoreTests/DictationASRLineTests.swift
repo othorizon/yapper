@@ -11,6 +11,14 @@ final class DictationASRLineTests: XCTestCase {
         XCTAssertEqual(l.key, "dictation.toast.asr_cloud_key")
     }
 
+    func testTeamAccountRecoveryAndRetryableServiceErrors() {
+        XCTAssertEqual(DictationASRFailure(code: "auth").line.teamAccountNotice, "dictation.toast.team_auth")
+        XCTAssertEqual(DictationASRFailure(code: "quota_exceeded").line.teamAccountNotice, "dictation.toast.team_asr_quota")
+        for code in ["busy", "service", "model_missing", "network"] {
+            XCTAssertNil(DictationASRFailure(code: code).line.teamAccountNotice, code)
+        }
+    }
+
     func testNetworkAndQuotaSayWhatAndKeepRetry() {
         XCTAssertEqual(DictationASRFailure(code: "network").line, .cloudOffline)
         XCTAssertEqual(DictationASRFailure(code: "quota").line, .cloudQuota)
@@ -48,7 +56,10 @@ final class DictationASRLineTests: XCTestCase {
         for lang in ["en", "zh-Hans"] {
             let d = try XCTUnwrap(NSDictionary(contentsOf: res.appendingPathComponent("\(lang).lproj/Dictation.strings")))
             let lines: [DictationASRFailure.Line] = [.failed, .slow, .cloudKey, .cloudOffline, .cloudQuota, .cloudModel]
-            for l in lines { XCTAssertNotNil(d[l.key], "\(lang) \(l.key)") }
+            for l in lines {
+                XCTAssertNotNil(d[l.key], "\(lang) \(l.key)")
+                if let key = l.teamAccountNotice { XCTAssertNotNil(d[key], "\(lang) \(key)") }
+            }
             XCTAssertNotNil(d["dictation.toast.asr_cloud_key.action"])
             let s = try XCTUnwrap(NSDictionary(contentsOf: res.appendingPathComponent("\(lang).lproj/Speech.strings")))
             for code in ["auth", "network", "quota", "privacy", "no_key", "bad_key", "model", "anything"] {

@@ -55,6 +55,28 @@ class TeamError(Exception):
         self.status = status
 
 
+def proxy_refusal(status: int, body: bytes) -> str | None:
+    """The team proxy forwards provider errors. Only its own codes identify a session or team quota failure."""
+    if status == 429:
+        return "busy"
+    if status == 403:
+        return "service"
+    if status not in (401, 402):
+        return None
+    try:
+        response = json.loads(body)
+    except ValueError:
+        response = {}
+    if not isinstance(response, dict) or response.get("ok") is not False:
+        return "service"
+    code = response.get("code")
+    if status == 401 and code in ("unauthorized", "auth_expired"):
+        return "auth"
+    if status == 402 and code == "quota_exceeded":
+        return "quota_exceeded"
+    return "service"
+
+
 def server_url_from_env_or_config(override: str | None = None) -> str:
     raw = (
         override

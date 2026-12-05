@@ -215,14 +215,14 @@ func pillIconWidth(_ font: NSFont) -> CGFloat { (font.pointSize * 1.2).rounded()
 /// The user guide (docs/guide.md on GitHub — its English half or its Chinese half, by the app's language): Help in the
 /// menus and Settings → General, and the lines that point to one of its sections.
 enum Help {
-    static let repo = "https://github.com/AGIHunt/blurt"
+    static let repo = "https://github.com/othorizon/yapper"
 
     /// `section`: "update" (keeping the app and the skill current); nil = the top of the guide.
     static func guideURL(section: String? = nil) -> URL {
         let zh = Loc.language.hasPrefix("zh")
         let anchor: String
         switch section {
-        case "update": anchor = zh ? "9-更新" : "9-updating"        // GitHub's anchors for "### 9. Updating" / "### 9. 更新"
+        case "update": anchor = zh ? "更新" : "updating"
         default: anchor = zh ? "中文" : "english"
         }
         return URL(string: "\(repo)/blob/main/docs/guide.md#" + (anchor.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? anchor))!

@@ -191,6 +191,8 @@ final class DictationStream {
         var pieces: [[String: Any]] = []
         /// Structured: the structuring pass's text (nil: not asked, or it refused — then `text` is typed)
         var structured: String?
+        /// The model that returned the accepted structured text, when a model actually ran.
+        var structureModel: String?
         /// why the structuring pass refused (nil: it didn't, or wasn't asked)
         var structureReason: String?
         /// the speech model couldn't recognise the take (nil: it did — an empty text is then silence)
@@ -995,7 +997,14 @@ final class DictationStream {
             // the one call failed: the text whose Light was skipped still gets it, as without the shortcut
             let l = Dictation.polish(r.text, timeout: opt.polishTimeout, loadBudget: opt.loadBudget, vocab: opt.vocab,
                                      context: ctx.isEmpty ? nil : ctx, variant: opt.variant, cloud: opt.cloud)
-            if let t = l?["text"] as? String, !t.isEmpty, l?["fell_back"] as? Bool != true { r.text = t }
+            if let l {
+                r.polished = l["polished"] as? String
+                r.model = l["model"] as? String
+                r.reason = l["reason"] as? String
+                r.fellBack = l["fell_back"] as? Bool == true
+                r.polishCloudError = l["cloud_error"] as? String
+                if let t = l["text"] as? String, !t.isEmpty, !r.fellBack { r.text = t }
+            }
         }
         let ms = Int((CACurrentMediaTime() - t0) * 1000)
         r.timing["structure_ms"] = ms
@@ -1003,6 +1012,7 @@ final class DictationStream {
         r.structureReason = s?["fell_back"] as? Bool == true ? (s?["reason"] as? String ?? "error") : nil
         if let t = s?["text"] as? String, !t.isEmpty, s?["fell_back"] as? Bool != true {
             r.structured = t
+            r.structureModel = s?["model"] as? String
         }
         emit(["event": "dictation_structure", "id": id, "ms": ms, "list": s?["list"] as? Bool ?? false, "light": light,
               "fell_back": s?["fell_back"] as? Bool ?? (s == nil), "reason": s?["reason"] ?? NSNull()])
@@ -1160,7 +1170,8 @@ final class DictationStream {
 
     /// Retry (the island's, the history's): the whole recording again, after a failure — the same passes as at key-up.
     /// `done` on the main queue.
-    func retry(structure: Bool, translate: TranslateJob? = nil, _ done: @escaping (Result) -> Void) {
+    func retry(structure: Bool, onlyForLists: Bool = false, translate: TranslateJob? = nil, _ done: @escaping (Result) -> Void) {
+        self.onlyForLists = onlyForLists
         cancelled = false
         keyUp = CACurrentMediaTime()
         polishQ.async {
