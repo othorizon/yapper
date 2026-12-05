@@ -3,6 +3,7 @@
 // and two-tier conflict-free vocabulary sync.
 import Foundation
 import BlurtCore
+import os
 
 @MainActor
 public final class TeamMemoryStore: ObservableObject {
@@ -21,14 +22,13 @@ public final class TeamMemoryStore: ObservableObject {
     @Published public var isSyncingPrefs = false
     @Published public var isSyncingVocab = false
 
-    private static let lock = NSLock()
-    private static var cachedPrefs: TeamMemoryPrefs = TeamMemoryStore.loadPrefsFromDisk()
+    nonisolated private static let cachedPrefs = OSAllocatedUnfairLock(initialState: loadPrefsFromDisk())
 
-    private static var dictationDir: URL {
+    nonisolated private static var dictationDir: URL {
         BlurtPaths.home.appendingPathComponent("dictation", isDirectory: true)
     }
 
-    private static var prefsURL: URL {
+    nonisolated private static var prefsURL: URL {
         dictationDir.appendingPathComponent("memory_prefs.json")
     }
 
@@ -44,9 +44,7 @@ public final class TeamMemoryStore: ObservableObject {
     // MARK: - Non-isolated synchronous privacy evaluation (safe on dictation background queues)
 
     nonisolated public static func currentPrefsSnapshot() -> TeamMemoryPrefs {
-        lock.lock()
-        defer { lock.unlock() }
-        return cachedPrefs
+        cachedPrefs.withLock { $0 }
     }
 
     nonisolated public static func evaluateDictation(bundle: String?, appName: String?) -> (eligible: Bool, reason: String?) {
@@ -61,10 +59,8 @@ public final class TeamMemoryStore: ObservableObject {
         return decoded
     }
 
-    nonisolated private static func savePrefsToDisk(_ prefs: TeamMemoryPrefs) {
-        lock.lock()
-        cachedPrefs = prefs
-        lock.unlock()
+    private static func savePrefsToDisk(_ prefs: TeamMemoryPrefs) {
+        cachedPrefs.withLock { $0 = prefs }
         guard let data = try? JSONEncoder().encode(prefs) else { return }
         try? FileManager.default.createDirectory(at: dictationDir, withIntermediateDirectories: true)
         try? data.write(to: prefsURL, options: .atomic)
