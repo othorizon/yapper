@@ -31,7 +31,7 @@
 
 ### 1.4 记忆（`internal/memory`）
 - `client.go`：Mental Model 的 create / get / refresh(mode) / clear；`DeleteBank`（404 视为成功，不支持时逐文档删）。
-- `service.go`：删 `TeamBankID`；`ProjectBankID(pid)`、`SharedItemsBankID`；项目轨按 `(user_id, project_id)` 聚合、轻度过滤写 `project_{pid}`；`SyncItem` 跟随项目，未归类且有定向分享的进 `shared_items`；`SaveMemoryNote(scope="project")` 同时写 `memory_notes` 与项目库；`RecallMemory` 的 `scope` 只认 `mine/project/all`；`PurgeProjectBank`。
+- `service.go`：删 `TeamBankID`；`ProjectBankID(pid)`、`SharedItemsBankID`；项目轨按 `(user_id, project_id)` 聚合、轻度过滤写 `project_{pid}`；`SyncItem` 跟随项目，不在公开项目里且有定向分享的进 `shared_items`；`SaveMemoryNote(scope="project")` 同时写 `memory_notes` 与项目库；`RecallMemory` 的 `scope` 只认 `mine/project/all`；`PurgeProjectBank`。
 - 删 `MigrateLegacyProjectNotes` 这类迁移代码（不需要）。
 
 ### 1.5 热词（`internal/vocab`）

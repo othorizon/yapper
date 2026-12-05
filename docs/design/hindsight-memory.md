@@ -114,9 +114,13 @@ flowchart LR
 | **个人记忆库** | `user_{user_id}` | 本人所有未删除听写（含未归类与各项目的完整原文）与本人创建的事项；`["source:{type}", "project:{pid\|unassigned}"]` | 仅本人 |
 | **项目记忆库** | `project_{project_id}` | • 过滤后的听写工作内容：`ep_proj_{episode_id}`，`["project:{pid}", "author:{uid}", "source:{type}"]`<br>• 事项：`item_{item_id}`，`["project:{pid}", "author:{uid}", "source:item"]`<br>• 项目笔记：`note_{note_id}`，`["project:{pid}", "author:{uid}", "source:note"]`<br>• 定稿日报：`daily_report:{YYYY-MM-DD}`，`["project:{pid}", "source:daily_report"]` | 先校验 `ResolveProjectAccess(uid, pid).CanRead()` |
 | **项目全景** | `project_{project_id}` / mental model `overview` | 仅 `overview_enabled = true` 时创建与维护 | 同项目 `CanRead()`；项目内 `reflect` 优先命中 |
-| **定向分享的事项** | `shared_items` | 未归类或私有项目里、通过 `item_shares` 单独分享的事项：`["item:{item_id}", "author:{uid}", "source:item"]` | 用 `ListDirectlySharedItemIDs(uid)` 构造 tags，`tags_match: "any_strict"` |
+| **定向分享的事项** | `shared_items` | 不在公开项目里（未归类、私有或邀请制项目）、通过 `item_shares` 单独分享的事项：`["item:{item_id}", "author:{uid}", "source:item"]` | 用 `ListDirectlySharedItemIDs(uid)` 构造 tags，`tags_match: "any_strict"` |
 
 管理后台不受上表限制，可直接读任何库。
+
+- **邀请制项目里的定向分享也进 `shared_items`**：事项有效权限是 max(项目访问, 定向分享)，被单独分享、却不是项目受邀人的成员能读到这条事项，检索也要能找到。公开项目里的不进：全员本来就能读项目库。
+- **项目可见性变化**只影响有定向分享的事项是否在 `shared_items`（公开 ↔ 非公开），所以 `SyncProjectItems` 只重同步这些事项，不重写整个项目库。
+- **检索的成员筛选**（`member`）：项目库与 `shared_items` 按 `author:{uid}` 过滤；筛选别人时不查个人库（个人库只有本人的内容）。
 
 ---
 
@@ -130,7 +134,7 @@ flowchart LR
 | 听写 | 未归类 | 进入 | 不进（`project_memory_status = 'unassigned'`） | 仅本人（+ 管理后台） |
 | 语音备注 / 录屏 | 某项目 | 进入 | 生成的事项按事项规则进入 | 事项级 `.wav` 与 `clip.mp4` 跟随项目权限；完整录屏与原始听写仅本人（+ 管理后台） |
 | 事项 | 某项目 | 本人创建的进入 | 进入，计入日报与全景（若开启） | 跟随项目权限 |
-| 事项 | 未归类 | 本人创建的进入 | 不进；若有定向分享，受邀人经 `shared_items` 检索 | 本人 + 定向分享对象 |
+| 事项 | 未归类 | 本人创建的进入 | 不进；若有定向分享，受邀人经 `shared_items` 检索（私有、邀请制项目里有定向分享的事项同样进 `shared_items`） | 本人 + 定向分享对象 |
 | 项目笔记 | 某项目 | — | 进入，计入全景 | 跟随项目权限 |
 | 已删除记录 / 密码框输入 | — | 不进（已进入的清理） | 不进（已进入的清理、重算日报、全景标记需要全量重建） | 已销毁 |
 
@@ -145,7 +149,8 @@ flowchart LR
    - 明显私人聊天、生活琐事、情绪吐槽、薪酬人事、密钥密码 → `project_memory_status = 'filtered_non_work'`；
    - 工作内容 → 不过度压缩，保留工单号 `[item_code]`、PR/模块名、现象、回应对象、决策与结论，只去掉口语填充和无关私人细节。写入 `voice_assets.project_summary`，以 `ep_proj_{episode_id}` 写入 `project_{pid}`，标 `included`、记录 `project_doc_id`。
 3. **作者能看到过滤结果**：作者自己的听写历史里，`filtered_non_work` 的记录显示「未计入项目日报」。这一期不提供"强制计入"；作者认为判错时，可以把内容写成一条事项。
-4. **事项同步**：事项创建、编辑、状态流转、提交 `work_meta` 或移动时，异步以 `item_{item_id}` 同步到个人库与当前项目的 `project_{pid}`；移出时从旧项目库删除。
+4. **事项同步**：事项创建、编辑、状态流转、提交 `work_meta`、定向分享变化或移动时，异步以 `item_{item_id}` 同步到个人库、当前项目的 `project_{pid}` 与（按 §2.2）`shared_items`；移出时从旧项目库删除。丢弃（`discarded`）或删除的事项从三处都删掉。
+   - 实现：`collab` 的事项变更钩子带上"刚离开的项目"，`memory.EnqueueItemSync` 入队，后台 worker 逐条执行（先删旧项目库里的文档，再 `SyncItem`）；`memory.FlushItemSyncs` 同步跑完队列，供没有 worker 的调用方（集成测试）使用。#10 的事件消费者接手移动清理后，可以去掉钩子里的旧项目参数。
 
 ### 3.3 移动、删除的事件记录与定时处理
 
@@ -291,7 +296,7 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
 `/mcp` 端点，个人长效令牌（`Authorization: Bearer blt_mcp_...`）。**所有工具按调用者的成员权限执行，管理员没有例外。**
 
 1. **`list_projects`**：调用者可访问的项目，含 `visibility`、`permission`、`daily_report_enabled`、`overview_enabled`。
-2. **`recall_memory`**：`scope` 为 `mine` | `project` | `all`（默认）。`project` 传 `project_id` 时校验 `CanRead()` 后查该库；不传时并行检索所有可访问项目库 + 定向分享事项。支持 `mode="facts" | "reflect"`、`member`、`start_date` / `end_date`、`limit`。
+2. **`recall_memory`**：`scope` 为 `mine` | `project` | `all`（默认）。`project` 传 `project_id` 时校验 `CanRead()` 后查该库；不传时并行检索所有可访问项目库 + 定向分享事项。支持 `mode="facts" | "reflect"`、`member`、`start_date` / `end_date`、`limit`。未配置 Hindsight 时退回 PostgreSQL 文本检索（返回 `degraded: true`），范围相同：`mine` = 本人听写与事项，`project` = 可读项目里的事项 + 分享给本人的事项。
 3. **`get_project_daily_report`**：`project_id`（可选）、`date`、`start_date` / `end_date`（≤ 31 天）、`member`；不传 `project_id` 时返回所有可访问且已开启日报的项目。
 4. **`get_project_overview`**：`project_id`（可选）；不传时返回所有可访问且已开启全景的项目。
 5. **`save_memory_note`**：`scope="mine"` 写 `user_{uid}`；`scope="project"` 校验写权限后写项目笔记。
@@ -499,7 +504,7 @@ CREATE TABLE IF NOT EXISTS mental_model_states (
 #6 已删除 `user_memory_prefs`、团队记忆库 `team_workspace`、`X-*-Team-Eligible` / `X-*-Team-Exclude-Reason` 请求头和各端的团队动态开关、App 黑名单与「纳入团队动态 / 设为仅自己可见」。在后续票合入前，以下是有意保留的过渡状态，不是终态：
 
 - 听写还不能选项目（#8），所以全部是 `unassigned`；项目轨（§3.2）已按 `project_id` 分组写 `project_{pid}`，但要等 #8 才会有数据。旧的 `PATCH /api/v1/assets/voice/{take_id}`（改团队可见性）已删除，带 `project_id` 的移动接口由 #8 / #10 重新提供。
-- 事项只同步到个人库；`recall_memory` 的 `scope` 暂为 `mine` | `all`（`all` = 个人库 + PostgreSQL 中有权限的事项兜底），`project` 范围、项目库与 `shared_items` 的写入和检索由 #9 补上。
+- 事项已按 §3.2 第 4 条进入项目库与 `shared_items`（#9），`recall_memory` 已是 `mine` | `project` | `all`。删除项目时把事项重同步到 `shared_items`、清掉项目库由 #15 补上；在那之前，被删项目里事项的 `item_*` 文档留在已不可检索的项目库里（检索只查可访问的项目）。
 - `get_team_daily_report` 暂留，只读 PostgreSQL，不再读写任何团队记忆库；团队日报行仍会生成，但不再含听写内容。#11 改为项目日报时一并删除。
 - 个人自动热词目前只从项目轨的听写挖掘（原来依赖团队动态开关），未归类听写暂时不贡献个人热词，由 #17 处理。
 - 删除听写时保留 `project_id` 与 `project_memory_status`，供 #10 的删除事件判断它是否曾进入项目；`project_summary` / `project_doc_id` 清空，项目库里的文档同时撤回。
