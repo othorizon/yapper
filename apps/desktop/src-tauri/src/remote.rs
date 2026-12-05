@@ -592,6 +592,7 @@ fn service_on() -> bool {
 /// An older Windows install may have turned on the independent login-screen host. Migrate only those PCs.
 #[cfg(windows)]
 pub fn suspend_legacy_service(app: &AppHandle) {
+    use tauri::Manager;
     use windows::core::w;
     use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
 
