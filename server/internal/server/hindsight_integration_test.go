@@ -409,7 +409,7 @@ func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
 	privItemID := privItem["item"].(map[string]any)["id"].(string)
 	_ = app.Memory.SyncItem(ctx, privItemID)
 
-	_, sharedProj := doJSON("POST", "/api/v1/projects", aliceToken, map[string]any{"name": "YapperCore", "key": "CORE"})
+	_, sharedProj := doJSON("POST", "/api/v1/projects", aliceToken, map[string]any{"name": "YapperCore", "key": "CORE", "visibility": "invite_only"})
 	sharedProjID := sharedProj["project"].(map[string]any)["id"].(string)
 	_, _ = doJSON("PUT", "/api/v1/projects/"+sharedProjID+"/shares", aliceToken, map[string]any{
 		"target_user_id": bobID,

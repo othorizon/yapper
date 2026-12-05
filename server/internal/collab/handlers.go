@@ -314,7 +314,15 @@ func (s *Service) handleCreateHandoff(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeCollabErr(w http.ResponseWriter, err error) {
+	var confirm *ConfirmRequiredError
 	switch {
+	case errors.As(err, &confirm):
+		httpx.WriteJSON(w, http.StatusConflict, map[string]any{
+			"ok":       false,
+			"code":     "confirm_required",
+			"error":    err.Error(),
+			"affected": confirm.Affected,
+		})
 	case errors.Is(err, ErrNotFound):
 		httpx.WriteError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, ErrForbidden):

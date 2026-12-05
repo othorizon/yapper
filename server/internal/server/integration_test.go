@@ -394,7 +394,7 @@ func TestEndToEndTeamServer(t *testing.T) {
 	}
 
 	// 5. Two-Level ACL on Projects & Items + Optimistic Lock + Shared Attachment Download
-	resp, projResp := doJSON("POST", "/api/v1/projects", adminJWT, map[string]any{"name": "Checkout", "key": "CHK"}, nil)
+	resp, projResp := doJSON("POST", "/api/v1/projects", adminJWT, map[string]any{"name": "Checkout", "key": "CHK", "visibility": "invite_only"}, nil)
 	if resp.StatusCode != 201 {
 		t.Fatalf("create project failed: %d %v", resp.StatusCode, projResp)
 	}

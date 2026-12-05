@@ -406,7 +406,7 @@ func toolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "list_projects",
-			"description": "List cloud projects owned by or shared with the authenticated user.",
+			"description": "List the cloud projects the authenticated user can read, each with its visibility (public | invite_only | private) and the caller's permission (owner | write | read).",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{

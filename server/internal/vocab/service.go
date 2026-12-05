@@ -197,10 +197,10 @@ func (s *Service) RunMiningCycle(ctx context.Context) error {
 		}
 	}
 
-	// 2. Mine shared project names into team vocabulary (strictly shared projects only).
+	// 2. Mine public project names into team vocabulary (public projects only).
 	pRows, err := s.pool.Query(ctx, `
 		SELECT name, key FROM projects
-		WHERE deleted_at IS NULL AND visibility = 'shared'
+		WHERE deleted_at IS NULL AND visibility = 'public'
 	`)
 	if err != nil {
 		return err
