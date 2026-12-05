@@ -104,8 +104,9 @@ type Item struct {
 	UpdatedAt   time.Time       `json:"updated_at"`
 }
 
-// ItemChangeHook is notified asynchronously when an item is created, updated, deleted, or its visibility changes.
-type ItemChangeHook func(itemID string, deleted bool)
+// ItemChangeHook is notified asynchronously when an item is created, updated, deleted, or its shares change.
+// leftProjectID is the project the item just moved out of ("" when it did not move out of one).
+type ItemChangeHook func(itemID string, deleted bool, leftProjectID string)
 
 // ProjectChangeHook is notified asynchronously when who can see a project changes (visibility or invitations).
 type ProjectChangeHook func(projectID string)
@@ -145,8 +146,12 @@ func (s *Service) SetMemoryHooks(onItem ItemChangeHook, onProject ProjectChangeH
 }
 
 func (s *Service) notifyItem(itemID string, deleted bool) {
+	s.notifyItemLeaving(itemID, deleted, "")
+}
+
+func (s *Service) notifyItemLeaving(itemID string, deleted bool, leftProjectID string) {
 	if s.onItemChange != nil && itemID != "" {
-		s.onItemChange(itemID, deleted)
+		s.onItemChange(itemID, deleted, leftProjectID)
 	}
 }
 
@@ -774,7 +779,11 @@ func (s *Service) UpdateItem(ctx context.Context, userID uuid.UUID, itemID strin
 	if tag.RowsAffected() == 0 {
 		return nil, ErrVersionConflict
 	}
-	s.notifyItem(itemID, state == "discarded")
+	leftProjectID := ""
+	if cur.ProjectID != nil && (projID == nil || *projID != *cur.ProjectID) {
+		leftProjectID = *cur.ProjectID
+	}
+	s.notifyItemLeaving(itemID, state == "discarded", leftProjectID)
 	return s.GetItem(ctx, userID, itemID)
 }
 

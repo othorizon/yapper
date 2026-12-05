@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -27,6 +28,10 @@ import (
 func ProjectBankID(projectID string) string {
 	return "project_" + projectID
 }
+
+// SharedItemsBankID is the one bank holding directly shared items outside public
+// projects; recall reaches a document there only through its item:<id> tag.
+const SharedItemsBankID = "shared_items"
 
 // UserBankID returns the isolated Hindsight memory bank ID for a single user.
 func UserBankID(userID uuid.UUID) string {
@@ -71,8 +76,8 @@ type Service struct {
 }
 
 type itemSyncJob struct {
-	itemID  string
-	deleted bool
+	itemID        string
+	leftProjectID string
 }
 
 // NewService constructs the memory service and optionally starts background workers.
@@ -138,23 +143,56 @@ func (s *Service) Stop() {
 	s.wg.Wait()
 }
 
-// EnqueueItemSync schedules an asynchronous Hindsight upsert/delete for one item.
-func (s *Service) EnqueueItemSync(itemID string, deleted bool) {
+// EnqueueItemSync schedules an asynchronous Hindsight sync for one item: its owner's
+// bank, its project's bank and shared_items. leftProjectID is the project the item
+// just moved out of, whose bank must drop it ("" when it did not move).
+func (s *Service) EnqueueItemSync(itemID string, deleted bool, leftProjectID string) {
 	if !s.Enabled() || strings.TrimSpace(itemID) == "" {
 		return
 	}
+	job := itemSyncJob{itemID: itemID, leftProjectID: leftProjectID}
 	select {
-	case s.itemCh <- itemSyncJob{itemID: itemID, deleted: deleted}:
+	case s.itemCh <- job:
 	default:
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			_ = s.SyncItem(ctx, itemID)
+			_ = s.runItemSync(ctx, job)
 		}()
 	}
 }
 
-// EnqueueProjectSync schedules re-indexing all items in a project after its sharing visibility changed.
+func (s *Service) runItemSync(ctx context.Context, job itemSyncJob) error {
+	if job.leftProjectID != "" {
+		if err := s.client.DeleteDocument(ctx, ProjectBankID(job.leftProjectID), "item_"+job.itemID); err != nil {
+			return err
+		}
+	}
+	return s.SyncItem(ctx, job.itemID)
+}
+
+// FlushItemSyncs runs every queued item and project sync now and returns once the
+// queues are empty. The background worker does the same one job at a time; this is
+// for callers (tests, one-off tools) that run without it.
+func (s *Service) FlushItemSyncs(ctx context.Context) error {
+	var errs []error
+	for {
+		select {
+		case job := <-s.itemCh:
+			if err := s.runItemSync(ctx, job); err != nil {
+				errs = append(errs, fmt.Errorf("item %s: %w", job.itemID, err))
+			}
+		case pid := <-s.projCh:
+			if err := s.SyncProjectItems(ctx, pid); err != nil {
+				errs = append(errs, fmt.Errorf("project %s: %w", pid, err))
+			}
+		default:
+			return errors.Join(errs...)
+		}
+	}
+}
+
+// EnqueueProjectSync schedules SyncProjectItems after who can see a project changed.
 func (s *Service) EnqueueProjectSync(projectID string) {
 	if !s.Enabled() || strings.TrimSpace(projectID) == "" {
 		return
@@ -194,7 +232,7 @@ func (s *Service) itemLoop() {
 		select {
 		case job := <-s.itemCh:
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			if err := s.SyncItem(ctx, job.itemID); err != nil {
+			if err := s.runItemSync(ctx, job); err != nil {
 				s.logger.Warn("sync item to hindsight failed", "item_id", job.itemID, "err", err)
 			}
 			cancel()
@@ -672,8 +710,15 @@ func (s *Service) RetractOrReindexDoc(ctx context.Context, bankID, docID string)
 	})
 }
 
-// SyncItem idempotently synchronizes one collaboration item to its owner's personal bank.
-// Project and direct-share banks for items are not written yet (ticket #9).
+// SyncItem idempotently synchronizes one item as item_<id> to:
+//   - its owner's personal bank (tags source:item, project:<pid|unassigned>);
+//   - its project's bank, while it is in a project (project:<pid>, author:<uid>, source:item);
+//   - shared_items, while it has direct shares and is not in a public project
+//     (item:<id>, author:<uid>, source:item). Everyone already reads a public
+//     project's bank, so a direct share there adds no one.
+//
+// Deleted and discarded items are removed from all three. The bank of a project the
+// item moved out of is cleared by the caller (see EnqueueItemSync).
 func (s *Service) SyncItem(ctx context.Context, itemID string) error {
 	if !s.Enabled() || strings.TrimSpace(itemID) == "" {
 		return nil
@@ -683,6 +728,8 @@ func (s *Service) SyncItem(ctx context.Context, itemID string) error {
 		ownerName string
 		projectID *string
 		projName  string
+		projVis   string
+		hasShares bool
 		itemCode  string
 		kind      string
 		state     string
@@ -695,13 +742,14 @@ func (s *Service) SyncItem(ctx context.Context, itemID string) error {
 	)
 	err := s.pool.QueryRow(ctx, `
 		SELECT i.owner_id, COALESCE(u.display_name, u.email), i.project_id, COALESCE(p.name, ''),
+		       COALESCE(p.visibility, ''), EXISTS (SELECT 1 FROM item_shares sh WHERE sh.item_id = i.id),
 		       i.item_code, i.kind, i.state, i.title, i.body_md, i.quote, i.work_meta, i.updated_at, i.deleted_at
 		FROM items i
 		LEFT JOIN users u ON u.id = i.owner_id
 		LEFT JOIN projects p ON p.id = i.project_id
 		WHERE i.id = $1
 	`, itemID).Scan(
-		&ownerID, &ownerName, &projectID, &projName,
+		&ownerID, &ownerName, &projectID, &projName, &projVis, &hasShares,
 		&itemCode, &kind, &state, &title, &bodyMD, &quote, &workBytes, &updatedAt, &deletedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -712,9 +760,15 @@ func (s *Service) SyncItem(ctx context.Context, itemID string) error {
 	}
 
 	docID := "item_" + itemID
+	inProject := projectID != nil && *projectID != ""
 	if deletedAt != nil || state == "discarded" {
-		_ = s.client.DeleteDocument(ctx, UserBankID(ownerID), docID)
-		return nil
+		var errs []error
+		errs = append(errs, s.client.DeleteDocument(ctx, UserBankID(ownerID), docID))
+		if inProject {
+			errs = append(errs, s.client.DeleteDocument(ctx, ProjectBankID(*projectID), docID))
+		}
+		errs = append(errs, s.client.DeleteDocument(ctx, SharedItemsBankID, docID))
+		return errors.Join(errs...)
 	}
 
 	var workSummary string
@@ -748,25 +802,50 @@ func (s *Service) SyncItem(ctx context.Context, itemID string) error {
 	}
 	content := strings.TrimSpace(sb.String())
 
-	personalTags := []string{"source:item"}
-	if projectID != nil && *projectID != "" {
-		personalTags = append(personalTags, "project:"+*projectID)
+	ts := updatedAt.UTC().Format(time.RFC3339)
+	meta := map[string]any{"item_id": itemID, "item_code": itemCode, "state": state, "author_id": ownerID.String()}
+	personalTags := []string{"source:item", "project:unassigned"}
+	if inProject {
+		personalTags[1] = "project:" + *projectID
+		meta["project_id"] = *projectID
 	}
-	return s.client.UpsertDocument(ctx, UserBankID(ownerID), DocumentItem{
-		DocumentID: docID,
-		Content:    content,
-		Timestamp:  updatedAt.UTC().Format(time.RFC3339),
-		Tags:       personalTags,
-		Metadata:   map[string]any{"item_id": itemID, "item_code": itemCode, "state": state},
-	})
+	if err := s.client.UpsertDocument(ctx, UserBankID(ownerID), DocumentItem{
+		DocumentID: docID, Content: content, Timestamp: ts, Tags: personalTags, Metadata: meta,
+	}); err != nil {
+		return err
+	}
+	author := "author:" + ownerID.String()
+	if inProject {
+		if err := s.client.UpsertDocument(ctx, ProjectBankID(*projectID), DocumentItem{
+			DocumentID: docID, Content: content, Timestamp: ts,
+			Tags:     []string{"project:" + *projectID, author, "source:item"},
+			Metadata: meta,
+		}); err != nil {
+			return err
+		}
+	}
+	if hasShares && projVis != collab.VisibilityPublic {
+		return s.client.UpsertDocument(ctx, SharedItemsBankID, DocumentItem{
+			DocumentID: docID, Content: content, Timestamp: ts,
+			Tags:     []string{"item:" + itemID, author, "source:item"},
+			Metadata: meta,
+		})
+	}
+	return s.client.DeleteDocument(ctx, SharedItemsBankID, docID)
 }
 
-// SyncProjectItems re-indexes every item belonging to projectID after project sharing changes.
+// SyncProjectItems re-syncs the directly shared items of projectID after who can see
+// the project changed: going public or not decides whether they sit in shared_items.
+// Other items' banks do not depend on visibility, so they are left alone.
 func (s *Service) SyncProjectItems(ctx context.Context, projectID string) error {
 	if !s.Enabled() {
 		return nil
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id FROM items WHERE project_id = $1`, projectID)
+	rows, err := s.pool.Query(ctx, `
+		SELECT i.id FROM items i
+		WHERE i.project_id = $1 AND i.deleted_at IS NULL
+		  AND EXISTS (SELECT 1 FROM item_shares sh WHERE sh.item_id = i.id)
+	`, projectID)
 	if err != nil {
 		return err
 	}
@@ -789,7 +868,7 @@ func (s *Service) SyncProjectItems(ctx context.Context, projectID string) error 
 // RecallParams holds arguments for ACL-enforced memory retrieval.
 type RecallParams struct {
 	Query     string `json:"query"`
-	Scope     string `json:"scope"` // "mine" | "all"
+	Scope     string `json:"scope"` // "mine" | "project" | "all"
 	ProjectID string `json:"project_id,omitempty"`
 	Member    string `json:"member,omitempty"`
 	StartDate string `json:"start_date,omitempty"`
@@ -809,8 +888,14 @@ type RecallResult struct {
 	Facts    []RecallFact `json:"facts"`
 }
 
-// RecallMemory queries the caller's Hindsight memory with ACL enforcement.
-// Project banks join "all" (and a "project" scope arrives) with ticket #9; there is no team scope.
+// RecallMemory queries the memory the caller may read, by scope:
+//   - mine: the caller's personal bank;
+//   - project: with project_id, that project's bank after a read check; without,
+//     every project bank the caller can read plus the items directly shared with
+//     them (shared_items, by item:<id> tag);
+//   - all (default): both.
+//
+// Only member-side access counts: an admin recalls like any member.
 func (s *Service) RecallMemory(ctx context.Context, userID uuid.UUID, p RecallParams) (*RecallResult, error) {
 	query := strings.TrimSpace(p.Query)
 	if query == "" {
@@ -820,8 +905,8 @@ func (s *Service) RecallMemory(ctx context.Context, userID uuid.UUID, p RecallPa
 	if scope == "" {
 		scope = "all"
 	}
-	if scope != "mine" && scope != "all" {
-		return nil, fmt.Errorf("scope must be mine or all")
+	if scope != "mine" && scope != "project" && scope != "all" {
+		return nil, fmt.Errorf("scope must be mine, project or all")
 	}
 	mode := strings.ToLower(strings.TrimSpace(p.Mode))
 	if mode != "reflect" {
@@ -871,45 +956,39 @@ func (s *Service) RecallMemory(ctx context.Context, userID uuid.UUID, p RecallPa
 		}, nil
 	}
 
+	targets, err := s.recallTargets(ctx, userID, scope, projectID, memberUID)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]recallOutcome, len(targets))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, recallFanOut)
+	for i, tg := range targets {
+		wg.Add(1)
+		go func(i int, tg recallTarget) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			results[i] = s.recallOne(ctx, tg, query, mode, startISO, endISO, limit)
+		}(i, tg)
+	}
+	wg.Wait()
+
 	var (
 		allFacts []RecallFact
 		answers  []string
 	)
-
-	// 1. Personal bank query
-	if scope == "mine" || scope == "all" {
-		personalTags := []string{}
-		if projectID != "" {
-			personalTags = append(personalTags, "project:"+projectID)
+	for i, r := range results {
+		if r.err != nil {
+			return nil, r.err
 		}
-		if mode == "reflect" {
-			resp, err := s.client.Reflect(ctx, UserBankID(userID), ReflectRequest{
-				Query:         query,
-				Tags:          personalTags,
-				TagsMatch:     "any_strict",
-				OccurredStart: startISO,
-				OccurredEnd:   endISO,
-			})
-			if err != nil {
-				return nil, err
-			}
-			if resp.Answer != "" {
-				answers = append(answers, "[个人记忆]\n"+resp.Answer)
-			}
-			allFacts = append(allFacts, resp.BasedOn...)
-		} else {
-			resp, err := s.client.Recall(ctx, UserBankID(userID), RecallRequest{
-				Query:         query,
-				Tags:          personalTags,
-				TagsMatch:     "any_strict",
-				OccurredStart: startISO,
-				OccurredEnd:   endISO,
-				Limit:         limit,
-			})
-			if err != nil {
-				return nil, err
-			}
-			allFacts = append(allFacts, resp.Results...)
+		facts := r.facts
+		if !targets[i].personal {
+			facts = filterFactsByMember(facts, memberUID)
+		}
+		allFacts = append(allFacts, facts...)
+		if r.answer != "" {
+			answers = append(answers, "["+targets[i].label+"]\n"+r.answer)
 		}
 	}
 
@@ -943,6 +1022,137 @@ func (s *Service) RecallMemory(ctx context.Context, userID uuid.UUID, p RecallPa
 	}, nil
 }
 
+// recallFanOut bounds how many banks one recall queries at a time.
+const recallFanOut = 8
+
+// recallTarget is one bank a recall reads, with the tags that narrow it.
+type recallTarget struct {
+	bank     string
+	tags     []string
+	label    string // heads this bank's part of a reflect answer
+	personal bool
+}
+
+type recallOutcome struct {
+	facts  []RecallFact
+	answer string
+	err    error
+}
+
+// recallTargets lists the banks scope reaches for userID. A member filter on
+// someone else skips the personal bank: it only holds the caller's own memories.
+func (s *Service) recallTargets(ctx context.Context, userID uuid.UUID, scope, projectID string, memberUID *uuid.UUID) ([]recallTarget, error) {
+	var out []recallTarget
+	if (scope == "mine" || scope == "all") && (memberUID == nil || *memberUID == userID) {
+		var tags []string
+		if projectID != "" {
+			tags = []string{"project:" + projectID}
+		}
+		out = append(out, recallTarget{bank: UserBankID(userID), tags: tags, label: "个人记忆", personal: true})
+	}
+	if scope == "mine" {
+		return out, nil
+	}
+	pids := []string{projectID}
+	if projectID == "" {
+		if s.collab == nil {
+			return out, nil
+		}
+		var err error
+		if pids, err = s.collab.ListAccessibleProjectIDs(ctx, userID); err != nil {
+			return nil, err
+		}
+	}
+	names, err := s.projectNames(ctx, pids)
+	if err != nil {
+		return nil, err
+	}
+	for _, pid := range pids {
+		out = append(out, recallTarget{bank: ProjectBankID(pid), label: "项目：" + names[pid]})
+	}
+	if projectID == "" {
+		iids, err := s.collab.ListDirectlySharedItemIDs(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		if len(iids) > 0 {
+			tags := make([]string, 0, len(iids))
+			for _, id := range iids {
+				tags = append(tags, "item:"+id)
+			}
+			out = append(out, recallTarget{bank: SharedItemsBankID, tags: tags, label: "分享给我的事项"})
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) projectNames(ctx context.Context, ids []string) (map[string]string, error) {
+	out := make(map[string]string, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id, name FROM projects WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		out[id] = name
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) recallOne(ctx context.Context, tg recallTarget, query, mode, startISO, endISO string, limit int) recallOutcome {
+	if mode == "reflect" {
+		resp, err := s.client.Reflect(ctx, tg.bank, ReflectRequest{
+			Query:         query,
+			Tags:          tg.tags,
+			TagsMatch:     "any_strict",
+			OccurredStart: startISO,
+			OccurredEnd:   endISO,
+		})
+		if err != nil {
+			return recallOutcome{err: err}
+		}
+		return recallOutcome{facts: resp.BasedOn, answer: resp.Answer}
+	}
+	resp, err := s.client.Recall(ctx, tg.bank, RecallRequest{
+		Query:         query,
+		Tags:          tg.tags,
+		TagsMatch:     "any_strict",
+		OccurredStart: startISO,
+		OccurredEnd:   endISO,
+		Limit:         limit,
+	})
+	if err != nil {
+		return recallOutcome{err: err}
+	}
+	return recallOutcome{facts: resp.Results}
+}
+
+// filterFactsByMember keeps facts written by memberUID (author:<uid> tag or author_id metadata).
+func filterFactsByMember(facts []RecallFact, memberUID *uuid.UUID) []RecallFact {
+	if memberUID == nil {
+		return facts
+	}
+	tag := "author:" + memberUID.String()
+	out := make([]RecallFact, 0, len(facts))
+	for _, f := range facts {
+		if slices.Contains(f.Tags, tag) {
+			out = append(out, f)
+			continue
+		}
+		if aid, ok := f.Metadata["author_id"].(string); ok && aid == memberUID.String() {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 func (s *Service) resolveMember(ctx context.Context, self uuid.UUID, member string) (uuid.UUID, error) {
 	m := strings.TrimSpace(member)
 	if strings.EqualFold(m, "me") {
@@ -963,55 +1173,67 @@ func (s *Service) resolveMember(ctx context.Context, self uuid.UUID, member stri
 	return uid, nil
 }
 
+// fallbackRecallPG answers recall from PostgreSQL text search when Hindsight is off,
+// over the same reach as the banks: mine = the caller's dictations and items;
+// project = items in projects they can read plus items directly shared with them;
+// all = both.
 func (s *Service) fallbackRecallPG(ctx context.Context, userID uuid.UUID, query, scope, projectID string, memberUID *uuid.UUID, limit int) ([]RecallFact, error) {
 	pattern := "%" + query + "%"
 	out := make([]RecallFact, 0, limit)
-	if scope == "mine" || scope == "all" {
+	self := memberUID == nil || *memberUID == userID
+	if (scope == "mine" || scope == "all") && self {
 		rows, err := s.pool.Query(ctx, `
 			SELECT take_id, timestamp, COALESCE(NULLIF(corrected_text, ''), NULLIF(polished_text, ''), raw_text), source_type
 			FROM voice_assets
 			WHERE user_id = $1 AND deleted_at IS NULL
+			  AND ($4 = '' OR project_id = $4)
 			  AND (raw_text ILIKE $2 OR polished_text ILIKE $2 OR COALESCE(corrected_text, '') ILIKE $2)
 			ORDER BY timestamp DESC LIMIT $3
-		`, userID, pattern, limit)
-		if err == nil {
-			for rows.Next() {
-				var takeID, txt, src string
-				var ts time.Time
-				if rows.Scan(&takeID, &ts, &txt, &src) == nil && strings.TrimSpace(txt) != "" {
-					out = append(out, RecallFact{
-						DocumentID: "take_" + takeID,
-						Text:       txt,
-						Type:       src,
-						OccurredAt: ts.UTC().Format(time.RFC3339),
-						Bank:       UserBankID(userID),
-					})
-				}
-			}
-			rows.Close()
+		`, userID, pattern, limit, projectID)
+		if err != nil {
+			return nil, err
 		}
-	}
-	if scope == "all" {
-		if s.collab != nil {
-			items, err := s.collab.ListItems(ctx, userID, collab.ListItemsQuery{
-				Scope:     "all",
-				ProjectID: projectID,
-				Query:     query,
-				Limit:     limit,
-			})
-			if err == nil {
-				for _, it := range items {
-					if memberUID != nil && it.OwnerID != *memberUID {
-						continue
-					}
-					out = append(out, RecallFact{
-						DocumentID: "item_" + it.ID,
-						Text:       fmt.Sprintf("[%s] %s: %s", it.ItemCode, it.Title, strings.TrimSpace(it.BodyMD)),
-						Type:       "item",
-						OccurredAt: it.UpdatedAt.UTC().Format(time.RFC3339),
-					})
-				}
+		for rows.Next() {
+			var takeID, txt, src string
+			var ts time.Time
+			if rows.Scan(&takeID, &ts, &txt, &src) == nil && strings.TrimSpace(txt) != "" {
+				out = append(out, RecallFact{
+					DocumentID: "take_" + takeID,
+					Text:       txt,
+					Type:       src,
+					OccurredAt: ts.UTC().Format(time.RFC3339),
+					Bank:       UserBankID(userID),
+				})
 			}
+		}
+		rows.Close()
+	}
+	if s.collab != nil {
+		items, err := s.collab.ListItems(ctx, userID, collab.ListItemsQuery{
+			Scope:     "all",
+			ProjectID: projectID,
+			Query:     query,
+			Limit:     limit,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, it := range items {
+			mine := it.OwnerID == userID
+			// Reached through a project bank or shared_items rather than the personal bank.
+			shared := it.ProjectID != nil || !mine
+			if (scope == "mine" && !mine) || (scope == "project" && !shared) {
+				continue
+			}
+			if memberUID != nil && it.OwnerID != *memberUID {
+				continue
+			}
+			out = append(out, RecallFact{
+				DocumentID: "item_" + it.ID,
+				Text:       fmt.Sprintf("[%s] %s: %s", it.ItemCode, it.Title, strings.TrimSpace(it.BodyMD)),
+				Type:       "item",
+				OccurredAt: it.UpdatedAt.UTC().Format(time.RFC3339),
+			})
 		}
 	}
 	if len(out) > limit {
