@@ -51,8 +51,10 @@ func New(reportSvc *reports.Service, logger *slog.Logger) *Scheduler {
 }
 
 // Tick runs one round as if the current time were now:
-//  1. refresh today's daily reports (not finalized);
-//  2. once now is at or past the finalize hour in the team timezone, finalize
+//  1. consume pending move / delete / change events (project banks let go of
+//     content that left them);
+//  2. refresh today's daily reports (not finalized);
+//  3. once now is at or past the finalize hour in the team timezone, finalize
 //     yesterday's reports, once per date.
 //
 // A failing step is logged and returned; later steps still run.
@@ -61,6 +63,10 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
 	defer s.mu.Unlock()
 
 	var errs []error
+	if _, err := s.reports.ProcessPendingEvents(ctx, ""); err != nil {
+		s.logger.Warn("consume project events failed", "err", err)
+		errs = append(errs, fmt.Errorf("project events: %w", err))
+	}
 	today := s.reports.DateOf(now)
 	if err := s.reports.GenerateDailyReport(ctx, today, false); err != nil {
 		s.logger.Warn("intraday daily report refresh failed", "date", today, "err", err)

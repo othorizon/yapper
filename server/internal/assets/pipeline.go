@@ -17,7 +17,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/blurt/team-server/internal/httpx"
+	"github.com/blurt/team-server/internal/projectevents"
 	"github.com/blurt/team-server/internal/storage"
+)
+
+// Errors returned by MoveToProject.
+var (
+	ErrTakeNotFound       = errors.New("take not found")
+	ErrProjectNotWritable = errors.New("project not writable")
 )
 
 // RetractHook is invoked asynchronously when a deleted or excluded voice asset was previously indexed into Hindsight.
@@ -144,6 +151,7 @@ type Pipeline struct {
 	mu           sync.RWMutex
 	retractHook  RetractHook
 	projectWrite ProjectWriteCheck
+	events       *projectevents.Recorder
 
 	asrCh    chan ASRArchiveEvent
 	polishCh chan PolishArchiveEvent
@@ -191,6 +199,19 @@ func (p *Pipeline) SetProjectAccess(fn ProjectWriteCheck) {
 	p.mu.Unlock()
 }
 
+// SetEventRecorder registers the recorder for move and delete events.
+func (p *Pipeline) SetEventRecorder(rec *projectevents.Recorder) {
+	p.mu.Lock()
+	p.events = rec
+	p.mu.Unlock()
+}
+
+func (p *Pipeline) recorder() *projectevents.Recorder {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.events
+}
+
 // writableProject returns projectID when userID can write there, else nil (Unassigned).
 func (p *Pipeline) writableProject(ctx context.Context, userID uuid.UUID, projectID string) *string {
 	projectID = strings.TrimSpace(projectID)
@@ -208,12 +229,15 @@ func (p *Pipeline) writableProject(ctx context.Context, userID uuid.UUID, projec
 
 // projectMergeSQL is the ON CONFLICT rule for a take's project: an event that
 // names a writable project ($n) files the take there while its project track has
-// not started yet; an event without one never takes the take out of its project.
+// not started yet and the speaker has not moved it; an event without one never
+// takes the take out of its project. Once moved, only another move changes it.
 func projectMergeSQL(n int) string {
 	return fmt.Sprintf(`
-			project_id = CASE WHEN $%[1]d::text IS NOT NULL AND voice_assets.project_memory_status IN ('unassigned', 'pending')
+			project_id = CASE WHEN $%[1]d::text IS NOT NULL AND voice_assets.project_moved_at IS NULL
+					AND voice_assets.project_memory_status IN ('unassigned', 'pending')
 				THEN $%[1]d::text ELSE voice_assets.project_id END,
-			project_memory_status = CASE WHEN $%[1]d::text IS NOT NULL AND voice_assets.project_memory_status IN ('unassigned', 'pending')
+			project_memory_status = CASE WHEN $%[1]d::text IS NOT NULL AND voice_assets.project_moved_at IS NULL
+					AND voice_assets.project_memory_status IN ('unassigned', 'pending')
 				THEN 'pending' ELSE voice_assets.project_memory_status END,`, n)
 }
 
@@ -531,13 +555,14 @@ func (p *Pipeline) DeleteByTakeID(ctx context.Context, userID uuid.UUID, takeID 
 	var audioFileID *string
 	var personalDocID, projectDocID string
 	var projectID *string
+	var takenAt time.Time
 	var deletedAt *time.Time
 
 	err := p.pool.QueryRow(ctx, `
-		SELECT audio_path, audio_file_id, personal_doc_id, project_id, project_doc_id, deleted_at
+		SELECT audio_path, audio_file_id, personal_doc_id, project_id, project_doc_id, timestamp, deleted_at
 		FROM voice_assets
 		WHERE take_id = $1 AND user_id = $2
-	`, takeID, userID).Scan(&audioPath, &audioFileID, &personalDocID, &projectID, &projectDocID, &deletedAt)
+	`, takeID, userID).Scan(&audioPath, &audioFileID, &personalDocID, &projectID, &projectDocID, &takenAt, &deletedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Idempotent delete: non-existent take_id succeeds cleanly.
 		return false, nil
@@ -594,6 +619,16 @@ func (p *Pipeline) DeleteByTakeID(ctx context.Context, userID uuid.UUID, takeID 
 		_, _ = tx.Exec(ctx, `DELETE FROM user_files WHERE object_key = $1 AND user_id = $2`, objectKey, userID)
 	}
 
+	// The project's bank lets go of the take in the next scheduler round.
+	if projectID != nil {
+		if err := p.recorder().Record(ctx, tx, projectevents.Event{
+			ProjectID: *projectID, SubjectType: projectevents.SubjectVoice, SubjectID: takeID,
+			EventType: projectevents.Delete, DocID: projectDocID, AffectedAt: takenAt,
+		}); err != nil {
+			return false, err
+		}
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
@@ -601,10 +636,81 @@ func (p *Pipeline) DeleteByTakeID(ctx context.Context, userID uuid.UUID, takeID 
 	if personalDocID != "" {
 		p.triggerRetract("user_"+userID.String(), personalDocID)
 	}
-	if projectID != nil && projectDocID != "" {
-		p.triggerRetract(projectBankID(*projectID), projectDocID)
-	}
 	return true, nil
+}
+
+// MoveToProject moves one of userID's takes into projectID, or to Unassigned when
+// projectID is nil or empty. Only the speaker can move a take; a project needs
+// write access, Unassigned is always allowed. The take starts its project track
+// over (pending in a project, unassigned otherwise) and the move is recorded as
+// move_out / move_in events: the old project's bank is cleared by the scheduler,
+// the new one gets the take through the episode filter.
+func (p *Pipeline) MoveToProject(ctx context.Context, userID uuid.UUID, takeID string, projectID *string) (*VoiceAsset, error) {
+	takeID = strings.TrimSpace(takeID)
+	var target *string
+	if projectID != nil && strings.TrimSpace(*projectID) != "" {
+		if target = p.writableProject(ctx, userID, *projectID); target == nil {
+			return nil, ErrProjectNotWritable
+		}
+	}
+
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var current *string
+	var docID string
+	var takenAt time.Time
+	err = tx.QueryRow(ctx, `
+		SELECT project_id, project_doc_id, timestamp FROM voice_assets
+		WHERE take_id = $1 AND user_id = $2 AND deleted_at IS NULL
+		FOR UPDATE
+	`, takeID, userID).Scan(&current, &docID, &takenAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrTakeNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if (current == nil && target == nil) || (current != nil && target != nil && *current == *target) {
+		_ = tx.Rollback(ctx)
+		return p.GetByTakeID(ctx, userID, takeID)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE voice_assets
+		SET project_id = $3::text,
+		    project_memory_status = CASE WHEN $3::text IS NULL THEN 'unassigned' ELSE 'pending' END,
+		    project_summary = '',
+		    project_doc_id = '',
+		    project_moved_at = now(),
+		    updated_at = now()
+		WHERE take_id = $1 AND user_id = $2
+	`, takeID, userID, target); err != nil {
+		return nil, err
+	}
+	var events []projectevents.Event
+	if current != nil {
+		events = append(events, projectevents.Event{
+			ProjectID: *current, SubjectType: projectevents.SubjectVoice, SubjectID: takeID,
+			EventType: projectevents.MoveOut, DocID: docID, AffectedAt: takenAt,
+		})
+	}
+	if target != nil {
+		events = append(events, projectevents.Event{
+			ProjectID: *target, SubjectType: projectevents.SubjectVoice, SubjectID: takeID,
+			EventType: projectevents.MoveIn, AffectedAt: takenAt,
+		})
+	}
+	if err := p.recorder().Record(ctx, tx, events...); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return p.GetByTakeID(ctx, userID, takeID)
 }
 
 // BatchDelete idempotently deletes multiple voice assets owned by userID.

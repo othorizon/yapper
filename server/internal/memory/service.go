@@ -76,8 +76,7 @@ type Service struct {
 }
 
 type itemSyncJob struct {
-	itemID        string
-	leftProjectID string
+	itemID string
 }
 
 // NewService constructs the memory service and optionally starts background workers.
@@ -144,13 +143,13 @@ func (s *Service) Stop() {
 }
 
 // EnqueueItemSync schedules an asynchronous Hindsight sync for one item: its owner's
-// bank, its project's bank and shared_items. leftProjectID is the project the item
-// just moved out of, whose bank must drop it ("" when it did not move).
-func (s *Service) EnqueueItemSync(itemID string, deleted bool, leftProjectID string) {
+// bank, its project's bank and shared_items. The bank of a project the item moved
+// out of is cleared by the scheduler from the recorded move_out event.
+func (s *Service) EnqueueItemSync(itemID string, deleted bool) {
 	if !s.Enabled() || strings.TrimSpace(itemID) == "" {
 		return
 	}
-	job := itemSyncJob{itemID: itemID, leftProjectID: leftProjectID}
+	job := itemSyncJob{itemID: itemID}
 	select {
 	case s.itemCh <- job:
 	default:
@@ -163,11 +162,6 @@ func (s *Service) EnqueueItemSync(itemID string, deleted bool, leftProjectID str
 }
 
 func (s *Service) runItemSync(ctx context.Context, job itemSyncJob) error {
-	if job.leftProjectID != "" {
-		if err := s.client.DeleteDocument(ctx, ProjectBankID(job.leftProjectID), "item_"+job.itemID); err != nil {
-			return err
-		}
-	}
 	return s.SyncItem(ctx, job.itemID)
 }
 
@@ -480,7 +474,8 @@ func (s *Service) processProjectEpisode(ctx context.Context, userID uuid.UUID, a
 		_, _ = s.pool.Exec(ctx, `
 			UPDATE voice_assets SET project_memory_status = 'filtered_non_work', updated_at = now()
 			WHERE take_id = ANY($1) AND user_id = $2 AND deleted_at IS NULL
-		`, noise, userID)
+			  AND project_id = $3 AND project_memory_status = 'pending'
+		`, noise, userID, projectID)
 	}
 	if len(candidates) == 0 {
 		return nil
@@ -530,7 +525,8 @@ func (s *Service) processProjectEpisode(ctx context.Context, userID uuid.UUID, a
 		_, _ = s.pool.Exec(ctx, `
 			UPDATE voice_assets SET project_memory_status = 'filtered_non_work', updated_at = now()
 			WHERE take_id = ANY($1) AND user_id = $2 AND deleted_at IS NULL
-		`, filteredTakes, userID)
+			  AND project_id = $3 AND project_memory_status = 'pending'
+		`, filteredTakes, userID, projectID)
 	}
 	if len(includedTakes) == 0 {
 		return nil
@@ -560,15 +556,25 @@ func (s *Service) processProjectEpisode(ctx context.Context, userID uuid.UUID, a
 		docID = ""
 	}
 
+	// A take moved or deleted while the filter ran keeps its new state; the
+	// episode document is then rebuilt from the takes that are still here.
+	stale := false
 	for _, takeID := range includedTakes {
-		_, _ = s.pool.Exec(ctx, `
+		tag, err := s.pool.Exec(ctx, `
 			UPDATE voice_assets
 			SET project_memory_status = 'included',
 			    project_summary = $3,
 			    project_doc_id = $4,
 			    updated_at = now()
 			WHERE take_id = $1 AND user_id = $2 AND deleted_at IS NULL
-		`, takeID, userID, summaryByTake[takeID], docID)
+			  AND project_id = $5 AND project_memory_status = 'pending'
+		`, takeID, userID, summaryByTake[takeID], docID, projectID)
+		if err == nil && tag.RowsAffected() == 0 {
+			stale = true
+		}
+	}
+	if stale && docID != "" {
+		return s.ReindexDoc(ctx, ProjectBankID(projectID), docID)
 	}
 	return nil
 }
@@ -627,10 +633,19 @@ Rules:
 }
 
 // RetractOrReindexDoc deletes a Hindsight document if no active voice_assets remain attached to it,
-// or re-upserts the remaining entries under the same deterministic document_id.
+// or re-upserts the remaining entries under the same deterministic document_id. Failures are logged.
 func (s *Service) RetractOrReindexDoc(ctx context.Context, bankID, docID string) {
+	if err := s.ReindexDoc(ctx, bankID, docID); err != nil {
+		s.logger.Warn("retract or reindex hindsight doc failed", "bank_id", bankID, "doc_id", docID, "err", err)
+	}
+}
+
+// ReindexDoc rebuilds one episode document of bankID (a project_<pid> or
+// user_<uid> bank) from the takes still attached to it, or deletes it when none
+// are left.
+func (s *Service) ReindexDoc(ctx context.Context, bankID, docID string) error {
 	if !s.Enabled() || strings.TrimSpace(bankID) == "" || strings.TrimSpace(docID) == "" {
-		return
+		return nil
 	}
 	if strings.HasPrefix(bankID, "project_") {
 		projectID := strings.TrimPrefix(bankID, "project_")
@@ -646,8 +661,7 @@ func (s *Service) RetractOrReindexDoc(ctx context.Context, bankID, docID string)
 			ORDER BY v.timestamp ASC
 		`, docID, projectID)
 		if err != nil {
-			s.logger.Warn("query remaining project doc rows failed", "bank_id", bankID, "doc_id", docID, "err", err)
-			return
+			return fmt.Errorf("query remaining project doc rows: %w", err)
 		}
 		defer rows.Close()
 
@@ -669,19 +683,18 @@ func (s *Service) RetractOrReindexDoc(ctx context.Context, bankID, docID string)
 			}
 			lines = append(lines, fmt.Sprintf("- [%s] %s", name, summary))
 		}
-		if len(lines) == 0 {
-			if err := s.client.DeleteDocument(ctx, bankID, docID); err != nil {
-				s.logger.Warn("delete project hindsight doc failed", "bank_id", bankID, "doc_id", docID, "err", err)
-			}
-			return
+		if err := rows.Err(); err != nil {
+			return err
 		}
-		_ = s.client.UpsertDocument(ctx, bankID, DocumentItem{
+		if len(lines) == 0 {
+			return s.client.DeleteDocument(ctx, bankID, docID)
+		}
+		return s.client.UpsertDocument(ctx, bankID, DocumentItem{
 			DocumentID: docID,
 			Content:    "工作动态：\n" + strings.Join(lines, "\n"),
 			Timestamp:  firstTS.UTC().Format(time.RFC3339),
 			Tags:       []string{"project:" + projectID, "author:" + authorID.String(), "source:" + sourceType},
 		})
-		return
 	}
 
 	// Personal bank re-index or delete
@@ -695,8 +708,7 @@ func (s *Service) RetractOrReindexDoc(ctx context.Context, bankID, docID string)
 		ORDER BY timestamp ASC
 	`, docID)
 	if err != nil {
-		s.logger.Warn("query remaining personal doc rows failed", "doc_id", docID, "err", err)
-		return
+		return fmt.Errorf("query remaining personal doc rows: %w", err)
 	}
 	defer rows.Close()
 
@@ -710,13 +722,13 @@ func (s *Service) RetractOrReindexDoc(ctx context.Context, bankID, docID string)
 			rem = append(rem, r)
 		}
 	}
-	if len(rem) == 0 {
-		if err := s.client.DeleteDocument(ctx, bankID, docID); err != nil {
-			s.logger.Warn("delete personal hindsight doc failed", "bank_id", bankID, "doc_id", docID, "err", err)
-		}
-		return
+	if err := rows.Err(); err != nil {
+		return err
 	}
-	_ = s.client.UpsertDocument(ctx, bankID, DocumentItem{
+	if len(rem) == 0 {
+		return s.client.DeleteDocument(ctx, bankID, docID)
+	}
+	return s.client.UpsertDocument(ctx, bankID, DocumentItem{
 		DocumentID: docID,
 		Content:    formatEpisodeContent("", rem),
 		Timestamp:  rem[0].Timestamp.UTC().Format(time.RFC3339),
@@ -732,7 +744,7 @@ func (s *Service) RetractOrReindexDoc(ctx context.Context, bankID, docID string)
 //     project's bank, so a direct share there adds no one.
 //
 // Deleted and discarded items are removed from all three. The bank of a project the
-// item moved out of is cleared by the caller (see EnqueueItemSync).
+// item moved out of is cleared by the scheduler (reports.ProcessPendingEvents).
 func (s *Service) SyncItem(ctx context.Context, itemID string) error {
 	if !s.Enabled() || strings.TrimSpace(itemID) == "" {
 		return nil
