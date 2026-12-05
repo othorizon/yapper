@@ -4249,14 +4249,16 @@ def cmd_note(a):
     if not a.no_server:
         r = _server_call({"cmd": "note", "wav": str(wav), "language": a.language, "model_id": a.model_id,
                           "vocab": vocab, "purpose": purpose, "no_download": bool(getattr(a, "no_download", False)),
-                          "take_id": getattr(a, "take_id", None), "source_type": getattr(a, "source_type", None)})
+                          "take_id": getattr(a, "take_id", None), "source_type": getattr(a, "source_type", None),
+                          "project_id": getattr(a, "project_id", None)})
         if r is not None:
             if not r.get("ok"):
                 raise Fail(r.get("error") or "server error", r.get("code") or "error")
             return emit({**r, "server": True})
     throttle("note")
     emit(NoteEngine().note(wav, a.language, a.model_id, vocab, purpose,
-                           take_id=getattr(a, "take_id", None), source_type=getattr(a, "source_type", None)))
+                           take_id=getattr(a, "take_id", None), source_type=getattr(a, "source_type", None),
+                           project_id=getattr(a, "project_id", None)))
 
 
 def voiceprint_verdict(wav: Path) -> dict:
@@ -5088,6 +5090,8 @@ def main():
     n.add_argument("--no-download", action="store_true", help="a model that isn't here is an error (model_missing), never a download")
     n.add_argument("--take-id", dest="take_id", help="optional take identifier for team voice asset archival")
     n.add_argument("--source-type", dest="source_type", help="optional source type (dictation | voice_memo) for team archival")
+    n.add_argument("--project-id", dest="project_id",
+                   help="optional Team Cloud project the take goes into (its current project when it started; none = Unassigned)")
     sv = sub.add_parser("serve")
     sv.add_argument("--preload", action="store_true", help="load the voice-note model now (e.g. when recording starts)")
     sv.add_argument("--model-id", dest="model_id", metavar="ID", help="preload this model instead")

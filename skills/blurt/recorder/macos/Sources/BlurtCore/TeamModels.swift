@@ -469,6 +469,8 @@ public struct TeamVoiceAsset: Codable, Equatable, Identifiable, Sendable {
     public let appBundle: String
     /// nil: Unassigned
     public let projectID: String?
+    /// its name ("" when Unassigned or the project is gone)
+    public let projectName: String
     public let projectMemoryStatus: String
     public let projectSummary: String?
     public let deletedAt: String?
@@ -489,6 +491,7 @@ public struct TeamVoiceAsset: Codable, Equatable, Identifiable, Sendable {
         case appName = "app_name"
         case appBundle = "app_bundle"
         case projectID = "project_id"
+        case projectName = "project_name"
         case projectMemoryStatus = "project_memory_status"
         case projectSummary = "project_summary"
         case deletedAt = "deleted_at"
@@ -512,6 +515,7 @@ public struct TeamVoiceAsset: Codable, Equatable, Identifiable, Sendable {
         appName = try c.decodeIfPresent(String.self, forKey: .appName) ?? ""
         appBundle = try c.decodeIfPresent(String.self, forKey: .appBundle) ?? ""
         projectID = try c.decodeIfPresent(String.self, forKey: .projectID)
+        projectName = try c.decodeIfPresent(String.self, forKey: .projectName) ?? ""
         projectMemoryStatus = try c.decodeIfPresent(String.self, forKey: .projectMemoryStatus) ?? "unassigned"
         projectSummary = try c.decodeIfPresent(String.self, forKey: .projectSummary)
         deletedAt = try c.decodeIfPresent(String.self, forKey: .deletedAt)

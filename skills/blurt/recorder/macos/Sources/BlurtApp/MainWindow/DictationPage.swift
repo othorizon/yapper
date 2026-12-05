@@ -2312,11 +2312,20 @@ struct DictationDetailView: View {
                 if let l = e.language { row(T("main.dictation.info.language"), Loc.locale.localizedString(forIdentifier: l) ?? l) }
                 if let t = x?.terms, !t.isEmpty { row(T("main.dictation.info.terms"), t.joined(separator: T("main.dictation.correct.sep"))) }
                 if let c = x?.context { row(T("main.dictation.info.context"), c) }
+                if TeamAuthStore.currentCredentials() != nil { row(T("main.dictation.info.project"), Self.projectText(e)) }
             }
             .font(.system(size: 12))
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(T("main.dictation.details"))
+    }
+
+    /// Where the dictation went on the team: its project (or Unassigned), and when the work filter left it out of the
+    /// project, that it isn't in the daily report (docs/design/hindsight-memory.md §3.2).
+    static func projectText(_ e: DictationEntry) -> String {
+        guard e.projectID != nil else { return T("team.projects.inbox") }
+        let name = e.projectName ?? T("team.projects.inbox")
+        return e.projectMemoryStatus == "filtered_non_work" ? name + " · " + T("main.dictation.info.not_in_report") : name
     }
 
     /// How long the text took after the key went up (DictationSpeedText): the wait as the row's value, a step up from

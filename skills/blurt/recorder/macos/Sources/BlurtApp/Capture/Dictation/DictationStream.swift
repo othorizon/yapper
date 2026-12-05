@@ -111,6 +111,9 @@ final class DictationStream {
         /// The take's front app, forwarded on cloud ASR & polish requests
         var appName: String? = nil
         var appBundle: String? = nil
+        /// The take's server project (ProjectStore.dictationProjectID at the key-down; nil = Unassigned), forwarded on
+        /// cloud ASR and in the finalize
+        var projectID: String? = nil
         /// polish once over the whole take at key-up instead of window by window (cloud polish with the second
         /// transcript: `second`)
         var polishAtKeyUp: Bool { second }
@@ -522,7 +525,7 @@ final class DictationStream {
                                    before: lock.locked { context }?.asrBefore ?? "",
                                    audioSeconds: Double(samples.count) / NoteVoice.rate,
                                    takeID: id, sourceType: "dictation",
-                                   appName: opt.appName, appBundle: opt.appBundle)
+                                   appName: opt.appName, appBundle: opt.appBundle, projectID: opt.projectID)
         if opt.voiceGate, verdict == nil, let sp = answer["speaker"] as? [String: Any] {
             judged(p, sp)
             samples = masked(samples, from: p.start)
@@ -602,7 +605,7 @@ final class DictationStream {
                                           audioSeconds: Double(samples.count) / NoteVoice.rate,
                                           voiceprint: opt.voiceGate && judgedAll ? false : nil,
                                           takeID: id, sourceType: "dictation",
-                                          appName: opt.appName, appBundle: opt.appBundle)
+                                          appName: opt.appName, appBundle: opt.appBundle, projectID: opt.projectID)
         w.asrSpan = (t0, CACurrentMediaTime())
         if opt.voiceGate, !judgedAll, let sp = answer["speaker"] as? [String: Any] { judged(w, sp) }
         if let s = second { hearSecond(w, masked(s, from: w.start)) }
@@ -630,7 +633,7 @@ final class DictationStream {
                                              before: lock.locked { context }?.asrBefore ?? "",
                                              audioSeconds: Double(b - a) / NoteVoice.rate, voiceprint: opt.voiceGate ? false : nil,
                                              takeID: id, sourceType: "dictation",
-                                             appName: opt.appName, appBundle: opt.appBundle)
+                                             appName: opt.appName, appBundle: opt.appBundle, projectID: opt.projectID)
                 try? FileManager.default.removeItem(at: mu)
                 w.loadMS += r["load_ms"] as? Int ?? 0
                 let t = (r["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -945,7 +948,7 @@ final class DictationStream {
                                          hint: ctx?.hint ?? "", app: ctx?.app ?? "", before: ctx?.asrBefore ?? "",
                                          audioSeconds: Double(samples.count) / NoteVoice.rate,
                                          takeID: self.id, sourceType: "dictation",
-                                         appName: self.opt.appName, appBundle: self.opt.appBundle)
+                                         appName: self.opt.appName, appBundle: self.opt.appBundle, projectID: self.opt.projectID)
                 try? FileManager.default.removeItem(at: url)
             }
             self.lock.locked { self.cloudAnswer = a; self.hearingWhole = false }
@@ -1192,7 +1195,7 @@ final class DictationStream {
                                           before: lock.locked { context }?.asrBefore ?? "",
                                           audioSeconds: DictationStream.seconds(of: wholeWav),
                                           takeID: id, sourceType: "dictation",
-                                          appName: opt.appName, appBundle: opt.appBundle)
+                                          appName: opt.appName, appBundle: opt.appBundle, projectID: opt.projectID)
             lock.locked { hearingWhole = false }
         }
         guard answer["ok"] as? Bool == true else {

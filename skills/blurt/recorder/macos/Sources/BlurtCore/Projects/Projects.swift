@@ -315,6 +315,17 @@ public final class ProjectStore {
     /// The current project when its folder can't be found (moved, renamed, deleted).
     public var missingCurrent: Project? { current.flatMap { $0.exists ? nil : $0 } }
 
+    /// The server project a dictation started now goes into (`X-Blurt-Project-Id`, finalize's `project_id`): the
+    /// current project when it is a cloud project this member can write to; nil (Unassigned) otherwise.
+    public var dictationProjectID: String? { Self.serverProjectID(current) }
+
+    /// `project` as the server knows it: a cloud project this member can write to. A read-only project, a local
+    /// folder project and none at all are Unassigned (nil).
+    public static func serverProjectID(_ project: Project?) -> String? {
+        guard let p = project, p.isCloud, p.canEdit, !p.id.isEmpty else { return nil }
+        return p.id
+    }
+
     public static func captureTarget(current: Project?, inbox: Project) -> Project {
         current.flatMap { filing(project: $0.id, exists: $0.exists) == .file ? $0 : nil } ?? inbox
     }
