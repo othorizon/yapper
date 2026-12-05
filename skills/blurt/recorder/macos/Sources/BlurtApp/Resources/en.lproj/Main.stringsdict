@@ -567,5 +567,21 @@
 			<string>Created %ld items</string>
 		</dict>
 	</dict>
+	<key>main.visibility.confirm.detail</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>%ld existing entry will be visible to more people.</string>
+			<key>other</key>
+			<string>%ld existing entries will be visible to more people.</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

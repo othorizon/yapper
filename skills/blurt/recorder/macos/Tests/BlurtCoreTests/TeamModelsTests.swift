@@ -23,6 +23,33 @@ final class TeamModelsTests: XCTestCase {
         XCTAssertFalse(TeamPermission.read.canManageShares)
     }
 
+    func testProjectVisibilityValuesMatchTheServer() {
+        XCTAssertEqual(ProjectVisibility.allCases.map(\.rawValue), ["public", "invite_only", "private"])
+        XCTAssertEqual(ProjectVisibility(rawValue: "invite_only"), .inviteOnly)
+        XCTAssertNil(ProjectVisibility(rawValue: "shared"))
+        XCTAssertTrue(ProjectVisibility.inviteOnly.usesInvitations)
+        XCTAssertFalse(ProjectVisibility.public.usesInvitations)
+        XCTAssertFalse(ProjectVisibility.private.usesInvitations)
+    }
+
+    func testVisibilityChangeReadsTheServersAnswer() throws {
+        let done = Data(#"{"ok":true,"project":{"id":"p1","visibility":"public"}}"#.utf8)
+        XCTAssertEqual(try TeamVisibilityChange.parse(status: 200, body: done), .changed)
+
+        let ask = Data(#"{"ok":false,"code":"confirm_required","error":"confirm required","affected":12}"#.utf8)
+        XCTAssertEqual(try TeamVisibilityChange.parse(status: 409, body: ask), .confirmRequired(affected: 12))
+
+        // Any other failure, including another 409, is an error with the server's message.
+        let conflict = Data(#"{"ok":false,"code":"version_conflict","error":"conflict"}"#.utf8)
+        XCTAssertThrowsError(try TeamVisibilityChange.parse(status: 409, body: conflict)) { err in
+            XCTAssertEqual(err as? TeamVisibilityChange.Failure, .init(status: 409, code: "version_conflict", message: "conflict"))
+        }
+        let denied = Data(#"{"ok":false,"code":"forbidden","error":"permission denied"}"#.utf8)
+        XCTAssertThrowsError(try TeamVisibilityChange.parse(status: 403, body: denied)) { err in
+            XCTAssertEqual(err as? TeamVisibilityChange.Failure, .init(status: 403, code: "forbidden", message: "permission denied"))
+        }
+    }
+
     func testDecodeTeamBootstrap() throws {
         let json = """
         {

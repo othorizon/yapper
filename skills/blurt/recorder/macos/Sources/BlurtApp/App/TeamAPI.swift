@@ -32,6 +32,18 @@ public enum TeamAPIError: Error, LocalizedError {
 /// Typed async HTTP client for Yapper Team Cloud Server (Projects, Items, 2-level ACL Shares, OSS Presign, Handoff, Cloud Organize, MCP Tokens).
 public enum TeamAPI {
     private static func request(method: String, path: String, body: [String: Any]? = nil, timeout: TimeInterval = 60) async throws -> Data {
+        let (status, data) = try await requestRaw(method: method, path: path, body: body, timeout: timeout)
+        guard (200...299).contains(status) else {
+            let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            let msg = obj["error"] as? String ?? "Request failed (HTTP \(status))"
+            let code = obj["code"] as? String ?? "server_error"
+            throw TeamAPIError.http(status: status, code: code, message: msg)
+        }
+        return data
+    }
+
+    /// The HTTP status and body of an authenticated request, whether or not it succeeded.
+    private static func requestRaw(method: String, path: String, body: [String: Any]? = nil, timeout: TimeInterval = 60) async throws -> (Int, Data) {
         let bodyData = try body.map { try JSONSerialization.data(withJSONObject: $0) }
         var creds = try await TeamAuthStore.shared.ensureFreshCredentials()
         for attempt in 0..<2 {
@@ -52,13 +64,7 @@ public enum TeamAPI {
                 creds = try await TeamAuthStore.shared.ensureFreshCredentials(force: true)
                 continue
             }
-            guard (200...299).contains(status) else {
-                let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-                let msg = obj["error"] as? String ?? "Request failed (HTTP \(status))"
-                let code = obj["code"] as? String ?? "server_error"
-                throw TeamAPIError.http(status: status, code: code, message: msg)
-            }
-            return data
+            return (status, data)
         }
         throw TeamAPIError.http(status: 401, code: "unauthorized", message: "Unauthorized")
     }
@@ -108,9 +114,10 @@ public enum TeamAPI {
         return try JSONDecoder().decode(ProjectsResp.self, from: data).projects
     }
 
-    public static func createProject(name: String, key: String = "", description: String = "") async throws -> TeamProject {
+    public static func createProject(name: String, key: String = "", description: String = "",
+                                     visibility: ProjectVisibility = .private) async throws -> TeamProject {
         let data = try await request(method: "POST", path: "/api/v1/projects", body: [
-            "name": name, "key": key, "description": description,
+            "name": name, "key": key, "description": description, "visibility": visibility.rawValue,
         ])
         return try JSONDecoder().decode(ProjectResp.self, from: data).project
     }
@@ -121,6 +128,14 @@ public enum TeamAPI {
         if let description { body["description"] = description }
         let data = try await request(method: "PATCH", path: "/api/v1/projects/\(projectID)", body: body)
         return try JSONDecoder().decode(ProjectResp.self, from: data).project
+    }
+
+    /// Owner only. Widening the visibility answers `.confirmRequired` until resent with `confirm`.
+    public static func setProjectVisibility(projectID: String, visibility: ProjectVisibility, confirm: Bool = false) async throws -> TeamVisibilityChange {
+        var body: [String: Any] = ["visibility": visibility.rawValue]
+        if confirm { body["confirm"] = true }
+        let (status, data) = try await requestRaw(method: "PATCH", path: "/api/v1/projects/\(projectID)", body: body)
+        return try TeamVisibilityChange.parse(status: status, body: data)
     }
 
     public static func deleteProject(projectID: String) async throws {

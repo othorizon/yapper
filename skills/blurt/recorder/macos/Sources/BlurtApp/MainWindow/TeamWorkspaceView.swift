@@ -134,6 +134,17 @@ struct TeamShareSheet: View {
     @State private var loading = true
     @State private var saving = false
     @State private var errorText: String?
+    /// A cloud project's visibility (nil for items); members only matter while invite-only.
+    @State private var visibility: ProjectVisibility?
+    /// A widening change waiting for the owner to confirm, with how many entries it would expose.
+    @State private var pendingVisibility: (to: ProjectVisibility, affected: Int)?
+
+    private var projectID: String? {
+        if case .project(let id, _) = target { return id }
+        return nil
+    }
+
+    private var showsMembers: Bool { projectID == nil || visibility == nil || visibility?.usesInvitations == true }
 
     private var availableMembers: [TeamMember] {
         let me = TeamAuthStore.shared.bootstrap?.user.id ?? ""
@@ -151,6 +162,25 @@ struct TeamShareSheet: View {
                     .truncationMode(.tail)
             }
 
+            if let current = visibility {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(T("team.visibility.title")).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                    Picker("", selection: Binding(get: { current }, set: { changeVisibility(to: $0) })) {
+                        ForEach(ProjectVisibility.allCases, id: \.self) { v in
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(T("team.visibility.\(v.rawValue)")).font(.system(size: 13))
+                                Text(T("team.visibility.\(v.rawValue).detail")).font(.system(size: 11)).foregroundStyle(.secondary)
+                            }
+                            .tag(v)
+                        }
+                    }
+                    .pickerStyle(.radioGroup)
+                    .labelsHidden()
+                    .disabled(saving || loading)
+                }
+            }
+
+            if showsMembers {
             HStack(spacing: 8) {
                 Picker("", selection: $selectedMemberID) {
                     Text(T("team.share.pick_member")).tag("")
@@ -183,7 +213,7 @@ struct TeamShareSheet: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if shares.isEmpty {
-                    Text(T("team.share.empty"))
+                    Text(projectID == nil ? T("team.share.empty") : T("team.share.no_invites"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -213,6 +243,7 @@ struct TeamShareSheet: View {
             }
             .frame(height: 170)
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.08)))
+            }
 
             if let err = errorText, !err.isEmpty {
                 Text(err)
@@ -232,9 +263,43 @@ struct TeamShareSheet: View {
         .padding(20)
         .frame(width: 440)
         .task { await loadInitial() }
+        .alert(T("team.visibility.confirm.title", target.title),
+               isPresented: Binding(get: { pendingVisibility != nil }, set: { if !$0 { pendingVisibility = nil } })) {
+            Button(T("action.cancel"), role: .cancel) { pendingVisibility = nil }
+            Button(T("team.visibility.confirm.change")) {
+                if let to = pendingVisibility?.to { changeVisibility(to: to, confirm: true) }
+                pendingVisibility = nil
+            }
+        } message: {
+            Text(TP("main.visibility.confirm.detail", pendingVisibility?.affected ?? 0))
+        }
+    }
+
+    private func changeVisibility(to newValue: ProjectVisibility, confirm: Bool = false) {
+        guard let id = projectID, newValue != visibility || confirm, !saving else { return }
+        saving = true
+        errorText = nil
+        Task {
+            defer { saving = false }
+            do {
+                switch try await TeamSyncStore.shared.setProjectVisibility(id: id, to: newValue, confirm: confirm) {
+                case .changed:
+                    visibility = newValue
+                case .confirmRequired(let affected) where affected == 0:
+                    if try await TeamSyncStore.shared.setProjectVisibility(id: id, to: newValue, confirm: true) == .changed {
+                        visibility = newValue
+                    }
+                case .confirmRequired(let affected):
+                    pendingVisibility = (newValue, affected)
+                }
+            } catch {
+                errorText = error.localizedDescription
+            }
+        }
     }
 
     private func loadInitial() async {
+        if let id = projectID { visibility = TeamSyncStore.shared.visibility(of: id) ?? .private }
         loading = true
         errorText = nil
         defer { loading = false }
@@ -308,6 +373,7 @@ struct NewProjectSheet: View {
     @State private var name = ""
     @State private var key = ""
     @State private var descriptionText = ""
+    @State private var visibility: ProjectVisibility = .private
     @State private var creating = false
     @State private var errorText: String?
     @FocusState private var nameFocused: Bool
@@ -385,6 +451,18 @@ struct NewProjectSheet: View {
                     .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
                     .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.12)))
                 }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(T("team.visibility.title")).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                    Picker("", selection: $visibility) {
+                        ForEach([ProjectVisibility.private, .inviteOnly, .public], id: \.self) { v in
+                            Text(T("team.visibility.\(v.rawValue)")).tag(v)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 160)
+                    Text(T("team.visibility.\(visibility.rawValue).detail")).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
             }
             .padding(.top, 14)
 
@@ -422,7 +500,8 @@ struct NewProjectSheet: View {
                 let created = try await TeamSyncStore.shared.createProject(
                     name: projectName,
                     key: projectKey,
-                    description: desc
+                    description: desc,
+                    visibility: visibility
                 )
                 creating = false
                 close(ProjectStore.shared.project(id: created.id))

@@ -94,8 +94,9 @@ final class ProjectsModel: ObservableObject {
             let who = p.ownerName.isEmpty ? perm : T("team.shared_by_perm", p.ownerName, perm)
             return p.key.isEmpty ? who : "\(p.key) · \(who)"
         }
-        if p.visibility == "shared" {
-            return p.key.isEmpty ? T("team.visibility.shared") : "\(p.key) · \(T("team.visibility.shared"))"
+        if p.isCloud, let v = ProjectVisibility(rawValue: p.visibility) {
+            let label = T("team.visibility.\(v.rawValue)")
+            return p.key.isEmpty ? label : "\(p.key) · \(label)"
         }
         return p.key
     }
