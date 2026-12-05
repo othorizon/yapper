@@ -241,7 +241,7 @@ func (s *Service) GenerateDailyReport(ctx context.Context, dateStr string, final
 		); err != nil {
 			continue
 		}
-		if projectID == nil || *projectID == "" || projVis != "shared" {
+		if projectID == nil || *projectID == "" || (projVis != "public" && projVis != "invite_only") {
 			// Private items / private projects are never placed into public team reports.
 			continue
 		}

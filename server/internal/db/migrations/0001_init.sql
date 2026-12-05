@@ -106,13 +106,15 @@ CREATE TABLE IF NOT EXISTS projects (
     key         TEXT NOT NULL,
     name        TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
-    visibility  TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'shared')),
+    -- Chosen by the owner. project_shares only take effect while invite_only.
+    visibility  TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('public', 'invite_only', 'private')),
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at  TIMESTAMPTZ
 );
 
 CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects (owner_id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_projects_public ON projects (id) WHERE deleted_at IS NULL AND visibility = 'public';
 
 CREATE TABLE IF NOT EXISTS project_shares (
     project_id     TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

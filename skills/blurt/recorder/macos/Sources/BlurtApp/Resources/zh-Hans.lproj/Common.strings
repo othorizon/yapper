@@ -144,7 +144,16 @@
 "team.share.empty" = "还没有共享给其他人。";
 "team.shared_by" = "来自 %@";
 "team.shared_by_perm" = "来自 %1$@ · %2$@";
-"team.visibility.shared" = "已共享";
+"team.share.no_invites" = "还没有邀请成员。";
+"team.visibility.title" = "可见性";
+"team.visibility.public" = "公开";
+"team.visibility.public.detail" = "团队所有成员都可以查看和编辑。";
+"team.visibility.invite_only" = "邀请制";
+"team.visibility.invite_only.detail" = "只有你邀请的成员可以查看。";
+"team.visibility.private" = "私有";
+"team.visibility.private.detail" = "只有你可以查看。";
+"team.visibility.confirm.title" = "要更改「%@」的可见性吗？";
+"team.visibility.confirm.change" = "更改";
 "team.sync.syncing" = "同步中…";
 "team.sync.syncing.tip" = "正在上传到云端。";
 "team.sync.failed" = "同步失败";

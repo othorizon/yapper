@@ -3,6 +3,7 @@ package collab
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -59,28 +60,82 @@ func MaxAccess(a, b AccessLevel) AccessLevel {
 	return b
 }
 
+// Project visibilities, chosen by the owner.
+const (
+	VisibilityPublic     = "public"      // every member reads and writes
+	VisibilityInviteOnly = "invite_only" // owner + project_shares (read / write)
+	VisibilityPrivate    = "private"     // owner only
+)
+
+// ValidVisibility reports whether v is one of the three project visibilities.
+func ValidVisibility(v string) bool {
+	return v == VisibilityPublic || v == VisibilityInviteOnly || v == VisibilityPrivate
+}
+
+// visibilityRank orders visibilities from narrowest to widest.
+func visibilityRank(v string) int {
+	switch v {
+	case VisibilityPublic:
+		return 2
+	case VisibilityInviteOnly:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// widensVisibility reports whether moving from one visibility to another lets more people see the project.
+func widensVisibility(from, to string) bool {
+	return visibilityRank(to) > visibilityRank(from)
+}
+
+// projectPermissionSQL is the member-side project access rule as a SQL expression
+// yielding 'owner' | 'write' | 'read' | 'none' for project alias p and user parameter
+// userParam (e.g. "$1"). It never looks at the user's team role: admins see everything
+// only through the admin console. When p is NULL (an item in Unassigned) it yields 'none'.
+// Keep in sync with resolveProjectPermission.
+func projectPermissionSQL(p, userParam string) string {
+	return fmt.Sprintf(`(CASE
+		WHEN %[1]s.owner_id = %[2]s THEN 'owner'
+		WHEN %[1]s.visibility = 'public' THEN 'write'
+		WHEN %[1]s.visibility = 'invite_only' THEN COALESCE(
+			(SELECT psx.permission FROM project_shares psx WHERE psx.project_id = %[1]s.id AND psx.target_user_id = %[2]s), 'none')
+		ELSE 'none'
+	END)`, p, userParam)
+}
+
+// resolveProjectPermission is the member-side project access rule:
+// owner → owner; public → write; invite_only → the invitation; private → none.
+func resolveProjectPermission(isOwner bool, visibility, invitation string) AccessLevel {
+	switch {
+	case isOwner:
+		return AccessOwner
+	case visibility == VisibilityPublic:
+		return AccessWrite
+	case visibility == VisibilityInviteOnly:
+		return parseSharePermission(invitation)
+	default:
+		return AccessNone
+	}
+}
+
 // ResolveProjectAccess determines userID's effective permission on projectID.
 func (s *Service) ResolveProjectAccess(ctx context.Context, userID uuid.UUID, projectID string) (AccessLevel, error) {
 	var ownerID uuid.UUID
-	err := s.pool.QueryRow(ctx, `SELECT owner_id FROM projects WHERE id = $1 AND deleted_at IS NULL`, projectID).Scan(&ownerID)
+	var visibility, invitation string
+	err := s.pool.QueryRow(ctx, `
+		SELECT p.owner_id, p.visibility, COALESCE(ps.permission, '')
+		FROM projects p
+		LEFT JOIN project_shares ps ON ps.project_id = p.id AND ps.target_user_id = $2
+		WHERE p.id = $1 AND p.deleted_at IS NULL
+	`, projectID, userID).Scan(&ownerID, &visibility, &invitation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AccessNone, ErrNotFound
 	}
 	if err != nil {
 		return AccessNone, err
 	}
-	if ownerID == userID {
-		return AccessOwner, nil
-	}
-	var perm string
-	err = s.pool.QueryRow(ctx, `SELECT permission FROM project_shares WHERE project_id = $1 AND target_user_id = $2`, projectID, userID).Scan(&perm)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return AccessNone, nil
-	}
-	if err != nil {
-		return AccessNone, err
-	}
-	return parseSharePermission(perm), nil
+	return resolveProjectPermission(ownerID == userID, visibility, invitation), nil
 }
 
 // ResolveItemAccess determines userID's effective permission on itemID using 2-level ACL:
@@ -146,15 +201,13 @@ func (s *Service) CanUserAccessSharedFile(ctx context.Context, userID uuid.UUID,
 	return false, rows.Err()
 }
 
-// ListAccessibleProjectIDs returns all non-deleted project IDs owned by or shared with userID.
+// ListAccessibleProjectIDs returns all non-deleted project IDs userID can read.
 func (s *Service) ListAccessibleProjectIDs(ctx context.Context, userID uuid.UUID) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT p.id
 		FROM projects p
 		WHERE p.deleted_at IS NULL
-		  AND (p.owner_id = $1 OR EXISTS (
-		      SELECT 1 FROM project_shares ps WHERE ps.project_id = p.id AND ps.target_user_id = $1
-		  ))
+		  AND `+projectPermissionSQL("p", "$1")+` <> 'none'
 	`, userID)
 	if err != nil {
 		return nil, err

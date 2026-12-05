@@ -779,9 +779,9 @@ func (s *Service) SyncItem(ctx context.Context, itemID string) error {
 		return err
 	}
 
-	// Team bank retains only shared projects or explicitly shared items.
+	// Team bank retains only projects other members can see (public / invite-only) or explicitly shared items.
 	var teamTags []string
-	if projectID != nil && *projectID != "" && projVis == "shared" {
+	if projectID != nil && *projectID != "" && (projVis == "public" || projVis == "invite_only") {
 		teamTags = []string{"project:" + *projectID, "author:" + ownerID.String(), "source:item"}
 	} else if itemVis == "shared" {
 		teamTags = []string{"item:" + itemID, "author:" + ownerID.String(), "source:item"}
@@ -835,7 +835,7 @@ func (s *Service) BackfillSharedItems(ctx context.Context) error {
 		FROM items i
 		LEFT JOIN projects p ON p.id = i.project_id
 		WHERE i.deleted_at IS NULL AND i.state <> 'discarded'
-		  AND (i.visibility = 'shared' OR COALESCE(p.visibility, '') = 'shared')
+		  AND (i.visibility = 'shared' OR COALESCE(p.visibility, '') IN ('public', 'invite_only'))
 		ORDER BY i.updated_at DESC
 		LIMIT 500
 	`)

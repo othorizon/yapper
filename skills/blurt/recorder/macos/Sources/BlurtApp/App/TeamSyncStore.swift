@@ -174,7 +174,7 @@ final class TeamSyncStore: ObservableObject {
 
     func isSharedByMe(project id: String) -> Bool {
         guard let p = projectsByID[id] else { return false }
-        return p.permission == .owner && p.visibility == "shared"
+        return p.permission == .owner && p.visibility != ProjectVisibility.private.rawValue
     }
 
     var activeSyncCount: Int {
@@ -852,10 +852,23 @@ final class TeamSyncStore: ObservableObject {
 
     // MARK: Cloud Project CRUD
 
-    func createProject(name: String, key: String = "", description: String = "") async throws -> TeamProject {
-        let p = try await TeamAPI.createProject(name: name, key: key, description: description)
+    func createProject(name: String, key: String = "", description: String = "",
+                       visibility: ProjectVisibility = .private) async throws -> TeamProject {
+        let p = try await TeamAPI.createProject(name: name, key: key, description: description, visibility: visibility)
         try await pullProjectsNow()
         return p
+    }
+
+    /// Changes who can see a cloud project; refreshes the project list once it changed.
+    func setProjectVisibility(id: String, to visibility: ProjectVisibility, confirm: Bool = false) async throws -> TeamVisibilityChange {
+        let result = try await TeamAPI.setProjectVisibility(projectID: id, visibility: visibility, confirm: confirm)
+        if result == .changed { try await pullProjectsNow() }
+        return result
+    }
+
+    func visibility(of projectID: String) -> ProjectVisibility? {
+        let raw = projectsByID[projectID]?.visibility ?? ProjectStore.shared.project(id: projectID)?.visibility
+        return raw.flatMap(ProjectVisibility.init(rawValue:))
     }
 
     func renameProject(id: String, to name: String) async throws {

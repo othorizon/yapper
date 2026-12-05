@@ -923,7 +923,7 @@ function ProjectsPane({ onToast }: { onToast: (m: string) => void }) {
               icon="folder"
               glyph={<ProjectGlyph id={p.id} size={16} />}
               title={p.name}
-              detail={[p.key, p.permission && p.permission !== 'owner' ? t('main.sidebar.shared_projects') : null].filter(Boolean).join(' · ')}
+              detail={[p.key, p.cloud && p.visibility ? t(`team.visibility.${p.visibility}`) : null].filter(Boolean).join(' · ')}
             >
               <button className="link st-more" aria-label={S('agents.more.named', p.name)} onClick={(e) => setMenuAt({ entries: rowMenu(p), at: { x: 0, y: 0, anchor: e.currentTarget } })}>
                 <Icon name="more" size={14} />

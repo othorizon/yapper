@@ -68,6 +68,9 @@ export interface BootstrapData {
   };
 }
 
+/** Who can see a project, chosen by its owner. Invitations only count while invite_only. */
+export type ProjectVisibility = 'public' | 'invite_only' | 'private';
+
 export interface ProjectRow {
   id: string;
   owner_id: string;
@@ -75,7 +78,7 @@ export interface ProjectRow {
   key: string;
   name: string;
   description: string;
-  visibility: 'private' | 'shared';
+  visibility: ProjectVisibility;
   permission: 'owner' | 'write' | 'read';
   open_items: number;
 }
@@ -248,6 +251,29 @@ export function buildQueryString(params?: Record<string, string | number | undef
   return str ? `?${str}` : '';
 }
 
+/** An HTTP error from the team server, keeping its code and body. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: string,
+    readonly body: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+/**
+ * When a project change would let more people see existing content, the server answers
+ * 409 confirm_required with the number of entries affected. Returns that number, or null.
+ */
+export function confirmRequiredCount(err: unknown): number | null {
+  if (!(err instanceof ApiError) || err.code !== 'confirm_required') return null;
+  const n = Number(err.body.affected);
+  return Number.isFinite(n) ? n : 0;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: 'include',
@@ -259,7 +285,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+    throw new ApiError(data.error || `HTTP ${res.status}`, res.status, String(data.code ?? ''), data);
   }
   return data as T;
 }
@@ -276,10 +302,19 @@ export const api = {
   teamMembers: () => request<{ members: TeamMember[] }>('/api/v1/team/members'),
 
   listProjects: () => request<{ projects: ProjectRow[] }>('/api/v1/projects'),
-  createProject: (name: string, key: string, description: string) =>
+  createProject: (name: string, key: string, description: string, visibility: ProjectVisibility = 'private') =>
     request<{ project: ProjectRow }>('/api/v1/projects', {
       method: 'POST',
-      body: JSON.stringify({ name, key, description }),
+      body: JSON.stringify({ name, key, description, visibility }),
+    }),
+  /** Owner only. Widening the visibility throws until resent with confirm: true (see confirmRequiredCount). */
+  updateProject: (
+    id: string,
+    patch: { name?: string; description?: string; visibility?: ProjectVisibility; confirm?: boolean },
+  ) =>
+    request<{ project: ProjectRow }>(`/api/v1/projects/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
     }),
   listProjectShares: (id: string) => request<{ shares: ShareEntry[] }>(`/api/v1/projects/${id}/shares`),
   upsertProjectShare: (id: string, target_user_id: string, permission: 'read' | 'write') =>

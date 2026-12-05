@@ -793,14 +793,14 @@
 "main.error.oss_missing_files" = "部分文件在本机和云端都找不到。";
 "main.error.oss_paused" = "云存储设置已更改。请重试。";
 
-"main.sidebar.shared_projects" = "共享项目";
+"main.sidebar.shared_projects" = "其他成员的项目";
 "main.sidebar.new_project.tip" = "新建项目（⇧⌘N）";
 "main.empty.shared" = "还没有共享给你的事项";
 "main.empty.shared.detail" = "团队成员共享给你的事项会显示在这里。";
-"main.empty.shared_project.detail" = "此共享项目中的事项会显示在这里。";
+"main.empty.shared_project.detail" = "此项目中的事项会显示在这里。";
 "main.keys.new_project" = "新建项目";
 "main.new_project.title" = "新建项目";
-"main.new_project.subtitle" = "项目中的事项会同步到团队云存储，也可以共享给成员。";
+"main.new_project.subtitle" = "项目中的事项会同步到团队云存储。";
 "main.new_project.key_hint" = "可选 · 用在事项编号里";
 "main.new_project.key_placeholder" = "自动生成";
 "main.new_project.create" = "创建";

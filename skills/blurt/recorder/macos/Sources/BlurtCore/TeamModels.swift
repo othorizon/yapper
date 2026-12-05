@@ -129,6 +129,45 @@ public struct TeamMember: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// Who can see a cloud project, chosen by its owner. Invitations only count while invite-only.
+public enum ProjectVisibility: String, CaseIterable, Codable, Sendable {
+    case `public`
+    case inviteOnly = "invite_only"
+    case `private`
+
+    /// Whether the project's member list (invitations) decides who can see it.
+    public var usesInvitations: Bool { self == .inviteOnly }
+}
+
+/// The server's answer to `PATCH /api/v1/projects/{id}` with a new visibility. Widening it
+/// (more people could see existing entries) answers 409 `confirm_required` with the number
+/// affected until the owner resends with `confirm: true`.
+public enum TeamVisibilityChange: Equatable, Sendable {
+    case changed
+    case confirmRequired(affected: Int)
+
+    /// Any other non-2xx answer.
+    public struct Failure: Error, Equatable, LocalizedError {
+        public let status: Int
+        public let code: String
+        public let message: String
+        public init(status: Int, code: String, message: String) {
+            self.status = status; self.code = code; self.message = message
+        }
+        public var errorDescription: String? { message }
+    }
+
+    public static func parse(status: Int, body: Data) throws -> TeamVisibilityChange {
+        if (200...299).contains(status) { return .changed }
+        let obj = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+        let code = obj["code"] as? String ?? "server_error"
+        if status == 409 && code == "confirm_required" {
+            return .confirmRequired(affected: (obj["affected"] as? NSNumber)?.intValue ?? 0)
+        }
+        throw Failure(status: status, code: code, message: obj["error"] as? String ?? "Request failed (HTTP \(status))")
+    }
+}
+
 public struct TeamProject: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let ownerID: String
@@ -136,7 +175,7 @@ public struct TeamProject: Codable, Equatable, Identifiable, Sendable {
     public let key: String
     public let name: String
     public let description: String
-    public let visibility: String
+    public let visibility: String // "public" | "invite_only" | "private"
     public let permission: TeamPermission
     public let openItems: Int
 

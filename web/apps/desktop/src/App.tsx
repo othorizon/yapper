@@ -218,7 +218,7 @@ export default function App() {
   const [teamSession, setTeamSession] = useState<TeamSessionStatus | null>(null);
   const [teamSync, setTeamSync] = useState<TeamSyncSnapshot>(EMPTY_SYNC_SNAPSHOT);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
-  const [shareTarget, setShareTarget] = useState<{ kind: 'project' | 'item'; id: string; title: string } | null>(null);
+  const [shareTarget, setShareTarget] = useState<{ kind: 'project' | 'item'; id: string; title: string; visibility?: ProjectRow['visibility'] } | null>(null);
   const [deleteProjectTarget, setDeleteProjectTarget] = useState<ProjectRow | null>(null);
   const onboardingChecked = useRef(false);
   useEffect(() => {
@@ -1246,7 +1246,7 @@ export default function App() {
     return tidy([
       { label: cur ? t('main.project.use_none') : t('main.project.use'), icon: <ScopeGlyph size={13} />, tip: t('main.project.use.tip'), run: () => useProject(cur ? null : p.id) },
       { label: p.pinned ? t('main.project.unpin') : t('main.project.pin'), icon: <PinGlyph size={13} off={p.pinned} />, run: () => saveProject(p.id, { pinned: !p.pinned }) },
-      isOwner && { label: t('main.menu.share'), icon: <Icon name="cloud" size={14} />, run: () => setShareTarget({ kind: 'project', id: p.id, title: p.name }) },
+      isOwner && { label: t('main.menu.share'), icon: <Icon name="cloud" size={14} />, run: () => setShareTarget({ kind: 'project', id: p.id, title: p.name, visibility: p.cloud ? p.visibility ?? 'private' : undefined }) },
       isOwner && { label: t('main.project.rename'), icon: <Icon name="pencil" size={14} />, keys: 'F2', run: () => setRenamingProject(p.id) },
       isOwner && { label: t('main.project.settings'), icon: <Icon name="sliders" size={14} />, keys: 'Ctrl+I', run: () => setSettingsFor(p) },
       isOwner && { kind: 'separator' },
@@ -2317,6 +2317,7 @@ export default function App() {
           kind={shareTarget.kind}
           id={shareTarget.id}
           title={shareTarget.title}
+          visibility={shareTarget.visibility}
           currentUserId={teamSession?.bootstrap?.user.id}
           onClose={() => setShareTarget(null)}
           onChanged={() => void teamApi.syncNow().catch(() => {})}

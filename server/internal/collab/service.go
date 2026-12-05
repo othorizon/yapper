@@ -60,7 +60,7 @@ type Project struct {
 	Key         string    `json:"key"`
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
-	Visibility  string    `json:"visibility"` // "private" | "shared"
+	Visibility  string    `json:"visibility"` // "public" | "invite_only" | "private"
 	Permission  string    `json:"permission"` // "owner" | "write" | "read"
 	OpenItems   int       `json:"open_items"`
 	CreatedAt   time.Time `json:"created_at"`
@@ -107,7 +107,7 @@ type Item struct {
 // ItemChangeHook is notified asynchronously when an item is created, updated, deleted, or its visibility changes.
 type ItemChangeHook func(itemID string, deleted bool)
 
-// ProjectChangeHook is notified asynchronously when a project's sharing visibility changes.
+// ProjectChangeHook is notified asynchronously when who can see a project changes (visibility or invitations).
 type ProjectChangeHook func(projectID string)
 
 // Service manages cloud projects, items, and two-level ACL sharing.
@@ -156,14 +156,15 @@ func (s *Service) notifyProject(projectID string) {
 	}
 }
 
-// CreateProjectInput creates a private cloud project.
+// CreateProjectInput creates a cloud project; Visibility defaults to private.
 type CreateProjectInput struct {
 	Name        string `json:"name"`
 	Key         string `json:"key"`
 	Description string `json:"description"`
+	Visibility  string `json:"visibility,omitempty"` // "public" | "invite_only" | "private"
 }
 
-// CreateProject creates a new private project owned by userID.
+// CreateProject creates a new project owned by userID with the chosen visibility (private by default).
 func (s *Service) CreateProject(ctx context.Context, userID uuid.UUID, in CreateProjectInput) (*Project, error) {
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
@@ -176,13 +177,20 @@ func (s *Service) CreateProject(ctx context.Context, userID uuid.UUID, in Create
 	if !keyRe.MatchString(key) || key == "IN" {
 		return nil, fmt.Errorf("%w: project key must match [A-Z][A-Z0-9]{1,4} and not be IN", ErrInvalidInput)
 	}
+	visibility := strings.TrimSpace(in.Visibility)
+	if visibility == "" {
+		visibility = VisibilityPrivate
+	}
+	if !ValidVisibility(visibility) {
+		return nil, fmt.Errorf("%w: visibility must be public, invite_only or private", ErrInvalidInput)
+	}
 	id := httpx.NewULID()
 	var p Project
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO projects (id, owner_id, key, name, description, visibility)
-		VALUES ($1, $2, $3, $4, $5, 'private')
+		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id, owner_id, key, name, description, visibility, created_at, updated_at
-	`, id, userID, key, name, strings.TrimSpace(in.Description)).Scan(
+	`, id, userID, key, name, strings.TrimSpace(in.Description), visibility).Scan(
 		&p.ID, &p.OwnerID, &p.Key, &p.Name, &p.Description, &p.Visibility, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
@@ -192,19 +200,22 @@ func (s *Service) CreateProject(ctx context.Context, userID uuid.UUID, in Create
 	return &p, nil
 }
 
-// ListProjects returns all projects owned by or shared with userID.
+// ListProjects returns all projects userID can read: their own, every public project,
+// and invite-only projects they were invited to.
 func (s *Service) ListProjects(ctx context.Context, userID uuid.UUID) ([]Project, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT p.id, p.owner_id, u.display_name, p.key, p.name, p.description, p.visibility,
-		       CASE WHEN p.owner_id = $1 THEN 'owner' ELSE COALESCE(ps.permission, 'none') END AS perm,
-		       (SELECT count(*) FROM items i WHERE i.project_id = p.id AND i.deleted_at IS NULL AND i.state NOT IN ('done','wontfix','discarded')) AS open_items,
-		       p.created_at, p.updated_at
-		FROM projects p
-		JOIN users u ON u.id = p.owner_id
-		LEFT JOIN project_shares ps ON ps.project_id = p.id AND ps.target_user_id = $1
-		WHERE p.deleted_at IS NULL
-		  AND (p.owner_id = $1 OR ps.target_user_id = $1)
-		ORDER BY (p.owner_id = $1) DESC, p.updated_at DESC
+		SELECT id, owner_id, owner_name, key, name, description, visibility, perm, open_items, created_at, updated_at
+		FROM (
+		  SELECT p.id, p.owner_id, u.display_name AS owner_name, p.key, p.name, p.description, p.visibility,
+		         `+projectPermissionSQL("p", "$1")+` AS perm,
+		         (SELECT count(*) FROM items i WHERE i.project_id = p.id AND i.deleted_at IS NULL AND i.state NOT IN ('done','wontfix','discarded')) AS open_items,
+		         p.created_at, p.updated_at
+		  FROM projects p
+		  JOIN users u ON u.id = p.owner_id
+		  WHERE p.deleted_at IS NULL
+		) visible
+		WHERE perm <> 'none'
+		ORDER BY (owner_id = $1) DESC, updated_at DESC
 	`, userID)
 	if err != nil {
 		return nil, err
@@ -224,13 +235,26 @@ func (s *Service) ListProjects(ctx context.Context, userID uuid.UUID) ([]Project
 	return out, rows.Err()
 }
 
-// UpdateProjectInput updates project metadata (owner only).
+// ConfirmRequiredError is returned when a change would let more people see a
+// project's existing content and the caller has not confirmed it yet.
+type ConfirmRequiredError struct {
+	Affected int // entries in the project that more people would see
+}
+
+func (e *ConfirmRequiredError) Error() string {
+	return fmt.Sprintf("confirm required: %d existing entries will be visible to more people", e.Affected)
+}
+
+// UpdateProjectInput updates project settings (owner only). Widening the visibility
+// needs Confirm; without it UpdateProject returns *ConfirmRequiredError and changes nothing.
 type UpdateProjectInput struct {
 	Name        *string `json:"name,omitempty"`
 	Description *string `json:"description,omitempty"`
+	Visibility  *string `json:"visibility,omitempty"` // "public" | "invite_only" | "private"
+	Confirm     bool    `json:"confirm,omitempty"`
 }
 
-// UpdateProject updates a project's name or description (owner only).
+// UpdateProject updates a project's name, description or visibility (owner only).
 func (s *Service) UpdateProject(ctx context.Context, userID uuid.UUID, projectID string, in UpdateProjectInput) (*Project, error) {
 	acc, err := s.ResolveProjectAccess(ctx, userID, projectID)
 	if err != nil {
@@ -239,22 +263,70 @@ func (s *Service) UpdateProject(ctx context.Context, userID uuid.UUID, projectID
 	if !acc.IsOwner() {
 		return nil, ErrForbidden
 	}
+	if in.Visibility != nil {
+		v := strings.TrimSpace(*in.Visibility)
+		if !ValidVisibility(v) {
+			return nil, fmt.Errorf("%w: visibility must be public, invite_only or private", ErrInvalidInput)
+		}
+		in.Visibility = &v
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var current string
+	if err := tx.QueryRow(ctx, `SELECT visibility FROM projects WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, projectID).Scan(&current); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	visibilityChanged := in.Visibility != nil && *in.Visibility != current
+	if visibilityChanged && widensVisibility(current, *in.Visibility) && !in.Confirm {
+		n, err := countProjectContent(ctx, tx, projectID)
+		if err != nil {
+			return nil, err
+		}
+		return nil, &ConfirmRequiredError{Affected: n}
+	}
+
 	var p Project
-	err = s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		UPDATE projects
 		SET name = COALESCE($2, name),
 		    description = COALESCE($3, description),
+		    visibility = COALESCE($4, visibility),
 		    updated_at = now()
 		WHERE id = $1 AND deleted_at IS NULL
 		RETURNING id, owner_id, key, name, description, visibility, created_at, updated_at
-	`, projectID, in.Name, in.Description).Scan(
+	`, projectID, in.Name, in.Description, in.Visibility).Scan(
 		&p.ID, &p.OwnerID, &p.Key, &p.Name, &p.Description, &p.Visibility, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
 	p.Permission = AccessOwner.String()
+	if visibilityChanged {
+		s.notifyProject(projectID)
+	}
 	return &p, nil
+}
+
+// countProjectContent counts the entries a project holds that its readers can see:
+// items and daily reports. (Dictations and project notes join this count once they
+// belong to projects.)
+func countProjectContent(ctx context.Context, q pgx.Tx, projectID string) (int, error) {
+	var n int
+	err := q.QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM items WHERE project_id = $1 AND deleted_at IS NULL)
+		     + (SELECT count(*) FROM daily_reports WHERE project_id = $1)
+	`, projectID).Scan(&n)
+	return n, err
 }
 
 // DeleteProject soft-deletes a project (owner only), moving its items to Unassigned (project_id = NULL) and ending project shares.
@@ -284,7 +356,8 @@ func (s *Service) DeleteProject(ctx context.Context, userID uuid.UUID, projectID
 	return tx.Commit(ctx)
 }
 
-// UpsertProjectShare grants or updates a member's read/write share on a project (owner only).
+// UpsertProjectShare invites a member to a project as a viewer (read) or editor (write), owner only.
+// The invitation is kept whatever the visibility, but only takes effect while the project is invite_only.
 func (s *Service) UpsertProjectShare(ctx context.Context, ownerID uuid.UUID, projectID string, targetUserID uuid.UUID, permission string) error {
 	if permission != "read" && permission != "write" {
 		return fmt.Errorf("%w: permission must be read or write", ErrInvalidInput)
@@ -312,7 +385,7 @@ func (s *Service) UpsertProjectShare(ctx context.Context, ownerID uuid.UUID, pro
 	`, projectID, targetUserID, permission, ownerID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE projects SET visibility = 'shared', updated_at = now() WHERE id = $1`, projectID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE projects SET updated_at = now() WHERE id = $1`, projectID); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -322,7 +395,7 @@ func (s *Service) UpsertProjectShare(ctx context.Context, ownerID uuid.UUID, pro
 	return nil
 }
 
-// RemoveProjectShare revokes a member's share on a project and reverts visibility to private if no shares remain.
+// RemoveProjectShare revokes a member's invitation to a project. Visibility is left as the owner set it.
 func (s *Service) RemoveProjectShare(ctx context.Context, ownerID uuid.UUID, projectID string, targetUserID uuid.UUID) error {
 	acc, err := s.ResolveProjectAccess(ctx, ownerID, projectID)
 	if err != nil {
@@ -340,11 +413,7 @@ func (s *Service) RemoveProjectShare(ctx context.Context, ownerID uuid.UUID, pro
 	if _, err := tx.Exec(ctx, `DELETE FROM project_shares WHERE project_id = $1 AND target_user_id = $2`, projectID, targetUserID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE projects SET visibility = CASE WHEN EXISTS(SELECT 1 FROM project_shares WHERE project_id = $1) THEN 'shared' ELSE 'private' END,
-		       updated_at = now()
-		WHERE id = $1
-	`, projectID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE projects SET updated_at = now() WHERE id = $1`, projectID); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -489,9 +558,9 @@ func (s *Service) ListItems(ctx context.Context, userID uuid.UUID, q ListItemsQu
 	case "mine":
 		conds = append(conds, `i.owner_id = $1`)
 	case "shared":
-		conds = append(conds, `i.owner_id <> $1 AND (ish.target_user_id = $1 OR ps.target_user_id = $1 OR p.owner_id = $1)`)
+		conds = append(conds, `i.owner_id <> $1 AND (ish.target_user_id = $1 OR pa.perm <> 'none')`)
 	default:
-		conds = append(conds, `(i.owner_id = $1 OR ish.target_user_id = $1 OR ps.target_user_id = $1 OR p.owner_id = $1)`)
+		conds = append(conds, `(i.owner_id = $1 OR ish.target_user_id = $1 OR pa.perm <> 'none')`)
 	}
 
 	if q.ProjectID == "inbox" {
@@ -522,8 +591,8 @@ func (s *Service) ListItems(ctx context.Context, userID uuid.UUID, q ListItemsQu
 		       i.owner_id, u.display_name, i.item_code, i.visibility,
 		       CASE
 		         WHEN i.owner_id = $1 THEN 'owner'
-		         WHEN ish.permission = 'write' OR ps.permission = 'write' OR p.owner_id = $1 THEN 'write'
-		         WHEN ish.permission = 'read' OR ps.permission = 'read' THEN 'read'
+		         WHEN ish.permission = 'write' OR pa.perm IN ('write', 'owner') THEN 'write'
+		         WHEN ish.permission = 'read' OR pa.perm = 'read' THEN 'read'
 		         ELSE 'none'
 		       END AS perm,
 		       i.kind, i.state, i.title, i.body_md, i.quote, i.severity,
@@ -531,12 +600,12 @@ func (s *Service) ListItems(ctx context.Context, userID uuid.UUID, q ListItemsQu
 		FROM items i
 		JOIN users u ON u.id = i.owner_id
 		LEFT JOIN projects p ON p.id = i.project_id AND p.deleted_at IS NULL
-		LEFT JOIN project_shares ps ON ps.project_id = i.project_id AND ps.target_user_id = $1
+		LEFT JOIN LATERAL (SELECT %s AS perm) pa ON true
 		LEFT JOIN item_shares ish ON ish.item_id = i.id AND ish.target_user_id = $1
 		WHERE %s
 		ORDER BY i.updated_at DESC
 		LIMIT $%d
-	`, strings.Join(conds, " AND "), len(args))
+	`, projectPermissionSQL("p", "$1"), strings.Join(conds, " AND "), len(args))
 
 	rows, err := s.pool.Query(ctx, sqlQuery, args...)
 	if err != nil {

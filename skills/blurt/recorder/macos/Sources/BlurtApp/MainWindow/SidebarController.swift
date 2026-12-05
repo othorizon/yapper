@@ -249,8 +249,8 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             if p.isSharedWithMe {
                 let perm = p.canEdit ? T("team.perm.write") : T("team.perm.read")
                 tipParts.append(p.ownerName.isEmpty ? perm : T("team.shared_by_perm", p.ownerName, perm))
-            } else if p.visibility == "shared" {
-                tipParts.append(T("team.visibility.shared"))
+            } else if p.isCloud, let v = ProjectVisibility(rawValue: p.visibility) {
+                tipParts.append(T("team.visibility.\(v.rawValue)"))
             }
             n.tip = tipParts.joined(separator: "\n")
             n.dimmed = !p.registered || !p.exists
