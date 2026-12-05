@@ -33,6 +33,30 @@ impl From<ApiError> for String {
 }
 
 pub async fn request(method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, ApiError> {
+    let (status, out) = request_raw(method, path, body).await?;
+    if !(200..300).contains(&status) {
+        return Err(api_error_from(status, &out));
+    }
+    Ok(out)
+}
+
+fn api_error_from(status: u16, out: &Value) -> ApiError {
+    let message = out["error"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("Request failed (HTTP {status})"));
+    let code = out["code"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("server_error")
+        .to_string();
+    ApiError { status, code, message }
+}
+
+/// Sends an authenticated request and returns the HTTP status with the JSON body,
+/// whether or not the status is a success. Network and sign-in failures are errors.
+async fn request_raw(method: reqwest::Method, path: &str, body: Option<Value>) -> Result<(u16, Value), ApiError> {
     let mut creds = team_auth::ensure_access_token().await.map_err(|m| ApiError {
         status: 401,
         code: "not_signed_in".into(),
@@ -62,24 +86,7 @@ pub async fn request(method: reqwest::Method, path: &str, body: Option<Value>) -
         }
         let text = resp.text().await.unwrap_or_default();
         let out: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
-        if !status.is_success() {
-            let msg = out["error"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .unwrap_or_else(|| format!("Request failed (HTTP {})", status.as_u16()));
-            let code = out["code"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("server_error")
-                .to_string();
-            return Err(ApiError {
-                status: status.as_u16(),
-                code,
-                message: msg,
-            });
-        }
-        return Ok(out);
+        return Ok((status.as_u16(), out));
     }
 
     Err(ApiError {
@@ -105,11 +112,11 @@ pub async fn list_projects() -> Result<Vec<Value>, ApiError> {
     Ok(out["projects"].as_array().cloned().unwrap_or_default())
 }
 
-pub async fn create_project(name: &str, key: &str, description: &str) -> Result<Value, ApiError> {
+pub async fn create_project(name: &str, key: &str, description: &str, visibility: &str) -> Result<Value, ApiError> {
     let out = request(
         reqwest::Method::POST,
         "/api/v1/projects",
-        Some(json!({ "name": name, "key": key, "description": description })),
+        Some(json!({ "name": name, "key": key, "description": description, "visibility": visibility })),
     )
     .await?;
     Ok(out["project"].clone())
@@ -125,6 +132,38 @@ pub async fn update_project(id: &str, name: Option<&str>, description: Option<&s
     }
     let out = request(reqwest::Method::PATCH, &format!("/api/v1/projects/{id}"), Some(Value::Object(body))).await?;
     Ok(out["project"].clone())
+}
+
+/// Result of asking the server to change a project's visibility.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VisibilityChange {
+    /// Changed; the updated project.
+    Changed(Value),
+    /// The change would let more people see `affected` existing entries; resend with confirm.
+    ConfirmRequired { affected: i64 },
+}
+
+/// Reads the server's answer to a visibility PATCH (owner only; widening needs `confirm`).
+pub fn visibility_change_from(status: u16, out: &Value) -> Result<VisibilityChange, ApiError> {
+    if (200..300).contains(&status) {
+        return Ok(VisibilityChange::Changed(out["project"].clone()));
+    }
+    if status == 409 && out["code"].as_str() == Some("confirm_required") {
+        return Ok(VisibilityChange::ConfirmRequired {
+            affected: out["affected"].as_i64().unwrap_or(0),
+        });
+    }
+    Err(api_error_from(status, out))
+}
+
+/// Sets a project's visibility: "public" | "invite_only" | "private".
+pub async fn set_project_visibility(id: &str, visibility: &str, confirm: bool) -> Result<VisibilityChange, ApiError> {
+    let mut body = json!({ "visibility": visibility });
+    if confirm {
+        body["confirm"] = json!(true);
+    }
+    let (status, out) = request_raw(reqwest::Method::PATCH, &format!("/api/v1/projects/{id}"), Some(body)).await?;
+    visibility_change_from(status, &out)
 }
 
 pub async fn delete_project(id: &str) -> Result<(), ApiError> {
@@ -524,11 +563,21 @@ pub async fn team_projects_list() -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn team_projects_create(name: String, key: Option<String>, description: Option<String>) -> Result<Value, String> {
+pub async fn team_projects_create(
+    name: String,
+    key: Option<String>,
+    description: Option<String>,
+    visibility: Option<String>,
+) -> Result<Value, String> {
     team_req(
         reqwest::Method::POST,
         "/api/v1/projects",
-        Some(json!({ "name": name, "key": key.unwrap_or_default(), "description": description.unwrap_or_default() })),
+        Some(json!({
+            "name": name,
+            "key": key.unwrap_or_default(),
+            "description": description.unwrap_or_default(),
+            "visibility": visibility.unwrap_or_else(|| "private".into()),
+        })),
     )
     .await
 }
@@ -772,4 +821,29 @@ pub async fn team_voice_set_visibility(take_id: String, team_eligible: bool) -> 
     voice_asset_set_visibility(&take_id, team_eligible)
         .await
         .map_err(|e| e.message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visibility_change_reads_the_servers_answer() {
+        let done = visibility_change_from(200, &json!({ "ok": true, "project": { "id": "p1", "visibility": "public" } })).unwrap();
+        assert_eq!(done, VisibilityChange::Changed(json!({ "id": "p1", "visibility": "public" })));
+
+        let ask = visibility_change_from(
+            409,
+            &json!({ "ok": false, "code": "confirm_required", "error": "confirm required", "affected": 12 }),
+        )
+        .unwrap();
+        assert_eq!(ask, VisibilityChange::ConfirmRequired { affected: 12 });
+
+        let denied = visibility_change_from(403, &json!({ "ok": false, "code": "forbidden", "error": "permission denied" })).unwrap_err();
+        assert_eq!((denied.status, denied.code.as_str(), denied.message.as_str()), (403, "forbidden", "permission denied"));
+
+        // Another 409 is an error, not a confirmation.
+        let conflict = visibility_change_from(409, &json!({ "code": "version_conflict", "error": "conflict" })).unwrap_err();
+        assert_eq!(conflict.code, "version_conflict");
+    }
 }

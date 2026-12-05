@@ -2876,6 +2876,39 @@ tr.conflict td:first-child {
   font-weight: 500;
   font-size: 13px;
 }
+.team-visibility {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.team-visibility-head {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted, #666);
+}
+.team-visibility-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+.team-visibility-row > span {
+  display: flex;
+  flex-direction: column;
+}
+.team-visibility-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.14));
+}
+.team-visibility-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
 .team-share-meta,
 .team-muted {
   font-size: 12px;

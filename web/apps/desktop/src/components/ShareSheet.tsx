@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react';
-import { t } from '../i18n';
-import { teamApi, type TeamMember, type TeamShare } from '../team';
+import { plural, t } from '../i18n';
+import { teamApi, type ProjectVisibility, type TeamMember, type TeamShare } from '../team';
+
+const VISIBILITIES: ProjectVisibility[] = ['public', 'invite_only', 'private'];
 
 export function ShareSheet({
   kind,
   id,
   title,
+  visibility: initialVisibility,
   currentUserId,
   onClose,
   onChanged,
@@ -13,10 +16,15 @@ export function ShareSheet({
   kind: 'project' | 'item';
   id: string;
   title: string;
+  /** A cloud project's visibility; the owner can change it here. Members only matter while invite_only. */
+  visibility?: ProjectVisibility;
   currentUserId?: string;
   onClose: () => void;
   onChanged?: () => void;
 }) {
+  const [visibility, setVisibility] = useState<ProjectVisibility | undefined>(initialVisibility);
+  // A widening change waiting for the owner to confirm, with how many entries it would expose.
+  const [pendingVisibility, setPendingVisibility] = useState<{ to: ProjectVisibility; affected: number } | null>(null);
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [shares, setShares] = useState<TeamShare[]>([]);
   const [pickMember, setPickMember] = useState('');
@@ -72,6 +80,27 @@ export function ShareSheet({
     }
   }
 
+  async function changeVisibility(to: ProjectVisibility, confirm = false) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const r = await teamApi.setCloudProjectVisibility(id, to, confirm);
+      if (r.confirm_required) {
+        if (r.affected > 0) setPendingVisibility({ to, affected: r.affected });
+        else await teamApi.setCloudProjectVisibility(id, to, true).then(() => setVisibility(to));
+      } else {
+        setVisibility(r.project.visibility ?? to);
+        setPendingVisibility(null);
+      }
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function removeShare(targetUserId: string) {
     if (busy) return;
     setBusy(true);
@@ -101,6 +130,50 @@ export function ShareSheet({
           </h2>
         </div>
 
+        {kind === 'project' && visibility && (
+          <div className="team-visibility" role="radiogroup" aria-label={t('team.visibility.title')} data-testid="project-visibility">
+            <div className="team-visibility-head">{t('team.visibility.title')}</div>
+            {VISIBILITIES.map((v) => (
+              <label key={v} className="team-visibility-row">
+                <input
+                  type="radio"
+                  name="project-visibility"
+                  checked={visibility === v}
+                  disabled={busy || pendingVisibility !== null}
+                  onChange={() => void changeVisibility(v)}
+                  data-testid={`visibility-${v}`}
+                />
+                <span>
+                  <span className="team-share-name">{t(`team.visibility.${v}`)}</span>
+                  <span className="team-share-meta">{t(`team.visibility.${v}.detail`)}</span>
+                </span>
+              </label>
+            ))}
+            {pendingVisibility && (
+              <div className="team-visibility-confirm" role="alertdialog" data-testid="visibility-confirm">
+                <div className="team-share-name">{t('team.visibility.confirm.title', { a: title })}</div>
+                <div className="team-share-meta">{plural('team.visibility.confirm.detail', pendingVisibility.affected)}</div>
+                <div className="team-visibility-actions">
+                  <button type="button" disabled={busy} onClick={() => setPendingVisibility(null)}>
+                    {t('action.cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy}
+                    onClick={() => void changeVisibility(pendingVisibility.to, true)}
+                    data-testid="visibility-confirm-btn"
+                  >
+                    {t('team.visibility.confirm.change')}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {(kind === 'item' || !visibility || visibility === 'invite_only') && (
+        <>
         <div className="team-share-add">
           <select
             value={pickMember}
@@ -141,7 +214,7 @@ export function ShareSheet({
           {loading ? (
             <div className="team-muted">{t('settings.account.user.loading')}</div>
           ) : shares.length === 0 ? (
-            <div className="team-muted">{t('team.share.private')}</div>
+            <div className="team-muted">{kind === 'project' ? t('team.share.no_invites') : t('team.share.private')}</div>
           ) : (
             shares.map((s) => (
               <div key={s.target_user_id} className="team-share-row">
@@ -162,6 +235,8 @@ export function ShareSheet({
             ))
           )}
         </div>
+        </>
+        )}
 
         <div className="mw-sheet-foot">
           <button type="button" onClick={onClose} data-testid="share-close-btn">
