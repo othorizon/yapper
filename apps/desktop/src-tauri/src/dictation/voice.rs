@@ -255,6 +255,8 @@ pub fn run(app: &AppHandle, session: &Path, project: Option<&str>, hold: bool) -
 
     let runner = app.state::<AppState>().runner();
     let team_cloud = super::cloud::team_managed();
+    // the server project the note's words go into: the note's project at its start (None = Unassigned)
+    let server_project = project.and_then(|p| crate::projects::Registry::load().server_project_id(p));
     // the model loads while the user talks (local/BYOK mode only; Team Cloud calls the proxy directly)
     if !team_cloud {
         let runner = runner.clone();
@@ -494,6 +496,7 @@ pub fn run(app: &AppHandle, session: &Path, project: Option<&str>, hold: bool) -
         }
         let ctx = super::team_asr::Context {
             take_id: Some(tag.clone()),
+            project_id: server_project.clone(),
             ..Default::default()
         };
         if let Ok(t) = super::team_asr::transcribe(&wav, Some("voice_memo"), &ctx, None) {
@@ -544,7 +547,7 @@ pub fn run(app: &AppHandle, session: &Path, project: Option<&str>, hold: bool) -
             }
         }
     }
-    let (said, raw) = structure_with(&runner, &said, structured, Some(&tag));
+    let (said, raw) = structure_with(&runner, &said, structured, Some(&tag), server_project.as_deref());
     write_line(session, n, &file, duration, project);
     clear();
     End::Filed(n, file, Some(said).filter(|s| !s.is_empty()), raw)
@@ -552,7 +555,7 @@ pub fn run(app: &AppHandle, session: &Path, project: Option<&str>, hold: bool) -
 
 /// Structured: polish's structuring pass over the note's words → (the card's note, the transcript when they differ).
 pub fn structure(runner: &crate::scripts::Runner, said: &str, structured: bool) -> (String, Option<String>) {
-    structure_with(runner, said, structured, None)
+    structure_with(runner, said, structured, None, None)
 }
 
 fn structure_with(
@@ -560,11 +563,12 @@ fn structure_with(
     said: &str,
     structured: bool,
     take_id: Option<&str>,
+    project_id: Option<&str>,
 ) -> (String, Option<String>) {
     if !structured || said.trim().is_empty() {
         return (said.to_string(), None);
     }
-    let p = super::engine::polish_text_with(runner, said, None, true, false, take_id, Some("voice_memo"));
+    let p = super::engine::polish_text_with(runner, said, None, true, false, take_id, Some("voice_memo"), project_id);
     let s = p.polished.filter(|_| !p.fell_back);
     voice_rules::structure_keep(said, s.as_deref())
 }
@@ -599,16 +603,19 @@ pub fn unpark(app: &AppHandle, session: &Path, n: u32, file: &str, parked: &Path
     let duration = std::fs::metadata(&wav).map_or(0.0, |m| m.len().saturating_sub(44) as f64 / (2.0 * SR as f64));
     let runner = app.state::<AppState>().runner();
     let team_cloud = super::cloud::team_managed();
+    // the server project the note's words go into: the note's project at its start (None = Unassigned)
+    let server_project = project.and_then(|p| crate::projects::Registry::load().server_project_id(p));
     let said = if team_cloud {
         let ctx = super::team_asr::Context {
             take_id: Some(format!("v-unpark-{n:03}")),
+            project_id: server_project.clone(),
             ..Default::default()
         };
         super::team_asr::transcribe(&wav, Some("voice_memo"), &ctx, None).unwrap_or_default()
     } else {
         super::engine::recognise(&runner, &wav, "", None).unwrap_or_default()
     };
-    let (said, raw) = structure_with(&runner, said.trim(), structured, Some(&format!("v-unpark-{n:03}")));
+    let (said, raw) = structure_with(&runner, said.trim(), structured, Some(&format!("v-unpark-{n:03}")), server_project.as_deref());
     write_line(session, n, file, duration, project);
     Some((Some(said).filter(|s| !s.is_empty()), raw))
 }

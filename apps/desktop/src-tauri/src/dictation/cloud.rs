@@ -335,9 +335,9 @@ pub fn payload_with_meta(
     Some(v)
 }
 
-/// Attaches the take's front app (`app_name`, `app_bundle`) to a Team Cloud polish payload
-/// so `polish_cloud.py` forwards them as `X-Blurt-App-*` headers.
-pub fn attach_app_meta(v: &mut Value, app_name: &str, app_bundle: &str) {
+/// Attaches the take's front app (`app_name`, `app_bundle`) and server project (`project_id`, None = Unassigned) to a
+/// Team Cloud polish payload so `polish_cloud.py` forwards them as `X-Blurt-App-*` / `X-Blurt-Project-Id` headers.
+pub fn attach_app_meta(v: &mut Value, app_name: &str, app_bundle: &str, project_id: Option<&str>) {
     if v["provider"] != json!("team") {
         return;
     }
@@ -346,6 +346,9 @@ pub fn attach_app_meta(v: &mut Value, app_name: &str, app_bundle: &str) {
     }
     if !app_bundle.trim().is_empty() {
         v["app_bundle"] = json!(app_bundle.trim());
+    }
+    if let Some(pid) = project_id.map(str::trim).filter(|p| !p.is_empty()) {
+        v["project_id"] = json!(pid);
     }
 }
 
