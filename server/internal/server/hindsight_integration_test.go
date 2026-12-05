@@ -473,9 +473,13 @@ func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
 	}
 
 	// 6. Daily report generation, finalization, HTTP query & MCP get_team_daily_report
+	// The dictations and items above landed today; run the scheduler round at 02:30
+	// tomorrow (team timezone) so it finalizes today's report, instead of waiting.
 	today := app.Reports.TodayDate()
-	if err := app.Reports.GenerateDailyReport(ctx, today, true); err != nil {
-		t.Fatalf("GenerateDailyReport failed: %v", err)
+	shanghai, _ := time.LoadLocation("Asia/Shanghai")
+	todayStart, _ := time.ParseInLocation("2006-01-02", today, shanghai)
+	if err := app.Scheduler.Tick(ctx, todayStart.AddDate(0, 0, 1).Add(150*time.Minute)); err != nil {
+		t.Fatalf("scheduler Tick failed: %v", err)
 	}
 	if !mockHS.HasDoc(memory.TeamBankID, "daily_report:"+today) {
 		t.Fatalf("expected finalized daily report doc in Hindsight")
