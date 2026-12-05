@@ -19,7 +19,8 @@ COPY --from=web-builder /src/web/apps/admin/dist ./internal/webui/dist
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/blurt-server ./cmd/blurt-server
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata && rm -rf /var/lib/apt/lists/*
+COPY --from=go-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=go-builder /usr/share/zoneinfo /usr/share/zoneinfo
 COPY --from=go-builder /out/blurt-server /usr/local/bin/blurt-server
 COPY LICENSE NOTICE /usr/share/doc/yapper/
 EXPOSE 8080
