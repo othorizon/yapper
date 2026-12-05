@@ -252,8 +252,11 @@ func isTrivialNoise(text string) bool {
 	return false
 }
 
-// ProcessPendingEpisodes groups pending voice_assets by user into time-window episodes
-// and ingests the personal track plus, for takes filed in a project, filtered work content.
+// ProcessPendingEpisodes ingests pending dictations on two independent tracks:
+// the personal track cuts episodes per member and writes the full text to the
+// member's own bank; the project track cuts episodes per (member, project) and
+// writes only the work filter's output to that project's bank. Unassigned takes
+// only ever take the personal track.
 // When forceFlush is true (used in tests), windows are sealed immediately regardless of idle time.
 func (s *Service) ProcessPendingEpisodes(ctx context.Context, forceFlush bool) error {
 	rows, err := s.pool.Query(ctx, `
@@ -271,8 +274,14 @@ func (s *Service) ProcessPendingEpisodes(ctx context.Context, forceFlush bool) e
 	}
 	defer rows.Close()
 
-	byUser := make(map[uuid.UUID][]pendingAssetRow)
+	type projectTrack struct {
+		userID    uuid.UUID
+		projectID string
+	}
+	personal := make(map[uuid.UUID][]pendingAssetRow)
 	userOrder := make([]uuid.UUID, 0)
+	project := make(map[projectTrack][]pendingAssetRow)
+	trackOrder := make([]projectTrack, 0)
 	for rows.Next() {
 		var r pendingAssetRow
 		if err := rows.Scan(
@@ -281,21 +290,50 @@ func (s *Service) ProcessPendingEpisodes(ctx context.Context, forceFlush bool) e
 		); err != nil {
 			return err
 		}
-		if _, exists := byUser[r.UserID]; !exists {
-			userOrder = append(userOrder, r.UserID)
+		if r.PersonalMemoryStatus == "pending" {
+			if _, exists := personal[r.UserID]; !exists {
+				userOrder = append(userOrder, r.UserID)
+			}
+			personal[r.UserID] = append(personal[r.UserID], r)
 		}
-		byUser[r.UserID] = append(byUser[r.UserID], r)
+		if r.ProjectID != nil && *r.ProjectID != "" && r.ProjectMemoryStatus == "pending" {
+			k := projectTrack{userID: r.UserID, projectID: *r.ProjectID}
+			if _, exists := project[k]; !exists {
+				trackOrder = append(trackOrder, k)
+			}
+			project[k] = append(project[k], r)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
 
 	now := time.Now().UTC()
+	authors := make(map[uuid.UUID]string)
+	author := func(uid uuid.UUID) string {
+		if name, ok := authors[uid]; ok {
+			return name
+		}
+		var display, email string
+		_ = s.pool.QueryRow(ctx, `SELECT display_name, email FROM users WHERE id = $1`, uid).Scan(&display, &email)
+		name := strings.TrimSpace(display)
+		if name == "" {
+			name = email
+		}
+		authors[uid] = name
+		return name
+	}
 	for _, uid := range userOrder {
-		episodes := s.groupEpisodes(byUser[uid], now, forceFlush)
-		for _, ep := range episodes {
-			if err := s.processOneEpisode(ctx, uid, ep); err != nil {
-				s.logger.Warn("episode processing failed", "user_id", uid, "count", len(ep), "err", err)
+		for _, ep := range s.groupEpisodes(personal[uid], now, forceFlush) {
+			if err := s.processPersonalEpisode(ctx, uid, author(uid), ep); err != nil {
+				s.logger.Warn("personal episode failed", "user_id", uid, "count", len(ep), "err", err)
+			}
+		}
+	}
+	for _, k := range trackOrder {
+		for _, ep := range s.groupEpisodes(project[k], now, forceFlush) {
+			if err := s.processProjectEpisode(ctx, k.userID, author(k.userID), k.projectID, ep); err != nil {
+				s.logger.Warn("project episode failed", "user_id", k.userID, "project_id", k.projectID, "count", len(ep), "err", err)
 			}
 		}
 	}
@@ -340,27 +378,11 @@ func (s *Service) groupEpisodes(items []pendingAssetRow, now time.Time, forceFlu
 	return sealed
 }
 
-func (s *Service) processOneEpisode(ctx context.Context, userID uuid.UUID, ep []pendingAssetRow) error {
-	if len(ep) == 0 {
-		return nil
-	}
-	episodeID := httpx.NewULID()
-
-	// Load user info.
-	var userDisplay, userEmail string
-	_ = s.pool.QueryRow(ctx, `SELECT display_name, email FROM users WHERE id = $1`, userID).Scan(&userDisplay, &userEmail)
-	authorLabel := strings.TrimSpace(userDisplay)
-	if authorLabel == "" {
-		authorLabel = userEmail
-	}
-
-	// 1. Personal track
+// processPersonalEpisode writes one member episode, full text, to the member's own bank.
+func (s *Service) processPersonalEpisode(ctx context.Context, userID uuid.UUID, authorLabel string, ep []pendingAssetRow) error {
 	personalRows := make([]pendingAssetRow, 0, len(ep))
 	personalSkipped := make([]string, 0)
 	for _, r := range ep {
-		if r.PersonalMemoryStatus != "pending" {
-			continue
-		}
 		if isTrivialNoise(r.effectiveText()) {
 			personalSkipped = append(personalSkipped, r.TakeID)
 			continue
@@ -373,68 +395,58 @@ func (s *Service) processOneEpisode(ctx context.Context, userID uuid.UUID, ep []
 			WHERE take_id = ANY($1) AND user_id = $2
 		`, personalSkipped, userID)
 	}
-	if len(personalRows) > 0 && s.Enabled() {
-		docID := "ep_user_" + episodeID
-		content := formatEpisodeContent(authorLabel, personalRows)
-		tags := collectEpisodePersonalTags(personalRows)
-		if err := s.client.UpsertDocument(ctx, UserBankID(userID), DocumentItem{
-			DocumentID: docID,
-			Content:    content,
-			Timestamp:  personalRows[0].Timestamp.UTC().Format(time.RFC3339),
-			Tags:       tags,
-			Metadata: map[string]any{
-				"user_id": userID.String(),
-				"count":   len(personalRows),
-			},
-		}); err != nil {
-			return fmt.Errorf("upsert personal episode: %w", err)
-		}
-		ids := make([]string, 0, len(personalRows))
-		for _, r := range personalRows {
-			ids = append(ids, r.TakeID)
-		}
-		_, _ = s.pool.Exec(ctx, `
-			UPDATE voice_assets
-			SET personal_memory_status = 'indexed',
-			    personal_doc_id = $3,
-			    memory_status = 'indexed',
-			    updated_at = now()
-			WHERE take_id = ANY($1) AND user_id = $2 AND deleted_at IS NULL
-		`, ids, userID, docID)
+	if len(personalRows) == 0 || !s.Enabled() {
+		return nil
 	}
-
-	// 2. Project track: takes filed in a project go through the light work filter
-	//    into that project's bank. Unassigned takes never leave the personal bank.
-	byProject := make(map[string][]pendingAssetRow)
-	projectOrder := make([]string, 0)
-	for _, r := range ep {
-		if r.ProjectID == nil || *r.ProjectID == "" || r.ProjectMemoryStatus != "pending" {
-			continue
-		}
-		if isTrivialNoise(r.effectiveText()) {
-			_, _ = s.pool.Exec(ctx, `
-				UPDATE voice_assets SET project_memory_status = 'filtered_non_work', updated_at = now()
-				WHERE take_id = $1 AND user_id = $2
-			`, r.TakeID, userID)
-			continue
-		}
-		pid := *r.ProjectID
-		if _, ok := byProject[pid]; !ok {
-			projectOrder = append(projectOrder, pid)
-		}
-		byProject[pid] = append(byProject[pid], r)
+	docID := "ep_user_" + httpx.NewULID()
+	if err := s.client.UpsertDocument(ctx, UserBankID(userID), DocumentItem{
+		DocumentID: docID,
+		Content:    formatEpisodeContent(authorLabel, personalRows),
+		Timestamp:  personalRows[0].Timestamp.UTC().Format(time.RFC3339),
+		Tags:       collectEpisodePersonalTags(personalRows),
+		Metadata: map[string]any{
+			"user_id": userID.String(),
+			"count":   len(personalRows),
+		},
+	}); err != nil {
+		return fmt.Errorf("upsert personal episode: %w", err)
 	}
-	for _, pid := range projectOrder {
-		if err := s.processProjectEpisode(ctx, userID, authorLabel, pid, byProject[pid]); err != nil {
-			return err
-		}
+	ids := make([]string, 0, len(personalRows))
+	for _, r := range personalRows {
+		ids = append(ids, r.TakeID)
 	}
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE voice_assets
+		SET personal_memory_status = 'indexed',
+		    personal_doc_id = $3,
+		    memory_status = 'indexed',
+		    updated_at = now()
+		WHERE take_id = ANY($1) AND user_id = $2 AND deleted_at IS NULL
+	`, ids, userID, docID)
 	return nil
 }
 
 // processProjectEpisode filters one (member, project) episode and writes the kept
 // work content to the project bank.
-func (s *Service) processProjectEpisode(ctx context.Context, userID uuid.UUID, authorLabel, projectID string, candidates []pendingAssetRow) error {
+func (s *Service) processProjectEpisode(ctx context.Context, userID uuid.UUID, authorLabel, projectID string, ep []pendingAssetRow) error {
+	candidates := make([]pendingAssetRow, 0, len(ep))
+	noise := make([]string, 0)
+	for _, r := range ep {
+		if isTrivialNoise(r.effectiveText()) {
+			noise = append(noise, r.TakeID)
+			continue
+		}
+		candidates = append(candidates, r)
+	}
+	if len(noise) > 0 {
+		_, _ = s.pool.Exec(ctx, `
+			UPDATE voice_assets SET project_memory_status = 'filtered_non_work', updated_at = now()
+			WHERE take_id = ANY($1) AND user_id = $2 AND deleted_at IS NULL
+		`, noise, userID)
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
 	extracted, err := s.extractWorkSignals(ctx, authorLabel, candidates)
 	if err != nil {
 		// If provider is not configured, keep pending until configured instead of marking failed permanently.
@@ -547,14 +559,16 @@ func (s *Service) extractWorkSignals(ctx context.Context, author string, rows []
 	messages := []map[string]string{
 		{
 			"role": "system",
-			"content": `You are a privacy-first enterprise work signal extractor for Yapper Team Cloud.
-Given chronological speech snippets from one team member, return strict JSON:
-{"work_items":[{"take_id":"...","summary":"concise objective third-person work fact"}],"vocab":[{"term":"ProperNoun","sounds_like":["misheard"]}]}
+			"content": `You filter one team member's dictations before they enter a project's shared memory in Yapper Team Cloud.
+The member filed these snippets into a project; teammates will read what you keep (in daily reports and project memory), never the original text.
+Return strict JSON:
+{"work_items":[{"take_id":"...","summary":"the work content of this snippet"}],"vocab":[{"term":"ProperNoun","sounds_like":["misheard"]}]}
 Rules:
-1. STRICT PRIVACY FILTER: Discard personal chats, family/life matters, complaints, salary/HR, passwords/secrets, and casual small talk. Omit such take_ids from work_items.
-2. Only include objective engineering, product, project progress, technical decisions, bug investigation findings, or planned work tasks in work_items. Write concise third-person summaries in the same language as the input.
-3. In vocab, extract only domain-specific proper nouns, technical names, service/project names, or acronyms (2-30 chars, max 3 English words, no generic everyday words).
-4. Return ONLY valid JSON.`,
+1. PRIVACY FILTER: leave out snippets that are clearly personal chat, family or life matters, venting, salary or HR matters, or passwords, keys and other secrets. Omit their take_ids from work_items. Inside a work snippet, drop such details and keep the rest.
+2. KEEP THE WORK CONTEXT: do not compress a work snippet into a headline. Keep item codes such as [PROJ-12], ticket, PR, commit, branch and module names, the symptom or finding, who or what it responds to, and any decision or conclusion. Only remove filler words and false starts. Write in the third person and in the same language as the snippet.
+3. Do not add causes, conclusions or plans the snippet does not state.
+4. In vocab, extract only domain-specific proper nouns, technical names, service/project names, or acronyms (2-30 chars, max 3 English words, no generic everyday words).
+5. Return ONLY valid JSON.`,
 		},
 		{
 			"role":    "user",
@@ -1115,11 +1129,18 @@ func formatEpisodeContent(author string, rows []pendingAssetRow) string {
 func collectEpisodePersonalTags(rows []pendingAssetRow) []string {
 	seen := map[string]struct{}{}
 	out := make([]string, 0, 2)
-	for _, r := range rows {
-		tag := "source:" + r.SourceType
+	add := func(tag string) {
 		if _, ok := seen[tag]; !ok {
 			seen[tag] = struct{}{}
 			out = append(out, tag)
+		}
+	}
+	for _, r := range rows {
+		add("source:" + r.SourceType)
+		if r.ProjectID != nil && *r.ProjectID != "" {
+			add("project:" + *r.ProjectID)
+		} else {
+			add("project:unassigned")
 		}
 	}
 	return out

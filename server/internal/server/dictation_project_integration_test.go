@@ -16,6 +16,7 @@ import (
 
 	"github.com/blurt/team-server/internal/config"
 	"github.com/blurt/team-server/internal/db"
+	"github.com/blurt/team-server/internal/memory"
 	"github.com/blurt/team-server/internal/server"
 )
 
@@ -300,4 +301,103 @@ func TestProxiedTakesCarryTheProjectHeader(t *testing.T) {
 	wantLanding(t, e.waitForDictation(bob, "take-asr-public", settled), public, "Everyone", "pending")
 	wantLanding(t, e.waitForDictation(bob, "take-polish-public", settled), public, "Everyone", "pending")
 	wantLanding(t, e.waitForDictation(bob, "take-asr-private", settled), "", "", "unassigned")
+}
+
+// projectDocs returns what the mock Hindsight holds in a project's bank.
+func (e *dictEnv) projectDocs(projectID string) []memory.DocumentItem {
+	e.hs.mu.Lock()
+	defer e.hs.mu.Unlock()
+	var out []memory.DocumentItem
+	for _, d := range e.hs.docs["project_"+projectID] {
+		out = append(out, d)
+	}
+	return out
+}
+
+func hasTag(d memory.DocumentItem, tag string) bool {
+	for _, t := range d.Tags {
+		if t == tag {
+			return true
+		}
+	}
+	return false
+}
+
+// TestProjectDictationsReachProjectMemoryOnlyAsFilteredWorkContent: takes filed
+// in a project are cut into episodes per (member, project); the work filter's
+// summaries go to that project's bank, non-work takes are marked
+// filtered_non_work, and the speaker's own text never reaches the project bank.
+func TestProjectDictationsReachProjectMemoryOnlyAsFilteredWorkContent(t *testing.T) {
+	e := newDictationEnv(t)
+	owner := e.login("owner@company.com", "Owner")
+	bob := e.login("bob@company.com", "Bob")
+	carol := e.login("carol@company.com", "Carol")
+	gateway := e.createProject(owner, map[string]any{"name": "Gateway", "visibility": "public"})["id"].(string)
+	billing := e.createProject(owner, map[string]any{"name": "Billing", "visibility": "public"})["id"].(string)
+
+	t0 := time.Now().UTC().Add(-time.Hour)
+	longBillingTake := "跟进 PROJ-12 的对账脚本。" + strings.Repeat("账单明细逐行核对。", 400)
+	e.finalize(bob, "bob-gw-1", "修复 PROJ-11 的登录超时，顺便说一句周末去钓鱼", gateway, t0)
+	e.finalize(bob, "bob-billing", longBillingTake, billing, t0.Add(time.Minute))
+	e.finalize(bob, "bob-gw-2", "今晚吃火锅吗", gateway, t0.Add(2*time.Minute))
+	e.finalize(bob, "bob-gw-3", "PROJ-14 的 PR 已经合了", gateway, t0.Add(3*time.Minute))
+	e.finalize(bob, "bob-unassigned", "PROJ-13 私下记一下", nil, t0.Add(4*time.Minute))
+	e.finalize(carol, "carol-gw", "PROJ-15 回归通过", gateway, t0.Add(5*time.Minute))
+	e.processEpisodes()
+
+	got := e.dictations(bob)
+	wantLanding(t, got["bob-gw-1"], gateway, "Gateway", "included")
+	wantLanding(t, got["bob-gw-2"], gateway, "Gateway", "filtered_non_work")
+	wantLanding(t, got["bob-gw-3"], gateway, "Gateway", "included")
+	wantLanding(t, got["bob-billing"], billing, "Billing", "included")
+	wantLanding(t, got["bob-unassigned"], "", "", "unassigned")
+	if got["bob-gw-1"]["project_summary"] != "工作摘要：PROJ-11" {
+		t.Fatalf("history should show the filtered summary, got %v", got["bob-gw-1"]["project_summary"])
+	}
+	if s, _ := got["bob-gw-2"]["project_summary"].(string); s != "" {
+		t.Fatalf("a filtered take has no summary, got %q", s)
+	}
+
+	// Gateway: one episode per member, holding only the filter's summaries.
+	gwDocs := e.projectDocs(gateway)
+	if len(gwDocs) != 2 {
+		t.Fatalf("want one Gateway episode for Bob and one for Carol, got %d: %v", len(gwDocs), gwDocs)
+	}
+	for _, d := range gwDocs {
+		if !hasTag(d, "project:"+gateway) {
+			t.Fatalf("project doc without its project tag: %v", d.Tags)
+		}
+		for _, leaked := range []string{"钓鱼", "火锅", "登录超时", "PROJ-12", "PROJ-13", "账单"} {
+			if strings.Contains(d.Content, leaked) {
+				t.Fatalf("Gateway bank received %q, which is not filtered work content of this project: %q", leaked, d.Content)
+			}
+		}
+		switch {
+		case hasTag(d, "author:"+bob.id):
+			if !strings.Contains(d.Content, "工作摘要：PROJ-11") || !strings.Contains(d.Content, "工作摘要：PROJ-14") {
+				t.Fatalf("Bob's Gateway episode should hold both his work takes, got %q", d.Content)
+			}
+		case hasTag(d, "author:"+carol.id):
+			if !strings.Contains(d.Content, "工作摘要：PROJ-15") || strings.Contains(d.Content, "PROJ-11") {
+				t.Fatalf("Carol's Gateway episode should hold only her take, got %q", d.Content)
+			}
+		default:
+			t.Fatalf("project doc without an author tag: %v", d.Tags)
+		}
+	}
+	billingDocs := e.projectDocs(billing)
+	if len(billingDocs) != 1 || !strings.Contains(billingDocs[0].Content, "工作摘要：PROJ-12") || strings.Contains(billingDocs[0].Content, "账单明细") {
+		t.Fatalf("Billing bank should hold only the filtered summary of Bob's billing take, got %v", billingDocs)
+	}
+
+	// The speaker's personal bank keeps the full text, tagged with where it was filed.
+	personal := e.hs.docs["user_"+bob.id]
+	var sawGatewayTag, sawUnassignedTag bool
+	for _, d := range personal {
+		sawGatewayTag = sawGatewayTag || hasTag(d, "project:"+gateway)
+		sawUnassignedTag = sawUnassignedTag || hasTag(d, "project:unassigned")
+	}
+	if !sawGatewayTag || !sawUnassignedTag {
+		t.Fatalf("personal episodes should carry project:<pid> / project:unassigned tags, got %v", personal)
+	}
 }
