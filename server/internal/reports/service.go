@@ -166,7 +166,8 @@ func (s *Service) GenerateDailyReport(ctx context.Context, dateStr string, final
 		return err
 	}
 
-	// 1. Collect team-eligible voice work summaries for this day.
+	// 1. The team-wide report has no sources any more: dictations no longer go to a
+	//    team pool (ADR 0001). Project daily reports replace it (ticket #11).
 	teamSections := ReportSections{
 		Completed:  []ReportEntry{},
 		InProgress: []ReportEntry{},
@@ -175,37 +176,6 @@ func (s *Service) GenerateDailyReport(ctx context.Context, dateStr string, final
 		Activity:   []ReportEntry{},
 	}
 	teamRefs := []string{}
-
-	vRows, err := s.pool.Query(ctx, `
-		SELECT v.take_id, v.user_id, COALESCE(u.display_name, u.email), v.timestamp, v.team_summary
-		FROM voice_assets v
-		LEFT JOIN users u ON u.id = v.user_id
-		WHERE v.deleted_at IS NULL
-		  AND v.team_memory_status = 'included'
-		  AND v.team_summary <> ''
-		  AND v.timestamp >= $1 AND v.timestamp < $2
-		ORDER BY v.timestamp ASC
-	`, startUTC, endUTC)
-	if err != nil {
-		return err
-	}
-	for vRows.Next() {
-		var takeID, authorName, summary string
-		var uid uuid.UUID
-		var ts time.Time
-		if err := vRows.Scan(&takeID, &uid, &authorName, &ts, &summary); err == nil {
-			entry := ReportEntry{
-				Text:       strings.TrimSpace(summary),
-				AuthorID:   uid.String(),
-				AuthorName: authorName,
-				SourceRef:  "voice:" + takeID,
-				Timestamp:  ts.In(s.loc).Format("15:04"),
-			}
-			classifyVoiceEntry(&teamSections, entry)
-			teamRefs = append(teamRefs, "voice:"+takeID)
-		}
-	}
-	vRows.Close()
 
 	// 2. Collect collaboration items updated on this day, separated into per-shared-project buckets.
 	projectSections := map[string]*ReportSections{}
@@ -303,18 +273,7 @@ func (s *Service) GenerateDailyReport(ctx context.Context, dateStr string, final
 
 	// 3. Persist public team daily report.
 	teamMD := s.renderOrPolishReport(ctx, dateStr, "团队公共动态", teamSections)
-	teamDoc := ""
-	if finalize && s.memory != nil && s.memory.Enabled() && !sectionsEmpty(teamSections) {
-		teamDoc = "daily_report:" + dateStr
-		_ = s.memory.Client().UpsertDocument(ctx, memory.TeamBankID, memory.DocumentItem{
-			DocumentID: teamDoc,
-			Content:    teamMD,
-			Timestamp:  endUTC.Add(-time.Second).Format(time.RFC3339),
-			Tags:       []string{"visibility:team", "source:daily_report"},
-			Metadata:   map[string]any{"report_date": dateStr, "scope": "team"},
-		})
-	}
-	if err := s.upsertReportRow(ctx, dateStr, "team", nil, nil, status, teamMD, teamSections, teamRefs, teamDoc); err != nil {
+	if err := s.upsertReportRow(ctx, dateStr, "team", nil, nil, status, teamMD, teamSections, teamRefs, ""); err != nil {
 		return err
 	}
 
@@ -323,8 +282,8 @@ func (s *Service) GenerateDailyReport(ctx context.Context, dateStr string, final
 		projMD := s.renderOrPolishReport(ctx, dateStr, "项目："+projectNames[pid], *ps)
 		projDoc := ""
 		if finalize && s.memory != nil && s.memory.Enabled() && !sectionsEmpty(*ps) {
-			projDoc = fmt.Sprintf("daily_report:%s:project:%s", dateStr, pid)
-			_ = s.memory.Client().UpsertDocument(ctx, memory.TeamBankID, memory.DocumentItem{
+			projDoc = "daily_report:" + dateStr
+			_ = s.memory.Client().UpsertDocument(ctx, memory.ProjectBankID(pid), memory.DocumentItem{
 				DocumentID: projDoc,
 				Content:    projMD,
 				Timestamp:  endUTC.Add(-time.Second).Format(time.RFC3339),

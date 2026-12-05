@@ -186,7 +186,7 @@ func corsMiddleware(next http.Handler) http.Handler {
 		if origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Blurt-Take-Id, X-Blurt-Source-Type, X-Blurt-Stage, X-Blurt-Job, X-Blurt-Team-Eligible, X-Blurt-Team-Exclude-Reason, X-Blurt-App-Name, X-Blurt-App-Bundle, X-Yapper-Take-Id, X-Yapper-Source-Type, X-Yapper-Stage, X-Yapper-Job, X-Yapper-Team-Eligible, X-Yapper-Team-Exclude-Reason, X-Yapper-App-Name, X-Yapper-App-Bundle")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Blurt-Take-Id, X-Blurt-Source-Type, X-Blurt-Stage, X-Blurt-Job, X-Blurt-App-Name, X-Blurt-App-Bundle, X-Yapper-Take-Id, X-Yapper-Source-Type, X-Yapper-Stage, X-Yapper-Job, X-Yapper-App-Name, X-Yapper-App-Bundle")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		}
 		if r.Method == http.MethodOptions {

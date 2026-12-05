@@ -14,7 +14,6 @@ import (
 
 	"github.com/blurt/team-server/internal/config"
 	"github.com/blurt/team-server/internal/db"
-	"github.com/blurt/team-server/internal/memory"
 	"github.com/blurt/team-server/internal/server"
 )
 
@@ -42,12 +41,9 @@ func TestSchedulerTickDrivesDailyReportsAtGivenTime(t *testing.T) {
 	defer mockHS.Close()
 
 	mockDashScope := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
+		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "application/json")
 		content := "## 日报\n- 把灰度发布推进到 20%"
-		if strings.Contains(string(raw), "work_items") {
-			content = `{"work_items":[{"take_id":"take-sched-1","summary":"Alice 把灰度发布推进到 20%"}],"vocab":[]}`
-		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []map[string]any{{"message": map[string]any{"content": content}}},
 			"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
@@ -126,21 +122,29 @@ func TestSchedulerTickDrivesDailyReportsAtGivenTime(t *testing.T) {
 	}
 	const day = "2026-03-10"
 
-	code, _ := doJSON("POST", "/api/v1/assets/voice/finalize", token, map[string]any{
-		"take_id":       "take-sched-1",
-		"source_type":   "dictation",
-		"raw_text":      "灰度发布推进到百分之二十",
-		"polished_text": "灰度发布推进到 20%。",
-		"app_name":      "Cursor",
-		"app_bundle":    "com.todesktop.cursor",
-		"timestamp":     at(day + " 10:00").Format(time.RFC3339),
+	// The day's activity: an item in a project shared with Bob, dated that day.
+	_, bobLogin := doJSON("POST", "/api/v1/auth/dev-login", "", map[string]any{"email": "bob@company.com", "display_name": "Bob"})
+	bobID := bobLogin["user"].(map[string]any)["id"].(string)
+	code, proj := doJSON("POST", "/api/v1/projects", token, map[string]any{"name": "Rollout", "key": "RO"})
+	if code != 201 && code != 200 {
+		t.Fatalf("create project failed: %d %v", code, proj)
+	}
+	projID := proj["project"].(map[string]any)["id"].(string)
+	if code, resp := doJSON("PUT", "/api/v1/projects/"+projID+"/shares", token, map[string]any{"target_user_id": bobID, "permission": "read"}); code != 200 {
+		t.Fatalf("share project failed: %d %v", code, resp)
+	}
+	code, item := doJSON("POST", "/api/v1/items", token, map[string]any{
+		"project_id": projID, "title": "灰度发布推进到 20%", "kind": "task", "state": "in_progress",
 	})
-	if code != 200 {
-		t.Fatalf("finalize dictation failed: %d", code)
+	if code != 201 && code != 200 {
+		t.Fatalf("create item failed: %d %v", code, item)
 	}
-	if err := app.Memory.ProcessPendingEpisodes(ctx, true); err != nil {
-		t.Fatalf("ProcessPendingEpisodes failed: %v", err)
+	// Fixture: date the item to that day (there is no API to backdate an edit).
+	if _, err := pool.Exec(ctx, `UPDATE items SET updated_at = $2 WHERE id = $1`,
+		item["item"].(map[string]any)["id"], at(day+" 10:00")); err != nil {
+		t.Fatalf("backdate item: %v", err)
 	}
+	projBank := "project_" + projID
 
 	reportOf := func(date string) map[string]any {
 		code, resp := doJSON("GET", "/api/v1/reports/daily?date="+date, token, nil)
@@ -170,7 +174,7 @@ func TestSchedulerTickDrivesDailyReportsAtGivenTime(t *testing.T) {
 	if st := reportOf(day)["status"]; st != "updating" {
 		t.Fatalf("before 02:00 want yesterday's report still updating, got %v", st)
 	}
-	if mockHS.HasDoc(memory.TeamBankID, "daily_report:"+day) {
+	if mockHS.HasDoc(projBank, "daily_report:"+day) {
 		t.Fatalf("report must not reach Hindsight before it is finalized")
 	}
 
@@ -181,7 +185,7 @@ func TestSchedulerTickDrivesDailyReportsAtGivenTime(t *testing.T) {
 	if st := reportOf(day)["status"]; st != "finalized" {
 		t.Fatalf("after the 02:00 round want yesterday's report finalized, got %v", st)
 	}
-	if !mockHS.HasDoc(memory.TeamBankID, "daily_report:"+day) {
+	if !mockHS.HasDoc(projBank, "daily_report:"+day) {
 		t.Fatalf("expected finalized report daily_report:%s in Hindsight", day)
 	}
 }

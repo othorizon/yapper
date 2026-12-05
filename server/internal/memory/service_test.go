@@ -19,21 +19,19 @@ func TestRecallMemoryBeforeFirstPersonalMemory(t *testing.T) {
 	for _, mode := range []string{"facts", "reflect"} {
 		t.Run(mode, func(t *testing.T) {
 			endpoint := "/memories/recall"
-			teamResponse := `{"results":[{"text":"team fact"}]}`
 			if mode == "reflect" {
 				endpoint = "/reflect"
-				teamResponse = `{"text":"team answer","based_on":[{"text":"team fact"}]}`
 			}
 			for _, tc := range []struct {
-				name     string
-				scope    string
-				status   int
-				detail   string
-				wantErr  bool
-				wantTeam bool
+				name    string
+				scope   string
+				status  int
+				detail  string
+				wantErr bool
 			}{
 				{name: "mine", scope: "mine", status: 404, detail: fmt.Sprintf("Bank '%s' not found", bankID)},
-				{name: "default scope includes team", status: 404, detail: fmt.Sprintf("Bank '%s' not found", bankID), wantTeam: true},
+				{name: "default scope", status: 404, detail: fmt.Sprintf("Bank '%s' not found", bankID)},
+				{name: "no team scope", scope: "team", wantErr: true},
 				{name: "unknown endpoint", status: 404, detail: "Not Found", wantErr: true},
 				{name: "wrong bank", status: 404, detail: "Bank 'other' not found", wantErr: true},
 				{name: "server failure", status: 500, detail: fmt.Sprintf("Bank '%s' not found", bankID), wantErr: true},
@@ -44,8 +42,6 @@ func TestRecallMemoryBeforeFirstPersonalMemory(t *testing.T) {
 						case "/v1/default/banks/" + bankID + endpoint:
 							w.WriteHeader(tc.status)
 							_ = json.NewEncoder(w).Encode(map[string]string{"detail": tc.detail})
-						case "/v1/default/banks/" + TeamBankID + endpoint:
-							_, _ = w.Write([]byte(teamResponse))
 						default:
 							t.Errorf("unexpected request to %s", r.URL.Path)
 							http.NotFound(w, r)
@@ -63,14 +59,7 @@ func TestRecallMemoryBeforeFirstPersonalMemory(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if tc.wantTeam {
-						if len(res.Facts) != 1 || res.Facts[0].Text != "team fact" {
-							t.Fatalf("missing team fact: %+v", res)
-						}
-						if mode == "reflect" && res.Answer != "[团队记忆]\nteam answer" {
-							t.Fatalf("unexpected team answer: %q", res.Answer)
-						}
-					} else if res.Facts == nil || len(res.Facts) != 0 || res.Answer != "" {
+					if res.Facts == nil || len(res.Facts) != 0 || res.Answer != "" {
 						t.Fatalf("expected empty personal recall: %+v", res)
 					}
 				})
@@ -90,7 +79,7 @@ func TestHTTPClientContractAndStrictTags(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/default/banks/team_workspace/memories":
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/default/banks/project_p1/memories":
 			var body struct {
 				Items []DocumentItem `json:"items"`
 			}
@@ -100,16 +89,16 @@ func TestHTTPClientContractAndStrictTags(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"success":true}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/default/banks/team_workspace/memories/recall":
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/default/banks/project_p1/memories/recall":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			lastMatch, _ = body["tags_match"].(string)
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"results":[{"id":"f1","text":"Adjusted OSS multipart threshold to 16MB","document_id":"ep_team_1","tags":["visibility:team","author:u1"],"score":0.95}]}`))
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/default/banks/team_workspace/documents/ep_team_1":
-			deletedDocs = append(deletedDocs, "ep_team_1")
+			_, _ = w.Write([]byte(`{"results":[{"id":"f1","text":"Adjusted OSS multipart threshold to 16MB","document_id":"ep_proj_1","tags":["project:p1","author:u1"],"score":0.95}]}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/default/banks/project_p1/documents/ep_proj_1":
+			deletedDocs = append(deletedDocs, "ep_proj_1")
 			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/default/banks/team_workspace/documents/missing":
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/default/banks/project_p1/documents/missing":
 			w.WriteHeader(http.StatusNotFound)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -121,16 +110,16 @@ func TestHTTPClientContractAndStrictTags(t *testing.T) {
 	if !c.Enabled() {
 		t.Fatal("expected client enabled")
 	}
-	if err := c.UpsertDocument(context.Background(), TeamBankID, DocumentItem{
-		DocumentID: "ep_team_1",
+	if err := c.UpsertDocument(context.Background(), ProjectBankID("p1"), DocumentItem{
+		DocumentID: "ep_proj_1",
 		Content:    "Adjusted OSS multipart threshold to 16MB",
-		Tags:       []string{"visibility:team", "author:u1"},
+		Tags:       []string{"project:p1", "author:u1"},
 	}); err != nil {
 		t.Fatalf("UpsertDocument failed: %v", err)
 	}
-	res, err := c.Recall(context.Background(), TeamBankID, RecallRequest{
+	res, err := c.Recall(context.Background(), ProjectBankID("p1"), RecallRequest{
 		Query:     "OSS multipart",
-		Tags:      []string{"visibility:team"},
+		Tags:      []string{"project:p1"},
 		TagsMatch: "any_strict",
 	})
 	if err != nil {
@@ -139,13 +128,13 @@ func TestHTTPClientContractAndStrictTags(t *testing.T) {
 	if lastMatch != "any_strict" {
 		t.Fatalf("expected tags_match=any_strict, got %q", lastMatch)
 	}
-	if len(res.Results) != 1 || res.Results[0].DocumentID != "ep_team_1" {
+	if len(res.Results) != 1 || res.Results[0].DocumentID != "ep_proj_1" {
 		t.Fatalf("unexpected recall results: %+v", res.Results)
 	}
-	if err := c.DeleteDocument(context.Background(), TeamBankID, "ep_team_1"); err != nil {
+	if err := c.DeleteDocument(context.Background(), ProjectBankID("p1"), "ep_proj_1"); err != nil {
 		t.Fatalf("DeleteDocument failed: %v", err)
 	}
-	if err := c.DeleteDocument(context.Background(), TeamBankID, "missing"); err != nil {
+	if err := c.DeleteDocument(context.Background(), ProjectBankID("p1"), "missing"); err != nil {
 		t.Fatalf("expected 404 DeleteDocument to be idempotent, got %v", err)
 	}
 }
@@ -155,10 +144,10 @@ func TestDisabledClientDegradesCleanly(t *testing.T) {
 	if c.Enabled() {
 		t.Fatal("expected empty URL client to be disabled")
 	}
-	if err := c.UpsertDocument(context.Background(), TeamBankID, DocumentItem{DocumentID: "d1", Content: "hi"}); err != nil {
+	if err := c.UpsertDocument(context.Background(), ProjectBankID("p1"), DocumentItem{DocumentID: "d1", Content: "hi"}); err != nil {
 		t.Fatalf("disabled UpsertDocument should be no-op: %v", err)
 	}
-	if err := c.DeleteDocument(context.Background(), TeamBankID, "d1"); err != nil {
+	if err := c.DeleteDocument(context.Background(), ProjectBankID("p1"), "d1"); err != nil {
 		t.Fatalf("disabled DeleteDocument should be no-op: %v", err)
 	}
 }
