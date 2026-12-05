@@ -123,7 +123,8 @@ fn save_cloud_cache(map: &std::collections::HashMap<String, Value>) {
 
 /// Pure merge of local `history.jsonl` entries with cloud `voice_assets` rows (source_type=dictation).
 /// - Cloud rows with `deleted_at != null` filter out matching local entries (multi-device delete sync).
-/// - Matching local entries retain local timings & audio_path while overlaying cloud team status & summary.
+/// - Matching local entries retain local timings & audio_path while overlaying the cloud's project (id, name, project
+///   memory status, filtered summary).
 /// - Cloud-only entries (recorded on other devices) are synthesized into the history list.
 pub fn merge_local_and_cloud(local: Vec<Value>, cloud: &std::collections::HashMap<String, Value>) -> Vec<Value> {
     let mut by_id = std::collections::HashMap::<String, Value>::new();
@@ -171,9 +172,10 @@ pub fn merge_local_and_cloud(local: Vec<Value>, cloud: &std::collections::HashMa
             "corrected": corrected,
             "from_cloud": true,
             "cloud_has_audio": !c["audio_path"].as_str().unwrap_or("").is_empty(),
-            "team_memory_status": c["team_memory_status"].as_str().unwrap_or("pending"),
-            "team_exclude_reason": c["team_exclude_reason"].as_str().unwrap_or(""),
-            "team_summary": c["team_summary"].as_str().unwrap_or(""),
+            "project_id": c["project_id"].clone(),
+            "project_name": c["project_name"].as_str().unwrap_or(""),
+            "project_memory_status": c["project_memory_status"].as_str().unwrap_or("unassigned"),
+            "project_summary": c["project_summary"].as_str().unwrap_or(""),
         });
         if entry["corrected"].is_null() {
             entry.as_object_mut().unwrap().remove("corrected");
@@ -193,16 +195,15 @@ pub fn merge_local_and_cloud(local: Vec<Value>, cloud: &std::collections::HashMa
 
 fn overlay_cloud_fields(local: &mut Value, cloud: &Value) {
     if let Some(obj) = local.as_object_mut() {
-        if let Some(st) = cloud["team_memory_status"].as_str().filter(|s| !s.is_empty()) {
-            obj.insert("team_memory_status".into(), json!(st));
+        obj.insert("project_id".into(), cloud["project_id"].clone());
+        obj.insert("project_name".into(), json!(cloud["project_name"].as_str().unwrap_or("")));
+        if let Some(st) = cloud["project_memory_status"].as_str().filter(|s| !s.is_empty()) {
+            obj.insert("project_memory_status".into(), json!(st));
         }
-        if let Some(r) = cloud["team_exclude_reason"].as_str().filter(|s| !s.is_empty()) {
-            obj.insert("team_exclude_reason".into(), json!(r));
-        }
-        if let Some(sum) = cloud["team_summary"].as_str().filter(|s| !s.is_empty()) {
-            obj.insert("team_summary".into(), json!(sum));
+        if let Some(sum) = cloud["project_summary"].as_str().filter(|s| !s.is_empty()) {
+            obj.insert("project_summary".into(), json!(sum));
         } else {
-            obj.remove("team_summary");
+            obj.remove("project_summary");
         }
         if !cloud["audio_path"].as_str().unwrap_or("").is_empty() {
             obj.insert("cloud_has_audio".into(), json!(true));
@@ -505,21 +506,6 @@ pub async fn dictation_history_commit_delete(app: AppHandle, ids: Vec<String>) -
     Ok(json!({ "ok": true, "deleted": ids.len() }))
 }
 
-/// Updates single-entry team memory visibility (`PATCH /api/v1/assets/voice/{take_id}`) and refreshes local cache.
-#[tauri::command]
-pub async fn dictation_history_set_team_visibility(app: AppHandle, take_id: String, team_eligible: bool) -> R<Value> {
-    let resp = crate::team_cloud::voice_asset_set_visibility(&take_id, team_eligible)
-        .await
-        .map_err(|e| e.message)?;
-    if let Some(asset) = resp.get("asset") {
-        let mut cache = load_cloud_cache();
-        cache.insert(take_id.clone(), asset.clone());
-        save_cloud_cache(&cache);
-    }
-    changed(&app);
-    Ok(resp)
-}
-
 /// Fetches a short-lived presigned playback URL for a cloud-archived dictation WAV.
 #[tauri::command]
 pub async fn dictation_history_audio_url(take_id: String) -> R<Value> {
@@ -642,6 +628,8 @@ fn retry(app: &AppHandle, id: &str) -> R<Value> {
         false,
         Some(id),
         Some("dictation"),
+        // the take keeps the project it already has on the server
+        None,
     );
     let e = retried(
         &old,
@@ -757,6 +745,29 @@ mod tests {
         assert_eq!(ids, ["f", "b", "a"]);
         let raw = format!("{raw}\n{}", r#"{"op":"delete","ids":["f"]}"#);
         assert_eq!(entries_in(&raw)[0]["id"], json!("b"));
+    }
+
+    #[test]
+    fn history_shows_each_dictations_project_from_the_cloud() {
+        let cloud: std::collections::HashMap<String, Value> = [
+            ("a".to_string(), json!({"take_id": "a", "deleted_at": null, "project_id": "01GW", "project_name": "Gateway",
+                "project_memory_status": "filtered_non_work", "project_summary": ""})),
+            ("c".to_string(), json!({"take_id": "c", "deleted_at": null, "timestamp": "2026-11-16T12:00:00Z", "raw_text": "hi",
+                "project_id": "01GW", "project_name": "Gateway", "project_memory_status": "included", "project_summary": "Did X"})),
+        ]
+        .into_iter()
+        .collect();
+        let local = vec![ok("a", "2026-11-16T10:00:00Z", "one"), ok("b", "2026-11-16T11:00:00Z", "two")];
+        let out = merge_local_and_cloud(local, &cloud);
+        let row = |id: &str| out.iter().find(|e| e["id"] == json!(id)).unwrap().clone();
+        assert_eq!(row("a")["project_id"], json!("01GW"));
+        assert_eq!(row("a")["project_name"], json!("Gateway"));
+        assert_eq!(row("a")["project_memory_status"], json!("filtered_non_work"));
+        assert_eq!(row("c")["project_name"], json!("Gateway"));
+        assert_eq!(row("c")["project_summary"], json!("Did X"));
+        // a local take the cloud doesn't know (from before the upgrade, or not signed in) has no project: Unassigned
+        assert!(row("b")["project_id"].is_null());
+        assert!(row("b").get("project_name").is_none());
     }
 
     #[test]

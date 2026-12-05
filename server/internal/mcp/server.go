@@ -406,7 +406,7 @@ func toolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "list_projects",
-			"description": "List cloud projects owned by or shared with the authenticated user.",
+			"description": "List the cloud projects the authenticated user can read, each with its visibility (public | invite_only | private) and the caller's permission (owner | write | read).",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
@@ -498,13 +498,13 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "recall_memory",
-			"description": "Recall personal or ACL-authorized team historical memories (facts or multi-hop reflect synthesis) across dictations, voice memos, and items.",
+			"description": "Recall memories (facts or multi-hop reflect synthesis) from dictations, voice memos, items and project notes you can access. scope=mine searches only your personal memory; scope=project searches the project given by project_id (you need read access), or without project_id every project you can read plus items shared directly with you; scope=all (default) both.",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"query"},
 				"properties": map[string]any{
 					"query":      map[string]any{"type": "string"},
-					"scope":      map[string]any{"type": "string", "enum": []string{"mine", "team", "all"}},
+					"scope":      map[string]any{"type": "string", "enum": []string{"mine", "project", "all"}},
 					"project_id": map[string]any{"type": "string"},
 					"member":     map[string]any{"type": "string"},
 					"start_date": map[string]any{"type": "string"},
@@ -516,7 +516,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "get_team_daily_report",
-			"description": "Query pre-aggregated team, project, or member daily/multi-day work progress reports with ACL filtering.",
+			"description": "Query pre-aggregated daily/multi-day project progress reports you can access, optionally for one project or member.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -530,7 +530,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "save_memory_note",
-			"description": "Save a curated finding or decision into personal memory (scope=mine) or a writable shared project memory (scope=project).",
+			"description": "Save a curated finding or decision into personal memory (scope=mine) or the memory of a project you can write to (scope=project).",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"content"},

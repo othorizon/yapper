@@ -31,17 +31,20 @@
 
 ### 1.4 记忆（`internal/memory`）
 - `client.go`：Mental Model 的 create / get / refresh(mode) / clear；`DeleteBank`（404 视为成功，不支持时逐文档删）。
-- `service.go`：删 `TeamBankID`；`ProjectBankID(pid)`、`SharedItemsBankID`；项目轨按 `(user_id, project_id)` 聚合、轻度过滤写 `project_{pid}`；`SyncItem` 跟随项目，未归类且有定向分享的进 `shared_items`；`SaveMemoryNote(scope="project")` 同时写 `memory_notes` 与项目库；`RecallMemory` 的 `scope` 只认 `mine/project/all`；`PurgeProjectBank`。
+- `service.go`：删 `TeamBankID`；`ProjectBankID(pid)`、`SharedItemsBankID`；项目轨按 `(user_id, project_id)` 聚合、轻度过滤写 `project_{pid}`；`SyncItem` 跟随项目，不在公开项目里且有定向分享的进 `shared_items`；`SaveMemoryNote(scope="project")` 同时写 `memory_notes` 与项目库；`RecallMemory` 的 `scope` 只认 `mine/project/all`；`PurgeProjectBank`。
 - 删 `MigrateLegacyProjectNotes` 这类迁移代码（不需要）。
 
 ### 1.5 热词（`internal/vocab`）
 - 团队热词只从 `public` 项目提取，写 `vocab_term_sources`；每晚按当前公开项目重算，来源全部不公开的词从团队词表移除。
+- 个人热词：归到项目的听写从项目轨过滤调用得到候选词；未归类的听写在个人轨写入后另做一次只提热词的调用（`memory.extractPersonalVocab`）。钩子 `CandidateVocabHook(ctx, uid, projectID, terms)`：`projectID` 只在词出现在被保留的片段里时给出，否则为空（只进个人热词）。
+- 每晚重算是 `scheduler.Tick` 里单独的一步（`Scheduler.SetTeamVocab` 注入 `vocab.Service.RecomputeTeamVocab`）。
 
 ### 1.6 日报与全景（`internal/reports`，新增 `overview.go`）
 - `RecordProjectEvent`、`ProcessPendingEvents(ctx, projectID?)`：按项目、按日期升序合并消费，更新记忆文档、标记全景、重算日报并级联下游。
 - `GenerateProjectDailyReport`：时间线 + 克制归并 + 历史日报候选；校验 `referenced_report_dates` 后写 `daily_report_references`；定稿时写或删 `daily_report:{date}`。
 - `regenerateAndCascade`：按日期升序，只在上游内容变化时继续向下游传播。
 - 调度：每 30 分钟只处理有新内容或事件的项目（比较 `source_watermark`）；02:00 定稿时没有内容的项目不出日报；全景每日刷新：没变化整个跳过 → 四类内容全空则 clear → `needs_full_rebuild` 或满 7 天则 full → 否则 delta。
+- 一轮的入口在 `internal/scheduler`：`Tick(ctx, now)` 按给定时间跑一轮，生产循环每 30 分钟用真实时间调它；后续的事件消费、全景每日刷新、每晚团队热词重算都加进 `Tick`，测试用它模拟时间点。
 - 查询只读；刷新接口：成员入口仅项目 owner（不传 `project_id` 时刷新自己 owner 且已开启的项目）。
 - 项目笔记：`GET /api/v1/projects/{id}/notes`、`DELETE …/notes/{note_id}`（作者或项目 owner，写 `delete` 事件）。
 

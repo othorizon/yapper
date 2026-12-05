@@ -391,8 +391,6 @@ public enum SettingsCatalog {
             row("dictation.history_saved", "dictation.data", D("dictation.history.saved"), detail: D("dictation.history.saved.detail")),
             row("dictation.history_keep", "dictation.data", D("dictation.history.keep")),
             row("dictation.keep_audio", "dictation.data", D("dictation.history.keep_audio"), detail: D("dictation.history.keep_audio.detail")),
-            row("dictation.share_work_activity", "dictation.data", D("dictation.privacy.share_work"), detail: D("dictation.privacy.share_work.detail")),
-            row("dictation.excluded_apps", "dictation.data", D("dictation.privacy.excluded_apps"), detail: D("dictation.privacy.excluded_apps.detail")),
             // chosen and listed in Settings → Speech
             row("dictation.models", "dictation.data", D("dictation.models.section"), detail: D("dictation.models.detail")),
             row("dictation.lab", "dictation.advanced", "settings.general.dictation_lab", detail: S("settings.general.dictation_lab.hint")),

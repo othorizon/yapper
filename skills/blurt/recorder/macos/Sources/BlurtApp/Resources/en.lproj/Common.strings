@@ -144,7 +144,16 @@
 "team.share.empty" = "Not shared with anyone yet.";
 "team.shared_by" = "Shared by %@";
 "team.shared_by_perm" = "Shared by %1$@ · %2$@";
-"team.visibility.shared" = "Shared";
+"team.share.no_invites" = "No one invited yet.";
+"team.visibility.title" = "Visibility";
+"team.visibility.public" = "Public";
+"team.visibility.public.detail" = "Everyone on your team can view and edit.";
+"team.visibility.invite_only" = "Invite Only";
+"team.visibility.invite_only.detail" = "Only people you invite can see it.";
+"team.visibility.private" = "Private";
+"team.visibility.private.detail" = "Only you can see it.";
+"team.visibility.confirm.title" = "Change who can see “%@”?";
+"team.visibility.confirm.change" = "Change";
 "team.sync.syncing" = "Syncing…";
 "team.sync.syncing.tip" = "Uploading to cloud storage.";
 "team.sync.failed" = "Sync failed";

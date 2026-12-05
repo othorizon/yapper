@@ -1,41 +1,31 @@
--- 0003_hindsight_memory.sql: Hindsight enterprise memory, privacy prefs, two-tier auto-vocab, daily reports, and background job metering.
+-- 0003_hindsight_memory.sql: Hindsight memory (personal + project banks), two-tier auto-vocab, daily reports, and background job metering.
 
--- 1. User memory & dictation privacy preferences (App blacklist defaults to empty)
-CREATE TABLE IF NOT EXISTS user_memory_prefs (
-    user_id                 UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    share_dictation_to_team BOOLEAN NOT NULL DEFAULT true,
-    excluded_apps           JSONB NOT NULL DEFAULT '[]'::jsonb,
-    updated_at              TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
--- 2. Extend voice_assets: split personal/team memory state, app identity, team summary & soft-delete tombstones
+-- 1. Extend voice_assets: personal memory state, app identity, project membership & soft-delete tombstones.
+--    project_id NULL = Unassigned (only the speaker sees it). project_* tracks the take's way into the project bank.
 ALTER TABLE voice_assets
     ADD COLUMN IF NOT EXISTS app_name               TEXT NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS app_bundle             TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS project_id             TEXT REFERENCES projects(id) ON DELETE SET NULL,
     ADD COLUMN IF NOT EXISTS personal_memory_status TEXT NOT NULL DEFAULT 'pending'
         CHECK (personal_memory_status IN ('pending', 'processing', 'indexed', 'skipped', 'deleted', 'failed')),
     ADD COLUMN IF NOT EXISTS personal_doc_id        TEXT NOT NULL DEFAULT '',
-    ADD COLUMN IF NOT EXISTS team_memory_status     TEXT NOT NULL DEFAULT 'pending'
-        CHECK (team_memory_status IN ('pending', 'processing', 'included', 'excluded', 'filtered_non_work', 'failed')),
-    ADD COLUMN IF NOT EXISTS team_exclude_reason    TEXT NOT NULL DEFAULT '',
-    ADD COLUMN IF NOT EXISTS team_summary           TEXT NOT NULL DEFAULT '',
-    ADD COLUMN IF NOT EXISTS team_doc_id            TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS project_memory_status  TEXT NOT NULL DEFAULT 'unassigned'
+        CHECK (project_memory_status IN ('unassigned', 'pending', 'processing', 'included', 'filtered_non_work', 'failed')),
+    ADD COLUMN IF NOT EXISTS project_summary        TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS project_doc_id         TEXT NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS deleted_at             TIMESTAMPTZ;
-
--- Pre-feature safety boundary: existing voice_assets before this migration only go to personal memory, never leaked to team memory.
-UPDATE voice_assets
-SET team_memory_status = 'excluded',
-    team_exclude_reason = 'pre_feature'
-WHERE team_memory_status = 'pending'
-  AND team_exclude_reason = '';
 
 CREATE INDEX IF NOT EXISTS idx_voice_assets_personal_pending
     ON voice_assets (user_id, timestamp ASC)
     WHERE deleted_at IS NULL AND personal_memory_status = 'pending';
 
-CREATE INDEX IF NOT EXISTS idx_voice_assets_team_pending
-    ON voice_assets (user_id, timestamp ASC)
-    WHERE deleted_at IS NULL AND team_memory_status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_voice_assets_project_pending
+    ON voice_assets (user_id, project_id, timestamp ASC)
+    WHERE deleted_at IS NULL AND project_id IS NOT NULL AND project_memory_status = 'pending';
+
+CREATE INDEX IF NOT EXISTS idx_voice_assets_project_ts
+    ON voice_assets (project_id, timestamp ASC)
+    WHERE deleted_at IS NULL AND project_id IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_voice_assets_user_sync
     ON voice_assets (user_id, updated_at ASC);
@@ -44,9 +34,11 @@ CREATE INDEX IF NOT EXISTS idx_voice_assets_personal_doc
     ON voice_assets (personal_doc_id)
     WHERE personal_doc_id <> '';
 
-CREATE INDEX IF NOT EXISTS idx_voice_assets_team_doc
-    ON voice_assets (team_doc_id)
-    WHERE team_doc_id <> '';
+CREATE INDEX IF NOT EXISTS idx_voice_assets_project_doc
+    ON voice_assets (project_doc_id)
+    WHERE project_doc_id <> '';
+
+-- 2. (reserved: the member memory prefs table was removed with the team pool, ADR 0001)
 
 -- 3. Extend usage_ledger for background system jobs (nullable user_id, new job_type values)
 ALTER TABLE usage_ledger ALTER COLUMN user_id DROP NOT NULL;
@@ -85,6 +77,17 @@ CREATE TABLE IF NOT EXISTS user_vocab_overrides (
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (user_id, term_key)
 );
+
+-- 4b. Team vocabulary sources (#17): the public projects each team term was learned from.
+-- The nightly round drops a learned team term once none of its source projects is public.
+CREATE TABLE IF NOT EXISTS vocab_term_sources (
+    term_key   TEXT NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    hits       INT NOT NULL DEFAULT 1,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (term_key, project_id)
+);
+CREATE INDEX IF NOT EXISTS idx_vocab_term_sources_project ON vocab_term_sources (project_id);
 
 -- 5. Pre-aggregated team / project / user daily reports
 CREATE TABLE IF NOT EXISTS daily_reports (

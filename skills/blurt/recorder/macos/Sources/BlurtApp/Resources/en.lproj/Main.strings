@@ -530,6 +530,8 @@
 "main.dictation.info.language" = "Language";
 "main.dictation.info.terms" = "Words used";
 "main.dictation.info.context" = "Context";
+"main.dictation.info.project" = "Project";
+"main.dictation.info.not_in_report" = "Not in daily report";
 "main.dictation.info.context.yes" = "The text near the cursor was used";
 "main.dictation.info.model.other" = "Another model";
 "main.dictation.none" = "No dictation selected";
@@ -792,11 +794,11 @@
 "main.error.oss_missing_files" = "Some files are missing from both this device and cloud storage.";
 "main.error.oss_paused" = "Cloud storage settings changed. Try again.";
 
-"main.sidebar.shared_projects" = "Shared Projects";
+"main.sidebar.shared_projects" = "Teammates’ Projects";
 "main.sidebar.new_project.tip" = "Create a project (⇧⌘N)";
 "main.empty.shared" = "No shared items yet";
 "main.empty.shared.detail" = "Items teammates share with you appear here.";
-"main.empty.shared_project.detail" = "Items added to this shared project appear here.";
+"main.empty.shared_project.detail" = "Items added to this project appear here.";
 "main.keys.new_project" = "New project";
 "main.new_project.title" = "New Project";
 "main.new_project.subtitle" = "Items in this project sync to your team’s cloud storage.";
@@ -809,15 +811,8 @@
 "main.project.delete_confirm.action" = "Delete Project";
 "main.project.deleted" = "Deleted “%@”";
 
-/* Cloud dictation history, audio playback & team visibility */
-"main.dictation.team_status.included" = "In team activity";
-"main.dictation.team_status.pending" = "Queued for team activity";
-"main.dictation.team_status.excluded" = "Not in team activity";
+/* Cloud dictation history & audio playback */
 "main.dictation.from_cloud" = "From another device";
-"main.dictation.team.remove" = "Remove from Team Activity";
-"main.dictation.team.make_private" = "Exclude from Team Activity";
-"main.dictation.team.share" = "Include in Team Activity";
-"main.dictation.team.exclude_app" = "Exclude %@ from Team Activity";
 "main.dictation.audio.play" = "Play Recording";
 "main.dictation.audio.stop" = "Stop";
 "main.dictation.audio.loading" = "Loading recording…";

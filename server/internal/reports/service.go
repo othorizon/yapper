@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -67,23 +66,23 @@ type QueryParams struct {
 
 // QueryResponse is returned to both HTTP and MCP callers.
 type QueryResponse struct {
-	StartDate  string           `json:"start_date"`
-	EndDate    string           `json:"end_date"`
-	Timezone   string           `json:"timezone"`
-	Status     string           `json:"status"`
-	ProjectID  string           `json:"project_id,omitempty"`
-	Member     string           `json:"member,omitempty"`
-	ContentMD  string           `json:"content_md"`
-	Sections   ReportSections   `json:"sections"`
-	Days       []DailyReportRow `json:"days"`
-	GeneratedAt time.Time       `json:"generated_at"`
+	StartDate   string           `json:"start_date"`
+	EndDate     string           `json:"end_date"`
+	Timezone    string           `json:"timezone"`
+	Status      string           `json:"status"`
+	ProjectID   string           `json:"project_id,omitempty"`
+	Member      string           `json:"member,omitempty"`
+	ContentMD   string           `json:"content_md"`
+	Sections    ReportSections   `json:"sections"`
+	Days        []DailyReportRow `json:"days"`
+	GeneratedAt time.Time        `json:"generated_at"`
 }
 
-// Options configures timezone and background scheduling for daily reports.
+// Options configures the team timezone and finalize hour for daily reports.
+// Rounds are run by the scheduler package.
 type Options struct {
 	Timezone     string
 	FinalizeHour int
-	StartWorkers bool
 }
 
 // Service manages pre-aggregated team & project daily reports.
@@ -96,10 +95,6 @@ type Service struct {
 	loc          *time.Location
 	tzName       string
 	finalizeHour int
-
-	stopOnce sync.Once
-	stopCh   chan struct{}
-	wg       sync.WaitGroup
 }
 
 // NewService constructs the daily reports service.
@@ -127,7 +122,7 @@ func NewService(
 	if fh < 0 || fh > 23 {
 		fh = 2
 	}
-	s := &Service{
+	return &Service{
 		pool:         pool,
 		proxy:        proxySvc,
 		collab:       collabSvc,
@@ -136,55 +131,23 @@ func NewService(
 		loc:          loc,
 		tzName:       tz,
 		finalizeHour: fh,
-		stopCh:       make(chan struct{}),
 	}
-	if opts.StartWorkers {
-		s.wg.Add(1)
-		go s.schedulerLoop()
-	}
-	return s
-}
-
-// Stop stops the background report scheduler cleanly.
-func (s *Service) Stop() {
-	s.stopOnce.Do(func() { close(s.stopCh) })
-	s.wg.Wait()
 }
 
 // TodayDate returns today's YYYY-MM-DD in the configured team timezone.
 func (s *Service) TodayDate() string {
-	return time.Now().In(s.loc).Format("2006-01-02")
+	return s.DateOf(time.Now())
 }
 
-func (s *Service) schedulerLoop() {
-	defer s.wg.Done()
-	ticker := time.NewTicker(30 * time.Minute)
-	defer ticker.Stop()
-	lastFinalizedDate := ""
-	for {
-		select {
-		case <-ticker.C:
-			now := time.Now().In(s.loc)
-			today := now.Format("2006-01-02")
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-			if err := s.GenerateDailyReport(ctx, today, false); err != nil {
-				s.logger.Warn("intraday daily report refresh failed", "date", today, "err", err)
-			}
-			if now.Hour() >= s.finalizeHour {
-				yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
-				if lastFinalizedDate != yesterday {
-					if err := s.GenerateDailyReport(ctx, yesterday, true); err != nil {
-						s.logger.Warn("finalize yesterday report failed", "date", yesterday, "err", err)
-					} else {
-						lastFinalizedDate = yesterday
-					}
-				}
-			}
-			cancel()
-		case <-s.stopCh:
-			return
-		}
-	}
+// DateOf returns now's YYYY-MM-DD in the configured team timezone.
+func (s *Service) DateOf(now time.Time) string {
+	return now.In(s.loc).Format("2006-01-02")
+}
+
+// PastFinalizeHour reports whether now is at or after the daily finalize hour
+// in the team timezone, i.e. whether yesterday's reports are due to be finalized.
+func (s *Service) PastFinalizeHour(now time.Time) bool {
+	return now.In(s.loc).Hour() >= s.finalizeHour
 }
 
 func (s *Service) dayBounds(dateStr string) (time.Time, time.Time, error) {
@@ -203,7 +166,8 @@ func (s *Service) GenerateDailyReport(ctx context.Context, dateStr string, final
 		return err
 	}
 
-	// 1. Collect team-eligible voice work summaries for this day.
+	// 1. The team-wide report has no sources any more: dictations no longer go to a
+	//    team pool (ADR 0001). Project daily reports replace it (ticket #11).
 	teamSections := ReportSections{
 		Completed:  []ReportEntry{},
 		InProgress: []ReportEntry{},
@@ -212,37 +176,6 @@ func (s *Service) GenerateDailyReport(ctx context.Context, dateStr string, final
 		Activity:   []ReportEntry{},
 	}
 	teamRefs := []string{}
-
-	vRows, err := s.pool.Query(ctx, `
-		SELECT v.take_id, v.user_id, COALESCE(u.display_name, u.email), v.timestamp, v.team_summary
-		FROM voice_assets v
-		LEFT JOIN users u ON u.id = v.user_id
-		WHERE v.deleted_at IS NULL
-		  AND v.team_memory_status = 'included'
-		  AND v.team_summary <> ''
-		  AND v.timestamp >= $1 AND v.timestamp < $2
-		ORDER BY v.timestamp ASC
-	`, startUTC, endUTC)
-	if err != nil {
-		return err
-	}
-	for vRows.Next() {
-		var takeID, authorName, summary string
-		var uid uuid.UUID
-		var ts time.Time
-		if err := vRows.Scan(&takeID, &uid, &authorName, &ts, &summary); err == nil {
-			entry := ReportEntry{
-				Text:       strings.TrimSpace(summary),
-				AuthorID:   uid.String(),
-				AuthorName: authorName,
-				SourceRef:  "voice:" + takeID,
-				Timestamp:  ts.In(s.loc).Format("15:04"),
-			}
-			classifyVoiceEntry(&teamSections, entry)
-			teamRefs = append(teamRefs, "voice:"+takeID)
-		}
-	}
-	vRows.Close()
 
 	// 2. Collect collaboration items updated on this day, separated into per-shared-project buckets.
 	projectSections := map[string]*ReportSections{}
@@ -278,7 +211,7 @@ func (s *Service) GenerateDailyReport(ctx context.Context, dateStr string, final
 		); err != nil {
 			continue
 		}
-		if projectID == nil || *projectID == "" || projVis != "shared" {
+		if projectID == nil || *projectID == "" || (projVis != "public" && projVis != "invite_only") {
 			// Private items / private projects are never placed into public team reports.
 			continue
 		}
@@ -340,18 +273,7 @@ func (s *Service) GenerateDailyReport(ctx context.Context, dateStr string, final
 
 	// 3. Persist public team daily report.
 	teamMD := s.renderOrPolishReport(ctx, dateStr, "团队公共动态", teamSections)
-	teamDoc := ""
-	if finalize && s.memory != nil && s.memory.Enabled() && !sectionsEmpty(teamSections) {
-		teamDoc = "daily_report:" + dateStr
-		_ = s.memory.Client().UpsertDocument(ctx, memory.TeamBankID, memory.DocumentItem{
-			DocumentID: teamDoc,
-			Content:    teamMD,
-			Timestamp:  endUTC.Add(-time.Second).Format(time.RFC3339),
-			Tags:       []string{"visibility:team", "source:daily_report"},
-			Metadata:   map[string]any{"report_date": dateStr, "scope": "team"},
-		})
-	}
-	if err := s.upsertReportRow(ctx, dateStr, "team", nil, nil, status, teamMD, teamSections, teamRefs, teamDoc); err != nil {
+	if err := s.upsertReportRow(ctx, dateStr, "team", nil, nil, status, teamMD, teamSections, teamRefs, ""); err != nil {
 		return err
 	}
 
@@ -360,8 +282,8 @@ func (s *Service) GenerateDailyReport(ctx context.Context, dateStr string, final
 		projMD := s.renderOrPolishReport(ctx, dateStr, "项目："+projectNames[pid], *ps)
 		projDoc := ""
 		if finalize && s.memory != nil && s.memory.Enabled() && !sectionsEmpty(*ps) {
-			projDoc = fmt.Sprintf("daily_report:%s:project:%s", dateStr, pid)
-			_ = s.memory.Client().UpsertDocument(ctx, memory.TeamBankID, memory.DocumentItem{
+			projDoc = "daily_report:" + dateStr
+			_ = s.memory.Client().UpsertDocument(ctx, memory.ProjectBankID(pid), memory.DocumentItem{
 				DocumentID: projDoc,
 				Content:    projMD,
 				Timestamp:  endUTC.Add(-time.Second).Format(time.RFC3339),
@@ -514,8 +436,8 @@ func (s *Service) QueryReport(ctx context.Context, userID uuid.UUID, p QueryPara
 
 	for rows.Next() {
 		var (
-			d                   DailyReportRow
-			secBytes, refBytes  []byte
+			d                  DailyReportRow
+			secBytes, refBytes []byte
 		)
 		if err := rows.Scan(
 			&d.ID, &d.ReportDate, &d.Scope, &d.ProjectID, &d.ProjectName,
@@ -602,7 +524,7 @@ func (s *Service) renderOrPolishReport(ctx context.Context, dateStr, subtitle st
 	}
 	messages := []map[string]string{
 		{
-			"role": "system",
+			"role":    "system",
 			"content": "You format structured team daily progress notes into a clean, concise Chinese Markdown daily report preserving all member names, [item_code] references, and facts. Do not invent facts or omit references.",
 		},
 		{

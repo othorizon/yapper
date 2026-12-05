@@ -71,6 +71,14 @@ export interface TeamMember {
   role: string;
 }
 
+/** Who can see a project, chosen by its owner. Invitations only count while invite_only. */
+export type ProjectVisibility = 'public' | 'invite_only' | 'private';
+
+/** The server's answer to a visibility change: done, or the owner must confirm first. */
+export type VisibilityChangeResult =
+  | { project: TeamProject; confirm_required?: undefined }
+  | { confirm_required: true; affected: number };
+
 export interface TeamProject {
   id: string;
   owner_id: string;
@@ -78,7 +86,7 @@ export interface TeamProject {
   key: string;
   name: string;
   description: string;
-  visibility: 'private' | 'shared';
+  visibility: ProjectVisibility;
   permission: 'owner' | 'write' | 'read';
   open_items: number;
 }
@@ -248,10 +256,22 @@ export const teamApi = {
     if (!inTauri) return EMPTY_SYNC_SNAPSHOT;
     return invoke<TeamSyncSnapshot>('team_sync_retry_all');
   },
-  createCloudProject: async (name: string, key?: string, description?: string): Promise<TeamProject> => {
-    const r = await invoke<{ project: TeamProject }>('team_sync_create_project', { name, key, description });
+  createCloudProject: async (
+    name: string,
+    key?: string,
+    description?: string,
+    visibility: ProjectVisibility = 'private',
+  ): Promise<TeamProject> => {
+    const r = await invoke<{ project: TeamProject }>('team_sync_create_project', { name, key, description, visibility });
     return r.project;
   },
+  /** Owner only. Widening the visibility returns confirm_required until resent with confirm. */
+  setCloudProjectVisibility: async (
+    id: string,
+    visibility: ProjectVisibility,
+    confirm = false,
+  ): Promise<VisibilityChangeResult> =>
+    invoke<VisibilityChangeResult>('team_sync_set_project_visibility', { id, visibility, confirm }),
   updateCloudProject: async (id: string, name?: string, description?: string): Promise<TeamProject> => {
     const r = await invoke<{ project: TeamProject }>('team_sync_update_project', { id, name, description });
     return r.project;
@@ -279,8 +299,13 @@ export const teamApi = {
     const r = await invoke<{ projects: TeamProject[] }>('team_projects_list');
     return r.projects ?? [];
   },
-  createProject: async (name: string, key?: string, description?: string): Promise<TeamProject> => {
-    const r = await invoke<{ project: TeamProject }>('team_projects_create', { name, key, description });
+  createProject: async (
+    name: string,
+    key?: string,
+    description?: string,
+    visibility: ProjectVisibility = 'private',
+  ): Promise<TeamProject> => {
+    const r = await invoke<{ project: TeamProject }>('team_projects_create', { name, key, description, visibility });
     return r.project;
   },
   projectShares: async (id: string): Promise<TeamShare[]> => {

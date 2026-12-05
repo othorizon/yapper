@@ -531,6 +531,8 @@
 "main.dictation.info.language" = "语言";
 "main.dictation.info.terms" = "来自词库";
 "main.dictation.info.context" = "上下文";
+"main.dictation.info.project" = "项目";
+"main.dictation.info.not_in_report" = "未计入项目日报";
 "main.dictation.info.context.yes" = "润色时参考了光标附近的文字";
 "main.dictation.info.model.other" = "其他模型";
 "main.dictation.none" = "没有选中听写";
@@ -793,14 +795,14 @@
 "main.error.oss_missing_files" = "部分文件在本机和云端都找不到。";
 "main.error.oss_paused" = "云存储设置已更改。请重试。";
 
-"main.sidebar.shared_projects" = "共享项目";
+"main.sidebar.shared_projects" = "其他成员的项目";
 "main.sidebar.new_project.tip" = "新建项目（⇧⌘N）";
 "main.empty.shared" = "还没有共享给你的事项";
 "main.empty.shared.detail" = "团队成员共享给你的事项会显示在这里。";
-"main.empty.shared_project.detail" = "此共享项目中的事项会显示在这里。";
+"main.empty.shared_project.detail" = "此项目中的事项会显示在这里。";
 "main.keys.new_project" = "新建项目";
 "main.new_project.title" = "新建项目";
-"main.new_project.subtitle" = "项目中的事项会同步到团队云存储，也可以共享给成员。";
+"main.new_project.subtitle" = "项目中的事项会同步到团队云存储。";
 "main.new_project.key_hint" = "可选 · 用在事项编号里";
 "main.new_project.key_placeholder" = "自动生成";
 "main.new_project.create" = "创建";
@@ -810,15 +812,8 @@
 "main.project.delete_confirm.action" = "删除项目";
 "main.project.deleted" = "已删除「%@」";
 
-/* 云端听写历史、录音播放与团队可见性 */
-"main.dictation.team_status.included" = "已纳入团队动态";
-"main.dictation.team_status.pending" = "待纳入团队动态";
-"main.dictation.team_status.excluded" = "未纳入团队动态";
+/* 云端听写历史与录音播放 */
 "main.dictation.from_cloud" = "来自其他设备";
-"main.dictation.team.remove" = "移出团队动态";
-"main.dictation.team.make_private" = "不纳入团队动态";
-"main.dictation.team.share" = "纳入团队动态";
-"main.dictation.team.exclude_app" = "不将「%@」的听写纳入团队动态";
 "main.dictation.audio.play" = "播放录音";
 "main.dictation.audio.stop" = "停止";
 "main.dictation.audio.loading" = "正在加载录音…";

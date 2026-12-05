@@ -426,9 +426,10 @@ final class Snapper {
     private func transcribeWhole(_ s: Shot, _ wav: URL, key: ObjectIdentifier, take: Int) {
         let fail = Snapper.testFailWords()
         let takeID = Self.voiceTakeID(for: s)
+        let projectID = ProjectStore.shared.dictationProjectID
         DispatchQueue.global(qos: .userInitiated).async {
             if let d = Snapper.testWordsDelay { Thread.sleep(forTimeInterval: d) }
-            let r = fail ? nil : Snapper.testWords.map { ["ok": true, "text": $0] } ?? VoiceInput.transcribePiece(wav, prior: "", takeID: takeID, sourceType: "voice_memo")
+            let r = fail ? nil : Snapper.testWords.map { ["ok": true, "text": $0] } ?? VoiceInput.transcribePiece(wav, prior: "", takeID: takeID, sourceType: "voice_memo", projectID: projectID)
             let text = (r?["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let why = r == nil && !fail ? VoiceInput.lastPieceFailure : nil
             DispatchQueue.main.async { self.wordsArrived(s, text, key: key, take: take, via: "whole", why: why) }
@@ -483,7 +484,8 @@ final class Snapper {
         let vocab = DictationVocabulary.shared.payload()
         let t0 = CACurrentMediaTime()
         // nothing here could structure it: no cloud model, no local polish model downloaded
-        let cloud = DictationCloud.payload(takeID: Self.voiceTakeID(for: s), sourceType: "voice_memo", stage: "final")
+        let cloud = DictationCloud.payload(takeID: Self.voiceTakeID(for: s), sourceType: "voice_memo", stage: "final",
+                                           projectID: ProjectStore.shared.dictationProjectID)
         let signedOut = TeamAuthStore.requiresTeam && cloud?["provider"] as? String != "team"
         let noModel = signedOut || (cloud == nil && Dictation.shared.polishModel == nil)
         s.transcription = .pending

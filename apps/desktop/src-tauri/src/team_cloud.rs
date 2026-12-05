@@ -33,6 +33,30 @@ impl From<ApiError> for String {
 }
 
 pub async fn request(method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, ApiError> {
+    let (status, out) = request_raw(method, path, body).await?;
+    if !(200..300).contains(&status) {
+        return Err(api_error_from(status, &out));
+    }
+    Ok(out)
+}
+
+fn api_error_from(status: u16, out: &Value) -> ApiError {
+    let message = out["error"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("Request failed (HTTP {status})"));
+    let code = out["code"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("server_error")
+        .to_string();
+    ApiError { status, code, message }
+}
+
+/// Sends an authenticated request and returns the HTTP status with the JSON body,
+/// whether or not the status is a success. Network and sign-in failures are errors.
+async fn request_raw(method: reqwest::Method, path: &str, body: Option<Value>) -> Result<(u16, Value), ApiError> {
     let mut creds = team_auth::ensure_access_token().await.map_err(|m| ApiError {
         status: 401,
         code: "not_signed_in".into(),
@@ -62,24 +86,7 @@ pub async fn request(method: reqwest::Method, path: &str, body: Option<Value>) -
         }
         let text = resp.text().await.unwrap_or_default();
         let out: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
-        if !status.is_success() {
-            let msg = out["error"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .unwrap_or_else(|| format!("Request failed (HTTP {})", status.as_u16()));
-            let code = out["code"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("server_error")
-                .to_string();
-            return Err(ApiError {
-                status: status.as_u16(),
-                code,
-                message: msg,
-            });
-        }
-        return Ok(out);
+        return Ok((status.as_u16(), out));
     }
 
     Err(ApiError {
@@ -105,11 +112,11 @@ pub async fn list_projects() -> Result<Vec<Value>, ApiError> {
     Ok(out["projects"].as_array().cloned().unwrap_or_default())
 }
 
-pub async fn create_project(name: &str, key: &str, description: &str) -> Result<Value, ApiError> {
+pub async fn create_project(name: &str, key: &str, description: &str, visibility: &str) -> Result<Value, ApiError> {
     let out = request(
         reqwest::Method::POST,
         "/api/v1/projects",
-        Some(json!({ "name": name, "key": key, "description": description })),
+        Some(json!({ "name": name, "key": key, "description": description, "visibility": visibility })),
     )
     .await?;
     Ok(out["project"].clone())
@@ -125,6 +132,38 @@ pub async fn update_project(id: &str, name: Option<&str>, description: Option<&s
     }
     let out = request(reqwest::Method::PATCH, &format!("/api/v1/projects/{id}"), Some(Value::Object(body))).await?;
     Ok(out["project"].clone())
+}
+
+/// Result of asking the server to change a project's visibility.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VisibilityChange {
+    /// Changed; the updated project.
+    Changed(Value),
+    /// The change would let more people see `affected` existing entries; resend with confirm.
+    ConfirmRequired { affected: i64 },
+}
+
+/// Reads the server's answer to a visibility PATCH (owner only; widening needs `confirm`).
+pub fn visibility_change_from(status: u16, out: &Value) -> Result<VisibilityChange, ApiError> {
+    if (200..300).contains(&status) {
+        return Ok(VisibilityChange::Changed(out["project"].clone()));
+    }
+    if status == 409 && out["code"].as_str() == Some("confirm_required") {
+        return Ok(VisibilityChange::ConfirmRequired {
+            affected: out["affected"].as_i64().unwrap_or(0),
+        });
+    }
+    Err(api_error_from(status, out))
+}
+
+/// Sets a project's visibility: "public" | "invite_only" | "private".
+pub async fn set_project_visibility(id: &str, visibility: &str, confirm: bool) -> Result<VisibilityChange, ApiError> {
+    let mut body = json!({ "visibility": visibility });
+    if confirm {
+        body["confirm"] = json!(true);
+    }
+    let (status, out) = request_raw(reqwest::Method::PATCH, &format!("/api/v1/projects/{id}"), Some(body)).await?;
+    visibility_change_from(status, &out)
 }
 
 pub async fn delete_project(id: &str) -> Result<(), ApiError> {
@@ -524,11 +563,21 @@ pub async fn team_projects_list() -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn team_projects_create(name: String, key: Option<String>, description: Option<String>) -> Result<Value, String> {
+pub async fn team_projects_create(
+    name: String,
+    key: Option<String>,
+    description: Option<String>,
+    visibility: Option<String>,
+) -> Result<Value, String> {
     team_req(
         reqwest::Method::POST,
         "/api/v1/projects",
-        Some(json!({ "name": name, "key": key.unwrap_or_default(), "description": description.unwrap_or_default() })),
+        Some(json!({
+            "name": name,
+            "key": key.unwrap_or_default(),
+            "description": description.unwrap_or_default(),
+            "visibility": visibility.unwrap_or_else(|| "private".into()),
+        })),
     )
     .await
 }
@@ -665,18 +714,6 @@ pub async fn finalize_voice_asset(payload: Value) -> Result<Value, ApiError> {
     request(reqwest::Method::POST, "/api/v1/assets/voice/finalize", Some(payload)).await
 }
 
-pub async fn memory_prefs_get() -> Result<Value, ApiError> {
-    let resp = request(reqwest::Method::GET, "/api/v1/memory/prefs", None).await?;
-    crate::dictation::memory_prefs::update_from_server_response(&resp);
-    Ok(resp)
-}
-
-pub async fn memory_prefs_update(payload: Value) -> Result<Value, ApiError> {
-    let resp = request(reqwest::Method::PUT, "/api/v1/memory/prefs", Some(payload)).await?;
-    crate::dictation::memory_prefs::update_from_server_response(&resp);
-    Ok(resp)
-}
-
 pub(crate) fn uri_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -713,11 +750,6 @@ pub async fn voice_asset_audio_url(take_id: &str) -> Result<Value, ApiError> {
     request(reqwest::Method::GET, &path, None).await
 }
 
-pub async fn voice_asset_set_visibility(take_id: &str, team_eligible: bool) -> Result<Value, ApiError> {
-    let path = format!("/api/v1/assets/voice/{}", uri_encode(take_id.trim()));
-    request(reqwest::Method::PATCH, &path, Some(json!({ "team_eligible": team_eligible }))).await
-}
-
 pub async fn voice_asset_delete(take_id: &str) -> Result<Value, ApiError> {
     let path = format!("/api/v1/assets/voice/{}", uri_encode(take_id.trim()));
     request(reqwest::Method::DELETE, &path, None).await
@@ -737,39 +769,31 @@ pub async fn vocab_sync(payload: Value) -> Result<Value, ApiError> {
 }
 
 #[tauri::command]
-pub async fn team_memory_prefs_get() -> Result<Value, String> {
-    if !crate::team_auth::is_signed_in() || crate::team_auth::gate_bypassed() {
-        return Ok(json!({ "ok": true, "prefs": crate::dictation::memory_prefs::current() }));
-    }
-    memory_prefs_get().await.map_err(|e| e.message)
-}
-
-#[tauri::command]
-pub async fn team_memory_prefs_update(payload: Value) -> Result<Value, String> {
-    if !crate::team_auth::is_signed_in() || crate::team_auth::gate_bypassed() {
-        let mut cur = crate::dictation::memory_prefs::current();
-        if let Some(v) = payload.get("share_dictation_to_team").and_then(Value::as_bool) {
-            cur.share_dictation_to_team = v;
-        }
-        if let Some(arr) = payload.get("excluded_apps") {
-            if let Ok(apps) = serde_json::from_value(arr.clone()) {
-                cur.excluded_apps = apps;
-            }
-        }
-        crate::dictation::memory_prefs::save_local(&cur);
-        return Ok(json!({ "ok": true, "prefs": cur }));
-    }
-    memory_prefs_update(payload).await.map_err(|e| e.message)
-}
-
-#[tauri::command]
 pub async fn team_voice_audio_url(take_id: String) -> Result<Value, String> {
     voice_asset_audio_url(&take_id).await.map_err(|e| e.message)
 }
 
-#[tauri::command]
-pub async fn team_voice_set_visibility(take_id: String, team_eligible: bool) -> Result<Value, String> {
-    voice_asset_set_visibility(&take_id, team_eligible)
-        .await
-        .map_err(|e| e.message)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visibility_change_reads_the_servers_answer() {
+        let done = visibility_change_from(200, &json!({ "ok": true, "project": { "id": "p1", "visibility": "public" } })).unwrap();
+        assert_eq!(done, VisibilityChange::Changed(json!({ "id": "p1", "visibility": "public" })));
+
+        let ask = visibility_change_from(
+            409,
+            &json!({ "ok": false, "code": "confirm_required", "error": "confirm required", "affected": 12 }),
+        )
+        .unwrap();
+        assert_eq!(ask, VisibilityChange::ConfirmRequired { affected: 12 });
+
+        let denied = visibility_change_from(403, &json!({ "ok": false, "code": "forbidden", "error": "permission denied" })).unwrap_err();
+        assert_eq!((denied.status, denied.code.as_str(), denied.message.as_str()), (403, "forbidden", "permission denied"));
+
+        // Another 409 is an error, not a confirmation.
+        let conflict = visibility_change_from(409, &json!({ "code": "version_conflict", "error": "conflict" })).unwrap_err();
+        assert_eq!(conflict.code, "version_conflict");
+    }
 }

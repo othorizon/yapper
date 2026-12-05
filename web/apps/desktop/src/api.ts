@@ -123,7 +123,7 @@ export interface ProjectRow {
   last_used?: string;
   cloud?: boolean;
   permission?: 'owner' | 'write' | 'read';
-  visibility?: 'private' | 'shared';
+  visibility?: 'public' | 'invite_only' | 'private';
   owner_id?: string;
   owner_name?: string;
   /** K3 counts over items that aren't discarded: open = new … in progress; inbox = new + to verify */
@@ -422,22 +422,13 @@ export interface DictationEntry {
   /** synthesized from Team Cloud (recorded on another device) */
   from_cloud?: boolean;
   cloud_has_audio?: boolean;
-  team_memory_status?: 'pending' | 'processing' | 'included' | 'excluded' | 'filtered_non_work' | 'failed' | string;
-  team_exclude_reason?: string;
-  team_summary?: string;
+  /** Team Cloud project the take was filed in (null = Unassigned) */
+  project_id?: string | null;
+  /** its name ("" when Unassigned or the project is gone) */
+  project_name?: string;
+  project_memory_status?: 'unassigned' | 'pending' | 'processing' | 'included' | 'filtered_non_work' | 'failed' | string;
+  project_summary?: string;
   [k: string]: unknown;
-}
-
-export interface ExcludedApp {
-  platform: 'macos' | 'windows' | 'linux' | string;
-  id: string;
-  name: string;
-}
-
-export interface MemoryPrefs {
-  share_dictation_to_team: boolean;
-  excluded_apps: ExcludedApp[];
-  updated_at?: string;
 }
 
 export interface RecentDictationApp {
@@ -575,8 +566,6 @@ export const api = {
       'dictation_history_commit_delete',
       { ids },
     ),
-  dictationSetTeamVisibility: (takeId: string, teamEligible: boolean) =>
-    invoke<{ ok: boolean; asset?: Record<string, unknown> }>('dictation_history_set_team_visibility', { takeId, teamEligible }),
   dictationAudioUrl: (takeId: string) =>
     invoke<{ ok: boolean; download_url: string; expires_in_seconds: number }>('dictation_history_audio_url', { takeId }),
   dictationItem: (id: string, project: string | null, lang: string) =>
@@ -689,9 +678,6 @@ export const api = {
     invoke<Record<string, unknown>>('dictation_words_edit', { op, term, to: to ?? null }),
   dictationWordsSync: () => invoke<{ ok: boolean; changed?: boolean; terms: VocabTerm[] }>('dictation_words_sync'),
   dictationRecentApps: () => invoke<{ apps: RecentDictationApp[] }>('dictation_recent_apps'),
-  memoryPrefsGet: () => invoke<{ ok: boolean; prefs: MemoryPrefs }>('team_memory_prefs_get'),
-  memoryPrefsUpdate: (payload: Partial<MemoryPrefs>) =>
-    invoke<{ ok: boolean; prefs: MemoryPrefs }>('team_memory_prefs_update', { payload }),
   feedbackSend: (ids: string[], context: boolean, preview = false) => invoke<Record<string, any>>('feedback_send', { ids, context, preview }),
   /** Volcengine Speech: App ID + Access Token, tested on a short clip, kept as one Credential Manager item */
   cloudConnectSpeech: (appId: string, token: string) =>

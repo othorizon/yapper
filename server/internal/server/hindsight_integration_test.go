@@ -8,11 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/blurt/team-server/internal/config"
 	"github.com/blurt/team-server/internal/db"
@@ -128,6 +129,50 @@ func newMockHindsightServer() *mockHindsightServer {
 
 func (m *mockHindsightServer) Close() { m.srv.Close() }
 
+// BanksOutside lists banks holding documents whose names start with none of prefixes.
+func (m *mockHindsightServer) BanksOutside(prefixes ...string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for bank, docs := range m.docs {
+		if len(docs) == 0 {
+			continue
+		}
+		ok := false
+		for _, p := range prefixes {
+			if strings.HasPrefix(bank, p) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			out = append(out, bank)
+		}
+	}
+	return out
+}
+
+// DocCount returns how many documents bank holds.
+func (m *mockHindsightServer) DocCount(bank string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.docs[bank])
+}
+
+// DocContent returns a document's content ("" when missing).
+func (m *mockHindsightServer) DocContent(bank, docID string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.docs[bank][docID].Content
+}
+
+// DocTags returns a document's tags (nil when missing).
+func (m *mockHindsightServer) DocTags(bank, docID string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.docs[bank][docID].Tags...)
+}
+
 func (m *mockHindsightServer) HasDoc(bank, docID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -139,10 +184,7 @@ func (m *mockHindsightServer) HasDoc(bank, docID string) bool {
 }
 
 func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://blurt:blurt_dev_password@127.0.0.1:54329/blurt_team?sslmode=disable"
-	}
+	dbURL := testDatabaseURL(t)
 	ctx := context.Background()
 	pool, err := db.Connect(ctx, dbURL)
 	if err != nil {
@@ -302,38 +344,26 @@ func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
 		t.Fatalf("expected >=2 system memory ledger entries, got %d %v", code, sysLedger)
 	}
 
-	// 3. Test Memory Privacy Prefs (default empty blacklist, then add WeChat)
-	code, prefsResp := doJSON("GET", "/api/v1/memory/prefs", aliceToken, nil)
-	if code != 200 {
-		t.Fatalf("get prefs failed: %d %v", code, prefsResp)
-	}
-	prefsObj := prefsResp["prefs"].(map[string]any)
-	if prefsObj["share_dictation_to_team"] != true || len(prefsObj["excluded_apps"].([]any)) != 0 {
-		t.Fatalf("unexpected default prefs: %v", prefsObj)
-	}
-	code, prefsResp = doJSON("PUT", "/api/v1/memory/prefs", aliceToken, map[string]any{
-		"share_dictation_to_team": true,
-		"excluded_apps": []map[string]string{
-			{"platform": "macos", "id": "com.tencent.xinWeChat", "name": "微信"},
-		},
-	})
-	if code != 200 || len(prefsResp["prefs"].(map[string]any)["excluded_apps"].([]any)) != 1 {
-		t.Fatalf("update prefs failed: %d %v", code, prefsResp)
+	// 3. The member memory prefs (team-activity switch, app blacklist) are gone.
+	_, prefsResp := doJSON("GET", "/api/v1/memory/prefs", aliceToken, nil)
+	if _, ok := prefsResp["prefs"]; ok {
+		t.Fatalf("GET /api/v1/memory/prefs must be gone, got %v", prefsResp)
 	}
 
-	// 4. Ingest 3 dictations for Alice:
-	//    a) blacklisted app (WeChat) -> immediately team_memory_status=excluded
-	//    b) private chat in Notes -> team_memory_status=filtered_non_work after episode worker
-	//    c) work progress in Cursor -> team_memory_status=included + team_summary + Hindsight team doc
+	// 4. Ingest 3 dictations for Alice. With no team pool they all land in
+	//    Unassigned: personal memory only, never a shared bank, no work-signal
+	//    filtering. Legacy team fields in the body are ignored.
 	now := time.Now().UTC()
 	_, _ = doJSON("POST", "/api/v1/assets/voice/finalize", aliceToken, map[string]any{
-		"take_id":       "take-wechat-1",
-		"source_type":   "dictation",
-		"raw_text":      "周末去超市买菜",
-		"polished_text": "周末去超市买菜。",
-		"app_name":      "微信",
-		"app_bundle":    "com.tencent.xinWeChat",
-		"timestamp":     now.Format(time.RFC3339),
+		"take_id":        "take-wechat-1",
+		"source_type":    "dictation",
+		"raw_text":       "周末去超市买菜",
+		"polished_text":  "周末去超市买菜。",
+		"app_name":       "微信",
+		"app_bundle":     "com.tencent.xinWeChat",
+		"team_eligible":  false,
+		"exclude_reason": "app_excluded",
+		"timestamp":      now.Format(time.RFC3339),
 	})
 	_, _ = doJSON("POST", "/api/v1/assets/voice/finalize", aliceToken, map[string]any{
 		"take_id":       "take-personal-1",
@@ -342,6 +372,7 @@ func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
 		"polished_text": "今晚吃什么好呢？",
 		"app_name":      "Notes",
 		"app_bundle":    "com.apple.Notes",
+		"team_eligible": true,
 		"timestamp":     now.Add(10 * time.Second).Format(time.RFC3339),
 	})
 	// Archive WAV audio for take-work-1 so we can also test OSS deletion & presigned playback URL
@@ -373,18 +404,22 @@ func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
 		row := raw.(map[string]any)
 		byTake[row["take_id"].(string)] = row
 	}
-	if byTake["take-wechat-1"]["team_memory_status"] != "excluded" || byTake["take-wechat-1"]["team_exclude_reason"] != "app_excluded" {
-		t.Fatalf("expected wechat excluded, got %v", byTake["take-wechat-1"])
+	for take, row := range byTake {
+		if row["project_memory_status"] != "unassigned" || row["project_id"] != nil {
+			t.Fatalf("expected %s Unassigned (project_id null, project_memory_status unassigned), got %v", take, row)
+		}
+		for _, gone := range []string{"team_memory_status", "team_exclude_reason", "team_summary", "team_doc_id"} {
+			if _, ok := row[gone]; ok {
+				t.Fatalf("dictation %s still carries %s: %v", take, gone, row)
+			}
+		}
 	}
-	if byTake["take-personal-1"]["team_memory_status"] != "filtered_non_work" {
-		t.Fatalf("expected personal chat filtered_non_work, got %v", byTake["take-personal-1"])
+	workPersonalDoc, _ := byTake["take-work-1"]["personal_doc_id"].(string)
+	if workPersonalDoc == "" || !mockHS.HasDoc(memory.UserBankID(uuid.MustParse(aliceID)), workPersonalDoc) {
+		t.Fatalf("expected take-work-1 in Alice's personal bank, got %v", byTake["take-work-1"])
 	}
-	if byTake["take-work-1"]["team_memory_status"] != "included" || byTake["take-work-1"]["team_summary"] == "" {
-		t.Fatalf("expected work dictation included with summary, got %v", byTake["take-work-1"])
-	}
-	workTeamDoc := byTake["take-work-1"]["team_doc_id"].(string)
-	if !mockHS.HasDoc(memory.TeamBankID, workTeamDoc) {
-		t.Fatalf("expected Hindsight team_workspace to contain %s", workTeamDoc)
+	if banks := mockHS.BanksOutside("user_"); len(banks) != 0 {
+		t.Fatalf("Unassigned dictations must only reach personal banks, got writes to %v", banks)
 	}
 
 	// Test presigned audio playback URL (owner succeeds, Bob gets 404)
@@ -409,7 +444,7 @@ func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
 	privItemID := privItem["item"].(map[string]any)["id"].(string)
 	_ = app.Memory.SyncItem(ctx, privItemID)
 
-	_, sharedProj := doJSON("POST", "/api/v1/projects", aliceToken, map[string]any{"name": "YapperCore", "key": "CORE"})
+	_, sharedProj := doJSON("POST", "/api/v1/projects", aliceToken, map[string]any{"name": "YapperCore", "key": "CORE", "visibility": "invite_only"})
 	sharedProjID := sharedProj["project"].(map[string]any)["id"].(string)
 	_, _ = doJSON("PUT", "/api/v1/projects/"+sharedProjID+"/shares", aliceToken, map[string]any{
 		"target_user_id": bobID,
@@ -439,23 +474,48 @@ func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
 		return code, resp
 	}
 
-	// Bob recalls team memory -> sees public work dictation & shared project item, NEVER Alice's private project
-	code, mcpRecall := callMCP(bobMCPToken, "recall_memory", map[string]any{"query": "OSS pgvector", "scope": "team"})
-	if code != 200 {
+	// recall_memory no longer takes a team scope.
+	_, teamRecall := callMCP(bobMCPToken, "recall_memory", map[string]any{"query": "OSS pgvector", "scope": "team"})
+	if teamRecall["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("expected recall_memory scope=team to be rejected, got %v", teamRecall)
+	}
+	_, toolList := doJSON("POST", "/mcp", bobMCPToken, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+	toolsJSON, _ := json.Marshal(toolList)
+	if strings.Contains(string(toolsJSON), `"team"`) {
+		t.Fatalf("MCP tool schemas must not offer a team scope: %s", toolsJSON)
+	}
+
+	// Bob recalls everything he can see -> never Alice's dictations or private project.
+	code, mcpRecall := callMCP(bobMCPToken, "recall_memory", map[string]any{"query": "OSS pgvector", "scope": "all"})
+	if code != 200 || mcpRecall["result"].(map[string]any)["isError"] != false {
 		t.Fatalf("MCP recall_memory failed: %d %v", code, mcpRecall)
 	}
 	recallText := mcpRecall["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
-	if strings.Contains(recallText, "Private M&A") || !strings.Contains(recallText, "OSS") {
+	if strings.Contains(recallText, "Private M&A") || strings.Contains(recallText, "16MB") {
 		t.Fatalf("unexpected Bob recall_memory output (ACL check failed): %s", recallText)
-	}
-	if mockHS.lastMatch != "any_strict" {
-		t.Fatalf("expected Hindsight recall tags_match=any_strict, got %q", mockHS.lastMatch)
 	}
 
 	// Bob explicitly requesting Alice's private project_id must fail (isError: true)
-	_, privRecall := callMCP(bobMCPToken, "recall_memory", map[string]any{"query": "secret", "scope": "team", "project_id": privProjID})
+	_, privRecall := callMCP(bobMCPToken, "recall_memory", map[string]any{"query": "secret", "scope": "all", "project_id": privProjID})
 	if privRecall["result"].(map[string]any)["isError"] != true {
 		t.Fatalf("expected Bob accessing Alice private project via recall_memory to error, got %v", privRecall)
+	}
+
+	// A project note goes to that project's bank, never a team bank.
+	_, aliceMCPResp := doJSON("POST", "/api/v1/auth/mcp-tokens", aliceToken, map[string]any{"name": "alice-cli"})
+	aliceMCPToken := aliceMCPResp["token"].(string)
+	_, saveProj := callMCP(aliceMCPToken, "save_memory_note", map[string]any{
+		"title": "Index choice", "content": "We keep HNSW for pgvector", "scope": "project", "project_id": sharedProjID,
+	})
+	if saveProj["result"].(map[string]any)["isError"] != false {
+		t.Fatalf("expected owner project save_memory_note to succeed, got %v", saveProj)
+	}
+	if banks := mockHS.BanksOutside("user_", "project_"); len(banks) != 0 {
+		t.Fatalf("memory must only use personal and project banks, got writes to %v", banks)
+	}
+	// The project's bank holds its item and now the note.
+	if n := mockHS.DocCount("project_" + sharedProjID); n != 2 || !mockHS.HasDoc("project_"+sharedProjID, "item_"+sharedItemID) {
+		t.Fatalf("expected the item and the project note in project_%s, got %d docs", sharedProjID, n)
 	}
 
 	// Bob has only READ permission on sharedProj -> save_memory_note(scope=project) must fail; scope=mine succeeds
@@ -472,20 +532,28 @@ func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
 		t.Fatalf("expected personal save_memory_note to succeed, got %v", saveMine)
 	}
 
-	// 6. Daily report generation, finalization, HTTP query & MCP get_team_daily_report
+	// 6. Daily report generation, finalization, HTTP query & MCP get_team_daily_report.
+	// The items above landed today; run the scheduler round at 02:30 tomorrow
+	// (team timezone) so it finalizes today's report, instead of waiting.
+	// Dictations are Unassigned, so they never reach a report.
 	today := app.Reports.TodayDate()
-	if err := app.Reports.GenerateDailyReport(ctx, today, true); err != nil {
-		t.Fatalf("GenerateDailyReport failed: %v", err)
+	shanghai, _ := time.LoadLocation("Asia/Shanghai")
+	todayStart, _ := time.ParseInLocation("2006-01-02", today, shanghai)
+	if err := app.Scheduler.Tick(ctx, todayStart.AddDate(0, 0, 1).Add(150*time.Minute)); err != nil {
+		t.Fatalf("scheduler Tick failed: %v", err)
 	}
-	if !mockHS.HasDoc(memory.TeamBankID, "daily_report:"+today) {
-		t.Fatalf("expected finalized daily report doc in Hindsight")
+	if !mockHS.HasDoc("project_"+sharedProjID, "daily_report:"+today) {
+		t.Fatalf("expected finalized project daily report doc in project_%s", sharedProjID)
+	}
+	if banks := mockHS.BanksOutside("user_", "project_"); len(banks) != 0 {
+		t.Fatalf("reports must not write outside project banks, got %v", banks)
 	}
 	code, rptHTTP := doJSON("GET", "/api/v1/reports/daily?date="+today, bobToken, nil)
 	if code != 200 {
 		t.Fatalf("GET /api/v1/reports/daily failed: %d %v", code, rptHTTP)
 	}
 	rptMD := rptHTTP["report"].(map[string]any)["content_md"].(string)
-	if !strings.Contains(rptMD, "16MB") || !strings.Contains(rptMD, "Upgrade pgvector index") || strings.Contains(rptMD, "Private M&A") {
+	if !strings.Contains(rptMD, "Upgrade pgvector index") || strings.Contains(rptMD, "16MB") || strings.Contains(rptMD, "Private M&A") {
 		t.Fatalf("unexpected Bob daily report content:\n%s", rptMD)
 	}
 	_, rptMCP := callMCP(bobMCPToken, "get_team_daily_report", map[string]any{"date": today})
@@ -493,24 +561,23 @@ func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
 		t.Fatalf("MCP get_team_daily_report failed: %v", rptMCP)
 	}
 
-	// 7. Single-item team removal (PATCH) & Idempotent Delete (DELETE + OSS cleanup + tombstone)
-	code, patchResp := doJSON("PATCH", "/api/v1/assets/voice/take-work-1", aliceToken, map[string]any{"team_eligible": false})
-	if code != 200 || patchResp["asset"].(map[string]any)["team_memory_status"] != "excluded" {
-		t.Fatalf("PATCH team_eligible=false failed: %d %v", code, patchResp)
-	}
-	// Give async retract goroutine a moment and verify team doc deleted from Hindsight
-	time.Sleep(100 * time.Millisecond)
-	if mockHS.HasDoc(memory.TeamBankID, workTeamDoc) {
-		t.Fatalf("expected team doc %s retracted from Hindsight after PATCH", workTeamDoc)
+	// 7. The per-take team switch is gone; Delete is idempotent (OSS cleanup + tombstone).
+	_, patchResp := doJSON("PATCH", "/api/v1/assets/voice/take-work-1", aliceToken, map[string]any{"team_eligible": false})
+	if _, ok := patchResp["asset"]; ok {
+		t.Fatalf("PATCH {team_eligible} must be gone, got %v", patchResp)
 	}
 
-	// Delete take-work-1 -> deletes OSS audio, writes tombstone, idempotent on second call
+	// Delete take-work-1 -> deletes OSS audio, writes tombstone, retracts the personal doc, idempotent on second call
 	code, del1 := doJSON("DELETE", "/api/v1/assets/voice/take-work-1", aliceToken, nil)
 	if code != 200 || del1["ok"] != true {
 		t.Fatalf("first DELETE failed: %d %v", code, del1)
 	}
 	if ossMock.HasKey(wavKey) {
 		t.Fatalf("expected OSS key %s to be deleted", wavKey)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if mockHS.HasDoc(memory.UserBankID(uuid.MustParse(aliceID)), workPersonalDoc) && strings.Contains(mockHS.DocContent(memory.UserBankID(uuid.MustParse(aliceID)), workPersonalDoc), "16MB") {
+		t.Fatalf("expected deleted take-work-1 retracted from Alice's personal bank")
 	}
 	code, del2 := doJSON("DELETE", "/api/v1/assets/voice/take-work-1", aliceToken, nil)
 	if code != 200 || del2["ok"] != true {
@@ -576,7 +643,7 @@ func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
 	}
 
 	// 9. Admin voice assets independent pagination & filters
-	code, adminAssets := doJSON("GET", "/api/v1/admin/assets/voice?page=1&page_size=1&team_memory_status=excluded", aliceToken, nil)
+	code, adminAssets := doJSON("GET", "/api/v1/admin/assets/voice?page=1&page_size=1&project_memory_status=unassigned", aliceToken, nil)
 	if code != 200 || adminAssets["total"].(float64) < 1 || len(adminAssets["assets"].([]any)) != 1 {
 		t.Fatalf("expected paged admin voice assets, got %d %v", code, adminAssets)
 	}

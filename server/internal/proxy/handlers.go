@@ -136,7 +136,7 @@ func (s *Service) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 	takeID := headerAny(r, "X-Blurt-Take-Id", "X-Yapper-Take-Id")
 	sourceType := headerAny(r, "X-Blurt-Source-Type", "X-Yapper-Source-Type")
 	stage := strings.ToLower(headerAny(r, "X-Blurt-Stage", "X-Yapper-Stage"))
-	appName, appBundle, teamEligible, excludeReason := extractPrivacyHeaders(r)
+	appName, appBundle := extractAppHeaders(r)
 
 	if upResp.StatusCode < 200 || upResp.StatusCode >= 300 {
 		errBytes, _ := io.ReadAll(io.LimitReader(upResp.Body, 256<<10))
@@ -167,16 +167,15 @@ func (s *Service) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 
 	if s.assets != nil && takeID != "" && stage != "window" && !isVision && responseText != "" {
 		s.assets.EnqueuePolish(assets.PolishArchiveEvent{
-			UserID:            u.UserID,
-			TakeID:            takeID,
-			SourceType:        sourceType,
-			PolishedText:      responseText,
-			PolishModel:       model,
-			AppName:           appName,
-			AppBundle:         appBundle,
-			TeamEligible:      teamEligible,
-			TeamExcludeReason: excludeReason,
-			Timestamp:         time.Now().UTC(),
+			UserID:       u.UserID,
+			TakeID:       takeID,
+			SourceType:   sourceType,
+			PolishedText: responseText,
+			PolishModel:  model,
+			AppName:      appName,
+			AppBundle:    appBundle,
+			ProjectID:    projectHeader(r),
+			Timestamp:    time.Now().UTC(),
 		})
 	}
 }
@@ -257,23 +256,22 @@ func (s *Service) proxyASRCompatible(w http.ResponseWriter, r *http.Request, u *
 
 	takeID := headerAny(r, "X-Blurt-Take-Id", "X-Yapper-Take-Id")
 	sourceType := headerAny(r, "X-Blurt-Source-Type", "X-Yapper-Source-Type")
-	appName, appBundle, teamEligible, excludeReason := extractPrivacyHeaders(r)
+	appName, appBundle := extractAppHeaders(r)
 	_ = s.RecordUsage(r.Context(), u.UserID, model, "asr", takeID, usage)
 
 	if s.assets != nil {
 		s.assets.EnqueueASR(assets.ASRArchiveEvent{
-			UserID:            u.UserID,
-			TakeID:            takeID,
-			SourceType:        sourceType,
-			AudioBytes:        audioBytes,
-			RawText:           rawText,
-			DurationMS:        durMS,
-			ASRModel:          model,
-			AppName:           appName,
-			AppBundle:         appBundle,
-			TeamEligible:      teamEligible,
-			TeamExcludeReason: excludeReason,
-			Timestamp:         time.Now().UTC(),
+			UserID:     u.UserID,
+			TakeID:     takeID,
+			SourceType: sourceType,
+			AudioBytes: audioBytes,
+			RawText:    rawText,
+			DurationMS: durMS,
+			ASRModel:   model,
+			AppName:    appName,
+			AppBundle:  appBundle,
+			ProjectID:  projectHeader(r),
+			Timestamp:  time.Now().UTC(),
 		})
 	}
 }
@@ -409,23 +407,22 @@ func (s *Service) handleASRNative(w http.ResponseWriter, r *http.Request) {
 
 	takeID := headerAny(r, "X-Blurt-Take-Id", "X-Yapper-Take-Id")
 	sourceType := headerAny(r, "X-Blurt-Source-Type", "X-Yapper-Source-Type")
-	appName, appBundle, teamEligible, excludeReason := extractPrivacyHeaders(r)
+	appName, appBundle := extractAppHeaders(r)
 	_ = s.RecordUsage(r.Context(), u.UserID, model, "asr", takeID, usage)
 
 	if s.assets != nil {
 		s.assets.EnqueueASR(assets.ASRArchiveEvent{
-			UserID:            u.UserID,
-			TakeID:            takeID,
-			SourceType:        sourceType,
-			AudioBytes:        audioBytes,
-			RawText:           rawText,
-			DurationMS:        durMS,
-			ASRModel:          model,
-			AppName:           appName,
-			AppBundle:         appBundle,
-			TeamEligible:      teamEligible,
-			TeamExcludeReason: excludeReason,
-			Timestamp:         time.Now().UTC(),
+			UserID:     u.UserID,
+			TakeID:     takeID,
+			SourceType: sourceType,
+			AudioBytes: audioBytes,
+			RawText:    rawText,
+			DurationMS: durMS,
+			ASRModel:   model,
+			AppName:    appName,
+			AppBundle:  appBundle,
+			ProjectID:  projectHeader(r),
+			Timestamp:  time.Now().UTC(),
 		})
 	}
 }
@@ -652,17 +649,15 @@ func decodeHeaderValue(v string) string {
 	return v
 }
 
-func extractPrivacyHeaders(r *http.Request) (appName, appBundle string, teamEligible *bool, excludeReason string) {
+// extractAppHeaders reads the take's front app (name URL-decoded).
+func extractAppHeaders(r *http.Request) (appName, appBundle string) {
 	appName = decodeHeaderValue(headerAny(r, "X-Blurt-App-Name", "X-Yapper-App-Name"))
 	appBundle = decodeHeaderValue(headerAny(r, "X-Blurt-App-Bundle", "X-Yapper-App-Bundle"))
-	excludeReason = headerAny(r, "X-Blurt-Team-Exclude-Reason", "X-Yapper-Team-Exclude-Reason")
-	raw := strings.ToLower(headerAny(r, "X-Blurt-Team-Eligible", "X-Yapper-Team-Eligible"))
-	if raw == "false" || raw == "0" || raw == "no" {
-		v := false
-		teamEligible = &v
-	} else if raw == "true" || raw == "1" || raw == "yes" {
-		v := true
-		teamEligible = &v
-	}
-	return appName, appBundle, teamEligible, excludeReason
+	return appName, appBundle
+}
+
+// projectHeader reads the take's project: the client's current project when the
+// take started ("" = Unassigned). The archive worker checks write access.
+func projectHeader(r *http.Request) string {
+	return headerAny(r, "X-Blurt-Project-Id", "X-Yapper-Project-Id")
 }

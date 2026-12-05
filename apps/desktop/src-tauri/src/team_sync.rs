@@ -1704,11 +1704,13 @@ pub async fn team_sync_create_project(
     name: String,
     key: Option<String>,
     description: Option<String>,
+    visibility: Option<String>,
 ) -> Result<Value, String> {
     let p = team_cloud::create_project(
         name.trim(),
         key.as_deref().unwrap_or("").trim(),
         description.as_deref().unwrap_or("").trim(),
+        visibility.as_deref().unwrap_or("private"),
     )
     .await
     .map_err(|e| e.message)?;
@@ -1730,6 +1732,31 @@ pub async fn team_sync_update_project(
     pull_projects_inner(&app).await?;
     notify_changed(Some(&app));
     Ok(json!({ "project": p }))
+}
+
+/// Changes who can see a cloud project ("public" | "invite_only" | "private"; owner only).
+/// Returns `{project}` once changed, or `{confirm_required: true, affected}` when the change
+/// would let more people see existing entries and has to be resent with `confirm`.
+#[tauri::command]
+pub async fn team_sync_set_project_visibility(
+    app: AppHandle,
+    id: String,
+    visibility: String,
+    confirm: Option<bool>,
+) -> Result<Value, String> {
+    match team_cloud::set_project_visibility(&id, &visibility, confirm.unwrap_or(false))
+        .await
+        .map_err(|e| e.message)?
+    {
+        team_cloud::VisibilityChange::ConfirmRequired { affected } => {
+            Ok(json!({ "confirm_required": true, "affected": affected }))
+        }
+        team_cloud::VisibilityChange::Changed(p) => {
+            pull_projects_inner(&app).await?;
+            notify_changed(Some(&app));
+            Ok(json!({ "project": p }))
+        }
+    }
 }
 
 #[tauri::command]

@@ -821,12 +821,3 @@
 "dictation.words.team.detail" = "团队共享的词。移除后仅对你本人隐藏。";
 "dictation.words.source.auto" = "来自你的听写";
 "dictation.words.source.team" = "团队词库";
-"dictation.privacy.share_work" = "将听写纳入团队动态";
-"dictation.privacy.share_work.detail" = "团队日报只包含工作摘要，不包含原文和录音。";
-"dictation.privacy.excluded_apps" = "排除的 App";
-"dictation.privacy.excluded_apps.detail" = "在这些 App 中的听写不会纳入团队动态。";
-"dictation.privacy.excluded_apps.empty" = "尚未排除任何 App。";
-"dictation.privacy.add_app" = "添加 App…";
-"dictation.privacy.add_app.prompt" = "排除";
-"dictation.privacy.remove_app" = "移除";
-"dictation.privacy.recent_apps" = "最近听写过的 App";

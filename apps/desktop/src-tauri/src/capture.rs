@@ -1262,6 +1262,8 @@ pub fn voice_start(app: &AppHandle, hold: bool) {
         }
     };
     *cap.voice.lock().unwrap() = Some(Voice { stdin: child.stdin.take(), started: Instant::now(), hold });
+    // the server project the note's words go into: the note's project at its start (None = Unassigned)
+    let server_project = project.as_deref().and_then(|p| reg.server_project_id(p));
     let job = Arc::new(JobWriter::new("voice", project.as_deref(), Some(&session), None, None, &["listen", "transcribe", "file"]));
     job.step("listen", "running", None);
     island::refresh(app);
@@ -1307,6 +1309,7 @@ pub fn voice_start(app: &AppHandle, hold: bool) {
                 );
                 let ctx = crate::dictation::team_asr::Context {
                     take_id: Some(tid),
+                    project_id: server_project.clone(),
                     ..Default::default()
                 };
                 crate::dictation::team_asr::transcribe(&wav, Some("voice_memo"), &ctx, None)

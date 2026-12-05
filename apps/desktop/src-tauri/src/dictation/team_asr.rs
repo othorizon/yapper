@@ -46,8 +46,8 @@ pub struct Context {
     pub app_bundle: String,
     pub prior: String,
     pub take_id: Option<String>,
-    pub team_eligible: Option<bool>,
-    pub team_exclude_reason: Option<String>,
+    /// The take's project on the server (the current project when it started; None = Unassigned).
+    pub project_id: Option<String>,
 }
 
 /// Build the system context string sent alongside the audio (active vocabulary terms, app name, hint, prior text, field text).
@@ -336,11 +336,8 @@ async fn post_chunk(
         if !privacy.app_bundle.trim().is_empty() {
             req = req.header("X-Blurt-App-Bundle", crate::team_cloud::uri_encode(privacy.app_bundle.trim()));
         }
-        if let Some(eligible) = privacy.team_eligible {
-            req = req.header("X-Blurt-Team-Eligible", if eligible { "true" } else { "false" });
-        }
-        if let Some(reason) = privacy.team_exclude_reason.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            req = req.header("X-Blurt-Team-Exclude-Reason", reason);
+        if let Some(pid) = privacy.project_id.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            req = req.header("X-Blurt-Project-Id", pid);
         }
 
         let resp = match req.send().await {
