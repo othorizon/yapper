@@ -12,7 +12,7 @@ import { api, type ItemRow, type Job } from '../api';
 import { ago, i18n, plural, t } from '../i18n';
 import { detailActions, type Recording } from '../recordings';
 import { revealLabel } from '../reveal';
-import { actionLabel, recLength, recStateText, recWhy, runRecAction, type RecHandlers } from './Recordings';
+import { actionLabel, jobErrorText, recLength, recStateText, recWhy, runRecAction, type RecHandlers } from './Recordings';
 
 /** A recording shown in the detail, with what its buttons need. */
 export interface RecDetail {
@@ -37,7 +37,7 @@ function RecordingHead({ rec, job }: { rec: RecDetail; job: Job | null }) {
       {actionLabel(a, r)}
     </button>
   );
-  const why = recWhy(r, agent);
+  const why = recWhy(r, agent, handlers.teamManaged);
   return (
     <>
       <h2>{recDetailTitle(r)}</h2>
@@ -67,7 +67,7 @@ export function RecordingDetail({ rec }: { rec: RecDetail }) {
 }
 
 /** `rec`: the recording this run organises, while it is that recording's newest run. */
-export function JobDetail({ job, title, onItem, onSettings, rec }: { job: Job; title: string; onItem: (uid: string) => void; onSettings: (pane: string) => void; rec?: RecDetail | null }) {
+export function JobDetail({ job, title, onItem, onSettings, rec, teamManaged = false }: { teamManaged?: boolean; job: Job; title: string; onItem: (uid: string) => void; onSettings: (pane: string) => void; rec?: RecDetail | null }) {
   const [rows, setRows] = useState<Record<string, ItemRow>>({});
   const key = job.items.slice(0, 20).join(',');
   useEffect(() => {
@@ -99,9 +99,8 @@ export function JobDetail({ job, title, onItem, onSettings, rec }: { job: Job; t
   const retry = () => {
     if (!job.session) return;
     setRetryError(null);
-    api.processSession(job.session).catch((e: unknown) => setRetryError(String(e) === 'no_agent' ? 'no_agent' : 'unknown'));
+    api.processSession(job.session).catch((e: unknown) => setRetryError(String(e)));
   };
-  const errorText = (code: string) => (t(`main.job.error.${code}`) === `main.job.error.${code}` ? t('main.job.error.unknown') : t(`main.job.error.${code}`));
   const step = job.steps.find((x) => x.state === 'running');
   const pct = job.progress != null && live ? Math.round(job.progress * 100) : null;
   const progress = live && (
@@ -125,10 +124,10 @@ export function JobDetail({ job, title, onItem, onSettings, rec }: { job: Job; t
           <h2>{title}</h2>
           <p className="dim small">{live ? (job.started ? t('main.job.started', { a: ago(job.started) }) : status) : `${status}${job.ended ? ` · ${ago(job.ended)}` : ''}`}</p>
           {progress}
-          {job.error && <p className="mw-err">{errorText(job.error.code)}</p>}
-          {retryError && retryError !== job.error?.code && <p className="mw-err">{errorText(retryError)}</p>}
+          {job.error && <p className="mw-err">{jobErrorText(job.error.code, teamManaged, job.error.message)}</p>}
+          {retryError && retryError !== job.error?.code && <p className="mw-err">{retryError === 'no_agent' ? jobErrorText(retryError, teamManaged) : retryError}</p>}
           {/* no agent to run it, or the one there isn't signed in: where that's fixed (the Home page's Set Up an Agent…) */}
-          {(job.error?.code === 'no_agent' || job.error?.code === 'auth' || retryError === 'no_agent') && (
+          {!teamManaged && (job.error?.code === 'no_agent' || job.error?.code === 'auth' || retryError === 'no_agent') && (
             <p className="mw-job-acts">
               <button className="pg-small" onClick={() => onSettings('agents')}>{t('home.recording.set_up_agent')}</button>
             </p>

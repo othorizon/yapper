@@ -748,7 +748,7 @@ fn session_process(app: AppHandle, dir: String) -> R<()> {
     });
     let captures: Option<Vec<u64>> = last.as_ref().and_then(|j| j["captures"].as_array()).map(|a| a.iter().filter_map(Value::as_u64).collect()).filter(|c: &Vec<u64>| !c.is_empty());
     let project = captures.as_ref().and(last.as_ref()).and_then(|j| j["project"].as_str().map(str::to_owned));
-    agents::process(&app, &session, captures, project, None, None).map(|_| ())
+    organize_session(&app, &session, captures, project, None).map(|_| ())
 }
 
 /// Dismiss a failed job: it leaves the list (the jobs watcher sees the file change and says so).
@@ -772,7 +772,11 @@ fn agents_detect(state: tauri::State<'_, AppState>, login: Option<bool>, ids: Op
 /// Can a local agent organise recordings in the background now (the window's Retry / Organize / Set Up an Agent…).
 #[tauri::command(async)]
 fn agents_ready(state: tauri::State<'_, AppState>) -> R<bool> {
-    agents::ready(&state.runner())
+    if team_auth::gate_bypassed() {
+        agents::ready(&state.runner())
+    } else {
+        Ok(team_auth::is_signed_in())
+    }
 }
 
 /// K6 / Team Cloud Handoff: hand synced items to any local or remote agent with cloud-only OSS presigned URLs.
@@ -933,6 +937,26 @@ pub(crate) fn organize_cards_in_cloud(
     true
 }
 
+/// Dispatch recordings and capture batches from the list, Retry or the island.
+fn organize_session(app: &AppHandle, session: &std::path::Path, captures: Option<Vec<u64>>,
+                    project: Option<String>, parent: Option<String>) -> R<String> {
+    if !team_auth::gate_bypassed() {
+        let whole_recording = captures.as_ref().is_none_or(Vec::is_empty)
+            && (session.join("recording.mp4").is_file() || session.join("team-organize.json").is_file()
+                || settings::read_json(&session.join("meta.json")).is_some_and(|m| m["mode"] == "video"));
+        if whole_recording {
+            return Ok(team_sync::organize_recording(app, session, project, parent));
+        }
+        if !team_auth::is_signed_in() {
+            return Err(l10n::t("team.login.title"));
+        }
+        organize_cards_in_cloud(app, vec![(session.to_path_buf(), captures)], project);
+        return Ok(String::new());
+    }
+    let by = project.as_ref().map(|_| "user");
+    agents::process(app, session, captures, project, by, parent)
+}
+
 /// K7 / Team Cloud Organize: file captures into a chosen project immediately (`captures.py file`),
 /// or organize hanging cards via Team Server (`POST /api/v1/organize/jobs`) when signed in.
 #[tauri::command(async)]
@@ -943,14 +967,7 @@ fn process_captures(app: AppHandle, session: String, captures: Option<Vec<u64>>,
         capture::file_now(&app, std::path::Path::new(&session), ns.clone(), p, Some("user"));
         return Ok(String::new());
     }
-    if team_auth::is_signed_in() && !team_auth::gate_bypassed() {
-        let session_path = std::path::PathBuf::from(&session);
-        if organize_cards_in_cloud(&app, vec![(session_path, captures.clone())], project.clone()) {
-            return Ok(String::new());
-        }
-    }
-    let by = project.as_ref().map(|_| "user");
-    let r = agents::process(&app, std::path::Path::new(&session), captures, project, by, None);
+    let r = organize_session(&app, std::path::Path::new(&session), captures, project, None);
     island::refresh_cards(&app);
     r
 }
@@ -1446,6 +1463,8 @@ pub fn run() {
             }
             viewer::start(&handle); // the computers this one drives: nothing connects until a window opens
             remote::start(&handle); // Blurt on the phone: idle until a code shows or a phone is paired (and off with Phone off)
+            #[cfg(windows)]
+            remote::suspend_legacy_service(&handle);
             capabilities::watch(&handle); // the switches, whoever writes them (capabilities.rs)
             housekeeping::start(&handle); // launch messages, housekeeping, the update check
             control::start(&handle); // Set Up with Agent…'s endpoint (agent-setup.md; run/control.json)
@@ -1463,6 +1482,13 @@ pub fn run() {
             if matches!(ev, WindowEvent::Focused(true)) && w.label() == "main" {
                 team_auth::on_window_focus(w.app_handle());
                 team_sync::pull_if_stale(w.app_handle(), 5);
+                if team_auth::is_signed_in() && !team_auth::gate_bypassed() {
+                    let h = w.app_handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = team_cloud::memory_prefs_get().await;
+                        let _ = dictation::commands::dictation_words_sync(h).await;
+                    });
+                }
             }
             if matches!(ev, WindowEvent::ThemeChanged(_)) {
                 tray::retint(w.app_handle());
@@ -1503,6 +1529,8 @@ pub fn run() {
             dictation::commands::dictation_key_forward,
             dictation::commands::dictation_words,
             dictation::commands::dictation_words_edit,
+            dictation::commands::dictation_words_sync,
+            dictation::commands::dictation_recent_apps,
             dictation::commands::dictation_mics,
             dictation::commands::app_icon,
             dictation::commands::cloud_summary,
@@ -1511,6 +1539,10 @@ pub fn run() {
             dictation::commands::cloud_disconnect,
             dictation::history::dictation_history,
             dictation::history::dictation_history_edit,
+            dictation::history::dictation_history_sync,
+            dictation::history::dictation_history_commit_delete,
+            dictation::history::dictation_history_set_team_visibility,
+            dictation::history::dictation_history_audio_url,
             dictation::history::dictation_history_item,
             dictation::history::dictation_retry,
             onboarding::onboarding_get,
@@ -1710,6 +1742,10 @@ pub fn run() {
             team_cloud::team_mcp_tokens_create,
             team_cloud::team_mcp_tokens_revoke,
             team_cloud::team_voice_finalize,
+            team_cloud::team_memory_prefs_get,
+            team_cloud::team_memory_prefs_update,
+            team_cloud::team_voice_audio_url,
+            team_cloud::team_voice_set_visibility,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Blurt");

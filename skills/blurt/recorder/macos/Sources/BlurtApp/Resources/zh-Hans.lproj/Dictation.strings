@@ -805,3 +805,28 @@
 "dictation.menu.retry_last" = "重试上一条听写";
 "dictation.menu.retry_last.subtitle" = "未识别 · %1$@ · %2$@";
 "dictation.toast.retry_later" = "之后可在菜单栏重试";
+"dictation.toast.team_auth" = "团队登录已过期 · 录音已保留";
+"dictation.toast.team_auth.action" = "重新登录…";
+"dictation.toast.team_asr_quota" = "你的语音识别额度已用完 · 录音已保留";
+"dictation.toast.team_quota.action" = "账号…";
+"dictation.toast.team_polish_auth" = "团队登录已过期，已输入原文";
+"dictation.toast.team_polish_quota" = "你的模型额度已用完，已输入原文";
+"dictation.translate.toast.team_auth" = "团队登录已过期，已输入原文";
+"dictation.translate.toast.team_quota" = "你的模型额度已用完，已输入原文";
+
+/* 团队工作动态隐私、云端历史删除与双层词库 */
+"dictation.history.delete_offline" = "离线时无法删除，请检查网络后重试。";
+"dictation.history.delete_timeout" = "删除超时，请检查网络后重试。";
+"dictation.words.team" = "团队词库";
+"dictation.words.team.detail" = "团队共享的词。移除后仅对你本人隐藏。";
+"dictation.words.source.auto" = "来自你的听写";
+"dictation.words.source.team" = "团队词库";
+"dictation.privacy.share_work" = "将听写纳入团队动态";
+"dictation.privacy.share_work.detail" = "团队日报只包含工作摘要，不包含原文和录音。";
+"dictation.privacy.excluded_apps" = "排除的 App";
+"dictation.privacy.excluded_apps.detail" = "在这些 App 中的听写不会纳入团队动态。";
+"dictation.privacy.excluded_apps.empty" = "尚未排除任何 App。";
+"dictation.privacy.add_app" = "添加 App…";
+"dictation.privacy.add_app.prompt" = "排除";
+"dictation.privacy.remove_app" = "移除";
+"dictation.privacy.recent_apps" = "最近听写过的 App";

@@ -346,11 +346,20 @@ impl Capture {
             None => projects::new_video_session(&reg),
         };
         std::fs::create_dir_all(&session).map_err(|e| format!("{}: {e}", session.display()))?;
+        if !crate::team_auth::gate_bypassed() {
+            if let (Some(owner), Some((server, _, _, _))) = (crate::team_auth::current_user_id(), crate::team_auth::current_credentials()) {
+                let marker = session.join("team-organize.json");
+                if !marker.exists() {
+                    std::fs::write(marker, json!({"owner": owner, "server": server.trim_end_matches('/')}).to_string())
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+        }
         let _ = app.asset_protocol_scope().allow_directory(&session, true);
         let job = Arc::new(JobWriter::new("record", project.as_deref(), Some(&session), None, None, &["capture", "finalize"]));
         job.step("capture", "running", None);
         // the agents checked while it records (the Mac's warm AgentHub cache): the take's end says where it goes at once
-        if settings::read_config().pointer("/record/process").and_then(Value::as_str) != Some("off") && agents::usable_cached().is_none() {
+        if crate::team_auth::gate_bypassed() && settings::read_config().pointer("/record/process").and_then(Value::as_str) != Some("off") && agents::usable_cached().is_none() {
             let runner = app.state::<AppState>().runner();
             std::thread::spawn(move || {
                 let _ = agents::detect(&runner);
@@ -794,6 +803,11 @@ fn finished(app: &AppHandle, session: &str, res: Result<StatusEvent, blurt_captu
             let organize = settings::read_config().pointer("/record/process").and_then(Value::as_str) != Some("off");
             if take.as_ref().is_some_and(|t| t.video_only) {
                 saved_video_only(app, Path::new(session), duration);
+            } else if organize && !crate::team_auth::gate_bypassed() {
+                let parent = take.as_ref().map(|t| t.job.id.clone());
+                let project = take.as_ref().and_then(|t| t.project.clone());
+                say_organizing(app, session, project.as_deref(), duration);
+                crate::team_sync::organize_recording(app, Path::new(session), project, parent);
             } else if organize {
                 // K7: a recording is organised as soon as it ends, item by item into projects when it was taken in auto.
                 // The island says so at once: "Organizing into X · Change" when an agent was usable a moment ago (the

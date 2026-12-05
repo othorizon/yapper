@@ -12,11 +12,15 @@
 //                filed in (⌥O); with it off there are no items and no projects anywhere
 //   phone        the phone as trackpad, keys, mic and screen                app.capabilities.phone
 //
-// Every one is on unless config.json says false: an install from before the switches keeps everything it had.
+// Available capabilities can be switched in config.json. Remote Control is paused in Yapper builds.
 import Foundation
 
 public enum Capability: String, CaseIterable, Sendable {
     case dictation, cards, screenText = "screen_text", recording, phone
+
+    public static let remoteControlAvailable = false
+    public var isAvailable: Bool { self != .phone || Self.remoteControlAvailable }
+    public static var available: [Capability] { allCases.filter(\.isAvailable) }
 
     /// Where its switch lives in config.json. Dictation keeps the key it always had.
     public var configKey: String {
@@ -33,7 +37,9 @@ public enum Capability: String, CaseIterable, Sendable {
         #endif
     }
 
-    public static func isOn(_ c: Capability, in config: Config) -> Bool { config[c.configKey] as? Bool ?? c.defaultEnabled }
+    public static func isOn(_ c: Capability, in config: Config) -> Bool {
+        c.isAvailable && (config[c.configKey] as? Bool ?? c.defaultEnabled)
+    }
 
     /// The ones turned off, as the rules below take them.
     public static var off: Set<Capability> { Set(allCases.filter { !$0.isOn }) }
@@ -42,6 +48,7 @@ public enum Capability: String, CaseIterable, Sendable {
     /// capability's raw value). false: config.json refused the write.
     @discardableResult
     public static func set(_ c: Capability, on: Bool, in config: Config = .shared) -> Bool {
+        guard c.isAvailable else { return false }
         guard config.set(c.configKey, on == c.defaultEnabled ? nil : on) else { return false }
         NotificationCenter.default.post(name: didChange, object: c.rawValue)
         return true

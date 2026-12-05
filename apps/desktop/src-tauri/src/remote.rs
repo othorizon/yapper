@@ -48,6 +48,9 @@ fn zh() -> bool {
 /// At launch: the host, idle until a code shows or a phone is paired. With the Phone capability off (capabilities.rs)
 /// nothing of it starts: it does when Phone is turned on (`capability_changed`). Called on the main thread.
 pub fn start(app: &AppHandle) {
+    if !crate::capabilities::REMOTE_CONTROL_AVAILABLE {
+        return;
+    }
     let _ = APP.set(app.clone());
     if HOST.get().is_some() || std::env::var_os("BLURT_NO_REMOTE").is_some() {
         return;
@@ -433,9 +436,9 @@ pub fn remote_status() -> RemoteStatus {
 pub fn remote_show_pairing(on: bool) -> RemoteStatus {
     if let Some(h) = host() {
         h.show_pairing(on);
-    }
-    if on {
-        firewall_recheck();
+        if on {
+            firewall_recheck();
+        }
     }
     now_status()
 }
@@ -453,6 +456,9 @@ pub fn remote_pairing_link_copied() {
 /// click only. Waits for it, checks again, and answers; a declined prompt leaves `firewall` "blocked", with no error.
 #[tauri::command]
 pub async fn remote_allow_firewall() -> RemoteStatus {
+    if !crate::capabilities::REMOTE_CONTROL_AVAILABLE {
+        return now_status();
+    }
     let _ = tauri::async_runtime::spawn_blocking(firewall::allow).await;
     let s = now_status();
     emit_now();
@@ -529,6 +535,9 @@ pub fn remote_connections(limit: Option<usize>) -> Vec<blurt_remote::store::Conn
 /// it, then this host's screen and input go through its agent, or back to this app. Err: what went wrong, said in Settings.
 #[tauri::command]
 pub async fn remote_set_service(app: AppHandle, on: bool) -> Result<RemoteStatus, String> {
+    if !crate::capabilities::REMOTE_CONTROL_AVAILABLE {
+        return Ok(now_status());
+    }
     #[cfg(windows)]
     {
         use tauri::Manager;
@@ -578,6 +587,42 @@ fn service_on() -> bool {
     {
         false
     }
+}
+
+/// An older Windows install may have turned on the independent login-screen host. Migrate only those PCs.
+#[cfg(windows)]
+pub fn suspend_legacy_service(app: &AppHandle) {
+    use tauri::Manager;
+    use windows::core::w;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
+
+    if crate::capabilities::REMOTE_CONTROL_AVAILABLE {
+        return;
+    }
+    let mut start_type = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let installed = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("SYSTEM\\CurrentControlSet\\Services\\BlurtRemote"),
+            w!("Start"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut start_type as *mut u32).cast()),
+            Some(&mut size),
+        ).is_ok()
+    };
+    // 4 is SERVICE_DISABLED. A service can still be running just after its start type changes.
+    if !installed || (start_type == 4 && !service_on()) {
+        return;
+    }
+    let Ok(dir) = app.path().resource_dir() else { return };
+    let exe = dir.join("blurt-remote-service.exe");
+    tauri::async_runtime::spawn_blocking(move || match elevated(&exe, "suspend") {
+        Ok(0) => crate::app_log::info("remote", "Disabled the previous Windows remote service"),
+        Ok(code) => crate::app_log::error("remote", &format!("Could not disable the previous Windows remote service (exit {code})")),
+        Err(e) => crate::app_log::error("remote", &format!("Could not disable the previous Windows remote service: {e}")),
+    });
 }
 
 /// Runs `exe arg` as an administrator (the UAC prompt) and waits: its exit code. Err when the prompt was declined.
@@ -787,12 +832,12 @@ pub fn remote_relay_instructions() -> String {
     RELAY_PROMPT.to_string()
 }
 
-const RELAY_PROMPT: &str = "Set up a relay I own for Blurt's Remote Control, then give me its address to paste into Blurt.
+const RELAY_PROMPT: &str = "Set up a relay I own for Yapper's Remote Control, then give me its address to paste into Yapper.
 
-Blurt lets my phones and computers show and control my computers. When two of them can't connect directly (other networks, a strict firewall) they go through a small WebSocket relay. It passes sealed bytes it can't read and stores nothing.
+Yapper lets my phones and computers show and control my computers. When two of them can't connect directly (other networks, a strict firewall) they go through a small WebSocket relay. It passes sealed bytes it can't read and stores nothing.
 
 The code and the full steps are here; read README.md first:
-https://github.com/AGIHunt/blurt/tree/main/tools/remote-relay
+https://github.com/othorizon/yapper/tree/main/tools/remote-relay
 
 Ask me which of these I have, then do that one:
 A. A domain on Cloudflare: deploy the Worker on a subdomain such as relay.example.com. The free plan is enough for one person.
@@ -807,7 +852,7 @@ Where it runs decides how quick it feels: every move goes there and back. Don't 
 
 Don't change anything else on the server or the domain, and ask before opening a port or spending money. Keep credentials out of anything you print.
 
-When it's up, run `node test.mjs <address>` from that folder and check it passes. Then tell me the one address with its secret, like wss://relay.example.com/<secret>, and that it goes in Blurt → Settings → Remote Control → Relay Address. Reply in the language I'm writing in.";
+When it's up, run `node test.mjs <address>` from that folder and check it passes. Then tell me the one address with its secret, like wss://relay.example.com/<secret>, and that it goes in Yapper → Settings → Remote Control → Relay Address. Reply in the language I'm writing in.";
 
 // ------------------------------------------------------------------ what the host asks of the app
 

@@ -17,8 +17,10 @@ import BlurtCore
 
 @MainActor
 final class DictationWordsModel: ObservableObject {
-    /// the user's own words: added, or learned from their corrections
+    /// the user's own words: added, learned from their corrections, or auto-mined
     @Published var mine: [VocabTerm] = []
+    /// shared team words pushed from the team server (removable per user via tombstone)
+    @Published var team: [VocabTerm] = []
     /// their projects' names and keys (seeded by the app): their own section, so the user knows where they came from
     @Published var projects: [VocabTerm] = []
     @Published var builtIn: [VocabTerm] = []
@@ -28,6 +30,17 @@ final class DictationWordsModel: ObservableObject {
     @Published var showBuiltIn = false
     /// the chosen word (its id = the term)
     @Published var selected: String?
+    private var syncObserver: Any?
+
+    init() {
+        syncObserver = NotificationCenter.default.addObserver(forName: TeamMemoryStore.vocabSynced, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.reload() }
+        }
+    }
+
+    deinit {
+        if let o = syncObserver { NotificationCenter.default.removeObserver(o) }
+    }
 
     /// One order in every language: by name, the way the words are spelled (not the reader's locale's collation, so
     /// "口喷鸡" doesn't move between first and last when the app's language changes).
@@ -38,13 +51,20 @@ final class DictationWordsModel: ObservableObject {
     func reload() {
         let all = DictationVocabulary.shared.load()
         let g = DictationVocabulary.groups(all)
-        let m = g.own.sorted(by: Self.byName), p = g.projects.sorted(by: Self.byName), b = g.builtIn.sorted(by: Self.byName)
+        let m = g.own.sorted(by: Self.byName), tm = DictationVocabulary.team(all).sorted(by: Self.byName)
+        let p = g.projects.sorted(by: Self.byName), b = g.builtIn.sorted(by: Self.byName)
         let s = all.filter { $0.state == .suggested }
         if m != mine { mine = m }
+        if tm != team { team = tm }
         if p != projects { projects = p }
         if b != builtIn { builtIn = b }
         if s != suggestions { suggestions = s }
-        if let t = selected, !(m + p + b + s).contains(where: { $0.term == t }) { selected = nil }
+        if let t = selected, !(m + tm + p + b + s).contains(where: { $0.term == t }) { selected = nil }
+    }
+
+    private func syncCloud() {
+        guard TeamMemoryStore.shared.isSignedIn else { return }
+        Task { await TeamMemoryStore.shared.syncVocab() }
     }
 
     /// A word waiting for review is what the detail opens on (nothing chosen yet).
@@ -67,10 +87,10 @@ final class DictationWordsModel: ObservableObject {
 
     /// While finding: nothing in any group matches.
     var noMatch: Bool {
-        filtering && [suggestions, mine, projects, builtIn].allSatisfy { matching($0).isEmpty }
+        filtering && [suggestions, mine, team, projects, builtIn].allSatisfy { matching($0).isEmpty }
     }
 
-    var current: VocabTerm? { selected.flatMap { t in (mine + projects + builtIn + suggestions).first { $0.term == t } } }
+    var current: VocabTerm? { selected.flatMap { t in (mine + team + projects + builtIn + suggestions).first { $0.term == t } } }
 
     /// the chip whose spelling is being edited, and the text so far
     @Published var renaming: String?
@@ -79,7 +99,7 @@ final class DictationWordsModel: ObservableObject {
     /// What the field would add: one word per comma (or 、 ; a line).
     var entries: [String] { DictationVocabulary.entries(newWord) }
     /// The words in the field that are already on the list (said under the field, not added twice).
-    var duplicates: [String] { entries.filter { t in (mine + projects + builtIn).contains { $0.term.caseInsensitiveCompare(t) == .orderedSame } } }
+    var duplicates: [String] { entries.filter { t in (mine + team + projects + builtIn).contains { $0.term.caseInsensitiveCompare(t) == .orderedSame } } }
     /// What Return would add.
     var addable: [String] { entries.filter { !duplicates.contains($0) } }
 
@@ -89,6 +109,7 @@ final class DictationWordsModel: ObservableObject {
         for t in ts { DictationVocabulary.shared.add(t) }
         newWord = ""
         reload()
+        syncCloud()
         selected = ts.last
         emit(["event": "dictation_vocab", "op": "add", "term": ts.count == 1 ? ts[0] : ts.joined(separator: ", "), "terms": ts])
     }
@@ -98,10 +119,12 @@ final class DictationWordsModel: ObservableObject {
         let before = DictationVocabulary.shared.load().first { $0.term == t.term } ?? t
         apply()
         reload()
+        syncCloud()
         emit(["event": "dictation_vocab", "op": op, "term": t.term])
         let undo = { [weak self] in
             DictationVocabulary.shared.restore(before)
             self?.reload()
+            self?.syncCloud()
             self?.selected = before.term
             emit(["event": "dictation_vocab", "op": "undo_\(op)", "term": before.term])
         }
@@ -138,11 +161,13 @@ final class DictationWordsModel: ObservableObject {
         for t in ts { DictationVocabulary.shared.remove(t.term) }
         if let s = selected, ts.contains(where: { $0.term == s }) { selected = nil }
         reload()
+        syncCloud()
         let names = ts.map(\.term).joined(separator: T("dictation.vocab.list_sep"))
         emit(["event": "dictation_vocab", "op": "remove", "term": names, "terms": ts.map(\.term)])
         let undo = { [weak self] in
             for b in before { DictationVocabulary.shared.restore(b) }
             self?.reload()
+            self?.syncCloud()
             self?.selected = before.first?.term
             emit(["event": "dictation_vocab", "op": "undo_remove", "term": names])
         }
@@ -208,6 +233,7 @@ final class DictationWordsModel: ObservableObject {
     }
 
     func beginRename(_ t: VocabTerm) {
+        guard t.source != .team else { return }
         selected = t.term
         renameText = t.term
         renaming = t.term
@@ -224,10 +250,12 @@ final class DictationWordsModel: ObservableObject {
             DictationVocabulary.shared.restore(t)
             DictationVocabulary.shared.remove(n)
             m.reload()
+            m.syncCloud()
             m.selected = old
         }
         um?.setActionName(T("dictation.words.rename"))
         reload()
+        syncCloud()
         selected = n
         emit(["event": "dictation_vocab", "op": "rename", "term": old, "to": n])
     }
@@ -258,6 +286,7 @@ struct DictationWordsList: View {
                     } else {
                         if !w.matching(w.suggestions).isEmpty { review }
                         mine
+                        teamSection
                         projects
                         builtIn
                     }
@@ -267,7 +296,13 @@ struct DictationWordsList: View {
             }
         }
         .frame(minWidth: 320, minHeight: 300)
-        .onAppear { w.reload(); w.selectFirstIfNone() }
+        .onAppear {
+            w.reload()
+            w.selectFirstIfNone()
+            if TeamMemoryStore.shared.isSignedIn {
+                Task { await TeamMemoryStore.shared.syncVocab() }
+            }
+        }
     }
 
     /// The one field: it finds as it is typed (the groups below narrow down) and Return adds what isn't there yet;
@@ -337,6 +372,17 @@ struct DictationWordsList: View {
                 } else {
                     ChipGroup(w: w, ts: shown)
                 }
+            }
+        }
+    }
+
+    @ViewBuilder var teamSection: some View {
+        let shown = w.matching(w.team)
+        if !w.team.isEmpty, !w.filtering || !shown.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                WordsHeading(title: T("dictation.words.team"), count: w.team.count)
+                    .help(T("dictation.words.team.detail"))
+                ChipGroup(w: w, ts: shown)
             }
         }
     }
@@ -729,8 +775,10 @@ struct DictationWordsDetail: View {
                     Spacer(minLength: 8)
                     if !review {
                         Menu {
-                            Button(T("dictation.words.rename")) { w.beginRename(t) }
-                            Divider()
+                            if t.source != .team {
+                                Button(T("dictation.words.rename")) { w.beginRename(t) }
+                                Divider()
+                            }
                             Button(T("dictation.vocab.remove")) { w.remove(t) }
                         } label: {
                             Image(nsImage: BlurtIcon.more.symbolImage(pointSize: 13)).renderingMode(.template)

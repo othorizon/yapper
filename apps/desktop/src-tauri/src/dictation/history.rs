@@ -93,8 +93,126 @@ pub fn entries_in(raw: &str) -> Vec<Value> {
     es
 }
 
-fn entries() -> Vec<Value> {
+pub fn entries() -> Vec<Value> {
     std::fs::read_to_string(dir().join("history.jsonl")).map(|r| entries_in(&r)).unwrap_or_default()
+}
+
+fn cloud_cache_path() -> PathBuf {
+    dir().join("cloud_history.json")
+}
+
+fn load_cloud_cache() -> std::collections::HashMap<String, Value> {
+    let raw = match std::fs::read_to_string(cloud_cache_path()) {
+        Ok(r) => r,
+        Err(_) => return std::collections::HashMap::new(),
+    };
+    serde_json::from_str::<std::collections::HashMap<String, Value>>(&raw).unwrap_or_default()
+}
+
+fn save_cloud_cache(map: &std::collections::HashMap<String, Value>) {
+    let d = dir();
+    let _ = std::fs::create_dir_all(&d);
+    let path = cloud_cache_path();
+    let tmp = path.with_extension("json.tmp");
+    if let Ok(bytes) = serde_json::to_vec(map) {
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+}
+
+/// Pure merge of local `history.jsonl` entries with cloud `voice_assets` rows (source_type=dictation).
+/// - Cloud rows with `deleted_at != null` filter out matching local entries (multi-device delete sync).
+/// - Matching local entries retain local timings & audio_path while overlaying cloud team status & summary.
+/// - Cloud-only entries (recorded on other devices) are synthesized into the history list.
+pub fn merge_local_and_cloud(local: Vec<Value>, cloud: &std::collections::HashMap<String, Value>) -> Vec<Value> {
+    let mut by_id = std::collections::HashMap::<String, Value>::new();
+    for mut row in local {
+        let id = row["id"].as_str().unwrap_or("").to_string();
+        if id.is_empty() {
+            continue;
+        }
+        if let Some(c) = cloud.get(&id) {
+            if !c["deleted_at"].is_null() && c["deleted_at"].as_str().is_some_and(|s| !s.is_empty()) {
+                continue;
+            }
+            overlay_cloud_fields(&mut row, c);
+        }
+        by_id.insert(id, row);
+    }
+
+    for (take_id, c) in cloud {
+        if !c["deleted_at"].is_null() && c["deleted_at"].as_str().is_some_and(|s| !s.is_empty()) {
+            continue;
+        }
+        if by_id.contains_key(take_id) {
+            continue;
+        }
+        let raw = c["raw_text"].as_str().unwrap_or("").to_string();
+        let polished = c["polished_text"].as_str().filter(|s| !s.is_empty()).map(String::from);
+        let corrected = c["corrected_text"].as_str().filter(|s| !s.is_empty()).map(String::from);
+        let text = polished.clone().unwrap_or_else(|| raw.clone());
+        if raw.is_empty() && text.is_empty() && corrected.is_none() {
+            continue;
+        }
+        let duration = c["duration_ms"].as_f64().unwrap_or(0.0) / 1000.0;
+        let app_name = c["app_name"].as_str().unwrap_or("").trim().to_string();
+        let app_bundle = c["app_bundle"].as_str().unwrap_or("").trim().to_string();
+        let mut entry = json!({
+            "id": take_id,
+            "t": c["timestamp"].as_str().unwrap_or(""),
+            "app": if !app_name.is_empty() { app_name.clone() } else { app_bundle.clone() },
+            "app_name": if !app_name.is_empty() { json!(app_name) } else { Value::Null },
+            "bundle": if !app_bundle.is_empty() { json!(app_bundle) } else { Value::Null },
+            "duration": (duration * 100.0).round() / 100.0,
+            "raw": raw,
+            "polished": polished,
+            "text": text,
+            "corrected": corrected,
+            "from_cloud": true,
+            "cloud_has_audio": !c["audio_path"].as_str().unwrap_or("").is_empty(),
+            "team_memory_status": c["team_memory_status"].as_str().unwrap_or("pending"),
+            "team_exclude_reason": c["team_exclude_reason"].as_str().unwrap_or(""),
+            "team_summary": c["team_summary"].as_str().unwrap_or(""),
+        });
+        if entry["corrected"].is_null() {
+            entry.as_object_mut().unwrap().remove("corrected");
+        }
+        by_id.insert(take_id.clone(), entry);
+    }
+
+    let mut out: Vec<Value> = by_id.into_values().collect();
+    out.sort_by(|a, b| {
+        b["t"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(a["t"].as_str().unwrap_or(""))
+    });
+    out
+}
+
+fn overlay_cloud_fields(local: &mut Value, cloud: &Value) {
+    if let Some(obj) = local.as_object_mut() {
+        if let Some(st) = cloud["team_memory_status"].as_str().filter(|s| !s.is_empty()) {
+            obj.insert("team_memory_status".into(), json!(st));
+        }
+        if let Some(r) = cloud["team_exclude_reason"].as_str().filter(|s| !s.is_empty()) {
+            obj.insert("team_exclude_reason".into(), json!(r));
+        }
+        if let Some(sum) = cloud["team_summary"].as_str().filter(|s| !s.is_empty()) {
+            obj.insert("team_summary".into(), json!(sum));
+        } else {
+            obj.remove("team_summary");
+        }
+        if !cloud["audio_path"].as_str().unwrap_or("").is_empty() {
+            obj.insert("cloud_has_audio".into(), json!(true));
+        }
+        if obj.get("corrected").and_then(Value::as_str).unwrap_or("").is_empty() {
+            if let Some(ct) = cloud["corrected_text"].as_str().filter(|s| !s.is_empty()) {
+                obj.insert("corrected".into(), json!(ct));
+            }
+        }
+    }
 }
 
 /// The text as it went out: the user's correction, else the text typed (polished, heard).
@@ -238,19 +356,176 @@ pub fn dictation_history(app: AppHandle) -> R<Value> {
     let _ = app
         .asset_protocol_scope()
         .allow_directory(dir().join("audio"), false);
-    let entries: Vec<Value> = entries()
-        .into_iter()
-        .map(with_audio_path)
-        .collect();
+    let local_entries: Vec<Value> = entries().into_iter().map(with_audio_path).collect();
+    let merged = if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+        let cache = load_cloud_cache();
+        if cache.is_empty() {
+            local_entries
+        } else {
+            merge_local_and_cloud(local_entries, &cache)
+        }
+    } else {
+        local_entries
+    };
     let cfg = settings::read_config();
     let ready = crate::team_auth::is_signed_in() || super::commands::READY.lock().unwrap().unwrap_or(false);
     Ok(json!({
-        "entries": entries,
+        "entries": merged,
         "retention_days": retention_days(&cfg),
         "enabled": cfg.pointer("/record/dictation/enabled").and_then(Value::as_bool).unwrap_or(true),
         "ready": ready,
         "can_retry": cfg!(windows),
     }))
+}
+
+/// Pulls cloud dictation voice_assets (including deletion tombstones), updates local cache,
+/// propagates cross-device deletions to local `history.jsonl`, and emits `dictation://changed`.
+#[tauri::command]
+pub async fn dictation_history_sync(app: AppHandle) -> R<Value> {
+    if !crate::team_auth::is_signed_in() || crate::team_auth::gate_bypassed() {
+        return Ok(json!({ "ok": true, "synced": 0 }));
+    }
+    let resp = crate::team_cloud::voice_assets_list(Some("dictation"), None, true, 500)
+        .await
+        .map_err(|e| e.message)?;
+    let list = resp["assets"].as_array().cloned().unwrap_or_default();
+    let mut cache = load_cloud_cache();
+    let mut deleted_ids = Vec::<String>::new();
+    for item in &list {
+        let take_id = item["take_id"].as_str().unwrap_or("").trim().to_string();
+        if take_id.is_empty() {
+            continue;
+        }
+        if !item["deleted_at"].is_null() && item["deleted_at"].as_str().is_some_and(|s| !s.is_empty()) {
+            deleted_ids.push(take_id.clone());
+        }
+        cache.insert(take_id, item.clone());
+    }
+    save_cloud_cache(&cache);
+
+    // Propagate cross-device tombstones to local history.jsonl (without calling cloud delete again).
+    if !deleted_ids.is_empty() {
+        let local_ids: std::collections::HashSet<String> = entries()
+            .into_iter()
+            .filter_map(|e| e["id"].as_str().map(String::from))
+            .collect();
+        let to_drop: Vec<String> = deleted_ids
+            .into_iter()
+            .filter(|id| local_ids.contains(id))
+            .collect();
+        if !to_drop.is_empty() {
+            let runner = app.state::<AppState>().runner();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let mut args = vec!["delete"];
+                let refs: Vec<&str> = to_drop.iter().map(String::as_str).collect();
+                args.extend(refs);
+                let _ = run(&runner, &args, None);
+            })
+            .await;
+        }
+    }
+
+    changed(&app);
+    Ok(json!({ "ok": true, "synced": list.len() }))
+}
+
+/// Commits a dictation deletion AFTER the client Undo toast expires naturally:
+/// 1. When signed into Team Cloud, sends idempotent DELETE / batch-delete to the server FIRST.
+/// 2. Only after server confirms success, deletes local history entry & audio and updates cloud cache.
+/// 3. On failure, returns typed error (`offline` | `timeout` | `server`) so UI can restore or reconcile.
+#[tauri::command]
+pub async fn dictation_history_commit_delete(app: AppHandle, ids: Vec<String>) -> R<Value> {
+    let ids: Vec<String> = ids
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if ids.is_empty() {
+        return Ok(json!({ "ok": true, "deleted": 0 }));
+    }
+
+    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+        let cloud_res = if ids.len() == 1 {
+            crate::team_cloud::voice_asset_delete(&ids[0]).await
+        } else {
+            crate::team_cloud::voice_assets_batch_delete(&ids).await
+        };
+        if let Err(err) = cloud_res {
+            let low = err.message.to_lowercase();
+            let kind = if err.status == 0 && (low.contains("timed out") || low.contains("timeout")) {
+                "timeout"
+            } else if err.status == 0 || low.contains("dns") || low.contains("connect") || low.contains("network") {
+                "offline"
+            } else {
+                "server"
+            };
+            return Ok(json!({
+                "ok": false,
+                "error_kind": kind,
+                "error": err.message,
+            }));
+        }
+    }
+
+    // Server confirmed (or local-only mode): remove local entries and audio files now.
+    let mut cache = load_cloud_cache();
+    for id in &ids {
+        cache.remove(id);
+    }
+    save_cloud_cache(&cache);
+
+    let local_ids: std::collections::HashSet<String> = entries()
+        .into_iter()
+        .filter_map(|e| e["id"].as_str().map(String::from))
+        .collect();
+    let local_to_delete: Vec<String> = ids
+        .iter()
+        .filter(|id| local_ids.contains(*id))
+        .cloned()
+        .collect();
+
+    if !local_to_delete.is_empty() {
+        let runner = app.state::<AppState>().runner();
+        let del_ids = local_to_delete.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let mut args = vec!["delete"];
+            let refs: Vec<&str> = del_ids.iter().map(String::as_str).collect();
+            args.extend(refs);
+            let _ = run(&runner, &args, None);
+            // Purge the temporary audio/.deleted/ copies immediately since Undo window has expired.
+            let deleted_dir = dir().join("audio").join(".deleted");
+            for id in &del_ids {
+                let _ = std::fs::remove_file(deleted_dir.join(format!("{id}.wav")));
+            }
+        })
+        .await;
+    }
+
+    changed(&app);
+    Ok(json!({ "ok": true, "deleted": ids.len() }))
+}
+
+/// Updates single-entry team memory visibility (`PATCH /api/v1/assets/voice/{take_id}`) and refreshes local cache.
+#[tauri::command]
+pub async fn dictation_history_set_team_visibility(app: AppHandle, take_id: String, team_eligible: bool) -> R<Value> {
+    let resp = crate::team_cloud::voice_asset_set_visibility(&take_id, team_eligible)
+        .await
+        .map_err(|e| e.message)?;
+    if let Some(asset) = resp.get("asset") {
+        let mut cache = load_cloud_cache();
+        cache.insert(take_id.clone(), asset.clone());
+        save_cloud_cache(&cache);
+    }
+    changed(&app);
+    Ok(resp)
+}
+
+/// Fetches a short-lived presigned playback URL for a cloud-archived dictation WAV.
+#[tauri::command]
+pub async fn dictation_history_audio_url(take_id: String) -> R<Value> {
+    crate::team_cloud::voice_asset_audio_url(&take_id)
+        .await
+        .map_err(|e| e.message)
 }
 
 #[tauri::command(async)]

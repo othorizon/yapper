@@ -48,6 +48,8 @@ The server exclusively stores the DashScope API key (AES-256-GCM encrypted in `p
 | Vision / Screen Text / Organize | `qwen3.6-flash` | `tokens` (`usage.total_tokens`) |
 
 - `GET /api/v1/bootstrap` delivers the active catalog, defaults, user quotas, OSS direct-upload policy, and `/mcp` URL. Clients bind these defaults automatically.
+- Both desktop clients use the team route for polish, structured dictation and translation, including retries from dictation history. The setup endpoint reports the assigned models and returns no personal provider or model download actions.
+- Automatic recording organization and manual retry use the same team job. The desktop sends speech, sampled frames and attached cards. A full-video attachment refers to a video already archived by the user. The local session remembers the job so retries can resume polling.
 - Proxy routes:
   - `POST /api/v1/proxy/chat/completions` (OpenAI-compatible JSON & SSE; injects `enable_thinking: false` for DashScope low-latency polish/translate; enforces quota pre-check and atomic ledger deduction).
   - `POST /api/v1/proxy/asr/chat/completions` & `POST /api/v1/proxy/asr/native` (compatible with `skills/blurt/scripts/transcribe.py` `DashScope` backend).

@@ -1291,6 +1291,11 @@ class Engine:
                 cloud_error = "refused_" + why
             except polish_cloud.CloudError as e:
                 cloud_error = e.code
+            if cloud.get("provider") == "team":
+                if not check:
+                    raise Fail("Team translation failed", "cloud_" + cloud_error)
+                return {"ok": True, "text": src, "fell_back": True, "reason": cloud_error, "cloud_error": cloud_error,
+                        "cloud": True, "ms": int((time.perf_counter() - t0) * 1000)}
         res = {"ok": True}
         try:
             self._ready(res, model_id)
@@ -1408,7 +1413,7 @@ class Engine:
             res = cloud_polish(text, terms, context, variant, cloud, "light", timeout)
             if not res.get("fell_back"):
                 return res
-            if not local_fallback:
+            if not local_fallback or cloud.get("provider") == "team":
                 return {**res, "cloud_error": res.get("cloud_error") or res.get("reason")}
             local = self.polish(text, model_id, None, terms, context, variant)
             return {**local, "cloud_error": res.get("reason"), "cloud_ms": res.get("ms", 0),
@@ -1492,7 +1497,7 @@ class Engine:
         first, as before."""
         if cloud:
             res = cloud_polish(text, terms, context, variant, cloud, "structure_light" if light else "structure", timeout)
-            if not res.get("fell_back") or not local_fallback:
+            if not res.get("fell_back") or not local_fallback or cloud.get("provider") == "team":
                 return res
             if light:
                 text = self.polish(text, model_id, None, terms, context, variant).get("text") or text

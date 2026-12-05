@@ -170,6 +170,7 @@ final class ViewerStore: ObservableObject {
 
     /// Add Computer, from a row or a window that says the computer removed this Mac: the Computers window and its sheet.
     func requestAdd() {
+        guard Capability.remoteControlAvailable else { return }
         ComputersWindowController.shared.show()
         DispatchQueue.main.async { NotificationCenter.default.post(name: .viewerAdd, object: nil) }
     }
@@ -279,6 +280,7 @@ final class ViewerStore: ObservableObject {
 
     /// The list or the Add Computer sheet came on show ("list", "settings", "add"): look for computers on this network while any does.
     func watch(_ who: String) {
+        guard Capability.remoteControlAvailable else { return }
         watchers.insert(who)
         if peekTimer == nil {
             peekAll()
@@ -308,6 +310,7 @@ final class ViewerStore: ObservableObject {
 
     /// Asks each closed computer's relay whether it's there (a window that's open knows already).
     func peekAll() {
+        guard Capability.remoteControlAvailable else { return }
         for c in computers where live[c.id] == nil {
             guard let a = c.relayAddress, let key = key(c) else { continue }
             let id = c.id
@@ -345,7 +348,7 @@ final class ViewerStore: ObservableObject {
 
     /// A pasted pairing link (the host's 添加设备 / Add Device), alone or inside a message. False when there's none.
     @discardableResult func pair(link text: String) -> Bool {
-        guard let p = RemotePairing(text: text) else { return false }
+        guard Capability.remoteControlAvailable, let p = RemotePairing(text: text) else { return false }
         // kept for Back: the field shows the link that was used
         linkText = text
         startPairing(RemoteComputer(pairing: p), key: p.key, endpoint: nil)
@@ -353,6 +356,7 @@ final class ViewerStore: ObservableObject {
     }
 
     private func startPairing(_ c: RemoteComputer, key: Data, endpoint: NWEndpoint?) {
+        guard Capability.remoteControlAvailable else { return }
         cancelPairing(keepLink: true)
         // added again: the name the user gave it before
         pairing = Pairing(name: name(of: c.id, else: c.name))

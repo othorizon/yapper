@@ -86,6 +86,12 @@ public struct DictationEntry: Identifiable, Hashable {
     /// only my voice (docs/design/voiceprint.md): the spans of the take another speaker said, left out of the text —
     /// in seconds of the kept audio, which is the take as recorded (nil: nothing left out, or the switch off)
     public var voiceDropped: [[Double]]?
+    /// Cloud-synced metadata (in-memory overlay from `TeamVoiceAsset`, not written to local `history.jsonl`).
+    public var fromCloud: Bool = false
+    public var cloudHasAudio: Bool = false
+    public var teamMemoryStatus: String? = nil
+    public var teamExcludeReason: String? = nil
+    public var teamSummary: String? = nil
 
     public init(id: String, time: Date, app: String?, bundle: String?, duration: Double, raw: String, polished: String?,
                 text: String, model: String?, fellBack: Bool, reason: String?, insert: String, audio: String? = nil,
@@ -654,5 +660,85 @@ public final class DictationHistory {
             if (try? fm.removeItem(at: f)) != nil { removed.append(n) }
         }
         return removed
+    }
+
+    private static let cloudISOFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let cloudISOPlain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    private static func parseCloudDate(_ raw: String) -> Date {
+        if let d = cloudISOFractional.date(from: raw) { return d }
+        if let d = cloudISOPlain.date(from: raw) { return d }
+        return Date(timeIntervalSince1970: 0)
+    }
+
+    /// Merges local `history.jsonl` entries with cloud `TeamVoiceAsset` rows (`source_type == "dictation"`).
+    /// - Cloud tombstones (`deleted_at != nil`) exclude matching local entries.
+    /// - Matching local entries retain local timings & audio path while overlaying team memory status & summary.
+    /// - Cloud-only entries (from other devices) are synthesized into the history list.
+    public static func mergeCloudAssets(local: [DictationEntry], cloud: [TeamVoiceAsset]) -> [DictationEntry] {
+        guard !cloud.isEmpty else { return local }
+        var byTakeID: [String: TeamVoiceAsset] = [:]
+        for asset in cloud where !asset.takeID.isEmpty {
+            byTakeID[asset.takeID] = asset
+        }
+        var out: [DictationEntry] = []
+        var seen = Set<String>()
+        for var entry in local {
+            seen.insert(entry.id)
+            if let asset = byTakeID[entry.id] {
+                if asset.isDeleted { continue }
+                entry.teamMemoryStatus = asset.teamMemoryStatus
+                entry.teamExcludeReason = (asset.teamExcludeReason?.isEmpty == false) ? asset.teamExcludeReason : nil
+                entry.teamSummary = (asset.teamSummary?.isEmpty == false) ? asset.teamSummary : nil
+                entry.cloudHasAudio = asset.hasCloudAudio
+                if (entry.corrected == nil || entry.corrected?.isEmpty == true),
+                   let ct = asset.correctedText, !ct.isEmpty {
+                    entry.corrected = ct
+                }
+            }
+            out.append(entry)
+        }
+        for asset in cloud {
+            guard !asset.takeID.isEmpty, !asset.isDeleted, !seen.contains(asset.takeID) else { continue }
+            guard asset.sourceType.isEmpty || asset.sourceType == "dictation" else { continue }
+            let raw = asset.rawText
+            let polished = asset.polishedText.isEmpty ? nil : asset.polishedText
+            let text = (polished?.isEmpty == false ? polished! : raw)
+            var entry = DictationEntry(
+                id: asset.takeID,
+                time: parseCloudDate(asset.timestamp),
+                app: asset.appName.isEmpty ? nil : asset.appName,
+                bundle: asset.appBundle.isEmpty ? nil : asset.appBundle,
+                duration: Double(asset.durationMS) / 1000.0,
+                raw: raw,
+                polished: polished,
+                text: text,
+                model: asset.polishModel.isEmpty ? nil : asset.polishModel,
+                fellBack: false,
+                reason: nil,
+                insert: "pasted",
+                audio: nil,
+                asrModel: asset.asrModel.isEmpty ? nil : asset.asrModel
+            )
+            if let ct = asset.correctedText, !ct.isEmpty { entry.corrected = ct }
+            entry.fromCloud = true
+            entry.cloudHasAudio = asset.hasCloudAudio
+            entry.teamMemoryStatus = asset.teamMemoryStatus
+            entry.teamExcludeReason = (asset.teamExcludeReason?.isEmpty == false) ? asset.teamExcludeReason : nil
+            entry.teamSummary = (asset.teamSummary?.isEmpty == false) ? asset.teamSummary : nil
+            out.append(entry)
+            seen.insert(asset.takeID)
+        }
+        out.sort { $0.time > $1.time }
+        return out
     }
 }

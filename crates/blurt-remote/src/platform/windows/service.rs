@@ -31,12 +31,13 @@ use ::windows::Win32::System::Pipes::{
 };
 use ::windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId};
 use ::windows::Win32::System::Services::{
-    ChangeServiceConfig2W, CloseServiceHandle, ControlService, CreateServiceW, DeleteService, OpenSCManagerW, OpenServiceW,
+    ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService, CreateServiceW, DeleteService, OpenSCManagerW, OpenServiceW,
     RegisterServiceCtrlHandlerExW, QueryServiceStatus, SetServiceStatus, StartServiceCtrlDispatcherW, StartServiceW, SC_ACTION, SC_ACTION_RESTART,
     SC_MANAGER_ALL_ACCESS, SC_MANAGER_CONNECT, SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_STOP, SERVICE_ALL_ACCESS, SERVICE_AUTO_START,
     SERVICE_CONFIG_DESCRIPTION, SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW, SERVICE_ERROR_NORMAL,
     SERVICE_FAILURE_ACTIONSW, SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STATUS_HANDLE, SERVICE_STOPPED,
     SERVICE_QUERY_STATUS, SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
+    ENUM_SERVICE_TYPE, SERVICE_CHANGE_CONFIG, SERVICE_DISABLED, SERVICE_ERROR, SERVICE_NO_CHANGE, SERVICE_STOP,
 };
 use ::windows::Win32::System::Threading::{
     CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
@@ -53,9 +54,14 @@ const STILL_ACTIVE: u32 = 259;
 
 /// `blurt-remote-service.exe <role>`: the process's exit code.
 pub fn main(args: &[String]) -> i32 {
-    match args.first().map(String::as_str) {
+    let role = args.first().map(String::as_str);
+    if !crate::DESKTOP_REMOTE_CONTROL_AVAILABLE && matches!(role, Some("install" | "run" | "agent" | "standby")) {
+        return 1;
+    }
+    match role {
         Some("install") => report(install()),
         Some("uninstall") => report(uninstall()),
+        Some("suspend") => report(suspend()),
         Some("run") => run_service(),
         Some("agent") => {
             agent();
@@ -69,6 +75,36 @@ pub fn main(args: &[String]) -> i32 {
             eprintln!("usage: blurt-remote-service install | uninstall | run | agent");
             2
         }
+    }
+}
+
+/// Disable and stop a service installed by an older build, without removing its files or pairing data.
+fn suspend() -> Result<(), String> {
+    unsafe {
+        let scm = OpenSCManagerW(None, None, SC_MANAGER_CONNECT).map_err(|e| e.to_string())?;
+        let svc = OpenServiceW(scm, &HSTRING::from(NAME), SERVICE_CHANGE_CONFIG | SERVICE_STOP | SERVICE_QUERY_STATUS);
+        let _ = CloseServiceHandle(scm);
+        let svc = svc.map_err(|e| e.to_string())?;
+        let result = (|| {
+            let null = PCWSTR::null();
+            ChangeServiceConfigW(svc, ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE), SERVICE_DISABLED,
+                SERVICE_ERROR(SERVICE_NO_CHANGE), null, null, None, null, null, null, null)
+                .map_err(|e| e.to_string())?;
+            let mut status = SERVICE_STATUS::default();
+            for _ in 0..50 {
+                QueryServiceStatus(svc, &mut status).map_err(|e| e.to_string())?;
+                if status.dwCurrentState == SERVICE_STOPPED {
+                    return Ok(());
+                }
+                if status.dwCurrentState != SERVICE_STOP_PENDING {
+                    let _ = ControlService(svc, SERVICE_CONTROL_STOP, &mut status);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err("BlurtRemote did not stop".into())
+        })();
+        let _ = CloseServiceHandle(svc);
+        result
     }
 }
 

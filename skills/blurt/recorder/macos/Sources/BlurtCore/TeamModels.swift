@@ -410,3 +410,207 @@ public enum TeamSyncRules {
         return state == "discarded"
     }
 }
+
+// MARK: - Hindsight Memory Privacy, Cloud Voice Assets & Two-Tier Vocabulary
+
+public struct TeamExcludedApp: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
+public struct TeamMemoryPrefs: Codable, Equatable, Sendable {
+    public var shareDictationToTeam: Bool
+    public var excludedApps: [TeamExcludedApp]
+    public var updatedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case shareDictationToTeam = "share_dictation_to_team"
+        case excludedApps = "excluded_apps"
+        case updatedAt = "updated_at"
+    }
+
+    public init(shareDictationToTeam: Bool = true, excludedApps: [TeamExcludedApp] = [], updatedAt: String? = nil) {
+        self.shareDictationToTeam = shareDictationToTeam
+        self.excludedApps = excludedApps
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        shareDictationToTeam = try c.decodeIfPresent(Bool.self, forKey: .shareDictationToTeam) ?? true
+        excludedApps = try c.decodeIfPresent([TeamExcludedApp].self, forKey: .excludedApps) ?? []
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+    }
+
+    /// Evaluates whether a dictation in the given front app may enter the team public pool.
+    public func evaluateDictation(bundle: String?, appName: String?) -> (eligible: Bool, reason: String?) {
+        if !shareDictationToTeam {
+            return (false, "user_disabled")
+        }
+        let b = (bundle ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let n = (appName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for app in excludedApps {
+            let aid = app.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let aname = app.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !b.isEmpty && !aid.isEmpty && b == aid {
+                return (false, "excluded_app")
+            }
+            if !n.isEmpty && ((!aname.isEmpty && n == aname) || (!aid.isEmpty && n == aid)) {
+                return (false, "excluded_app")
+            }
+        }
+        return (true, nil)
+    }
+}
+
+public struct TeamVoiceAsset: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let takeID: String
+    public let timestamp: String
+    public let sourceType: String
+    public let audioPath: String
+    public let audioFileID: String?
+    public let rawText: String
+    public let polishedText: String
+    public let correctedText: String?
+    public let durationMS: Int
+    public let asrModel: String
+    public let polishModel: String
+    public let appName: String
+    public let appBundle: String
+    public let teamMemoryStatus: String
+    public let teamExcludeReason: String?
+    public let teamSummary: String?
+    public let deletedAt: String?
+    public let updatedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, timestamp
+        case takeID = "take_id"
+        case sourceType = "source_type"
+        case audioPath = "audio_path"
+        case audioFileID = "audio_file_id"
+        case rawText = "raw_text"
+        case polishedText = "polished_text"
+        case correctedText = "corrected_text"
+        case durationMS = "duration_ms"
+        case asrModel = "asr_model"
+        case polishModel = "polish_model"
+        case appName = "app_name"
+        case appBundle = "app_bundle"
+        case teamMemoryStatus = "team_memory_status"
+        case teamExcludeReason = "team_exclude_reason"
+        case teamSummary = "team_summary"
+        case deletedAt = "deleted_at"
+        case updatedAt = "updated_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        takeID = try c.decodeIfPresent(String.self, forKey: .takeID) ?? ""
+        timestamp = try c.decodeIfPresent(String.self, forKey: .timestamp) ?? ""
+        sourceType = try c.decodeIfPresent(String.self, forKey: .sourceType) ?? "dictation"
+        audioPath = try c.decodeIfPresent(String.self, forKey: .audioPath) ?? ""
+        audioFileID = try c.decodeIfPresent(String.self, forKey: .audioFileID)
+        rawText = try c.decodeIfPresent(String.self, forKey: .rawText) ?? ""
+        polishedText = try c.decodeIfPresent(String.self, forKey: .polishedText) ?? ""
+        correctedText = try c.decodeIfPresent(String.self, forKey: .correctedText)
+        durationMS = try c.decodeIfPresent(Int.self, forKey: .durationMS) ?? 0
+        asrModel = try c.decodeIfPresent(String.self, forKey: .asrModel) ?? ""
+        polishModel = try c.decodeIfPresent(String.self, forKey: .polishModel) ?? ""
+        appName = try c.decodeIfPresent(String.self, forKey: .appName) ?? ""
+        appBundle = try c.decodeIfPresent(String.self, forKey: .appBundle) ?? ""
+        teamMemoryStatus = try c.decodeIfPresent(String.self, forKey: .teamMemoryStatus) ?? "pending"
+        teamExcludeReason = try c.decodeIfPresent(String.self, forKey: .teamExcludeReason)
+        teamSummary = try c.decodeIfPresent(String.self, forKey: .teamSummary)
+        deletedAt = try c.decodeIfPresent(String.self, forKey: .deletedAt)
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+    }
+
+    public var hasCloudAudio: Bool {
+        !audioPath.isEmpty || !(audioFileID ?? "").isEmpty
+    }
+
+    public var isDeleted: Bool {
+        if let d = deletedAt, !d.isEmpty { return true }
+        return false
+    }
+}
+
+public struct TeamVocabTerm: Codable, Equatable, Sendable {
+    public let id: String
+    public let scope: String
+    public let term: String
+    public let termKey: String
+    public let soundsLike: [String]
+    public let source: String
+    public let state: String
+    public let hits: Int
+    public let seen: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id, scope, term, source, state, hits, seen
+        case termKey = "term_key"
+        case soundsLike = "sounds_like"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        scope = try c.decodeIfPresent(String.self, forKey: .scope) ?? "user"
+        term = try c.decodeIfPresent(String.self, forKey: .term) ?? ""
+        termKey = try c.decodeIfPresent(String.self, forKey: .termKey) ?? ""
+        soundsLike = try c.decodeIfPresent([String].self, forKey: .soundsLike) ?? []
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? "auto"
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? "active"
+        hits = try c.decodeIfPresent(Int.self, forKey: .hits) ?? 0
+        seen = try c.decodeIfPresent(Int.self, forKey: .seen) ?? 0
+    }
+}
+
+public struct TeamVocabOverride: Codable, Equatable, Sendable {
+    public let termKey: String
+    public let term: String
+    public let state: String
+    public let extraSoundsLike: [String]
+    public let hits: Int
+
+    enum CodingKeys: String, CodingKey {
+        case term, state, hits
+        case termKey = "term_key"
+        case extraSoundsLike = "extra_sounds_like"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        termKey = try c.decodeIfPresent(String.self, forKey: .termKey) ?? ""
+        term = try c.decodeIfPresent(String.self, forKey: .term) ?? ""
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? "removed"
+        extraSoundsLike = try c.decodeIfPresent([String].self, forKey: .extraSoundsLike) ?? []
+        hits = try c.decodeIfPresent(Int.self, forKey: .hits) ?? 0
+    }
+}
+
+public struct TeamVocabSyncResponse: Codable, Equatable, Sendable {
+    public let terms: [TeamVocabTerm]
+    public let overrides: [TeamVocabOverride]
+    public let serverTime: String?
+
+    enum CodingKeys: String, CodingKey {
+        case terms, overrides
+        case serverTime = "server_time"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        terms = try c.decodeIfPresent([TeamVocabTerm].self, forKey: .terms) ?? []
+        overrides = try c.decodeIfPresent([TeamVocabOverride].self, forKey: .overrides) ?? []
+        serverTime = try c.decodeIfPresent(String.self, forKey: .serverTime)
+    }
+}

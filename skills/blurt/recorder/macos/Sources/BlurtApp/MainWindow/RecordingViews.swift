@@ -13,6 +13,7 @@ enum RecordingLook {
     /// yet). `refresh` asks again.
     private(set) static var agent: Bool?
     static func refresh(_ done: (() -> Void)? = nil) {
+        if TeamAuthStore.requiresTeam { agent = true; done?(); return }
         let env = ProcessInfo.processInfo.environment
         if env["BLURT_TEST_COMMANDS"] == "1", let t = env["BLURT_TEST_AGENTS"] { agent = t != "none"; done?(); return }
         if env["BLURT_TEST_PROCESS"] != nil { agent = true; done?(); return }
@@ -70,7 +71,7 @@ enum RecordingLook {
     /// The whole sentence of a failure (the row's tooltip).
     static func why(_ r: Recordings.Row) -> String? {
         guard case .failed(let id, _) = r.state, let j = JobStore.shared.job(id) else { return nil }
-        return JobLook.errorText(j)
+        return failureText(j)
     }
 
     /// "Recording · 3:12 · 2 items": Home's quiet line over the first thing said.
@@ -136,6 +137,8 @@ enum RecordingLook {
     /// A failure's sentence in the detail, as things are now: a run that found no agent, with one usable now, says only
     /// that (the fix it named is done); the rest as the job says.
     static func failureText(_ j: Job) -> String? {
+        if TeamAuthStore.requiresTeam, let error = j.error, error.hintKey == nil,
+           ["no_agent", "auth", "quota", "agent_exit"].contains(error.code) { return T("main.rec.state.failed") }
         if j.error?.code == "no_agent", agent == true { return T("main.rec.why.no_agent_then") }
         return JobLook.errorText(j)
     }

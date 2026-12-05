@@ -238,21 +238,26 @@ fn save(cloud: Value) -> Result<(), String> {
     .map(|_| ())
 }
 
-fn team_managed() -> bool {
-    crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed()
+/// A team request stays team-managed if its session expires while it is running.
+pub(crate) fn team_managed() -> bool {
+    !crate::team_auth::gate_bypassed()
 }
 
-fn team_model_for(job: &str, defaults: &crate::team_auth::TeamModelDefaults) -> String {
-    let m = match job {
-        "vision" => defaults.vision.trim(),
-        "translate" => defaults.translate.trim(),
-        _ => defaults.polish.trim(),
+pub(crate) fn refresh_team_token(force: bool) -> Result<(), &'static str> {
+    crate::team_auth::ensure_access_token_blocking(force)
+        .map(|_| ())
+        .map_err(|err| super::team_asr::token_error_code(&err))
+}
+
+pub(crate) fn team_model_for(job: &str, defaults: &crate::team_auth::TeamModelDefaults) -> String {
+    let (configured, fallback) = match job {
+        "asr" => (&defaults.asr, "qwen3-asr-flash"),
+        "vision" => (&defaults.vision, "qwen3.6-flash"),
+        "translate" => (&defaults.translate, "deepseek-v4.1-flash"),
+        _ => (&defaults.polish, "deepseek-v4.1-flash"),
     };
-    if m.is_empty() {
-        if job == "vision" { "qwen3.6-flash" } else { "deepseek-v4.1-flash" }.to_string()
-    } else {
-        m.to_string()
-    }
+    let model = configured.trim();
+    if model.is_empty() { fallback } else { model }.to_owned()
 }
 
 /// The service and model a job runs on, or None (local / nothing connected).
@@ -330,17 +335,37 @@ pub fn payload_with_meta(
     Some(v)
 }
 
+/// Attaches client privacy gating metadata (`team_eligible`, `team_exclude_reason`, `app_name`, `app_bundle`)
+/// to a Team Cloud polish payload so `polish_cloud.py` forwards them as `X-Blurt-*` headers.
+pub fn attach_privacy_meta(
+    v: &mut Value,
+    app_name: &str,
+    app_bundle: &str,
+    team_eligible: bool,
+    exclude_reason: Option<&str>,
+) {
+    if v["provider"] != json!("team") {
+        return;
+    }
+    v["team_eligible"] = json!(team_eligible);
+    if let Some(r) = exclude_reason.map(str::trim).filter(|s| !s.is_empty()) {
+        v["team_exclude_reason"] = json!(r);
+    }
+    if !app_name.trim().is_empty() {
+        v["app_name"] = json!(app_name.trim());
+    }
+    if !app_bundle.trim().is_empty() {
+        v["app_bundle"] = json!(app_bundle.trim());
+    }
+}
+
 /// The cloud speech keys for the speech server (transcribe.py reads them from its environment, as the Mac's app sets
 /// them from the Keychain): a connected Model Studio service is Qwen3-ASR Flash's key (`DASHSCOPE_API_KEY`, its own
 /// address when one was set), an OpenAI one the OpenAI-compatible recogniser's. Only for transcribe.py — never in the
 /// environment of anything else Blurt starts.
 pub fn speech_env() -> Vec<(&'static str, String)> {
     if let Some((server_url, token, defaults, _)) = crate::team_auth::current_credentials() {
-        let asr_model = if defaults.asr.trim().is_empty() {
-            "qwen3-asr-flash".to_string()
-        } else {
-            defaults.asr
-        };
+        let asr_model = team_model_for("asr", &defaults);
         return vec![
             ("BLURT_TEAM_SERVER_URL", server_url.clone()),
             ("BLURT_TEAM_TOKEN", token.clone()),
@@ -349,6 +374,9 @@ pub fn speech_env() -> Vec<(&'static str, String)> {
             ("DASHSCOPE_ASR_MODEL", asr_model.clone()),
             ("BLURT_AVAILABLE_ASR", asr_model),
         ];
+    }
+    if team_managed() {
+        return vec![];
     }
     let mut out = vec![];
     for svc in setup()["services"].as_array().cloned().unwrap_or_default() {
@@ -460,6 +488,9 @@ pub fn disconnect(id: &str) -> Result<(), String> {
 /// What Settings shows: the services (with whether a key is stored, never the key) and each job's route.
 pub fn summary() -> Value {
     if team_managed() {
+        if crate::team_auth::current_credentials().is_none() {
+            return json!({"services": [], "routes": {}, "jobs": {}});
+        }
         let routes: serde_json::Map<String, Value> = JOBS
             .iter()
             .filter_map(|j| route(j).map(|(svc, m)| (j.to_string(), json!({"service": svc["id"], "model": m}))))

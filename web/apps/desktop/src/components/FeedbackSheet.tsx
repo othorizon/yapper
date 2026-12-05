@@ -27,6 +27,8 @@ const dur = (s: number) => i18n().formatDuration(Math.round(s || 0), 'clock');
 const errText = (code: string) =>
   S(code === 'network' ? 'dictation.feedback.error.network' : code === 'rate_limited' ? 'dictation.feedback.error.rate' : code === 'full' ? 'dictation.feedback.error.full' : code === 'too_large' ? 'dictation.feedback.too_large' : 'dictation.feedback.error.other');
 
+export const MANUAL_FEEDBACK_AVAILABLE = false;
+
 export function FeedbackSheet({ entries, selected, close }: { entries: (DictationEntry & { audio_bytes?: number })[]; selected: Set<string>; close: () => void }) {
   const [checked, setChecked] = useState<Set<string>>(() => {
     const pre = new Set(entries.filter((e) => selected.has(e.id)).map((e) => e.id));

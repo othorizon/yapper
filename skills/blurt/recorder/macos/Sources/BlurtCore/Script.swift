@@ -230,8 +230,10 @@ public final class ScriptRunner {
     /// `uv run -q <script> args…` → stdout. Throws .failed on a non-zero exit (stdout kept: the C2 CLIs explain
     /// themselves there), .timeout after `timeout` seconds (the process is terminated).
     public func run(_ script: String, _ args: [String], stdin: Data? = nil, timeout: TimeInterval = 60,
-                    cancellation: ScriptCancellation? = nil, idleTimeout: Bool = false) async throws -> Data {
+                    cancellation: ScriptCancellation? = nil, idleTimeout: Bool = false,
+                    environment: [String: String] = [:]) async throws -> Data {
         let p = try process(script, args)
+        if !environment.isEmpty { p.environment = (p.environment ?? [:]).merging(environment) { _, value in value } }
         if cancellation != nil || idleTimeout {
             // Cloud scripts use only the standard library. Own the Python process itself:
             // terminating a uv wrapper can leave its child finishing the transfer.

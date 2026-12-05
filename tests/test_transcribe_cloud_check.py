@@ -10,6 +10,7 @@ service answers like DashScope / an OpenAI-compatible API. No network, no model.
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
@@ -252,6 +253,28 @@ class CloudCheck(unittest.TestCase):
             with self.assertRaises(T.Fail) as c:
                 b.transcribe(T.np.zeros(1600, T.np.float32))
         self.assertEqual(c.exception.code, "model")       # no text from either API: the model, not the network
+
+
+class TeamSpeechErrors(unittest.TestCase):
+    def test_team_asr_and_provider_refusals(self):
+        env = {"YAPPER_TEAM_SERVER_URL": "https://example.test", "YAPPER_TEAM_TOKEN": "test", "DASHSCOPE_ASR_MODEL": "qwen3-asr-flash"}
+        with mock.patch.dict(os.environ, env):
+            backend = T.DashScope(type("A", (), {"model": None, "prompt": None, "language": None})())
+        backend.retries = 1
+        for status, body, expected in [
+            (401, {"ok": False, "code": "auth_expired"}, "auth"),
+            (401, {"error": {"code": "invalid_api_key"}}, "service"),
+            (403, {"ok": False, "code": "model_not_allowed"}, "service"),
+            (402, {"ok": False, "code": "quota_exceeded"}, "quota"),
+            (429, {}, "busy"),
+        ]:
+            with self.subTest(status=status, body=body):
+                error = T.urllib.error.HTTPError(backend.base, status, "failed", {}, io.BytesIO(json.dumps(body).encode()))
+                with mock.patch.object(T.urllib.request, "urlopen", side_effect=error) as sent:
+                    with self.assertRaises(T.Fail) as failure:
+                        backend.transcribe(T.np.zeros(1600, T.np.float32))
+                    self.assertEqual(failure.exception.code, expected)
+                    self.assertEqual(sent.call_count, 1)
 
 
 if __name__ == "__main__":

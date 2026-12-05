@@ -3,6 +3,8 @@ package users
 import (
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -158,27 +160,81 @@ func (s *Service) handleAdminUpdateProvider(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Service) handleAdminUsageLedger(w http.ResponseWriter, r *http.Request) {
-	var filterUser *uuid.UUID
-	if raw := r.URL.Query().Get("user_id"); raw != "" {
-		uid, err := uuid.Parse(raw)
-		if err != nil {
-			httpx.WriteError(w, http.StatusBadRequest, "bad_request", "invalid user_id")
-			return
-		}
-		filterUser = &uid
+	q := r.URL.Query()
+	filter := UsageLedgerFilter{
+		Page:     1,
+		PageSize: 20,
+		JobType:  strings.TrimSpace(q.Get("job_type")),
+		Model:    strings.TrimSpace(q.Get("model")),
 	}
-	limit := 100
-	if raw := r.URL.Query().Get("limit"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			limit = n
+	if raw := strings.TrimSpace(q.Get("user_id")); raw != "" {
+		if strings.EqualFold(raw, "system") {
+			filter.SystemOnly = true
+		} else {
+			uid, err := uuid.Parse(raw)
+			if err != nil {
+				httpx.WriteError(w, http.StatusBadRequest, "bad_request", "invalid user_id")
+				return
+			}
+			filter.UserID = &uid
 		}
 	}
-	rows, err := s.ListUsageLedger(r.Context(), filterUser, limit)
+	if raw := strings.TrimSpace(q.Get("page")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			filter.Page = n
+		}
+	}
+	if raw := strings.TrimSpace(q.Get("page_size")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			if n > 100 {
+				n = 100
+			}
+			filter.PageSize = n
+		}
+	} else if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			if n > 500 {
+				n = 500
+			}
+			filter.PageSize = n
+		}
+	}
+	if t, ok := parseFilterTime(q.Get("from"), false); ok {
+		filter.From = &t
+	}
+	if t, ok := parseFilterTime(q.Get("to"), true); ok {
+		filter.To = &t
+	}
+
+	rows, total, err := s.ListUsageLedgerPaged(r.Context(), filter)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "list_failed", err.Error())
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "entries": rows})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"entries":   rows,
+		"total":     total,
+		"page":      filter.Page,
+		"page_size": filter.PageSize,
+	})
+}
+
+func parseFilterTime(raw string, endOfDay bool) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, true
+	}
+	if t, err := time.Parse("2006-01-02", s); err == nil {
+		if endOfDay {
+			return t.Add(24*time.Hour - time.Nanosecond), true
+		}
+		return t, true
+	}
+	return time.Time{}, false
 }
 
 func maxInt64(a, b int64) int64 {

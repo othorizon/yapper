@@ -2296,6 +2296,10 @@ class DashScope:
         self.field = ""
         self.take_id = ""
         self.source_type = ""
+        self.team_eligible: bool | None = None
+        self.team_exclude_reason = ""
+        self.app_name = ""
+        self.app_bundle = ""
         self.last: dict = {}
 
     def _headers(self) -> dict[str, str]:
@@ -2306,6 +2310,18 @@ class DashScope:
         source_type = (getattr(self, "source_type", "") or os.environ.get("BLURT_SOURCE_TYPE") or "").strip()
         if source_type:
             h["X-Blurt-Source-Type"] = source_type
+        te = getattr(self, "team_eligible", None)
+        if te is not None:
+            h["X-Blurt-Team-Eligible"] = "true" if te else "false"
+        reason = (getattr(self, "team_exclude_reason", "") or "").strip()
+        if reason:
+            h["X-Blurt-Team-Exclude-Reason"] = reason
+        app_name = (getattr(self, "app_name", "") or "").strip()
+        if app_name:
+            h["X-Blurt-App-Name"] = urllib.parse.quote(app_name, safe="-_.~")
+        app_bundle = (getattr(self, "app_bundle", "") or "").strip()
+        if app_bundle:
+            h["X-Blurt-App-Bundle"] = urllib.parse.quote(app_bundle, safe="-_.~")
         return h
 
     def set_vocab(self, terms: list[dict]) -> bool:
@@ -2385,7 +2401,7 @@ class DashScope:
         data = _post(dashscope_native_url(self.base), json.dumps({"model": self.model, "input": {"messages": messages},
                                                                    "parameters": params}).encode(),
                      self._headers(),
-                     retries=self.retries, timeout=self.timeout)
+                     retries=self.retries, timeout=self.timeout, team=self.team_mode)
         text = (data.get("output") or {}).get("text") if isinstance(data, dict) else None
         if text is None:
             raise Fail(f"ASR API answered without a transcript: {json.dumps(data)[:300]}", "bad_response")
@@ -2399,7 +2415,7 @@ class DashScope:
                    "asr_options": {"enable_itn": True, **({"language": self.args.language} if self.args.language else {})}}
         data = _post(f"{self.base}/chat/completions", json.dumps(payload).encode(),
                      self._headers(),
-                     retries=self.retries, timeout=self.timeout)
+                     retries=self.retries, timeout=self.timeout, team=self.team_mode)
         try:
             text = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
@@ -2771,7 +2787,7 @@ class Volcengine:
         return [(0.0, len(x) / SR, "")]
 
 
-def _post(url: str, body: bytes, headers: dict, retries: int = 4, timeout: float = 120) -> dict:
+def _post(url: str, body: bytes, headers: dict, retries: int = 4, timeout: float = 120, *, team: bool = False) -> dict:
     """One cloud request → its JSON. Every way it can fail is a Fail with a code the app words plainly (auth, quota,
     network, bad_response): an exception of any other kind came back from the speech server as a bare "error"."""
     for attempt in range(retries):
@@ -2784,10 +2800,16 @@ def _post(url: str, body: bytes, headers: dict, retries: int = 4, timeout: float
             except ValueError:
                 raise Fail(f"ASR API answered something that isn't JSON: {raw[:200]!r}", "bad_response")
         except urllib.error.HTTPError as e:
-            msg = e.read().decode(errors="replace")[:500]
+            error_body = e.read(8192)
+            msg = error_body.decode(errors="replace")[:500]
             if e.code in (429, 500, 502, 503) and attempt < retries - 1:
                 time.sleep(2 ** attempt * 2)
                 continue
+            if team:
+                from team_client import proxy_refusal
+                code = proxy_refusal(e.code, error_body)
+                if code is not None:
+                    raise Fail(f"ASR API error {e.code}: {msg}", "quota" if code == "quota_exceeded" else code)
             # 4xx: the service answered and refused the request (a model it doesn't serve this way, a wrong address):
             # not a connection problem (2026-11-11: qwen-audio-3.1-asr-flash on chat/completions read "can't connect")
             raise Fail(f"ASR API error {e.code}: {msg}", "auth" if e.code in (401, 403) else "quota" if e.code == 429
@@ -3859,7 +3881,9 @@ class NoteEngine:
     def note(self, wav: Path, language: str | None = None, model_id: str | None = None, vocab=None,
              purpose: str | None = None, prior: str | None = None, hint: str | None = None, stop=None,
              app: str | None = None, before: str | None = None, voiceprint: bool | None = None,
-             take_id: str | None = None, source_type: str | None = None) -> dict:
+             take_id: str | None = None, source_type: str | None = None,
+             team_eligible: bool | None = None, team_exclude_reason: str | None = None,
+             app_name: str | None = None, app_bundle: str | None = None) -> dict:
         """vocab: None = no words; True = the file's; a list = these (strings or term dicts). The model is biased toward
         them where it can be (Whisper's prompt, Qwen3-ASR's context / hotwords); they are hints, so `text` (and
         `asr_text`, the same) is what the model wrote. A misheard name is polish's to fix: it gets the words and sees
@@ -3936,6 +3960,14 @@ class NoteEngine:
             self.backend.take_id = (take_id or "").strip()
         if hasattr(self.backend, "source_type"):
             self.backend.source_type = (source_type or "").strip()
+        if hasattr(self.backend, "team_eligible"):
+            self.backend.team_eligible = team_eligible if isinstance(team_eligible, bool) else None
+        if hasattr(self.backend, "team_exclude_reason"):
+            self.backend.team_exclude_reason = (team_exclude_reason or "").strip()
+        if hasattr(self.backend, "app_name"):
+            self.backend.app_name = (app_name or app or "").strip()
+        if hasattr(self.backend, "app_bundle"):
+            self.backend.app_bundle = (app_bundle or "").strip()
         try:
             results, _speech, _blank = transcribe_track(x, self.backend, self.name, workers, quiet=True)
             # Qwen3-ASR now and then answers nothing for a short piece that follows a whole sentence of context (a
@@ -3961,6 +3993,14 @@ class NoteEngine:
                 self.backend.take_id = ""
             if hasattr(self.backend, "source_type"):
                 self.backend.source_type = ""
+            if hasattr(self.backend, "team_eligible"):
+                self.backend.team_eligible = None
+            if hasattr(self.backend, "team_exclude_reason"):
+                self.backend.team_exclude_reason = ""
+            if hasattr(self.backend, "app_name"):
+                self.backend.app_name = ""
+            if hasattr(self.backend, "app_bundle"):
+                self.backend.app_bundle = ""
         text, lang = note_text(results)
         out = {"ok": True, "text": text, "language": lang or language, "ms": int((time.perf_counter() - t0) * 1000),
                "model": self.model_id, "audio_seconds": round(len(x) / SR, 2), "load_ms": load_ms}
@@ -4374,7 +4414,10 @@ def cmd_serve(a):
                                             req.get("purpose"), req.get("prior"), req.get("hint"), stop=stop,
                                             app=req.get("app"), before=req.get("before"),
                                             voiceprint=req.get("voiceprint"),
-                                            take_id=req.get("take_id"), source_type=req.get("source_type"))
+                                            take_id=req.get("take_id"), source_type=req.get("source_type"),
+                                            team_eligible=req.get("team_eligible"),
+                                            team_exclude_reason=req.get("team_exclude_reason"),
+                                            app_name=req.get("app_name"), app_bundle=req.get("app_bundle"))
                         if interim:
                             resp["interim"] = True
                     elif req.get("cmd") == "vp_gate":

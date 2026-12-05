@@ -3,6 +3,7 @@
 // pairing code's time left.
 import { useEffect, useState } from 'react';
 import { api, onRemoteStatus, type RemoteStatus } from '../api';
+import { REMOTE_CONTROL_AVAILABLE } from '../capabilities';
 
 let latest: RemoteStatus | null = null;
 const subs = new Set<(s: RemoteStatus | null) => void>();
@@ -25,6 +26,7 @@ function start() {
 export function useRemoteStatus(): RemoteStatus | null {
   const [s, setS] = useState(latest);
   useEffect(() => {
+    if (!REMOTE_CONTROL_AVAILABLE) return;
     start();
     subs.add(setS);
     setS(latest);
@@ -126,6 +128,6 @@ export function useNow(on: boolean): number {
 
 /** Where to get the phone app: its build steps until it is in the stores. */
 export const APP_PAGES = {
-  ios: 'https://github.com/AGIHunt/blurt/tree/main/apps/ios#build-it-yourself',
-  android: 'https://github.com/AGIHunt/blurt/tree/main/apps/android#build-it-yourself',
+  ios: 'https://github.com/othorizon/yapper/tree/main/apps/ios#build-it-yourself',
+  android: 'https://github.com/othorizon/yapper/tree/main/apps/android#build-it-yourself',
 };

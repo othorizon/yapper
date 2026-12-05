@@ -163,6 +163,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSTool
     /// window on that display (Open in New Window).
     @MainActor
     static func open(_ c: RemoteComputer, adopting: RemoteViewerLink? = nil, display: String? = nil) {
+        guard Capability.remoteControlAvailable else { return }
         watchActive()
         if display == nil, adopting == nil, let w = windows.first(where: { $0.computer.id == c.id }) {
             w.showWindow(nil)

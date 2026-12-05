@@ -277,7 +277,7 @@ final class HomeModel: ObservableObject {
 
     /// The rows and the lines under them (cheap: no file is read).
     func refreshFacts() {
-        let r = Capability.allCases.map(row)
+        let r = Capability.available.map(row)
         if r != rows { rows = r }
         let w = makeWaiting()
         if w != waiting { waiting = w }
@@ -374,7 +374,7 @@ final class HomeModel: ObservableObject {
         case .screenText:
             // copying needs nothing; translating needs a model (ScreenTextCopy.needsModel: no cloud model and no
             // local one) — said on its key, not as trouble: ⌥C works
-            let noModel = CloudStore.route(.translate) == .local && Dictation.shared.polishModel == nil
+            let noModel = !TeamAuthStore.requiresTeam && CloudStore.route(.translate) == .local && Dictation.shared.polishModel == nil
             r.keys = [key(.text), key(.translateText, unavailable: noModel ? Loc.t("capture.text.translate_needs_model", table: "Capture") : nil)].compactMap { $0 }
             conflict([.text, .translateText], into: &r)
         case .recording:
@@ -407,7 +407,7 @@ final class HomeModel: ObservableObject {
     /// Dictation's line about this Mac's more accurate models while dictation already works: the download with Stop,
     /// the offer after a Stop, or the retry after it broke off.
     private func betterModels(_ dm: DictationModels, into r: inout HomeRow) {
-        guard TeamAuthStore.currentCredentials() == nil else { return }
+        guard !TeamAuthStore.requiresTeam else { return }
         let dl = ModelDownloads.shared
         let better = dm.recommendedASR
         let betterMissing = better.map { !$0.installed && $0.builtin != true } ?? false
@@ -445,6 +445,7 @@ final class HomeModel: ObservableObject {
     /// Is any coding agent usable (what Snapper.agentReady asks before handing cards over: AgentHub's cached check;
     /// tests: BLURT_TEST_AGENTS=none|ready, a stubbed process counts as ready)?
     private func checkAgent() {
+        if TeamAuthStore.requiresTeam { agentReady = true; return }
         guard Capability.recording.isOn else { return }
         let env = ProcessInfo.processInfo.environment
         if env["BLURT_TEST_COMMANDS"] == "1", let t = env["BLURT_TEST_AGENTS"] { agentReady = t != "none"; return }

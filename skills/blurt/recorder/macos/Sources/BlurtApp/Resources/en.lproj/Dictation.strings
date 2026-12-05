@@ -805,3 +805,28 @@
 "dictation.menu.retry_last" = "Retry Last Dictation";
 "dictation.menu.retry_last.subtitle" = "Not recognized · %1$@ · %2$@";
 "dictation.toast.retry_later" = "You can retry it later from the menu bar";
+"dictation.toast.team_auth" = "Team sign-in expired · recording kept";
+"dictation.toast.team_auth.action" = "Sign In…";
+"dictation.toast.team_asr_quota" = "You’ve used your speech quota · recording kept";
+"dictation.toast.team_quota.action" = "Account…";
+"dictation.toast.team_polish_auth" = "Team sign-in expired. The original was typed.";
+"dictation.toast.team_polish_quota" = "You’ve used your model quota. The original was typed.";
+"dictation.translate.toast.team_auth" = "Team sign-in expired. The original was typed.";
+"dictation.translate.toast.team_quota" = "You’ve used your model quota. The original was typed.";
+
+/* Team memory privacy, cloud history delete & two-tier vocabulary */
+"dictation.history.delete_offline" = "Couldn’t delete while offline. Check your connection and try again.";
+"dictation.history.delete_timeout" = "Deletion timed out. Check your connection and try again.";
+"dictation.words.team" = "Team words";
+"dictation.words.team.detail" = "Shared across your team. Removing a word only hides it for you.";
+"dictation.words.source.auto" = "From your dictations";
+"dictation.words.source.team" = "Team word";
+"dictation.privacy.share_work" = "Include dictations in team activity";
+"dictation.privacy.share_work.detail" = "Team daily reports include only work summaries, never your original text or recordings.";
+"dictation.privacy.excluded_apps" = "Excluded apps";
+"dictation.privacy.excluded_apps.detail" = "Dictations in these apps aren’t included in team activity.";
+"dictation.privacy.excluded_apps.empty" = "No excluded apps yet.";
+"dictation.privacy.add_app" = "Add App…";
+"dictation.privacy.add_app.prompt" = "Exclude";
+"dictation.privacy.remove_app" = "Remove";
+"dictation.privacy.recent_apps" = "Recent dictation apps";

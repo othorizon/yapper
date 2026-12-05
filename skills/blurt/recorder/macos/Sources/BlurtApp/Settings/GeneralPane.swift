@@ -81,7 +81,7 @@ struct GeneralPane: View {
     var body: some View {
         SettingsPage(.general) {
             SettingsGroup("general.features", footer: T("settings.general.features.footer")) {
-                ForEach(Capability.allCases, id: \.self) { c in featureRow(c) }
+                ForEach(Capability.available, id: \.self) { c in featureRow(c) }
             }
 
             SettingsGroup("general.app") {

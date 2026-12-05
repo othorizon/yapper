@@ -11,7 +11,7 @@
 //                   each job uses · every speech model on this PC
 // What the Mac has here that Windows doesn't (yet): docs/design/windows-parity/settings.md.
 import { useEffect, useRef, useState } from 'react';
-import { api, builds, listen, type AgentSetupState, type AgentSetupStep, type AppStatus, type AsrModel, type CloudSummary, type CuratedOption, type DictationHistory, type VoiceprintEvent, type VoiceprintStatus } from '../api';
+import { api, builds, listen, type AgentSetupState, type AgentSetupStep, type AppStatus, type AsrModel, type CloudSummary, type CuratedOption, type DictationHistory, type ExcludedApp, type MemoryPrefs, type RecentDictationApp, type VoiceprintEvent, type VoiceprintStatus } from '../api';
 import { plural, t } from '../i18n';
 import { wouldPrune } from '../dictation';
 import { Icon } from '@blurt/icons';
@@ -143,6 +143,9 @@ export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalK
     if (n > 0) setAskKeep({ days: v, n });
     else set({ retention_days: v === 30 ? undefined : v });
   };
+  const [memPrefs, setMemPrefs] = useState<MemoryPrefs>({ share_dictation_to_team: true, excluded_apps: [] });
+  const [recentApps, setRecentApps] = useState<RecentDictationApp[]>([]);
+  const [savingPrefs, setSavingPrefs] = useState(false);
   const loadHist = () => api.dictationHistory().then(setHist, () => {});
   const loadWords = () => api.dictationWords().then((w) => setWords(w.terms), () => {});
   useEffect(() => {
@@ -150,6 +153,59 @@ export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalK
     loadWords();
     api.dictationMics().then(setMics, () => {});
   }, []);
+  useEffect(() => {
+    if (!teamManaged) return;
+    api.memoryPrefsGet().then((r) => setMemPrefs(r.prefs), () => {});
+    api.dictationRecentApps().then((r) => setRecentApps(r.apps ?? []), () => {});
+  }, [teamManaged]);
+
+  const updateMemPrefs = async (patch: Partial<MemoryPrefs>) => {
+    const next: MemoryPrefs = {
+      share_dictation_to_team: patch.share_dictation_to_team ?? memPrefs.share_dictation_to_team,
+      excluded_apps: patch.excluded_apps ?? memPrefs.excluded_apps,
+    };
+    setMemPrefs(next);
+    setSavingPrefs(true);
+    try {
+      const r = await api.memoryPrefsUpdate(next);
+      setMemPrefs(r.prefs);
+    } catch {
+      // keep optimistic state; next focus re-syncs
+    } finally {
+      setSavingPrefs(false);
+    }
+  };
+
+  const isExcluded = (id: string) =>
+    memPrefs.excluded_apps.some((a) => a.id.toLowerCase() === id.toLowerCase());
+
+  const toggleExcludedApp = (app: ExcludedApp) => {
+    if (isExcluded(app.id)) {
+      void updateMemPrefs({
+        excluded_apps: memPrefs.excluded_apps.filter((a) => a.id.toLowerCase() !== app.id.toLowerCase()),
+      });
+    } else {
+      void updateMemPrefs({ excluded_apps: [...memPrefs.excluded_apps, app] });
+    }
+  };
+
+  const pickExcludedApp = async () => {
+    try {
+      const res = await api.pickAgentApps(S('dictation.excluded_apps.add'));
+      const picked = res?.ids;
+      if (!picked?.length) return;
+      const plat = navigator.userAgent.toLowerCase().includes('win') ? 'windows' : 'linux';
+      const next = [...memPrefs.excluded_apps];
+      for (const id of picked) {
+        if (!next.some((a) => a.id.toLowerCase() === id.toLowerCase())) {
+          next.push({ platform: plat, id, name: id.replace(/\.exe$/i, '') });
+        }
+      }
+      await updateMemPrefs({ excluded_apps: next });
+    } catch {
+      // cancelled
+    }
+  };
   const days: number = d.retention_days ?? hist?.retention_days ?? 30;
   const sel = models?.models.find((m) => m.id === models.selected);
   // the polish model beside the recogniser while a style polishes ("Fun-ASR-Nano (CPU) · DeepSeek V4.1 Flash (cloud)",
@@ -236,7 +292,7 @@ export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalK
                   ...(typeof d.mic === 'string' && d.mic && !(mics?.devices ?? []).includes(d.mic) ? [[d.mic, d.mic] as [string, string]] : [])]}
                 onChange={(v) => set({ mic: v || undefined })} />
             </Row>
-            <OnlyMyVoiceRow on={d.only_my_voice === true} set={(v) => set({ only_my_voice: v ? true : undefined })} />
+            {!teamManaged && <OnlyMyVoiceRow on={d.only_my_voice === true} set={(v) => set({ only_my_voice: v ? true : undefined })} />}
             <Toggle id="dictation.sounds" on={d.sounds !== false} set={(v) => set({ sounds: v ? undefined : false })} />
             <Toggle id="dictation.stop_sound" on={d.stop_sound === true} set={(v) => set({ stop_sound: v ? true : undefined })} />
           </div>
@@ -372,6 +428,60 @@ export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalK
         {days > 0 && (
           <Toggle id="dictation.keep_audio" on={d.keep_audio !== false} detail={S('dictation.history.keep_audio.detail.days', S('dictation.history.days', days))}
             set={(v) => set({ keep_audio: v ? undefined : false })} />
+        )}
+        {teamManaged && (
+          <Toggle
+            id="dictation.share_work_activity"
+            on={memPrefs.share_dictation_to_team}
+            set={(v) => void updateMemPrefs({ share_dictation_to_team: v })}
+          />
+        )}
+        {teamManaged && memPrefs.share_dictation_to_team && (
+          <Row id="dictation.excluded_apps">
+            <button type="button" disabled={savingPrefs} onClick={() => void pickExcludedApp()}>
+              {S('dictation.excluded_apps.add')}
+            </button>
+          </Row>
+        )}
+        {teamManaged && memPrefs.share_dictation_to_team && memPrefs.excluded_apps.length > 0 && (
+          <div className="st-sublist">
+            {memPrefs.excluded_apps.map((app) => (
+              <div key={`${app.platform}:${app.id}`} className="st-subrow">
+                <span>{app.name || app.id}</span>
+                <button
+                  type="button"
+                  className="link"
+                  disabled={savingPrefs}
+                  onClick={() => toggleExcludedApp(app)}
+                >
+                  {S('dictation.excluded_apps.remove')}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        {teamManaged && memPrefs.share_dictation_to_team && recentApps.filter((a) => !isExcluded(a.id)).length > 0 && (
+          <div className="st-sublist">
+            <div className="dim small" style={{ padding: '4px 12px' }}>
+              {S('dictation.excluded_apps.recent')}
+            </div>
+            {recentApps
+              .filter((a) => !isExcluded(a.id))
+              .slice(0, 8)
+              .map((app) => (
+                <div key={app.id} className="st-subrow">
+                  <span>{app.name || app.id}</span>
+                  <button
+                    type="button"
+                    className="link"
+                    disabled={savingPrefs}
+                    onClick={() => toggleExcludedApp({ platform: app.platform, id: app.id, name: app.name })}
+                  >
+                    {S('dictation.excluded_apps.exclude')}
+                  </button>
+                </div>
+              ))}
+          </div>
         )}
         {!teamManaged && (
           <Row id="dictation.models" detail={modelLine} warn={!!models && !sel?.installed && !dl}>

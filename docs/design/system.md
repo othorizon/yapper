@@ -455,14 +455,19 @@ the Tauri inbox. **One component everywhere (v2.1)**: AppKit `EmptyStateView`, S
 
 ### 3.6 Menu-bar icon
 
-No colour. Peep as the native template glyph: the release package's frames (18 pt, black + alpha, @1x and @2x pixels
-each, the hop inside the box; `Resources/Peep/glyph-*.png`, `App/MenuGlyph.swift`). It moves a little with what Blurt
-does, swapping frames only while something moves: **talking** while you dictate (the frame whose beak opening is
-nearest the voice level), **listening** to a voice note or during the countdown, **thinking** while a take is
-transcribed or captures are organised (15 fps), **done** once (sent, saved, sorted, fixed), **error** once (a job or
-a take that really failed), and at rest a **blink** every 4–9 s. Reduce Motion: no timer; a lasting state shows its
-still frame, the one-shots and the blink don't play. The recording status item shows a `rec` dot and the time, or
-`attn` while paused.
+The menu bar uses the upward-looking fawn in profile. Its swept-back ear and raised nose give it a
+recognisable outline at 22 × 18 pt. The eye and nose are transparent so macOS can tint the whole mark.
+The seven 4× alpha strips in `assets/brand/fawn/` supply the 1× and 2× template frames.
+Each frame keeps half a point of space for the antlers during the hop and head shake.
+
+While dictating, the mouth follows the voice level. The fawn listens during a voice note or countdown,
+looks around during transcription and organising, hops on completion, and shakes its head on an error.
+At rest it blinks every 4–9 seconds. Reduce Motion uses a still frame. A recording shows its dot and
+elapsed time, with pause bars when paused.
+
+The Windows and Linux trays use the resting profile at 16, 20, 24, 32 and 64 px. At the smallest
+sizes the eye is fitted to the pixel grid. The review page plays every third menu-bar thinking frame
+as a 15-frame mask at 10 fps.
 
 ### 3.7 Review page and overlays (web)
 

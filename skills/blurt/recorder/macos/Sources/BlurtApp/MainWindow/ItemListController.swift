@@ -1342,7 +1342,8 @@ final class ItemListController: NSViewController, NSTableViewDataSource, NSTable
             return
         case .scanning: break
         case .noScripts:
-            empty.show(symbol: "puzzlepiece.extension", title: T("main.empty.no_scripts"), message: T("main.empty.no_scripts.detail"), tone: .trouble)
+            empty.show(symbol: "puzzlepiece.extension", title: T("main.empty.no_scripts"), message: T("main.empty.no_scripts.detail"),
+                       buttons: [(T("main.action.download_installer"), 12)], tone: .trouble)
             return
         case .missing:
             empty.show(symbol: nil, mark: true, title: T("main.empty.no_index"), message: T("main.empty.no_index.detail"),

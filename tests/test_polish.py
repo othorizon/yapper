@@ -781,7 +781,8 @@ class ServeWhileLoading(unittest.TestCase):
     def call(self, req, timeout=10):
         return polish._server_call(req, timeout)
 
-    def test_what_needs_no_model_is_answered_at_once_and_a_wait_is_load_time(self):
+    @mock.patch.object(polish, "supported", return_value=True)
+    def test_what_needs_no_model_is_answered_at_once_and_a_wait_is_load_time(self, _supported):
         # throttle() would lower the whole test runner's priority (and with it pytest's own output was lost)
         saved = (polish.Engine, polish.ensure_mlx, polish.throttle)
         polish.Engine, polish.ensure_mlx, polish.throttle = self.Slow, (lambda: None), (lambda _p=None, serve=False: {})
@@ -939,6 +940,18 @@ class Translate(unittest.TestCase):
         r = e.translate("你好", "auto")
         self.assertEqual(seen[-1], ("auto", [], False))
         self.assertNotIn("fell_back", r)
+
+    def test_team_translation_failure_preserves_the_original_without_loading_a_local_model(self):
+        import polish_cloud
+        e = polish.Engine()
+        team = {"provider": "team"}
+        with mock.patch.object(polish, "cloud_translate", side_effect=polish_cloud.CloudError("expired", "auth")), \
+             mock.patch.object(e, "_ready", side_effect=AssertionError("local model requested")):
+            result = e.translate("原文", cloud=team, check=True)
+            self.assertEqual((result["text"], result["fell_back"], result["cloud_error"]), ("原文", True, "auth"))
+            with self.assertRaises(polish.Fail) as failure:
+                e.translate("原文", cloud=team)
+            self.assertEqual(failure.exception.code, "cloud_auth")
 
     def test_a_refused_local_answer_types_the_text_as_said(self):
         e = polish.Engine()

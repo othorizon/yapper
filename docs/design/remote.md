@@ -1,5 +1,7 @@
 # Design: Blurt on the phone (trackpad, keys, microphone and the computer's screen)
 
+> **Paused in Yapper desktop builds.** macOS, Windows and Linux neither accept nor initiate remote sessions, even with older pairing records or an enabled preference. The Windows app asks for administrator approval on launch only if the separate service from an older build still needs to be disabled and stopped. That migration leaves pairing data intact. A declined prompt does not stop the legacy service. The phone companion apps and the protocol below are retained separately.
+
 2026-11-09: no longer iPhone + Mac only. Any phone (iPhone, iPad, iPhone Duo, Android phone, tablet, foldable) drives any computer
 (Mac, Windows, Linux) over one protocol: [remote-protocol.md](remote-protocol.md). Per platform: [remote-hosts.md](remote-hosts.md)
 (the Rust host), [remote-windows.md](remote-windows.md), [remote-linux.md](remote-linux.md), [remote-android.md](remote-android.md);
@@ -8,6 +10,8 @@ section says otherwise.
 
 The app is called Blurt on the iPhone too (it was Blurt Remote while in development; the code keeps `BlurtRemote`). Until it
 is on the App Store, people build it themselves: [apps/ios/README.md](../../apps/ios/README.md). Settings → Remote Control links there (renamed from iPhone on 2026-11-09, since Android phones pair with a Mac too; then 手机和电脑 / Phones and Computers, and on 2026-11-20 远程控制 / Remote Control, where the Mac lists every device on its page).
+
+The iOS Settings sheet links to the Yapper repository for source code and to its Issues page for support. The source code link replaces the old website link and is not a privacy policy. App Store metadata is maintained separately.
 
 2026-11-07. Status: used on an iPhone 16 at home. The screen features and everything away from home are tested on the simulator only.
 

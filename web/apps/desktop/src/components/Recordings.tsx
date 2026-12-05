@@ -57,20 +57,27 @@ function stateWord(s: RecState): string {
   }
 }
 
+/** Older jobs can carry local Agent setup instructions even after signing in to a team. */
+export function jobErrorText(code: string, teamManaged: boolean, message?: string): string {
+  if (code === 'cloud' && message) return message;
+  if (teamManaged && ['no_agent', 'auth', 'skill', 'agent_exit', 'quota', 'conflict'].includes(code)) return t('rec.state.failed');
+  const key = `main.job.error.${code}`;
+  return i18n().has(key) ? t(key) : t('main.job.error.unknown');
+}
+
 /** The whole sentence of a failure. `agent`: an agent can organise now — then a run that found none says only that
  *  (the way forward, Retry, is beside it). */
-export function recWhy(r: Recording, agent: boolean | null = null): string {
+export function recWhy(r: Recording, agent: boolean | null = null, teamManaged = false): string {
   if (r.state.kind !== 'failed') return '';
-  if (r.state.code === 'no_agent' && agent === true) return t('rec.why.no_agent_then');
-  const k = `main.job.error.${r.state.code}`;
-  return i18n().has(k) ? t(k) : t('main.job.error.unknown');
+  if (!teamManaged && r.state.code === 'no_agent' && agent === true) return t('rec.why.no_agent_then');
+  return jobErrorText(r.state.code, teamManaged, r.state.job.error?.message);
 }
 
 /** The row's tooltip: what the one word leaves out — why it didn't finish, where it has got to, the video gone. */
-export function recTip(r: Recording, agent: boolean | null = null): string {
+export function recTip(r: Recording, agent: boolean | null = null, teamManaged = false): string {
   const s = r.state;
   const parts = [
-    s.kind === 'failed' ? recWhy(r, agent) : s.kind === 'organising' && s.step ? `${t('rec.state.organising')} · ${t(`job.step.${s.step}`)}` : '',
+    s.kind === 'failed' ? recWhy(r, agent, teamManaged) : s.kind === 'organising' && s.step ? `${t('rec.state.organising')} · ${t(`job.step.${s.step}`)}` : '',
     r.info.video ? '' : t('rec.video_gone'),
   ];
   return parts.filter(Boolean).join('\n');
@@ -108,6 +115,7 @@ export function actionLabel(a: RecAction, r?: Recording): string {
 const ACTION_ICON: Partial<Record<RecAction, string>> = { play: 'play', reveal: 'reveal', review: 'film', organise: 'spark', retry: 'refresh', copy_request: 'copy', progress: 'progress' };
 
 export interface RecHandlers {
+  teamManaged?: boolean;
   onReview: (r: Recording) => void;
   onJob: (j: Job) => void;
   /** a recording with no run to show: its own detail, in its place */
@@ -120,8 +128,9 @@ export interface RecHandlers {
 
 /** An Organize or Retry that couldn't start: no agent → the sentence the job would say, with Set Up an Agent…; else
  *  the error. */
-export function startFailed(e: unknown, h: Pick<RecHandlers, 'onToast' | 'onSettings'>): void {
+export function startFailed(e: unknown, h: Pick<RecHandlers, 'onToast' | 'onSettings' | 'teamManaged'>): void {
   if (String(e) !== 'no_agent') return h.onToast(String(e));
+  if (h.teamManaged) return h.onToast(t('rec.state.failed'));
   recheckAgent();
   h.onToast(t('main.job.error.no_agent'), { label: t('home.recording.set_up_agent'), run: () => h.onSettings('agents') });
 }
@@ -212,7 +221,7 @@ export function RecordingsSection({ recs, agent, selectedJob, selectedDir, handl
               e.preventDefault();
               onMenu(recMenu(r, agent, handlers), { x: e.clientX, y: e.clientY });
             }}
-            data-tip={recTip(r, agent) || undefined} data-testid={`recording-${r.state.kind}`}>
+            data-tip={recTip(r, agent, handlers.teamManaged) || undefined} data-testid={`recording-${r.state.kind}`}>
             <span className="mw-c-kind"><Icon name="video" size={15} /></span>
             <span className="mw-c-id">{recLength(r)}</span>
             <span className="mw-c-title">

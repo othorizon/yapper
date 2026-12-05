@@ -42,6 +42,15 @@ extension DictationASRFailure {
             case .cloudModel: return "dictation.toast.asr_cloud_model"
             }
         }
+        /// Recognition failures managed through the team account, for both dictation and voice notes.
+        public var teamAccountNotice: String? {
+            switch self {
+            case .cloudKey: return "dictation.toast.team_auth"
+            case .cloudQuota: return "dictation.toast.team_asr_quota"
+            default: return nil
+            }
+        }
+
         /// Retry can help (else the button opens Settings)
         public var retryHelps: Bool { self != .cloudKey && self != .cloudModel }
     }
@@ -57,7 +66,7 @@ extension DictationASRFailure {
             switch c {
             case "auth": return .cloudKey
             case "network": return .cloudOffline
-            case "quota": return .cloudQuota
+            case "quota", "quota_exceeded", "rate_limited": return .cloudQuota
             case "model": return .cloudModel
             default: return .failed
             }

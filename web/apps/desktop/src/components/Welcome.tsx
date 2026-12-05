@@ -21,7 +21,7 @@ import { api, listen, type CloudSummary, type HotkeyRow, type LoginItem, type Mi
 import { i18n, t } from '../i18n';
 import { keyInText } from '../util';
 import { Popup, Switch } from '../settings/kit';
-import { CAPS, SHOWN_KEYS, type Capability } from '../capabilities';
+import { AVAILABLE_CAPS, SHOWN_KEYS, type Capability } from '../capabilities';
 import { CAP_ICON } from './SettingsView';
 import { setCapability, useOff } from './useCapabilities';
 import { AddCloudModel, AddSpeechCloud, dictateInCloud, presetName, speechOffers, useCurated } from './DictationSettings';
@@ -348,7 +348,7 @@ export function Welcome({ onb: initial, firstRun, onDone, onToast, onSettings }:
   const capWhat = (c: Capability) => (c === 'dictation' ? t('feature.dictation.what', { a: keyInText(keyName, i18n().lang) }) : c === 'phone' ? t('welcome.use.phone.detail', { a: t('feature.phone') }) : t(`feature.${c}.what`));
   const welcome = (
     <div className="wl-rows">
-      {CAPS.filter((c) => (c !== 'dictation' || onb.dictation.available) && (c !== 'screen_text' || win || onb.dictation.available)).map((c, i) => {
+      {AVAILABLE_CAPS.filter((c) => (c !== 'dictation' || onb.dictation.available) && (c !== 'screen_text' || win || onb.dictation.available)).map((c, i) => {
         const on = !off.has(c);
         return (
           <Row key={c} icon={CAP_ICON[c] === 'character-cursor' ? 'text-cursor' : CAP_ICON[c]} first={i === 0} title={t(`feature.${c}`)} detail={capWhat(c)} testid={`welcome-use-${c}`} muted={!on}>

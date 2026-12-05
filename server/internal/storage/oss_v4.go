@@ -34,6 +34,7 @@ type ObjectStore interface {
 	CompleteMultipart(ctx context.Context, key, uploadID string, parts []CompletedPart) (string, error)
 	PutObject(ctx context.Context, key, contentType string, data []byte) (string, error)
 	GetObject(ctx context.Context, key string) ([]byte, string, error)
+	DeleteObject(ctx context.Context, key string) error
 }
 
 // OSSV4Client implements Alibaba Cloud OSS V4 (OSS4-HMAC-SHA256) virtual-hosted signing and HTTP calls.
@@ -322,6 +323,35 @@ func (c *OSSV4Client) GetObject(ctx context.Context, key string) ([]byte, string
 		return nil, "", fmt.Errorf("OSS GetObject HTTP %d: %s", resp.StatusCode, string(data))
 	}
 	return data, resp.Header.Get("Content-Type"), nil
+}
+
+// DeleteObject deletes an object from OSS idempotently (200/204/404 all succeed).
+func (c *OSSV4Client) DeleteObject(ctx context.Context, key string) error {
+	if strings.TrimSpace(key) == "" {
+		return nil
+	}
+	host, objectPath, canonicalURI, scheme, err := c.virtualHost(key)
+	if err != nil {
+		return err
+	}
+	rawURL := fmt.Sprintf("%s://%s%s", scheme, host, objectPath)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Host = host
+	c.signRequest(req, canonicalURI, nil, nil, time.Now().UTC())
+
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound || (resp.StatusCode >= 200 && resp.StatusCode < 300) {
+		return nil
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	return fmt.Errorf("OSS DeleteObject HTTP %d: %s", resp.StatusCode, string(body))
 }
 
 // InitMultipart initiates an OSS multipart upload and returns UploadId.

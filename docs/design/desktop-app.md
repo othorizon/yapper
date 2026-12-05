@@ -22,6 +22,8 @@
 
 ## 0. 结论（TL;DR）
 
+macOS「关于」的 GitHub 链接打开 Yapper 源代码仓库。安装不完整时，空状态和编辑提示的下载按钮打开该仓库的 Releases。
+
 1. **macOS 继续做原生应用**：在现有 Blurt.app 上演进（AppKit 为主，局部用 SwiftUI），整个应用只有一个进程。
    - 现状：Blurt.app 磁盘占用 976 KB；本机实测空闲时常驻内存 58–84 MB、CPU 0.3–0.6%。
    - 已有约 6.1k 行 Swift：录制、选区、HUD、画笔、鸡舍、下蛋、备注气泡、菜单栏、Carbon 快捷键、agent 启动。

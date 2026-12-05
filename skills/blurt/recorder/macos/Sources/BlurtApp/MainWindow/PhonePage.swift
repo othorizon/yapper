@@ -171,6 +171,7 @@ final class PhoneModel: ObservableObject {
     /// A surface that shows the phone came on show ("page", "settings"): what macOS allows is read again every second
     /// while anyone looks (a switch flipped in System Settings shows here at once), and the relay is asked once.
     func watch(_ who: String) {
+        guard Capability.remoteControlAvailable else { return }
         let first = watchers.isEmpty
         watchers.insert(who)
         status = RemoteServer.shared.shown
@@ -234,6 +235,7 @@ final class PhoneModel: ObservableObject {
 
     /// Does the owner's relay answer? Asked when someone starts looking, when the address changes, and on Check Again.
     func checkRelay() {
+        guard Capability.remoteControlAvailable else { return }
         #if DEBUG || BLURT_TEST_HOOKS
         if testRelay != nil { return }
         #endif

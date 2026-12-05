@@ -616,7 +616,7 @@ struct OnboardingView: View {
             // up under the subtitle with an empty band over the footer
             Spacer(minLength: 6)
             OnbGroup(title: nil) {
-                ForEach(Array(Capability.allCases.enumerated()), id: \.element) { i, c in
+                ForEach(Array(Capability.available.enumerated()), id: \.element) { i, c in
                     capabilityRow(c, first: i == 0)
                 }
             }

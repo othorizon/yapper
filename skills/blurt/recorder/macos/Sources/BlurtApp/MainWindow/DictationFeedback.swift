@@ -11,6 +11,7 @@ import BlurtCore
 final class DictationFeedbackModel: ObservableObject {
     enum Phase: Equatable { case picking, sending, sent(String), failed(String) }
 
+    static let available = false
     static let limit: Int64 = 100_000_000
 
     let entries: [DictationEntry]
@@ -45,7 +46,7 @@ final class DictationFeedbackModel: ObservableObject {
     func toggleAll() { checked = allChecked ? [] : Set(entries.map(\.id)) }
 
     func send() {
-        guard !checked.isEmpty, !tooLarge, phase != .sending else { return }
+        guard Self.available, !checked.isEmpty, !tooLarge, phase != .sending else { return }
         phase = .sending
         // oldest first, as they were said
         let ids = entries.filter { checked.contains($0.id) }.reversed().map(\.id)

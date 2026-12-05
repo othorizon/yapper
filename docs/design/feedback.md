@@ -1,5 +1,7 @@
 # Feedback reports (v1.0.3)
 
+**Paused in Yapper.** Desktop builds hide the feedback button and do not send reports from the app. The bundle format, script and worker below are retained for a future Yapper-hosted feedback flow.
+
 A user sends chosen dictations to the Blurt developers, who reproduce and fix them on their own Mac. There is no rating
 and no form: what was said, what Blurt made of it at every step, and on what machine, is enough to replay it.
 

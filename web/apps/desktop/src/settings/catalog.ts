@@ -11,7 +11,7 @@
 // every word ("hotkey") does. Actions (Restore Defaults) are found by their own words only.
 import { CATALOGS } from '../i18n';
 import type { IconName } from '@blurt/icons';
-import { CAPS } from '../capabilities';
+import { AVAILABLE_CAPS, paneShown, rowShown } from '../capabilities';
 
 export type Lang = 'en' | 'zh-Hans';
 /** a string key in the settings catalogs (without the "st." prefix) */
@@ -155,7 +155,7 @@ export const ENTRIES: Entry[] = (() => {
     // General: the capabilities' switches (found by "features", "功能"; each by its capability's name and "turn off"),
     // then the app's own rows
     whole('general.features', 'settings.general.features.footer'),
-    ...CAPS.map((c) => row(`general.feature.${c}`, 'general.features', `feature.${c}`, { detail: `feature.${c}.what` })),
+    ...AVAILABLE_CAPS.map((c) => row(`general.feature.${c}`, 'general.features', `feature.${c}`, { detail: `feature.${c}.what` })),
     row('general.login', 'general.app', 'settings.general.login', { detail: 'settings.general.login.detail' }),
     // the Mac's "Show the notch when idle" (app.island_idle); off by default here (island.rs shows_at_rest)
     row('general.island_idle', 'general.app', 'settings.general.island_idle', { detail: 'settings.general.island_idle.detail' }),
@@ -205,6 +205,8 @@ export const ENTRIES: Entry[] = (() => {
     row('dictation.translate_model', 'dictation.translation', 'models.uses.translate'),
     row('dictation.history_saved', 'dictation.data', 'dictation.history.saved', { detail: 'dictation.history.saved.detail' }),
     row('dictation.keep_audio', 'dictation.data', 'dictation.history.keep_audio', { detail: 'dictation.history.keep_audio.detail' }),
+    row('dictation.share_work_activity', 'dictation.data', 'dictation.team_activity.title', { detail: 'dictation.team_activity.detail' }),
+    row('dictation.excluded_apps', 'dictation.data', 'dictation.excluded_apps.title', { detail: 'dictation.excluded_apps.detail' }),
     row('dictation.models', 'dictation.data', 'dictation.models.section', { detail: 'dictation.models.detail' }),
     // Text & Translation
     row('screentext.allow', 'screentext.copy', 'screentext.allow', { detail: 'screentext.allow.detail' }),
@@ -389,7 +391,9 @@ export function results(query: string, here: Lang, shown: (e: Entry) => boolean 
   const terms = words(query);
   if (!terms.length) return [];
   const other: Lang = here === 'en' ? 'zh-Hans' : 'en';
-  const entries = ENTRIES.filter(shown);
+  const allSwitchesOn = new Set<never>();
+  const panes = PANES.filter((p) => paneShown(p.id, allSwitchesOn));
+  const entries = ENTRIES.filter((e) => rowShown(e.id, allSwitchesOn) && shown(e));
   const all = entries.map((e) => fields(e, here, other));
   const pass = (paneLevel: boolean): Hit[] => {
     const hits: [Hit, number][] = [];
@@ -408,11 +412,11 @@ export function results(query: string, here: Lang, shown: (e: Entry) => boolean 
   const q = fold(query.trim());
   const longEnough = q.length >= (isLatin(q) ? 2 : 1);
   const whole = new Set<PaneId>(
-    longEnough ? PANES.filter((p) => [here, other].some((l) => fold(textIn(p.title, l) ?? '').startsWith(q))).map((p) => p.id) : [],
+    longEnough ? panes.filter((p) => [here, other].some((l) => fold(textIn(p.title, l) ?? '').startsWith(q))).map((p) => p.id) : [],
   );
   let own = pass(false);
   if (!own.length && !whole.size) {
-    for (const p of PANES) {
+    for (const p of panes) {
       const pf: Field[] = [textIn(p.title, here), textIn(paneKw(p), here), textIn(p.title, other), textIn(paneKw(p), other)]
         .filter((s): s is string => !!s)
         .map((s) => ({ text: fold(s), title: false, pane: true, weight: 10 }));
@@ -423,12 +427,12 @@ export function results(query: string, here: Lang, shown: (e: Entry) => boolean 
   const groups: ResultGroup[] = [];
   const lead = 100_000;
   const found = new Set(own.map((h) => h.entry.id));
-  for (const p of PANES) {
+  for (const p of panes) {
     if (!whole.has(p.id)) continue;
     const rows = entries.filter((e) => paneOf(e.id) === p.id && (!ACTIONS.has(e.id) || found.has(e.id))).map((e) => ({ entry: e, score: lead }));
     groups.push({ pane: p.id, paneHit: true, hits: bySection(rows), score: lead });
   }
-  for (const p of PANES) {
+  for (const p of panes) {
     if (whole.has(p.id)) continue;
     const rows = own.filter((h) => paneOf(h.entry.id) === p.id);
     if (!rows.length) continue;

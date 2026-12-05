@@ -305,7 +305,7 @@ public enum TranslateFailure: Equatable {
         let c = code ?? ""
         switch c.hasPrefix("cloud_") ? String(c.dropFirst(6)) : c {
         case "auth": self = .key
-        case "rate_limited", "quota": self = .quota
+        case "rate_limited", "quota", "quota_exceeded": self = .quota
         case "network": self = .offline
         case "model_missing": self = .noModel
         default: self = .other

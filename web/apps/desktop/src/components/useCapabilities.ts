@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { api, onCapabilities } from '../api';
 import { offSet, type Capability } from '../capabilities';
 
-let latest: Set<Capability> = new Set();
+let latest = offSet([]);
 let known = false;
 const subs = new Set<(s: Set<Capability>) => void>();
 let started = false;

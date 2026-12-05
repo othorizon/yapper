@@ -199,6 +199,7 @@ enum CloudStore {
     /// At launch and when Settings → Models opens: record.cloud read (its one-time moves) and the keys looked up off
     /// the main thread, and the curated list fetched again when a day old.
     static func refreshStale() {
+        guard !TeamAuthStore.requiresTeam else { return }
         Task.detached(priority: .utility) { _ = connected }
         CuratedModels.refreshIfDue()
     }
@@ -224,7 +225,7 @@ enum CloudStore {
 
     /// A model Blurt didn't measure on a job: the curated option to switch to (CuratedRouting.recommendation).
     static func recommendation(_ job: CloudJob) -> CuratedRouting.Pick? {
-        if TeamAuthStore.currentCredentials() != nil { return nil }
+        if TeamAuthStore.requiresTeam { return nil }
         return CuratedRouting.recommendation(job, route: route(job), connected: connected, list: CuratedModels.list)
     }
 
@@ -236,7 +237,9 @@ enum CloudStore {
 
     /// What a job's request carries to the scripts ({"provider", "base_url", "model", "protocol", "key"}, the model
     /// also as translate's and Copy Text from Screen's), nil when the job runs on this Mac or has no key.
-    static func payload(_ job: CloudJob, takeID: String? = nil, sourceType: String? = nil, stage: String? = nil) -> [String: Any]? {
+    static func payload(_ job: CloudJob, takeID: String? = nil, sourceType: String? = nil, stage: String? = nil,
+                        appName: String? = nil, appBundle: String? = nil, teamEligible: Bool? = nil,
+                        teamExcludeReason: String? = nil) -> [String: Any]? {
         if let team = TeamAuthStore.currentCredentials() {
             let model = teamModel(job, from: team)
             var out: [String: Any] = [
@@ -253,9 +256,14 @@ enum CloudStore {
             if let takeID, !takeID.isEmpty { out["take_id"] = takeID }
             if let sourceType, !sourceType.isEmpty { out["source_type"] = sourceType }
             if let stage, !stage.isEmpty { out["stage"] = stage }
+            if let appName, !appName.isEmpty { out["app_name"] = appName }
+            if let appBundle, !appBundle.isEmpty { out["app_bundle"] = appBundle }
+            if let teamEligible { out["team_eligible"] = teamEligible }
+            if let teamExcludeReason, !teamExcludeReason.isEmpty { out["team_exclude_reason"] = teamExcludeReason }
             return out
         }
-        guard case .cloud(let id, let model) = route(job), let s = setup.service(id), let k = key(s), !model.isEmpty else { return nil }
+        guard !TeamAuthStore.requiresTeam, case .cloud(let id, let model) = route(job),
+              let s = setup.service(id), let k = key(s), !model.isEmpty else { return nil }
         return payload(s, model: model, key: k)
     }
 

@@ -15,7 +15,7 @@ import {
   ACTIONS, ENTRIES, GROUPS, PANES, pane, paneOf, paneReason, reason, redirect, results, SECTIONS, setArguments, SHORTCUT_SECTIONS, shortcutTitle,
   SUGGESTIONS, textIn, type Entry, type Key, type PaneId, type ResultGroup,
 } from '../settings/catalog';
-import { CAPS, landing, owner, paneShown, rowShown, type Capability, type Off } from '../capabilities';
+import { AVAILABLE_CAPS, landing, owner, paneShown, rowShown, type Capability, type Off } from '../capabilities';
 import type { Place } from '../places';
 import { setCapability, useOff } from './useCapabilities';
 import { Group, Line, Page, Popup, requestFlash, Row, S, Switch, TextLink, Toggle, lang, setPlatform } from '../settings/kit';
@@ -193,7 +193,8 @@ export function SettingsView({
       const p = paneOf(e.id);
       if (!dictation && (p === 'dictation' || e.id === 'shortcuts.dictation_key' || e.id === 'speech.dictation' || e.id === 'speech.polish' || e.id === 'speech.translate')) return false;
       if (!screenText && (p === 'screentext' || e.id === 'shortcuts.text' || e.id === 'shortcuts.translate' || e.id === 'speech.vision')) return false;
-      if (teamManaged && (e.id === 'speech.services' || e.id === 'speech.batch' || e.id === 'speech.note' || e.id === 'speech.models' || e.id === 'dictation.models' || e.id === 'screentext.precise' || e.id === 'agents.list' || e.id === 'agents.organize')) return false;
+      if (teamManaged && (e.id === 'speech.services' || e.id === 'speech.batch' || e.id === 'speech.note' || e.id === 'speech.models' || e.id === 'dictation.models' || e.id === 'dictation.only_my_voice' || e.id === 'screentext.precise' || e.id === 'agents.list' || e.id === 'agents.organize')) return false;
+      if (!teamManaged && (e.id === 'dictation.share_work_activity' || e.id === 'dictation.excluded_apps')) return false;
       // the screenshot cards' and the card drag's settings are Windows' (island_drop_win, card_drag_win)
       if (!win && (e.section === 'cards.snaps' || e.section === 'cards.drag')) return false;
       if (portal && (e.id === 'dictation.cancel_key' || e.id === 'dictation.modifier_tap')) return false;
@@ -501,7 +502,7 @@ function GeneralPane({ status, cfg, save, onToast, onLang, onWelcome, checkUpdat
     <Page id="general">
       {/* the five capabilities, each with its switch: an off one is one click from back (capabilities.md) */}
       <Group id="general.features" footer={S('settings.general.features.footer')}>
-        {CAPS.filter((c) => has(`general.feature.${c}`)).map((c) => (
+        {AVAILABLE_CAPS.filter((c) => has(`general.feature.${c}`)).map((c) => (
           <Row key={c} id={`general.feature.${c}`} icon={CAP_ICON[c]}>
             <Switch on={!off.has(c)} label={S(`feature.${c}`)} set={(v) => void setCapability(c, v).catch((e) => onToast(String(e)))} />
           </Row>

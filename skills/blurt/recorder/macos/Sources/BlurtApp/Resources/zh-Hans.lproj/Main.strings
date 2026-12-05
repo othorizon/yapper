@@ -86,6 +86,7 @@
 "app.url.no_item" = "找不到该事项，它可能已被删除或移动。";
 "app.url.no_session" = "找不到该录屏或截图，它可能已被删除或移动。";
 
+"main.action.download_installer" = "下载安装包";
 "main.action.record" = "开始录屏";
 "main.action.snap" = "截图";
 
@@ -147,7 +148,7 @@
 "main.empty.no_match" = "没有符合筛选的事项";
 "main.empty.no_results" = "没有找到「%@」";
 "main.empty.no_scripts" = "Yapper 的安装不完整";
-"main.empty.no_scripts.detail" = "请从 blurt.work 重新安装，然后重新打开此窗口。";
+"main.empty.no_scripts.detail" = "请重新安装，再打开此窗口。";
 "main.empty.nothing_in_progress" = "没有进行中的事项";
 "main.empty.nothing_in_progress.detail" = "标为要做和已交给 Agent 的事项显示在此处，直到完成。";
 "main.empty.outdated" = "正在更新你的事项…";
@@ -173,7 +174,7 @@
 "main.error.key_in_use" = "项目中已有事项，前缀无法更改。";
 "main.error.key_taken" = "此前缀已被其他项目使用。";
 "main.error.needs_project" = "请先将事项移到项目中。";
-"main.error.no_scripts" = "Yapper 的安装不完整。请从 blurt.work 重新安装。";
+"main.error.no_scripts" = "安装不完整。请重新安装。";
 "main.error.no_uv" = "缺少所需组件。请在设置助手中安装。";
 "main.error.not_found" = "找不到该项。";
 "main.error.no_project" = "该项目已从 Yapper 中移除。";
@@ -425,7 +426,7 @@
 
 "menu.hide" = "隐藏 Yapper";
 "menu.about" = "关于 Yapper";
-"menu.about.credits" = "免费开源 · blurt.work";
+"menu.about.credits" = "免费开源 · GitHub";
 
 "menu.item" = "事项";
 "menu.project" = "项目";
@@ -808,3 +809,17 @@
 "main.project.delete_confirm.message" = "项目中的事项会移到未归类，项目共享也会随之停止。此操作无法撤销。";
 "main.project.delete_confirm.action" = "删除项目";
 "main.project.deleted" = "已删除「%@」";
+
+/* 云端听写历史、录音播放与团队可见性 */
+"main.dictation.team_status.included" = "已纳入团队动态";
+"main.dictation.team_status.pending" = "待纳入团队动态";
+"main.dictation.team_status.excluded" = "未纳入团队动态";
+"main.dictation.from_cloud" = "来自其他设备";
+"main.dictation.team.remove" = "移出团队动态";
+"main.dictation.team.make_private" = "不纳入团队动态";
+"main.dictation.team.share" = "纳入团队动态";
+"main.dictation.team.exclude_app" = "不将「%@」的听写纳入团队动态";
+"main.dictation.audio.play" = "播放录音";
+"main.dictation.audio.stop" = "停止";
+"main.dictation.audio.loading" = "正在加载录音…";
+"main.dictation.retry_delete" = "重试";

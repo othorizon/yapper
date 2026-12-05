@@ -12,9 +12,8 @@ final class AboutPanel: NSObject {
         let credits = NSMutableAttributedString(string: T("menu.about.credits"), attributes: [
             .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor,
             .paragraphStyle: { let p = NSMutableParagraphStyle(); p.alignment = .center; return p }()])
-        // the site is a link, not plain text
-        let site = (credits.string as NSString).range(of: "blurt.work")
-        if site.location != NSNotFound, let u = URL(string: "https://blurt.work") { credits.addAttribute(.link, value: u, range: site) }
+        let source = (credits.string as NSString).range(of: "GitHub")
+        if source.location != NSNotFound { credits.addAttribute(.link, value: YapperProjectLinks.repository, range: source) }
         var opts: [NSApplication.AboutPanelOptionKey: Any] = [.credits: credits]
         // "Version 1.1.0", not "Version 1.1.0 (1.1.0)": AppKit adds the build number in brackets, and ours is the
         // version itself (dogfood 2026-11-21)

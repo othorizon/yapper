@@ -673,6 +673,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     // MARK: navigation
 
     func go(_ s: Scope) {
+        if s == .phone && !Capability.remoteControlAvailable { return }
         guard s != model.scope || model.rowCount == 0 else { return }
         list.forgetSelection()        // a new place starts at its first row
         shownJob = nil
@@ -999,7 +1000,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         let ok = StateMenu.valid(action, items.filter { editable($0) })
         guard !ok.isEmpty else { NSSound.beep(); return }
-        guard Scripts.canWrite else { return alert(T("main.error.cant_edit"), T("main.error.no_scripts")) }
+        guard Scripts.canWrite else { return showIncompleteInstallAlert() }
         // shown at once (the row takes its new state, or leaves a place that no longer lists it); the index agrees a
         // moment later, or puts it back if the write failed
         if action != "restore" {
@@ -1135,7 +1136,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func edit(_ items: [ItemRow], _ set: [String: Any]) {
         let items = items.filter { editable($0) }
         guard !items.isEmpty else { return }
-        guard Scripts.canWrite else { return alert(T("main.error.cant_edit"), T("main.error.no_scripts")) }
+        guard Scripts.canWrite else { return showIncompleteInstallAlert() }
         // ⌘Z: each item's old title / kind back (registered now, so inside an undo it becomes the redo)
         let olds = items.map { it in (it.uid, set.keys.reduce(into: [String: Any]()) { d, k in
             switch k { case "title": d[k] = it.title; case "kind": d[k] = it.kind; default: break }
@@ -1195,6 +1196,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case 9: go(.all)                // the search stays: the same words over every item
         case 10: if case .project(let p) = model.scope { removeProject(p) }
         case 11: go(.inbox)
+        case 12: NSWorkspace.shared.open(YapperProjectLinks.releases)
         default: break
         }
     }
@@ -2435,6 +2437,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         a.messageText = title
         a.informativeText = text
         if let w = window, w.isVisible { a.beginSheetModal(for: w) } else { a.runModal() }
+    }
+
+    private func showIncompleteInstallAlert() {
+        let a = NSAlert()
+        a.messageText = T("main.error.cant_edit")
+        a.informativeText = T("main.error.no_scripts")
+        a.addButton(withTitle: T("action.ok"))
+        a.addButton(withTitle: T("main.action.download_installer"))
+        let openDownloads: (NSApplication.ModalResponse) -> Void = { response in
+            if response == .alertSecondButtonReturn { NSWorkspace.shared.open(YapperProjectLinks.releases) }
+        }
+        if let w = window, w.isVisible { a.beginSheetModal(for: w, completionHandler: openDownloads) }
+        else { openDownloads(a.runModal()) }
     }
 }
 

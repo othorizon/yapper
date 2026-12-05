@@ -59,3 +59,6 @@ pub mod wire;
 
 pub use server::{App, Host, HostConfig, Status};
 pub use store::KeyStore;
+
+/// Release gate shared by the Tauri app and its Windows system-service binary.
+pub const DESKTOP_REMOTE_CONTROL_AVAILABLE: bool = false;

@@ -97,7 +97,7 @@ async function run() {
     await snap(page, '02-admin-overview-oidc.png', 'Signed in via Mock OIDC — Overview & Quota dashboard');
 
     // Step 3: Projects & Items tab — create project and item through real UI
-    await page.getByRole('button', { name: '项目与待办' }).click();
+    await page.getByRole('button', { name: '项目与事项' }).click();
     await page.getByRole('heading', { name: '项目与待办' }).waitFor({ state: 'visible' });
     await page.getByPlaceholder('新建项目名称').fill('Yapper Cloud E2E');
     await page.getByRole('button', { name: '新建' }).click();
@@ -124,7 +124,7 @@ async function run() {
     await page.locator('.modal').getByRole('button', { name: '关闭' }).click();
 
     // Step 5: MCP Access tab — generate personal Bearer token and call real POST /mcp
-    await page.getByRole('button', { name: 'MCP 接入' }).click();
+    await page.getByRole('button', { name: 'MCP 访问' }).click();
     await page.getByRole('heading', { name: 'Streamable HTTP MCP 接入' }).waitFor({ state: 'visible' });
     await page.getByPlaceholder('令牌名称（例如 Claude Code）').fill('CI Verification Agent');
     await page.getByRole('button', { name: '生成个人令牌' }).click();
@@ -260,7 +260,7 @@ async function run() {
     assert.ok(ossObjects.json.count >= 2, `expected >= 2 objects in Mock OSS, got ${ossObjects.json.count}`);
 
     // Step 8: Screenshot Usage & Voice Assets tab after proxy calls
-    await page.getByRole('button', { name: '用量与语音资产' }).click();
+    await page.getByRole('button', { name: '用量与语音记录' }).click();
     await page.waitForTimeout(800);
     await snap(page, '08-admin-usage-assets.png', 'Admin view — Usage ledger and archived voice assets');
 

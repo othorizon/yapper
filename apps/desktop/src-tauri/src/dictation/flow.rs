@@ -560,6 +560,15 @@ pub mod nothing_heard {
         frames >= 5 && peak < FLOOR
     }
 
+    /// Whether a cloud dictation take has audio worth sending to the cloud ASR service.
+    /// Avoids dropping quiet speech, short utterances, or speech starting right at the segmenter's warmup edge
+    /// (where `DictationSegmenter::piece_has_speech` can stay false even for loud speech); only skips sub-100 ms
+    /// slips and digitally silent/muted microphones (every frame below −55 dBFS).
+    pub fn cloud_worth_sending(samples: usize, sample_rate: usize, spoke: bool, peak: f32, frames: usize) -> bool {
+        let min_samples = sample_rate / 10; // 0.1 s (matches team_asr::MIN_PCM_BYTES)
+        samples >= min_samples && (spoke || !silent_mic(peak, frames))
+    }
+
     /// The line's key — with a mic name, or the plain line without one.
     pub fn key(silent: bool, has_name: bool) -> &'static str {
         if !has_name {
@@ -872,6 +881,19 @@ mod tests {
         assert_eq!(key(true, true), "dictation.toast.nothing.silent");
         assert_eq!(key(false, true), "dictation.toast.nothing.named");
         assert_eq!(key(true, false), "dictation.toast.nothing");
+    }
+
+    #[test]
+    fn cloud_worth_sending_keeps_non_silent_speech_and_skips_muted_mic() {
+        use nothing_heard::*;
+        // Speech missed by the segmenter (spoke == false) still goes to cloud ASR when the mic has signal
+        assert!(cloud_worth_sending(16_000, 16_000, false, 0.45, 50));
+        // Short utterance (0.15 s) with signal goes to cloud ASR
+        assert!(cloud_worth_sending(2_400, 16_000, false, 0.35, 8));
+        // Muted / dead mic (peak < −55 dBFS across >= 5 frames) is skipped without wasting a cloud call
+        assert!(!cloud_worth_sending(16_000, 16_000, false, 0.02, 50));
+        // Sub-100 ms slip is skipped
+        assert!(!cloud_worth_sending(800, 16_000, true, 0.5, 3));
     }
 
     /// DictationTakeFlowTests.testSpeechModels

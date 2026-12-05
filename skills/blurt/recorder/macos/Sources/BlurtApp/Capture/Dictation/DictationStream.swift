@@ -108,6 +108,11 @@ final class DictationStream {
         /// server as it recognises it, or by `vp_gate` when macOS's recogniser hears it — and what was dropped from a
         /// piece is silenced in everything else that hears that audio (its window, the second transcript)
         var voiceGate = false
+        /// Team memory privacy gating metadata forwarded on cloud ASR & polish requests
+        var appName: String? = nil
+        var appBundle: String? = nil
+        var teamEligible: Bool? = nil
+        var teamExcludeReason: String? = nil
         /// polish once over the whole take at key-up instead of window by window (cloud polish with the second
         /// transcript: `second`)
         var polishAtKeyUp: Bool { second }
@@ -186,6 +191,8 @@ final class DictationStream {
         var pieces: [[String: Any]] = []
         /// Structured: the structuring pass's text (nil: not asked, or it refused — then `text` is typed)
         var structured: String?
+        /// The model that returned the accepted structured text, when a model actually ran.
+        var structureModel: String?
         /// why the structuring pass refused (nil: it didn't, or wasn't asked)
         var structureReason: String?
         /// the speech model couldn't recognise the take (nil: it did — an empty text is then silence)
@@ -516,7 +523,9 @@ final class DictationStream {
                                    hint: lock.locked { context }?.hint ?? "", app: lock.locked { context }?.app ?? "",
                                    before: lock.locked { context }?.asrBefore ?? "",
                                    audioSeconds: Double(samples.count) / NoteVoice.rate,
-                                   takeID: id, sourceType: "dictation")
+                                   takeID: id, sourceType: "dictation",
+                                   appName: opt.appName, appBundle: opt.appBundle,
+                                   teamEligible: opt.teamEligible, teamExcludeReason: opt.teamExcludeReason)
         if opt.voiceGate, verdict == nil, let sp = answer["speaker"] as? [String: Any] {
             judged(p, sp)
             samples = masked(samples, from: p.start)
@@ -595,7 +604,9 @@ final class DictationStream {
                                           before: lock.locked { context }?.asrBefore ?? "",
                                           audioSeconds: Double(samples.count) / NoteVoice.rate,
                                           voiceprint: opt.voiceGate && judgedAll ? false : nil,
-                                          takeID: id, sourceType: "dictation")
+                                          takeID: id, sourceType: "dictation",
+                                          appName: opt.appName, appBundle: opt.appBundle,
+                                          teamEligible: opt.teamEligible, teamExcludeReason: opt.teamExcludeReason)
         w.asrSpan = (t0, CACurrentMediaTime())
         if opt.voiceGate, !judgedAll, let sp = answer["speaker"] as? [String: Any] { judged(w, sp) }
         if let s = second { hearSecond(w, masked(s, from: w.start)) }
@@ -622,7 +633,9 @@ final class DictationStream {
                                              hint: lock.locked { context }?.hint ?? "", app: lock.locked { context }?.app ?? "",
                                              before: lock.locked { context }?.asrBefore ?? "",
                                              audioSeconds: Double(b - a) / NoteVoice.rate, voiceprint: opt.voiceGate ? false : nil,
-                                             takeID: id, sourceType: "dictation")
+                                             takeID: id, sourceType: "dictation",
+                                             appName: opt.appName, appBundle: opt.appBundle,
+                                             teamEligible: opt.teamEligible, teamExcludeReason: opt.teamExcludeReason)
                 try? FileManager.default.removeItem(at: mu)
                 w.loadMS += r["load_ms"] as? Int ?? 0
                 let t = (r["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -936,7 +949,9 @@ final class DictationStream {
                 a = Dictation.transcribe(url, vocab: self.opt.vocab, language: self.opt.language, prior: "", budget: 30,
                                          hint: ctx?.hint ?? "", app: ctx?.app ?? "", before: ctx?.asrBefore ?? "",
                                          audioSeconds: Double(samples.count) / NoteVoice.rate,
-                                         takeID: self.id, sourceType: "dictation")
+                                         takeID: self.id, sourceType: "dictation",
+                                         appName: self.opt.appName, appBundle: self.opt.appBundle,
+                                         teamEligible: self.opt.teamEligible, teamExcludeReason: self.opt.teamExcludeReason)
                 try? FileManager.default.removeItem(at: url)
             }
             self.lock.locked { self.cloudAnswer = a; self.hearingWhole = false }
@@ -982,7 +997,14 @@ final class DictationStream {
             // the one call failed: the text whose Light was skipped still gets it, as without the shortcut
             let l = Dictation.polish(r.text, timeout: opt.polishTimeout, loadBudget: opt.loadBudget, vocab: opt.vocab,
                                      context: ctx.isEmpty ? nil : ctx, variant: opt.variant, cloud: opt.cloud)
-            if let t = l?["text"] as? String, !t.isEmpty, l?["fell_back"] as? Bool != true { r.text = t }
+            if let l {
+                r.polished = l["polished"] as? String
+                r.model = l["model"] as? String
+                r.reason = l["reason"] as? String
+                r.fellBack = l["fell_back"] as? Bool == true
+                r.polishCloudError = l["cloud_error"] as? String
+                if let t = l["text"] as? String, !t.isEmpty, !r.fellBack { r.text = t }
+            }
         }
         let ms = Int((CACurrentMediaTime() - t0) * 1000)
         r.timing["structure_ms"] = ms
@@ -990,6 +1012,7 @@ final class DictationStream {
         r.structureReason = s?["fell_back"] as? Bool == true ? (s?["reason"] as? String ?? "error") : nil
         if let t = s?["text"] as? String, !t.isEmpty, s?["fell_back"] as? Bool != true {
             r.structured = t
+            r.structureModel = s?["model"] as? String
         }
         emit(["event": "dictation_structure", "id": id, "ms": ms, "list": s?["list"] as? Bool ?? false, "light": light,
               "fell_back": s?["fell_back"] as? Bool ?? (s == nil), "reason": s?["reason"] ?? NSNull()])
@@ -1147,7 +1170,8 @@ final class DictationStream {
 
     /// Retry (the island's, the history's): the whole recording again, after a failure — the same passes as at key-up.
     /// `done` on the main queue.
-    func retry(structure: Bool, translate: TranslateJob? = nil, _ done: @escaping (Result) -> Void) {
+    func retry(structure: Bool, onlyForLists: Bool = false, translate: TranslateJob? = nil, _ done: @escaping (Result) -> Void) {
+        self.onlyForLists = onlyForLists
         cancelled = false
         keyUp = CACurrentMediaTime()
         polishQ.async {
@@ -1173,7 +1197,9 @@ final class DictationStream {
                                           hint: lock.locked { context }?.hint ?? "", app: lock.locked { context }?.app ?? "",
                                           before: lock.locked { context }?.asrBefore ?? "",
                                           audioSeconds: DictationStream.seconds(of: wholeWav),
-                                          takeID: id, sourceType: "dictation")
+                                          takeID: id, sourceType: "dictation",
+                                          appName: opt.appName, appBundle: opt.appBundle,
+                                          teamEligible: opt.teamEligible, teamExcludeReason: opt.teamExcludeReason)
             lock.locked { hearingWhole = false }
         }
         guard answer["ok"] as? Bool == true else {

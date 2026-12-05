@@ -23,6 +23,7 @@
 // Strings: Resources/*.lproj/Dictation.strings (T("dictation.…")).
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import BlurtCore
 
 @MainActor
@@ -555,6 +556,7 @@ struct DictationPane: View {
     @StateObject var perms = Permissions()
     @ObservedObject var models = DictationModels.shared
     @ObservedObject var guide = PermissionGuide.shared
+    @ObservedObject var memory = TeamMemoryStore.shared
     @State var showByApp = false
     @State var lab = DictationLabModel.enabled
 
@@ -577,6 +579,9 @@ struct DictationPane: View {
                               help: m.retention > 0 ? T("dictation.history.keep_audio.detail.days", T("dictation.history.days", m.retention))
                                   : T("dictation.history.keep_audio.detail.off"))
                     .disabled(m.retention == 0)
+                if memory.isSignedIn {
+                    teamMemoryPrivacyRows
+                }
                 modelsRow
             }
 
@@ -622,7 +627,10 @@ struct DictationPane: View {
         .sheet(item: Binding(get: { m.question }, set: { if $0 == nil, m.question != nil { m.answer(false) } })) { q in
             DictationQuestionSheet(q: q) { m.answer($0) }
         }
-        .onAppear { m.start(); perms.start(); vp.refresh() }
+        .onAppear {
+            m.start(); perms.start(); vp.refresh()
+            if memory.isSignedIn { Task { await memory.refreshPrefs() } }
+        }
         .onDisappear { m.stop(); perms.stop() }
     }
 
@@ -927,6 +935,96 @@ struct DictationPane: View {
     @ViewBuilder var historyItems: some View {
         Button(T("dictation.history.clear"), role: .destructive) { m.askClear() }
             .disabled(m.historyCount == 0)
+    }
+
+    // MARK: team memory privacy (Hindsight)
+
+    private var recentDictationApps: [TeamExcludedApp] {
+        let excludedIDs = Set(memory.prefs.excludedApps.map { $0.id.lowercased() })
+        var seen = Set<String>()
+        var out: [TeamExcludedApp] = []
+        for entry in DictationHistory.shared.load() {
+            let id = (entry.bundle ?? entry.app ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty else { continue }
+            let key = id.lowercased()
+            guard !excludedIDs.contains(key), !seen.contains(key) else { continue }
+            seen.insert(key)
+            let name = AppNames.display(name: entry.app, bundle: entry.bundle) ?? entry.app ?? id
+            out.append(TeamExcludedApp(id: id, name: name))
+            if out.count >= 6 { break }
+        }
+        return out
+    }
+
+    @ViewBuilder var teamMemoryPrivacyRows: some View {
+        SettingToggle("dictation.share_work_activity", isOn: Binding(
+            get: { memory.prefs.shareDictationToTeam },
+            set: { v in
+                Task { await memory.updatePrefs(shareDictationToTeam: v, excludedApps: memory.prefs.excludedApps) }
+            }
+        ))
+        SettingRow("dictation.excluded_apps") {
+            Button(T("dictation.privacy.add_app")) { pickExcludedApps() }
+                .buttonStyle(SettingsOutlinedButtonStyle())
+        }
+        if memory.prefs.excludedApps.isEmpty {
+            SettingsLine(padding: 8) {
+                Hint(T("dictation.privacy.excluded_apps.empty"))
+            }
+        } else {
+            ForEach(memory.prefs.excludedApps) { app in
+                SettingsLine(padding: 8) {
+                    HStack(spacing: 8) {
+                        Text(app.name).font(.system(size: SettingsMetrics.titleSize))
+                        Spacer()
+                        Button(T("dictation.privacy.remove_app")) {
+                            Task { await memory.removeExcludedApp(id: app.id) }
+                        }
+                        .buttonStyle(SettingsOutlinedButtonStyle(compact: true))
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+        let recent = recentDictationApps
+        if !recent.isEmpty {
+            SettingsLine(padding: 8) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Hint(T("dictation.privacy.recent_apps"))
+                    HStack(spacing: 6) {
+                        ForEach(recent.prefix(4)) { app in
+                            Button("+ \(app.name)") {
+                                Task { await memory.excludeApp(id: app.id, name: app.name) }
+                            }
+                            .buttonStyle(SettingsOutlinedButtonStyle(compact: true))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func pickExcludedApps() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.application]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.prompt = T("dictation.privacy.add_app.prompt")
+        let done: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK else { return }
+            var apps = memory.prefs.excludedApps
+            for u in panel.urls {
+                let id = Bundle(url: u)?.bundleIdentifier ?? (FileManager.default.displayName(atPath: u.path) as NSString).deletingPathExtension
+                let name = (FileManager.default.displayName(atPath: u.path) as NSString).deletingPathExtension
+                if !id.isEmpty, !apps.contains(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame }) {
+                    apps.append(TeamExcludedApp(id: id, name: name.isEmpty ? id : name))
+                }
+            }
+            Task { await memory.updatePrefs(shareDictationToTeam: memory.prefs.shareDictationToTeam, excludedApps: apps) }
+        }
+        if let w = NSApp.keyWindow { panel.beginSheetModal(for: w, completionHandler: done) } else { done(panel.runModal()) }
     }
 
     // MARK: models (chosen in Settings → Speech)

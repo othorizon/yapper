@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { REMOTE_CONTROL_AVAILABLE } from './capabilities';
 import { ViewerWindow } from './viewer/ViewerWindow';
 import { RemoteBanner } from './viewer/RemoteBanner';
 import '@blurt/ui/tokens.css';
@@ -24,6 +25,6 @@ const params = new URLSearchParams(location.search);
 const viewer = params.get('viewer');
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {params.has('banner') ? <RemoteBanner /> : viewer ? <ViewerWindow id={viewer} /> : <App />}
+    {REMOTE_CONTROL_AVAILABLE && params.has('banner') ? <RemoteBanner /> : REMOTE_CONTROL_AVAILABLE && viewer ? <ViewerWindow id={viewer} /> : <App />}
   </StrictMode>,
 );

@@ -136,7 +136,7 @@ public enum SettingsCatalog {
     /// A capability that is off has no pane: not in the sidebar, not in search, and a link to it lands on General
     /// (where the five switches are).
     public static func paneShown(_ id: String, off: Set<Capability> = Capability.off) -> Bool {
-        capability(ofPane: id).map { !off.contains($0) } ?? true
+        capability(ofPane: id).map { $0.isAvailable && !off.contains($0) } ?? true
     }
 
     /// The capability a row belongs to when that isn't its pane's: a shortcut's owner (the Shortcuts pane lists every
@@ -166,7 +166,10 @@ public enum SettingsCatalog {
     /// capability's switch ("general/general.feature.cards") — one click from having it back.
     public static func landing(_ link: String, off: Set<Capability> = Capability.off) -> String {
         let pane = String(link.prefix { $0 != "/" })
-        if let c = capability(ofPane: pane), off.contains(c) { return "general/\(featureRow(c))" }
+        if let c = capability(ofPane: pane) {
+            if !c.isAvailable { return "general" }
+            if off.contains(c) { return "general/\(featureRow(c))" }
+        }
         guard link.count > pane.count + 1 else { return link }
         let rest = String(link.dropFirst(pane.count + 1))
         let row = rest.contains(".") ? rest : "\(pane).\(rest)"
@@ -313,7 +316,7 @@ public enum SettingsCatalog {
             // capability's name and by "turn off", "关闭"), then the app's own rows
             whole("general.features", detail: S("settings.general.features.footer")),
         ]
-        for c in Capability.allCases {
+        for c in Capability.available {
             e.append(row(featureRow(c), "general.features", SettingsText("feature.\(c.rawValue)", "Home"),
                          detail: SettingsText("feature.\(c.rawValue).what", "Home"), generated: true))
         }
@@ -388,6 +391,8 @@ public enum SettingsCatalog {
             row("dictation.history_saved", "dictation.data", D("dictation.history.saved"), detail: D("dictation.history.saved.detail")),
             row("dictation.history_keep", "dictation.data", D("dictation.history.keep")),
             row("dictation.keep_audio", "dictation.data", D("dictation.history.keep_audio"), detail: D("dictation.history.keep_audio.detail")),
+            row("dictation.share_work_activity", "dictation.data", D("dictation.privacy.share_work"), detail: D("dictation.privacy.share_work.detail")),
+            row("dictation.excluded_apps", "dictation.data", D("dictation.privacy.excluded_apps"), detail: D("dictation.privacy.excluded_apps.detail")),
             // chosen and listed in Settings → Speech
             row("dictation.models", "dictation.data", D("dictation.models.section"), detail: D("dictation.models.detail")),
             row("dictation.lab", "dictation.advanced", "settings.general.dictation_lab", detail: S("settings.general.dictation_lab.hint")),
@@ -525,8 +530,8 @@ public enum SettingsCatalog {
         let terms = words(query)
         guard !terms.isEmpty else { return [] }
         let here = Loc.language, other = otherLanguage
-        let entries = off.isEmpty ? Self.entries : Self.entries.filter { rowShown($0.id, off: off) }
-        let panes = off.isEmpty ? Self.panes : Self.panes.filter { paneShown($0.id, off: off) }
+        let entries = Self.entries.filter { rowShown($0.id, off: off) }
+        let panes = Self.panes.filter { paneShown($0.id, off: off) }
         let all = entries.map { fields($0, here: here, other: other) }
         func pass(_ paneLevel: Bool) -> [SettingsHit] {
             var hits: [(SettingsHit, Int)] = []

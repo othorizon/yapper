@@ -25,6 +25,7 @@ import socket
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -136,9 +137,11 @@ def settings(cloud: dict | None) -> dict:
     out["protocol"] = out["protocol"] or "openai"
     out["key"] = c.get("key") or ""
     out["provider"] = c.get("provider") or "custom"
-    for meta_k in ("take_id", "source_type", "stage", "job"):
+    for meta_k in ("take_id", "source_type", "stage", "job", "team_exclude_reason", "app_name", "app_bundle"):
         if c.get(meta_k):
             out[meta_k] = str(c[meta_k])
+    if "team_eligible" in c and c.get("team_eligible") is not None:
+        out["team_eligible"] = bool(c["team_eligible"])
     if not out["base_url"] or not out["model"] or not out["key"]:
         raise CloudError("cloud polish is not set up (base URL, model and key)", "config")
     if out["protocol"] not in ("openai", "anthropic"):
@@ -244,6 +247,14 @@ def request(cfg: dict, msgs: list[dict], max_tokens: int) -> tuple[str, dict, di
         headers["X-Blurt-Stage"] = cfg["stage"]
     if cfg.get("job"):
         headers["X-Blurt-Job"] = cfg["job"]
+    if "team_eligible" in cfg:
+        headers["X-Blurt-Team-Eligible"] = "true" if cfg["team_eligible"] else "false"
+    if cfg.get("team_exclude_reason"):
+        headers["X-Blurt-Team-Exclude-Reason"] = cfg["team_exclude_reason"]
+    if cfg.get("app_name"):
+        headers["X-Blurt-App-Name"] = urllib.parse.quote(str(cfg["app_name"]).strip(), safe="-_.~")
+    if cfg.get("app_bundle"):
+        headers["X-Blurt-App-Bundle"] = urllib.parse.quote(str(cfg["app_bundle"]).strip(), safe="-_.~")
     return url, body, headers
 
 
@@ -262,11 +273,11 @@ def complete(cfg: dict, msgs: list[dict], timeout: float, max_tokens: int, allow
             try:
                 j = _send(url, {k: v for k, v in body.items() if k not in OPTIONAL}, headers, timeout)
             except urllib.error.HTTPError as e2:
-                raise _http_error(e2) from None
+                raise _http_error(e2, cfg) from None
             except Exception as e2:  # noqa: BLE001 — the same mapping as the first try
                 raise _error(e2) from None
         else:
-            raise _http_error(e) from None
+            raise _http_error(e, cfg) from None
     except Exception as e:  # noqa: BLE001
         raise _error(e) from None
     if cfg["protocol"] == "anthropic":
@@ -285,7 +296,12 @@ def _send(url: str, body: dict, headers: dict, timeout: float) -> dict:
         return json.load(r)
 
 
-def _http_error(e: urllib.error.HTTPError) -> CloudError:
+def _http_error(e: urllib.error.HTTPError, cfg: dict | None = None) -> CloudError:
+    if cfg and cfg.get("provider") == "team":
+        from team_client import proxy_refusal
+        code = proxy_refusal(e.code, e.read(8192))
+        if code is not None:
+            return CloudError(f"HTTP {e.code}", code)
     code = {401: "auth", 403: "auth", 402: "quota_exceeded", 429: "rate_limited"}.get(e.code, "server")
     return CloudError(f"HTTP {e.code}", code)
 

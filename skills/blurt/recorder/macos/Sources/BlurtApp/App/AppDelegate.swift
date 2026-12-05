@@ -20,6 +20,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Organising / AI fill-in runs in flight: job id → the process group of the agent's shell (ProcessGroup). They
     /// stop with the app (applicationWillTerminate); a crash leaves them for the next launch to stop.
     var organisers: [String: pid_t] = [:]
+    var teamRecordingRuns: [String: ScriptCancellation] = [:]
     /// The quit came from SIGTERM / SIGINT (a script, a logout): no question to ask.
     var quitBySignal = false
     var statusTimer: Timer?
@@ -367,6 +368,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         } else if !signedIn && wasTeamSignedIn {
             wasTeamSignedIn = false
+            for run in teamRecordingRuns.values { run.cancel() }
             SettingsController.shared.closeWindow()
             AppEnvironment.mainWindow?.show()
         }
@@ -585,6 +587,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         App.terminating = true
         guard resident else { return }
         stopOrganisers()
+        for run in teamRecordingRuns.values { run.cancel() }
         MainActor.assumeIsolated { ModelDownloads.shared.atQuit() }   // the setup ends now; the next launch carries on
         Hotkeys.shared.unpublish()
         let f = blurtHome.appendingPathComponent("app.json")
@@ -642,11 +645,21 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if ScreenTextCopy.shared.picking { emit(["event": "record_refused", "why": "text_picker"]); return }
         if NoteBubble.shared.isOpen { NoteBubble.shared.commit() }
         guard !busy else { return }
+        let team = TeamAuthStore.currentCredentials()
+        let owner = MainActor.assumeIsolated { TeamAuthStore.shared.bootstrap?.user.id }
+        if TeamAuthStore.requiresTeam && (team == nil || owner == nil) {
+            toast(T("team.login.sign_in_required"))
+            return
+        }
         MissingFolder.warnIfCurrentMissing(recording: true)     // its folder is gone: this one goes to Unassigned
         let target = ProjectStore.shared.captureTarget
         let dir = newSessionDir(in: target)
         do {
             try App.beginPendingRecording(in: dir)
+            if let team, let owner {
+                let marker = try JSONSerialization.data(withJSONObject: ["owner": owner, "server": team.serverURL])
+                try marker.write(to: dir.appendingPathComponent("team-organize.json"), options: .atomic)
+            }
         } catch {
             emit(["event": "record_failed", "reason": "writer"])
             toast(T("app.record.failed.writer"))
@@ -667,7 +680,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastSession = dir
         takeStartedAt = Date()
         busy = true
-        if autoProcess {
+        if autoProcess && !TeamAuthStore.requiresTeam {
             AgentHub.shared.check(AgentHub.shared.order(), force: true) { _ in }   // warm the cache while recording
         }
         // no Screen Recording: the island says so, with the permission guide (the snap's way; no alert) — and a grant
@@ -776,6 +789,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// at a take's end), else a check of every agent that wasn't ready. Tests: BLURT_TEST_AGENTS=none|ready; a stubbed
     /// process (BLURT_TEST_PROCESS) counts as ready.
     func agentUsable(_ then: @escaping (Bool) -> Void) {
+        if TeamAuthStore.requiresTeam { return then(true) }
         let env = ProcessInfo.processInfo.environment
         if env["BLURT_TEST_COMMANDS"] == "1", let t = env["BLURT_TEST_AGENTS"] { return then(t != "none") }
         if env["BLURT_TEST_PROCESS"] != nil { return then(true) }
@@ -1027,9 +1041,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshStatus()
     }
 
-    /// Peep at rest: the release package's menu-bar glyph (Resources/Peep, idle frame 0) — the sphere with the eye knocked
-    /// out and the beak shut, 18 pt, a monochrome template image like every other menu-bar icon: macOS tints it for light,
-    /// dark and highlighted bars, with pixels drawn for @1x and @2x. MenuGlyph moves it.
+    /// The resting profile fawn uses frame zero from the same strip as the idle blink. macOS tints the template
+    /// for light, dark and highlighted menu bars.
     static func makeMenuIcon() -> NSImage {
         let img = MenuGlyph.shared.frame(.idle, 0) ?? MenuGlyph.fallback(18)
         img.isTemplate = true

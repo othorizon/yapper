@@ -71,6 +71,10 @@ public enum TeamAPI {
     private struct SharesResp: Decodable { let shares: [TeamShare] }
     private struct MCPTokensResp: Decodable { let mcp_endpoint: String; let tokens: [TeamMCPToken] }
     private struct CreateMCPTokenResp: Decodable { let token: String; let token_info: TeamMCPToken }
+    private struct MemoryPrefsResp: Decodable { let prefs: TeamMemoryPrefs }
+    private struct VoiceAssetsResp: Decodable { let assets: [TeamVoiceAsset]?; let total: Int?; let server_time: String? }
+    private struct VoiceAssetResp: Decodable { let asset: TeamVoiceAsset }
+    private struct AudioURLResp: Decodable { let download_url: String }
 
     public struct PresignedDownloadInfo: Sendable {
         public let fileID: String
@@ -415,5 +419,77 @@ public enum TeamAPI {
 
     public static func finalizeVoiceAsset(payload: [String: Any]) async throws {
         _ = try await request(method: "POST", path: "/api/v1/assets/voice/finalize", body: payload)
+    }
+
+    // MARK: Hindsight Memory Prefs, Cloud Voice Assets & Two-Tier Vocabulary
+
+    public static func getMemoryPrefs() async throws -> TeamMemoryPrefs {
+        let data = try await request(method: "GET", path: "/api/v1/memory/prefs")
+        return try JSONDecoder().decode(MemoryPrefsResp.self, from: data).prefs
+    }
+
+    public static func updateMemoryPrefs(shareDictationToTeam: Bool, excludedApps: [TeamExcludedApp]) async throws -> TeamMemoryPrefs {
+        let body: [String: Any] = [
+            "share_dictation_to_team": shareDictationToTeam,
+            "excluded_apps": excludedApps.map { ["id": $0.id, "name": $0.name] },
+        ]
+        let data = try await request(method: "PUT", path: "/api/v1/memory/prefs", body: body)
+        return try JSONDecoder().decode(MemoryPrefsResp.self, from: data).prefs
+    }
+
+    public static func listVoiceAssets(
+        sourceType: String = "dictation",
+        afterUpdatedAt: String? = nil,
+        includeDeleted: Bool = true,
+        page: Int = 1,
+        pageSize: Int = 100
+    ) async throws -> (assets: [TeamVoiceAsset], total: Int, serverTime: String?) {
+        var qs = [
+            "source_type=\(sourceType.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sourceType)",
+            "include_deleted=\(includeDeleted ? "true" : "false")",
+            "page=\(page)",
+            "page_size=\(pageSize)",
+        ]
+        if let after = afterUpdatedAt, !after.isEmpty {
+            let enc = after.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? after
+            qs.append("after_updated_at=\(enc)")
+        }
+        let data = try await request(method: "GET", path: "/api/v1/assets/voice?" + qs.joined(separator: "&"))
+        let resp = try JSONDecoder().decode(VoiceAssetsResp.self, from: data)
+        return (resp.assets ?? [], resp.total ?? 0, resp.server_time)
+    }
+
+    public static func voiceAssetAudioURL(takeID: String) async throws -> URL {
+        let enc = takeID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? takeID
+        let data = try await request(method: "GET", path: "/api/v1/assets/voice/\(enc)/audio-url")
+        let resp = try JSONDecoder().decode(AudioURLResp.self, from: data)
+        guard let url = URL(string: resp.download_url) else { throw TeamAPIError.invalidURL }
+        return url
+    }
+
+    public static func setVoiceAssetTeamVisibility(takeID: String, teamEligible: Bool) async throws -> TeamVoiceAsset {
+        let enc = takeID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? takeID
+        let data = try await request(method: "PATCH", path: "/api/v1/assets/voice/\(enc)", body: [
+            "team_eligible": teamEligible,
+        ])
+        return try JSONDecoder().decode(VoiceAssetResp.self, from: data).asset
+    }
+
+    public static func deleteVoiceAsset(takeID: String) async throws {
+        let enc = takeID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? takeID
+        _ = try await request(method: "DELETE", path: "/api/v1/assets/voice/\(enc)", timeout: 30)
+    }
+
+    public static func batchDeleteVoiceAssets(takeIDs: [String]) async throws {
+        _ = try await request(method: "POST", path: "/api/v1/assets/voice/batch-delete", body: [
+            "take_ids": takeIDs,
+        ], timeout: 30)
+    }
+
+    public static func syncVocab(terms: [[String: Any]]) async throws -> TeamVocabSyncResponse {
+        let data = try await request(method: "POST", path: "/api/v1/vocab/sync", body: [
+            "terms": terms,
+        ])
+        return try JSONDecoder().decode(TeamVocabSyncResponse.self, from: data)
     }
 }

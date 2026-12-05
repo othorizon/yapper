@@ -1,12 +1,12 @@
 // The menu-bar Peep: the native template glyph (22 × 18 pt, black + alpha, tinted by macOS like every other menu-bar icon),
-// moving a little with what Blurt does. The frames are the Peep release package's glyph frames, projected from the same
-// 3D model as the clay renders and snapped to the pixel grid (Resources/Peep/glyph-<state>.png @2x, -@1x; peep.json):
+// moving a little with what Blurt does. The profile fawn comes from assets/brand/fawn. Resources/Peep holds its
+// glyph-<state>.png strips at both menu-bar scales and peep.json holds their timing.
 //
 //   idle       at rest; a blink every few seconds (only the blink's frames, then rest)
-//   talking    dictation listening: the beak opens with the voice level (the frame whose opening is nearest it)
-//   listening  a voice note, the countdown before a take: eye wide, swelling
+//   talking    dictation listening: the mouth opens with the voice level (the frame whose opening is nearest it)
+//   listening  a voice note, the countdown before a take: tilts up to listen
 //   thinking   dictation transcribing or polishing, captures being organised: the eye looks round (15 fps)
-//   done       one quick peep and a hop (sent, saved, a batch organised, an item fixed); a one-shot over the rest
+//   done       one quick hop (sent, saved, a batch organised, an item fixed); a one-shot over the rest
 //   error      a head shake and a droop (a job or a dictation that failed); a one-shot
 //
 // The status item can only show an image, so this swaps images — only while something moves. Every frame is the same

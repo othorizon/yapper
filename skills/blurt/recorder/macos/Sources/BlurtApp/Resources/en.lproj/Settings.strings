@@ -793,3 +793,5 @@
 "settings.storage.cloud.archive_video" = "Sync full recordings";
 "settings.storage.cloud.archive_video.detail" = "When off, only each item’s pictures and clips are synced.";
 "settings.kw.storage.cloud_archive_video" = "sync, full, recording, video, cloud, archive";
+"settings.kw.dictation.share_work_activity" = "share, team, activity, daily report, privacy, memory";
+"settings.kw.dictation.excluded_apps" = "exclude, blacklist, apps, private, privacy, block";

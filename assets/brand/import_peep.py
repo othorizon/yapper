@@ -2,7 +2,7 @@
 
 Peep is a 3D clay chick modelled and rendered in Blender (blurt-media/logo/peep/peep.py). Its renders are packaged in
 blurt-media/logo/peep/release/ (MANIFEST.md lists the files). Nothing in this repo draws Peep: this script copies and
-converts that package, and the app, the review page and the README use what it writes.
+converts that package. The monochrome menu, tray and review marks come from assets/brand/fawn/.
 
     python3 assets/brand/import_peep.py                  # from ~/workspace/blurt-media/logo/peep/release
     python3 assets/brand/import_peep.py --src DIR        # from another folder with the same layout
@@ -17,12 +17,10 @@ The package's layout (what this reads; the app's part is under app/, the site's 
   <set>/<state>/NNNN.png           512 px, 30 fps, transparent (or anim/<set>/…). set: paper (light backgrounds) or
                                     dark (the notch, dark mode; the dark-notch beak). state: idle hello listening
                                     talking thinking done error
-  glyph/<state>/NNNN@1x.png, @2x   the menu-bar template frames (22 × 18 pt, black + alpha), same states
-  glyph/peep-glyph.svg             the glyph at rest
   icon/paper/Peep-paper.icns, icon/paper/icon_<n>.png, icon/dark/icon_<n>.png   the app icon tiles (16…1024)
   icon-layers/peep-<paper|dark>-1024.png   the clay Peep alone, for the macOS 26 icon's layer
   stills/peep-side[-dark][-2048].png       2048 px clay stills (README)
-  vector/peep-vector[-dark].svg, flat/peep-flat.svg, flat/peep-mono[-white].svg
+  vector/peep-vector[-dark].svg, flat/peep-flat.svg
 
 What it writes
   macOS app   skills/blurt/recorder/macos/Sources/BlurtApp/Resources/Peep/
@@ -50,7 +48,7 @@ What it writes
                 ≤ 108 px CSS) with idle, hello and done
               apps/desktop/src-tauri/icons/  icon.ico (16 flat, 24 and 32 the vector, 48 64 256 clay: the paper tiles),
                 icon.png (512), 32x32 64x64 128x128 128x128@2x .png, icon.icns (the paper .icns), tray-black.png and
-                tray-white.png (app/marks, centred on a 64 px square: the flat mark for the tray);
+                tray-white.png (the resting fawn in a 64 px square, with sized copies for Windows);
                 tray-rec-{light,dark}.png and tray-paused-{light,dark}.png (--only tray): the tray while a take rolls —
                 the Mac's menu-bar recording state, assets/icons record-fill / pause-fill in the rec / attn colour of
                 assets/color/tokens.json, for a light or a dark taskbar; installer-sidebar.bmp (164 × 314) and
@@ -69,6 +67,8 @@ import sys
 from pathlib import Path
 
 from PIL import Image, ImageDraw
+
+import fawn_glyphs
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_SRC = Path.home() / "workspace/blurt-media/logo/peep/release"
@@ -143,15 +143,6 @@ def beak_open(im: Image.Image, rest: tuple[int, int, int, int]) -> float:
     return round(100 * gap / (y1 - y0) ** 2, 3)
 
 
-def eye_hole(im: Image.Image) -> int:
-    """Transparent pixels enclosed by the ink (the eye hole in a template glyph): flood the outside, count the rest."""
-    a = im.getchannel("A").point(lambda v: 255 if v > 128 else 0)
-    pad = Image.new("L", (a.width + 2, a.height + 2), 0)
-    pad.paste(a, (1, 1))
-    ImageDraw.floodfill(pad, (0, 0), 128)
-    return sum(1 for v in pad.getdata() if v == 0)
-
-
 def square_of(rest: tuple[int, int, int, int]) -> tuple[float, float, float]:
     """The chick's square in source pixels: its solid body and beak at rest, centred, with 2 % air."""
     x0, y0, x1, y1 = rest
@@ -196,49 +187,6 @@ def write_sheets(src: Path, out: dict) -> None:
             out.setdefault("written", []).append(MAC_RES / name)
         out["sets"][st] = info
     out["stills"] = {"done": DONE_STILL // STEP.get("done", 1)}
-
-
-def write_glyphs(src: Path, out: dict) -> None:
-    # the canvas in pt (wider than tall: the beak needs the room) from the package's frames.json; 18 × 18 before that
-    meta = json.loads((src / "frames.json").read_text()).get("glyph", {}) if (src / "frames.json").exists() else {}
-    w, h = int(meta.get("w", 18)), int(meta.get("h", 18))
-    g = {"box": [w, h], "clips": {}}
-    for s in STATES:
-        d = src / "glyph" / s
-        f2 = sorted(d.glob("*@2x.png"))
-        f1 = sorted(d.glob("*@1x.png"))
-        if not f2 or len(f1) != len(f2):
-            sys.exit(f"glyph frames missing or unpaired in {d}")
-        for files, (cw, ch), sfx in ((f2, (w * 2, h * 2), ""), (f1, (w, h), "@1x")):
-            strip = Image.new("RGBA", (cw * len(files), ch), (0, 0, 0, 0))
-            for i, f in enumerate(files):
-                im = Image.open(f).convert("RGBA")
-                if im.size != (cw, ch):
-                    sys.exit(f"{f}: {im.size}, want {cw} × {ch} px")
-                # a template image: black, the shape in alpha only
-                a = im.getchannel("A")
-                k = Image.new("RGBA", im.size, (0, 0, 0, 0))
-                k.putalpha(a)
-                strip.paste(k, (i * cw, 0))
-            name = f"glyph-{s}{sfx}.png"
-            strip.save(MAC_RES / name, optimize=True)
-            out["written"].append(MAC_RES / name)
-        ims = [Image.open(f).convert("RGBA") for f in f2]
-        clip = {"frames": len(ims), "fps": 30}
-        given = meta.get("clips", {}).get(s, {}).get("open")
-        if s == "talking" and given and len(given) == len(ims):
-            clip["open"] = given                    # the package's own opening per frame (0 closed … 1 wide)
-        elif s == "talking":
-            rest = ink_box(Image.open(sorted((src / "glyph/idle").glob("*@2x.png"))[0]).convert("RGBA"), 128)
-            clip["open"] = [beak_open(im, rest) for im in ims]
-        if s == "idle":
-            holes = [eye_hole(im) for im in ims]
-            top = max(holes)
-            shut = [i for i, h in enumerate(holes) if h < top * 0.6]
-            if shut:
-                clip["blink"] = [max(0, shut[0] - 2), min(len(ims) - 1, shut[-1] + 3)]
-        g["clips"][s] = clip
-    out["glyph"] = g
 
 
 def write_icons(src: Path, out: dict) -> None:
@@ -351,9 +299,9 @@ def write_brand_and_readme(src: Path, out: dict) -> None:
     peep = BRAND / "peep"
     shutil.rmtree(peep, ignore_errors=True)
     peep.mkdir(parents=True)
-    for rel in ("vector/peep-vector.svg", "vector/peep-vector-dark.svg", "flat/peep-flat.svg", "flat/peep-mono.svg",
-                "flat/peep-mono-white.svg", "glyph/peep-glyph.svg"):
+    for rel in ("vector/peep-vector.svg", "vector/peep-vector-dark.svg", "flat/peep-flat.svg"):
         shutil.copy(src / rel, peep / Path(rel).name)
+    fawn_glyphs.write_vectors(peep)
     w.append(peep)
     stills = src / "stills"
 
@@ -451,15 +399,8 @@ def write_review(src: Path, out: dict) -> None:
     for old in REVIEW_ASSETS.glob("peep-*"):
         old.unlink()
     (REVIEW_ASSETS / "peep-vector.svg").write_text(svg_min((src / "vector/peep-vector.svg").read_text()))
-    strip = Image.open(MAC_RES / "glyph-thinking.png")
-    w2, h2 = (2 * v for v in out["glyph"]["box"])     # the @2x cell (44 × 36): the page's CSS keeps its 22:18
-    n = strip.width // w2
-    picks = list(range(0, n, 3))
-    out_strip = Image.new("RGBA", (w2 * len(picks), h2), (0, 0, 0, 0))
-    for j, i in enumerate(picks):
-        out_strip.paste(strip.crop((i * w2, 0, i * w2 + w2, h2)), (j * w2, 0))
-    out_strip.save(REVIEW_ASSETS / "peep-thinking.png", optimize=True)
-    out["review"] = {"thinking_frames": len(picks), "thinking_fps": 10}
+    count = fawn_glyphs.write_review(MAC_RES, REVIEW_ASSETS / "peep-thinking.png", out["glyph"])
+    out["review"] = {"thinking_frames": count, "thinking_fps": 10}
     w += [REVIEW_ASSETS / "peep-vector.svg", REVIEW_ASSETS / "peep-thinking.png"]
     # served next to the page (review.py, the app's blurt-app://ui/, never inlined: the page has a size budget): the
     # Done screen's clay done pose (the happy eye) in each light set, and the flat-mark favicon
@@ -573,20 +514,8 @@ def write_tauri(src: Path, out: dict) -> None:
         w.append(TAURI_ICONS / name)
     shutil.copy(next(paper.glob("*.icns")), TAURI_ICONS / "icon.icns")
     w.append(TAURI_ICONS / "icon.icns")
-    # the tray at large (Linux panels, a fallback): the flat mark, 64 × 52 in the package, centred on a 64 px square —
-    # the white one made from the black one's alpha (one shape, the eye a hole in both: the package's white mark had it
-    # filled in), since a tray icon is square and the system would stretch a wide one
-    mark = Image.open(src / "marks/tray-black.png").convert("RGBA")
-    side = max(mark.size)
-    for tone, rgb in (("black", (0, 0, 0)), ("white", (255, 255, 255))):
-        sq = Image.new("RGBA", (side, side), rgb + (0,))
-        tinted = Image.new("RGBA", mark.size, rgb + (255,))
-        tinted.putalpha(mark.getchannel("A"))
-        sq.paste(tinted, ((side - mark.width) // 2, (side - mark.height) // 2))
-        sq.save(TAURI_ICONS / f"tray-{tone}.png", optimize=True)
-        w.append(TAURI_ICONS / f"tray-{tone}.png")
     (TAURI_ICONS / "tray.svg").unlink(missing_ok=True)      # the `blurt` line glyph's, which nothing read
-    write_tray_marks(out)
+    out["written"].extend(fawn_glyphs.write_tray(TAURI_ICONS))
     write_tray_states(out)
     write_installer(src, out)
 
@@ -604,62 +533,6 @@ def _ss_shape(n: int, draw) -> Image.Image:
     big = Image.new("L", (n * k, n * k), 0)
     draw(ImageDraw.Draw(big), k)
     return big.resize((n, n), Image.BOX)
-
-
-# Peep per tray size, set by hand on the pixel grid (glyph units of peep-glyph.svg → px): the body's box (left, width,
-# top, height), the eye's centre and diameter, and the beak as rows of whole pixels — (row, last column + 1) — upper
-# prong, a one- or two-row mouth, lower prong, as the Mac's 1× menu-bar glyph keeps its mouth open even at 18 px.
-TRAY_MARKS = {
-    16: dict(body=(1, 11, 3, 10), eye=(8.5, 7.5, 3), beak=[(6, 14), (7, 15), (9, 14), (10, 13)]),
-    20: dict(body=(1, 14, 4, 13), eye=(11.0, 9.0, 4), beak=[(8, 18), (9, 19), (11, 18), (12, 17)]),
-    24: dict(body=(1, 17, 4, 16), eye=(13.0, 10.0, 4), beak=[(9, 21), (10, 23), (11, 23), (13, 22), (14, 21)]),
-    32: dict(body=(2, 22, 6, 21), eye=(17.5, 13.5, 5), beak=[(12, 28), (13, 30), (14, 31), (15, 31), (18, 30), (19, 29), (20, 27)]),
-}
-
-
-def write_tray_marks(out: dict) -> None:
-    """Peep for the notification area, drawn for each real size (16 / 20 / 24 / 32 px) rather than a 64 px picture the
-    system shrinks: the Mac's menu-bar template (glyph/peep-glyph.svg; its 1× glyph-idle) with every edge on the grid
-    (TRAY_MARKS). One family at every DPI: a round eye (at 16 px a clear 3 px square, from 20 px an
-    anti-aliased circle) with at least 2 px of body on its right, and the open beak — two prongs and a 1 px mouth (2 px
-    at 32) — whose pixels are only ever fully on or off, so no grey fringe; only the body's curve is anti-aliased. The
-    whole mark is centred in the square with its tip 1 px inside it. Black for a light taskbar, white for a dark one:
-    one alpha, so the two are always the same shape."""
-    w = out["written"]
-    for n in TRAY_SIZES:
-        m = TRAY_MARKS[n]
-        bl, bw, bt, bh = m["body"]
-        ex, ey, ed = m["eye"]
-
-        def draw(d, k, bl=bl, bw=bw, bt=bt, bh=bh):
-            d.ellipse((bl * k, bt * k, (bl + bw) * k - 1, (bt + bh) * k - 1), fill=255)
-
-        mask = _ss_shape(n, draw)
-        px = mask.load()
-        start = bl + bw - 4                       # the prongs grow out of the body
-        for y, end in m["beak"]:
-            for x in range(start, end):
-                px[x, y] = 255
-        # the eye, a hole
-        if ed == 3:
-            x0, y0 = round(ex - 1.5), round(ey - 1.5)
-            for dy in range(3):
-                for dx in range(3):
-                    px[x0 + dx, y0 + dy] = 0
-        else:
-            def hole(d, k, ex=ex, ey=ey, ed=ed):
-                d.ellipse(((ex - ed / 2) * k, (ey - ed / 2) * k, (ex + ed / 2) * k - 1, (ey + ed / 2) * k - 1), fill=255)
-            cut = _ss_shape(n, hole).load()
-            for y in range(n):
-                for x in range(n):
-                    if cut[x, y]:
-                        px[x, y] = min(px[x, y], 255 - cut[x, y])
-        for tone, rgb in (("black", (0, 0, 0)), ("white", (255, 255, 255))):
-            im = Image.new("RGBA", (n, n), rgb + (255,))
-            im.putalpha(mask)
-            dest = TAURI_ICONS / f"tray-{tone}-{n}.png"
-            im.save(dest, optimize=True)
-            w.append(dest)
 
 
 def write_tray_states(out: dict) -> None:
@@ -803,7 +676,7 @@ def main() -> int:
         sys.exit("--only takes mac, windows (both: mac,windows), or tray / installer (just those Windows files)")
     if only <= {"tray", "installer"}:
         if "tray" in only:
-            write_tray_marks(out)
+            out["written"].extend(fawn_glyphs.write_tray(TAURI_ICONS))
             write_tray_states(out)
         if "installer" in only:
             write_installer(src, out)
@@ -820,7 +693,8 @@ def main() -> int:
             return 0
         out.pop("web_bytes", None)
     write_sheets(src, out)
-    write_glyphs(src, out)
+    out["glyph"] = fawn_glyphs.manifest()
+    out["written"].extend(fawn_glyphs.write_menu(MAC_RES, out["glyph"]))
     write_icons(src, out)
     write_brand_and_readme(src, out)
     write_review(src, out)

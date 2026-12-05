@@ -442,6 +442,7 @@ final class RemoteServer {
 
     /// At launch: listen if a phone is paired.
     func install() {
+        guard Capability.remoteControlAvailable else { return }
         queue.async {
             self.updateListening()
         }
@@ -637,6 +638,7 @@ final class RemoteServer {
 
     /// The Settings page is showing the QR code.
     func showPairing(_ on: Bool) {
+        guard Capability.remoteControlAvailable else { return }
         queue.async {
             self.showingPairing = on
             self.updateListening()
@@ -1019,6 +1021,7 @@ final class RemoteServer {
     }
 
     private func updateRelays() {
+        guard Capability.remoteControlAvailable else { return }
         let address = Self.standbyAddress
         // a code showing counts: a phone on another network can pair through the relay too
         let ids = standbyIDs()

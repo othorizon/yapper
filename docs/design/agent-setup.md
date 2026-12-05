@@ -1,5 +1,10 @@
 # Agent-assisted model setup (2026-10-31)
 
+Yapper exposes the team’s active recognizer and job models through the local control endpoint after sign-in.
+A team status response carries `team_managed: true`. Changes return `team_managed` before any permission or key prompt.
+The personal setup protocol below applies to standalone Blurt clients.
+
+
 Setting up models by hand costs users time: which service, which region, where the key page is, which model for which
 job. Most Blurt users already run a capable coding agent (Claude Code, Codex, Gemini CLI, Kimi, OpenCode…), and many of
 those can drive a browser. This lets that agent set up Blurt's speech, polish, translate and screen-text models with the
