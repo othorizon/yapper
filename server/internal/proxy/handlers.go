@@ -174,6 +174,7 @@ func (s *Service) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 			PolishModel:  model,
 			AppName:      appName,
 			AppBundle:    appBundle,
+			ProjectID:    projectHeader(r),
 			Timestamp:    time.Now().UTC(),
 		})
 	}
@@ -269,6 +270,7 @@ func (s *Service) proxyASRCompatible(w http.ResponseWriter, r *http.Request, u *
 			ASRModel:   model,
 			AppName:    appName,
 			AppBundle:  appBundle,
+			ProjectID:  projectHeader(r),
 			Timestamp:  time.Now().UTC(),
 		})
 	}
@@ -419,6 +421,7 @@ func (s *Service) handleASRNative(w http.ResponseWriter, r *http.Request) {
 			ASRModel:   model,
 			AppName:    appName,
 			AppBundle:  appBundle,
+			ProjectID:  projectHeader(r),
 			Timestamp:  time.Now().UTC(),
 		})
 	}
@@ -651,4 +654,10 @@ func extractAppHeaders(r *http.Request) (appName, appBundle string) {
 	appName = decodeHeaderValue(headerAny(r, "X-Blurt-App-Name", "X-Yapper-App-Name"))
 	appBundle = decodeHeaderValue(headerAny(r, "X-Blurt-App-Bundle", "X-Yapper-App-Bundle"))
 	return appName, appBundle
+}
+
+// projectHeader reads the take's project: the client's current project when the
+// take started ("" = Unassigned). The archive worker checks write access.
+func projectHeader(r *http.Request) string {
+	return headerAny(r, "X-Blurt-Project-Id", "X-Yapper-Project-Id")
 }

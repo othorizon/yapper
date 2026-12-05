@@ -3,6 +3,7 @@ package server_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -242,4 +243,61 @@ func TestDictationLandsInTheCurrentProjectOnlyWithWriteAccess(t *testing.T) {
 	}
 	wantLanding(t, e.dictations(bob)["take-writable"], writable, "Gateway", "pending")
 	_ = fmt.Sprintf
+}
+
+// waitForDictation polls who's history until takeID shows up (proxy archival is async).
+func (e *dictEnv) waitForDictation(who visMember, takeID string, done func(map[string]any) bool) map[string]any {
+	e.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		row := e.dictations(who)[takeID]
+		if row != nil && done(row) {
+			return row
+		}
+		if time.Now().After(deadline) {
+			e.t.Fatalf("dictation %s did not settle, last seen %v", takeID, row)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestProxiedTakesCarryTheProjectHeader: ASR and polish requests name the take's
+// project in a header; the archived take lands there without the client waiting.
+func TestProxiedTakesCarryTheProjectHeader(t *testing.T) {
+	e := newDictationEnv(t)
+	owner := e.login("owner@company.com", "Owner")
+	bob := e.login("bob@company.com", "Bob")
+	public := e.createProject(owner, map[string]any{"name": "Everyone", "visibility": "public"})["id"].(string)
+	private := e.createProject(owner, map[string]any{"name": "Owner Only", "visibility": "private"})["id"].(string)
+
+	wav := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(testWAVBytes())
+	asr := func(takeID, header, projectID string) {
+		code, resp := e.doWithHeaders("POST", "/api/v1/proxy/asr/chat/completions", bob.token, map[string]any{
+			"model": "qwen3-asr-flash",
+			"messages": []map[string]any{
+				{"role": "user", "content": []map[string]any{{"type": "input_audio", "input_audio": map[string]string{"data": wav}}}},
+			},
+		}, map[string]string{"X-Blurt-Take-Id": takeID, "X-Blurt-Source-Type": "dictation", header: projectID})
+		if code != 200 {
+			t.Fatalf("ASR proxy failed: %d %v", code, resp)
+		}
+	}
+	polish := func(takeID, header, projectID string) {
+		code, resp := e.doWithHeaders("POST", "/api/v1/proxy/chat/completions", bob.token, map[string]any{
+			"model":    "deepseek-v4.1-flash",
+			"messages": []map[string]any{{"role": "user", "content": "修复 PROJ-7 的登录超时"}},
+		}, map[string]string{"X-Yapper-Take-Id": takeID, "X-Yapper-Stage": "final", header: projectID})
+		if code != 200 {
+			t.Fatalf("polish proxy failed: %d %v", code, resp)
+		}
+	}
+
+	asr("take-asr-public", "X-Blurt-Project-Id", public)
+	polish("take-polish-public", "X-Yapper-Project-Id", public)
+	asr("take-asr-private", "X-Blurt-Project-Id", private)
+
+	settled := func(row map[string]any) bool { return row["polished_text"] != "" || row["raw_text"] != "" }
+	wantLanding(t, e.waitForDictation(bob, "take-asr-public", settled), public, "Everyone", "pending")
+	wantLanding(t, e.waitForDictation(bob, "take-polish-public", settled), public, "Everyone", "pending")
+	wantLanding(t, e.waitForDictation(bob, "take-asr-private", settled), "", "", "unassigned")
 }
