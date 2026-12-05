@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -178,10 +177,7 @@ func (m *mockHindsightServer) HasDoc(bank, docID string) bool {
 }
 
 func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://blurt:blurt_dev_password@127.0.0.1:54329/blurt_team?sslmode=disable"
-	}
+	dbURL := testDatabaseURL(t)
 	ctx := context.Background()
 	pool, err := db.Connect(ctx, dbURL)
 	if err != nil {

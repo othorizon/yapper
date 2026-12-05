@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -22,10 +21,7 @@ import (
 // day's report updating, a round before the finalize hour leaves it open, and the
 // first round at or after 02:00 the next day finalizes it.
 func TestSchedulerTickDrivesDailyReportsAtGivenTime(t *testing.T) {
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://blurt:blurt_dev_password@127.0.0.1:54329/blurt_team?sslmode=disable"
-	}
+	dbURL := testDatabaseURL(t)
 	ctx := context.Background()
 	pool, err := db.Connect(ctx, dbURL)
 	if err != nil {
