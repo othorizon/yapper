@@ -61,7 +61,7 @@ The server exclusively stores the DashScope API key (AES-256-GCM encrypted in `p
 - Server returns ASR/polish results immediately without blocking on storage I/O. An async worker pool archives raw WAV bytes to OSS at `users/{user_id}/asr-audio/{YYYY}/{MM}/{DD}/{take_id}.wav` and upserts `voice_assets` by `take_id`.
 - Clients call `POST /api/v1/assets/voice/finalize` on take completion (for multi-chunk stitching and context metadata) or manual user correction (`corrected_text`).
 - Archival is mandatory and independent of client local disk cleanup settings.
-- Downstream Hindsight memory ingestion (personal vs. team banks, dictation privacy switch & per-app exclusion list, cloud dictation history sync/delete, two-tier auto-vocabulary, daily team reports, and memory MCP tools) is specified in [hindsight-memory.md](hindsight-memory.md).
+- Every take carries the client's current project (`X-Blurt-Project-Id` on ASR/polish, `project_id` on finalize); the server stores it as `voice_assets.project_id` when the speaker can write to that project, and as Unassigned (`NULL`) otherwise. How the current project is chosen, what reaches project memory, project daily reports and overviews, cloud dictation history sync/move/delete, two-tier auto-vocabulary and the memory MCP tools are specified in [hindsight-memory.md](hindsight-memory.md); why there is no team pool any more is in [ADR 0001](../adr/0001-project-centric-memory.md).
 
 ## 5. OSS Presigned Direct Upload
 
@@ -72,9 +72,11 @@ The server exclusively stores the DashScope API key (AES-256-GCM encrypted in `p
 
 ## 6. Cloud Projects, Items & Two-Level ACL
 
-- Projects (`projects`) and Items (`items`) default to `visibility = 'private'`.
-- Sharing tables (`project_shares`, `item_shares`) grant `read` or `write` access to specific team members.
-- Effective access for `(user, item)` is `max(item_owner, project_owner, project_share, item_share)`:
+- A project's owner picks its visibility: `public` (every member reads and writes), `invite_only` (owner plus the members in `project_shares`, each `read` or `write`) or `private` (owner only); the default is `private`. Visibility is no longer derived from whether shares exist; `project_shares` rows are kept when the project leaves `invite_only` and apply again when it returns. Items not in a project are Unassigned and private to their owner. Details, including what changing visibility does to existing content, are in [hindsight-memory.md §1](hindsight-memory.md).
+- `item_shares` grants `read` or `write` on one item to specific members, whatever project it is in (a direct share).
+- Moving an item to another project or to Unassigned needs the item's owner or the project's owner, plus write access to the target project; other writers can edit but not move.
+- These rules apply to every member surface, admins included. Only the admin console (`/api/v1/admin/*`) sees all data.
+- Effective access for `(user, item)` is `max(item_owner, project_owner, project_access, item_share)`, where `project_access` is `write` for a public project, the member's `project_shares` row for an invite-only one, and nothing for a private one:
   - `owner`: full control (edit, state change, delete, move, manage shares).
   - `write`: edit content/metadata, transition K3 state, attach files, call MCP write tools (`update_item`, `mark_fixed`).
   - `read`: view item, presign-download attachments, and generate cloud hand-off instructions (without mutating state); all mutations return `403`.

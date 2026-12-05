@@ -21,3 +21,17 @@
     `.github/workflows/release.yml` with `publish_release=true`) to publish the official release.
   - macOS builds use [scripts/macos-release/build.sh](scripts/macos-release/build.sh) (not `scripts/release-mac.sh`);
     see [scripts/macos-release/README.md](scripts/macos-release/README.md).
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues for othorizon/yapper, managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
