@@ -126,8 +126,13 @@ func (s *Service) minerLoop() {
 	}
 }
 
-// IngestCandidates records domain terms extracted by the memory worker into personal (and optionally team) pools.
-func (s *Service) IngestCandidates(ctx context.Context, userID uuid.UUID, teamEligible bool, candidates []memory.VocabCandidate) {
+// IngestCandidates records domain terms extracted by the memory worker. Every
+// term goes to the member's personal vocabulary. When projectID names the
+// project whose kept work content the terms came from and that project is
+// public, the project is recorded as a source of the term and the term may be
+// promoted to the team vocabulary.
+func (s *Service) IngestCandidates(ctx context.Context, userID uuid.UUID, projectID string, candidates []memory.VocabCandidate) {
+	teamEligible := s.isPublicProject(ctx, projectID)
 	for _, c := range candidates {
 		term := strings.TrimSpace(c.Term)
 		if !ValidateTerm(term) {
@@ -143,6 +148,7 @@ func (s *Service) IngestCandidates(ctx context.Context, userID uuid.UUID, teamEl
 		}
 		_ = s.upsertAutoUserTerm(ctx, userID, term, key, c.SoundsLike, false)
 		if teamEligible {
+			_ = s.recordSource(ctx, key, projectID)
 			_ = s.maybePromoteTeamTerm(ctx, term, key, c.SoundsLike)
 		}
 	}
@@ -151,33 +157,36 @@ func (s *Service) IngestCandidates(ctx context.Context, userID uuid.UUID, teamEl
 // RunMiningCycle scans recent user corrections and shared projects/items to mine personal and team vocabulary.
 func (s *Service) RunMiningCycle(ctx context.Context) error {
 	// 1. Mine explicit user corrections from voice_assets (raw_text vs corrected_text).
+	// A correction may feed team vocabulary only when the take's work content was
+	// kept in a public project; every correction feeds the speaker's own vocabulary.
 	rows, err := s.pool.Query(ctx, `
-		SELECT user_id, raw_text, corrected_text, project_memory_status
-		FROM voice_assets
-		WHERE deleted_at IS NULL
-		  AND corrected_text IS NOT NULL
-		  AND corrected_text <> ''
-		  AND raw_text <> ''
-		  AND updated_at >= now() - interval '7 days'
-		ORDER BY updated_at DESC
+		SELECT v.user_id, v.raw_text, v.corrected_text,
+		       CASE WHEN v.project_memory_status = 'included'
+		             AND p.visibility = 'public' AND p.deleted_at IS NULL
+		            THEN p.id ELSE '' END
+		FROM voice_assets v
+		LEFT JOIN projects p ON p.id = v.project_id
+		WHERE v.deleted_at IS NULL
+		  AND v.corrected_text IS NOT NULL
+		  AND v.corrected_text <> ''
+		  AND v.raw_text <> ''
+		  AND v.updated_at >= now() - interval '7 days'
+		ORDER BY v.updated_at DESC
 		LIMIT 500
 	`)
 	if err != nil {
 		return err
 	}
 	type corrRow struct {
-		uid          uuid.UUID
-		raw          string
-		corrected    string
-		teamEligible bool
+		uid           uuid.UUID
+		raw           string
+		corrected     string
+		publicProject string
 	}
 	var corrList []corrRow
 	for rows.Next() {
 		var r corrRow
-		var projectStatus string
-		if rows.Scan(&r.uid, &r.raw, &r.corrected, &projectStatus) == nil {
-			// Only work content kept in a project may feed team vocabulary (#17 narrows this to public projects).
-			r.teamEligible = projectStatus == "included"
+		if rows.Scan(&r.uid, &r.raw, &r.corrected, &r.publicProject) == nil {
 			corrList = append(corrList, r)
 		}
 	}
@@ -192,7 +201,8 @@ func (s *Service) RunMiningCycle(ctx context.Context) error {
 			}
 			// Explicit user correction is strong evidence -> promote directly to active for this user.
 			_ = s.upsertAutoUserTerm(ctx, r.uid, pair.Term, key, []string{pair.SoundsLike}, true)
-			if r.teamEligible {
+			if r.publicProject != "" {
+				_ = s.recordSource(ctx, key, r.publicProject)
 				_ = s.maybePromoteTeamTerm(ctx, pair.Term, key, []string{pair.SoundsLike})
 			}
 		}
@@ -200,22 +210,78 @@ func (s *Service) RunMiningCycle(ctx context.Context) error {
 
 	// 2. Mine public project names into team vocabulary (public projects only).
 	pRows, err := s.pool.Query(ctx, `
-		SELECT name, key FROM projects
+		SELECT id, name FROM projects
 		WHERE deleted_at IS NULL AND visibility = 'public'
 	`)
 	if err != nil {
 		return err
 	}
-	defer pRows.Close()
+	type publicProject struct{ id, name string }
+	var public []publicProject
 	for pRows.Next() {
-		var name, keyStr string
-		if pRows.Scan(&name, &keyStr) == nil {
-			if ValidateTerm(name) {
-				_ = s.upsertTeamTerm(ctx, strings.TrimSpace(name), NormalizeTermKey(name), nil, "team", true)
-			}
+		var p publicProject
+		if pRows.Scan(&p.id, &p.name) == nil {
+			public = append(public, p)
 		}
 	}
+	pRows.Close()
+	for _, p := range public {
+		name := strings.TrimSpace(p.name)
+		if !ValidateTerm(name) {
+			continue
+		}
+		key := NormalizeTermKey(name)
+		_ = s.recordSource(ctx, key, p.id)
+		_ = s.upsertTeamTerm(ctx, name, key, nil, "team", true)
+	}
 	return nil
+}
+
+// RecomputeTeamVocab is the nightly team vocabulary pass: a learned team term
+// stays only while at least one of the projects it was learned from is still
+// public (and not deleted). Terms an admin added by hand are never removed here,
+// and members' own tombstones are untouched.
+func (s *Service) RecomputeTeamVocab(ctx context.Context) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM vocab_terms t
+		WHERE t.scope = 'team'
+		  AND t.source <> 'manual'
+		  AND NOT EXISTS (
+			SELECT 1 FROM vocab_term_sources src
+			JOIN projects p ON p.id = src.project_id
+			WHERE src.term_key = t.term_key
+			  AND p.visibility = 'public'
+			  AND p.deleted_at IS NULL
+		  )
+	`)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// isPublicProject reports whether projectID names a live public project.
+func (s *Service) isPublicProject(ctx context.Context, projectID string) bool {
+	if strings.TrimSpace(projectID) == "" {
+		return false
+	}
+	var public bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT visibility = 'public' AND deleted_at IS NULL FROM projects WHERE id = $1
+	`, projectID).Scan(&public)
+	return err == nil && public
+}
+
+// recordSource notes that a team-vocabulary candidate was seen in a public project.
+func (s *Service) recordSource(ctx context.Context, termKey, projectID string) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO vocab_term_sources (term_key, project_id, hits, updated_at)
+		VALUES ($1, $2, 1, now())
+		ON CONFLICT (term_key, project_id) DO UPDATE SET
+			hits = vocab_term_sources.hits + 1,
+			updated_at = now()
+	`, termKey, projectID)
+	return err
 }
 
 // Sync executes the 4 conflict-free merge rules between a client's vocabulary.json and cloud personal/team tables.
@@ -458,6 +524,16 @@ func (s *Service) UpdateTeamVocab(ctx context.Context, id string, term *string, 
 	`, id, newTerm, newKey, newSLBytes, newState)
 	if err != nil {
 		return nil, err
+	}
+	if newKey != cur.TermKey {
+		// Keep the renamed term's source projects, so the nightly pass still finds them.
+		_, _ = s.pool.Exec(ctx, `
+			INSERT INTO vocab_term_sources (term_key, project_id, hits, updated_at)
+			SELECT $2, project_id, hits, now() FROM vocab_term_sources WHERE term_key = $1
+			ON CONFLICT (term_key, project_id) DO UPDATE SET
+				hits = vocab_term_sources.hits + EXCLUDED.hits,
+				updated_at = now()
+		`, cur.TermKey, newKey)
 	}
 	return s.getTeamTermByKey(ctx, newKey)
 }
