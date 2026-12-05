@@ -8,6 +8,7 @@ import {
   type ItemRow,
   type MCPTokenInfo,
   type ProjectRow,
+  type ProjectVisibility,
   type ProviderSettings,
   type ShareEntry,
   type TeamMember,
@@ -17,6 +18,7 @@ import { AdminAssetsSection } from './AdminAssetsSection';
 import { AdminVocabSection } from './AdminVocabSection';
 import { ClientDownloadsSection, LoginDownloadCard, useLatestClientRelease } from './ClientDownloads';
 import { DailyReportsSection } from './DailyReportsSection';
+import { ProjectVisibilityPicker, VISIBILITY_OPTIONS, visibilityLabel } from './ProjectVisibility';
 
 type Tab =
   | 'overview'
@@ -48,6 +50,7 @@ export default function App() {
   const [itemScope, setItemScope] = useState<'all' | 'mine' | 'shared'>('all');
   const [selectedProject, setSelectedProject] = useState<string>('');
   const [newProjName, setNewProjName] = useState('');
+  const [newProjVisibility, setNewProjVisibility] = useState<ProjectVisibility>('private');
   const [newItemTitle, setNewItemTitle] = useState('');
   const [newItemBody, setNewItemBody] = useState('');
   const [shareTarget, setShareTarget] = useState<{ kind: 'project' | 'item'; id: string; title: string } | null>(null);
@@ -155,6 +158,10 @@ export default function App() {
     }
     await refreshItems();
   }
+
+  // The project whose settings are open; members only matter while it is invite-only.
+  const settingsProject = shareTarget?.kind === 'project' ? projects.find((p) => p.id === shareTarget.id) : undefined;
+  const showMembers = shareTarget?.kind === 'item' || settingsProject?.visibility === 'invite_only';
 
   if (loading) {
     return <div className="center-shell">加载中…</div>;
@@ -376,6 +383,7 @@ export default function App() {
                     >
                       <span>
                         <strong>{p.key}</strong> {p.name}
+                        <em className="badge">{visibilityLabel(p.visibility)}</em>
                         {p.permission !== 'owner' && (
                           <em className="badge">{p.permission === 'write' ? '可编辑' : '只读'}</em>
                         )}
@@ -388,7 +396,7 @@ export default function App() {
                             void openShareModal('project', p.id, p.name);
                           }}
                         >
-                          分享
+                          设置
                         </button>
                       )}
                     </li>
@@ -399,7 +407,7 @@ export default function App() {
                   onSubmit={async (e) => {
                     e.preventDefault();
                     if (!newProjName.trim()) return;
-                    await api.createProject(newProjName.trim(), '', '');
+                    await api.createProject(newProjName.trim(), '', '', newProjVisibility);
                     setNewProjName('');
                     await refreshItems();
                   }}
@@ -409,6 +417,16 @@ export default function App() {
                     value={newProjName}
                     onChange={(e) => setNewProjName(e.target.value)}
                   />
+                  <select
+                    value={newProjVisibility}
+                    onChange={(e) => setNewProjVisibility(e.target.value as ProjectVisibility)}
+                  >
+                    {VISIBILITY_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
                   <button className="btn-secondary" type="submit">
                     新建
                   </button>
@@ -494,7 +512,10 @@ export default function App() {
             {shareTarget && (
               <div className="modal-backdrop" onClick={() => setShareTarget(null)}>
                 <div className="modal" onClick={(e) => e.stopPropagation()}>
-                  <h3>分享：{shareTarget.title}</h3>
+                  <h3>{shareTarget.kind === 'project' ? shareTarget.title : `分享：${shareTarget.title}`}</h3>
+                  {settingsProject && <ProjectVisibilityPicker project={settingsProject} onChanged={refreshItems} />}
+                  {showMembers && settingsProject && <div className="card-label">成员</div>}
+                  {showMembers && (
                   <div className="inline-form">
                     <select value={shareUserId} onChange={(e) => setShareUserId(e.target.value)}>
                       <option value="">选择成员…</option>
@@ -507,26 +528,31 @@ export default function App() {
                         ))}
                     </select>
                     <select value={sharePerm} onChange={(e) => setSharePerm(e.target.value as 'read' | 'write')}>
-                      <option value="read">只读</option>
-                      <option value="write">读写</option>
+                      <option value="read">可查看</option>
+                      <option value="write">可编辑</option>
                     </select>
                     <button className="btn-primary" onClick={() => void addShare()}>
                       添加
                     </button>
                   </div>
+                  )}
+                  {showMembers && (
                   <ul className="share-list">
                     {shares.map((s) => (
                       <li key={s.target_user_id}>
                         <span>
-                          {s.display_name || s.email} <em className="badge">{s.permission === 'write' ? '读写' : '只读'}</em>
+                          {s.display_name || s.email} <em className="badge">{s.permission === 'write' ? '可编辑' : '可查看'}</em>
                         </span>
                         <button className="btn-ghost small" onClick={() => void removeShare(s.target_user_id)}>
                           移除
                         </button>
                       </li>
                     ))}
-                    {shares.length === 0 && <li className="muted small">当前为私有，未分享给任何人。</li>}
+                    {shares.length === 0 && (
+                      <li className="muted small">{settingsProject ? '还没有邀请成员。' : '当前为私有，未分享给任何人。'}</li>
+                    )}
                   </ul>
+                  )}
                   <button className="btn-secondary" onClick={() => setShareTarget(null)}>
                     关闭
                   </button>

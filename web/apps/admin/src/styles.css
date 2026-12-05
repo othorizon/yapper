@@ -444,6 +444,26 @@ select {
   padding: 20px;
 }
 
+.visibility-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.visibility-choice {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.confirm-box {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+}
+
 /* Client Downloads */
 .login-stack {
   width: 100%;
