@@ -424,6 +424,8 @@ export interface DictationEntry {
   cloud_has_audio?: boolean;
   /** Team Cloud project the take was filed in (null = Unassigned) */
   project_id?: string | null;
+  /** its name ("" when Unassigned or the project is gone) */
+  project_name?: string;
   project_memory_status?: 'unassigned' | 'pending' | 'processing' | 'included' | 'filtered_non_work' | 'failed' | string;
   project_summary?: string;
   [k: string]: unknown;
