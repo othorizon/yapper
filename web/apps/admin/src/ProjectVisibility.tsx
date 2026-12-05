@@ -72,3 +72,39 @@ export function ProjectVisibilityPicker({ project, onChanged }: { project: Proje
     </div>
   );
 }
+
+/** The owner's switch for the project daily report (any visibility). */
+export function ProjectDailyReportSwitch({ project, onChanged }: { project: ProjectRow; onChanged: () => Promise<void> }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  async function toggle(on: boolean) {
+    setSaving(true);
+    setError('');
+    try {
+      await api.updateProject(project.id, { daily_report_enabled: on });
+      await onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="visibility-choices">
+      <label className="visibility-choice">
+        <input
+          type="checkbox"
+          checked={project.daily_report_enabled}
+          disabled={saving}
+          onChange={(e) => void toggle(e.target.checked)}
+        />
+        <span>
+          <strong>项目日报</strong> <span className="muted small">每天整理这个项目的听写和事项。</span>
+        </span>
+      </label>
+      {error && <div className="alert-error">{error}</div>}
+    </div>
+  );
+}
