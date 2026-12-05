@@ -665,18 +665,6 @@ pub async fn finalize_voice_asset(payload: Value) -> Result<Value, ApiError> {
     request(reqwest::Method::POST, "/api/v1/assets/voice/finalize", Some(payload)).await
 }
 
-pub async fn memory_prefs_get() -> Result<Value, ApiError> {
-    let resp = request(reqwest::Method::GET, "/api/v1/memory/prefs", None).await?;
-    crate::dictation::memory_prefs::update_from_server_response(&resp);
-    Ok(resp)
-}
-
-pub async fn memory_prefs_update(payload: Value) -> Result<Value, ApiError> {
-    let resp = request(reqwest::Method::PUT, "/api/v1/memory/prefs", Some(payload)).await?;
-    crate::dictation::memory_prefs::update_from_server_response(&resp);
-    Ok(resp)
-}
-
 pub(crate) fn uri_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -713,11 +701,6 @@ pub async fn voice_asset_audio_url(take_id: &str) -> Result<Value, ApiError> {
     request(reqwest::Method::GET, &path, None).await
 }
 
-pub async fn voice_asset_set_visibility(take_id: &str, team_eligible: bool) -> Result<Value, ApiError> {
-    let path = format!("/api/v1/assets/voice/{}", uri_encode(take_id.trim()));
-    request(reqwest::Method::PATCH, &path, Some(json!({ "team_eligible": team_eligible }))).await
-}
-
 pub async fn voice_asset_delete(take_id: &str) -> Result<Value, ApiError> {
     let path = format!("/api/v1/assets/voice/{}", uri_encode(take_id.trim()));
     request(reqwest::Method::DELETE, &path, None).await
@@ -737,39 +720,7 @@ pub async fn vocab_sync(payload: Value) -> Result<Value, ApiError> {
 }
 
 #[tauri::command]
-pub async fn team_memory_prefs_get() -> Result<Value, String> {
-    if !crate::team_auth::is_signed_in() || crate::team_auth::gate_bypassed() {
-        return Ok(json!({ "ok": true, "prefs": crate::dictation::memory_prefs::current() }));
-    }
-    memory_prefs_get().await.map_err(|e| e.message)
-}
-
-#[tauri::command]
-pub async fn team_memory_prefs_update(payload: Value) -> Result<Value, String> {
-    if !crate::team_auth::is_signed_in() || crate::team_auth::gate_bypassed() {
-        let mut cur = crate::dictation::memory_prefs::current();
-        if let Some(v) = payload.get("share_dictation_to_team").and_then(Value::as_bool) {
-            cur.share_dictation_to_team = v;
-        }
-        if let Some(arr) = payload.get("excluded_apps") {
-            if let Ok(apps) = serde_json::from_value(arr.clone()) {
-                cur.excluded_apps = apps;
-            }
-        }
-        crate::dictation::memory_prefs::save_local(&cur);
-        return Ok(json!({ "ok": true, "prefs": cur }));
-    }
-    memory_prefs_update(payload).await.map_err(|e| e.message)
-}
-
-#[tauri::command]
 pub async fn team_voice_audio_url(take_id: String) -> Result<Value, String> {
     voice_asset_audio_url(&take_id).await.map_err(|e| e.message)
 }
 
-#[tauri::command]
-pub async fn team_voice_set_visibility(take_id: String, team_eligible: bool) -> Result<Value, String> {
-    voice_asset_set_visibility(&take_id, team_eligible)
-        .await
-        .map_err(|e| e.message)
-}

@@ -821,12 +821,3 @@
 "dictation.words.team.detail" = "Shared across your team. Removing a word only hides it for you.";
 "dictation.words.source.auto" = "From your dictations";
 "dictation.words.source.team" = "Team word";
-"dictation.privacy.share_work" = "Include dictations in team activity";
-"dictation.privacy.share_work.detail" = "Team daily reports include only work summaries, never your original text or recordings.";
-"dictation.privacy.excluded_apps" = "Excluded apps";
-"dictation.privacy.excluded_apps.detail" = "Dictations in these apps aren’t included in team activity.";
-"dictation.privacy.excluded_apps.empty" = "No excluded apps yet.";
-"dictation.privacy.add_app" = "Add App…";
-"dictation.privacy.add_app.prompt" = "Exclude";
-"dictation.privacy.remove_app" = "Remove";
-"dictation.privacy.recent_apps" = "Recent dictation apps";

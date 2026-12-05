@@ -89,9 +89,10 @@ public struct DictationEntry: Identifiable, Hashable {
     /// Cloud-synced metadata (in-memory overlay from `TeamVoiceAsset`, not written to local `history.jsonl`).
     public var fromCloud: Bool = false
     public var cloudHasAudio: Bool = false
-    public var teamMemoryStatus: String? = nil
-    public var teamExcludeReason: String? = nil
-    public var teamSummary: String? = nil
+    /// Team Cloud project the take was filed in (nil: Unassigned) and how it went into that project's memory.
+    public var projectID: String? = nil
+    public var projectMemoryStatus: String? = nil
+    public var projectSummary: String? = nil
 
     public init(id: String, time: Date, app: String?, bundle: String?, duration: Double, raw: String, polished: String?,
                 text: String, model: String?, fellBack: Bool, reason: String?, insert: String, audio: String? = nil,
@@ -682,7 +683,7 @@ public final class DictationHistory {
 
     /// Merges local `history.jsonl` entries with cloud `TeamVoiceAsset` rows (`source_type == "dictation"`).
     /// - Cloud tombstones (`deleted_at != nil`) exclude matching local entries.
-    /// - Matching local entries retain local timings & audio path while overlaying team memory status & summary.
+    /// - Matching local entries retain local timings & audio path while overlaying project memory status & summary.
     /// - Cloud-only entries (from other devices) are synthesized into the history list.
     public static func mergeCloudAssets(local: [DictationEntry], cloud: [TeamVoiceAsset]) -> [DictationEntry] {
         guard !cloud.isEmpty else { return local }
@@ -696,9 +697,9 @@ public final class DictationHistory {
             seen.insert(entry.id)
             if let asset = byTakeID[entry.id] {
                 if asset.isDeleted { continue }
-                entry.teamMemoryStatus = asset.teamMemoryStatus
-                entry.teamExcludeReason = (asset.teamExcludeReason?.isEmpty == false) ? asset.teamExcludeReason : nil
-                entry.teamSummary = (asset.teamSummary?.isEmpty == false) ? asset.teamSummary : nil
+                entry.projectID = asset.projectID
+                entry.projectMemoryStatus = asset.projectMemoryStatus
+                entry.projectSummary = (asset.projectSummary?.isEmpty == false) ? asset.projectSummary : nil
                 entry.cloudHasAudio = asset.hasCloudAudio
                 if (entry.corrected == nil || entry.corrected?.isEmpty == true),
                    let ct = asset.correctedText, !ct.isEmpty {
@@ -732,9 +733,9 @@ public final class DictationHistory {
             if let ct = asset.correctedText, !ct.isEmpty { entry.corrected = ct }
             entry.fromCloud = true
             entry.cloudHasAudio = asset.hasCloudAudio
-            entry.teamMemoryStatus = asset.teamMemoryStatus
-            entry.teamExcludeReason = (asset.teamExcludeReason?.isEmpty == false) ? asset.teamExcludeReason : nil
-            entry.teamSummary = (asset.teamSummary?.isEmpty == false) ? asset.teamSummary : nil
+            entry.projectID = asset.projectID
+            entry.projectMemoryStatus = asset.projectMemoryStatus
+            entry.projectSummary = (asset.projectSummary?.isEmpty == false) ? asset.projectSummary : nil
             out.append(entry)
             seen.insert(asset.takeID)
         }

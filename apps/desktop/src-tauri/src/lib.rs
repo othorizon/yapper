@@ -1485,7 +1485,6 @@ pub fn run() {
                 if team_auth::is_signed_in() && !team_auth::gate_bypassed() {
                     let h = w.app_handle().clone();
                     tauri::async_runtime::spawn(async move {
-                        let _ = team_cloud::memory_prefs_get().await;
                         let _ = dictation::commands::dictation_words_sync(h).await;
                     });
                 }
@@ -1541,7 +1540,6 @@ pub fn run() {
             dictation::history::dictation_history_edit,
             dictation::history::dictation_history_sync,
             dictation::history::dictation_history_commit_delete,
-            dictation::history::dictation_history_set_team_visibility,
             dictation::history::dictation_history_audio_url,
             dictation::history::dictation_history_item,
             dictation::history::dictation_retry,
@@ -1742,10 +1740,7 @@ pub fn run() {
             team_cloud::team_mcp_tokens_create,
             team_cloud::team_mcp_tokens_revoke,
             team_cloud::team_voice_finalize,
-            team_cloud::team_memory_prefs_get,
-            team_cloud::team_memory_prefs_update,
             team_cloud::team_voice_audio_url,
-            team_cloud::team_voice_set_visibility,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Blurt");

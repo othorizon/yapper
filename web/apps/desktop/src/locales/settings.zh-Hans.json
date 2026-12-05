@@ -1495,15 +1495,5 @@
   "st.settings.kw.recording.split_items": "拆分, 多条, 单事项, 录屏, 整理",
   "st.settings.storage.cloud.archive_video": "同步完整录屏",
   "st.settings.storage.cloud.archive_video.detail": "关闭后，仅同步事项的截图和视频片段。",
-  "st.settings.kw.storage.cloud_archive_video": "同步, 完整录屏, 原录屏, 视频, 云存储",
-  "st.dictation.team_activity.title": "将听写纳入团队动态",
-  "st.dictation.team_activity.detail": "团队日报只包含工作摘要，不包含原文和录音。",
-  "st.settings.kw.dictation.share_work_activity": "团队动态, 团队记忆, 日报, 隐私, 听写",
-  "st.dictation.excluded_apps.title": "排除的 App",
-  "st.dictation.excluded_apps.detail": "在这些 App 中的听写不会纳入团队动态。",
-  "st.dictation.excluded_apps.add": "添加 App…",
-  "st.dictation.excluded_apps.remove": "移除",
-  "st.dictation.excluded_apps.exclude": "排除",
-  "st.dictation.excluded_apps.recent": "最近听写过的 App",
-  "st.settings.kw.dictation.excluded_apps": "排除, 应用, App, 黑名单, 隐私, 听写"
+  "st.settings.kw.storage.cloud_archive_video": "同步, 完整录屏, 原录屏, 视频, 云存储"
 }

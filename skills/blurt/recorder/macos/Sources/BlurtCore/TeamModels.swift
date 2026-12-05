@@ -411,62 +411,7 @@ public enum TeamSyncRules {
     }
 }
 
-// MARK: - Hindsight Memory Privacy, Cloud Voice Assets & Two-Tier Vocabulary
-
-public struct TeamExcludedApp: Codable, Equatable, Hashable, Identifiable, Sendable {
-    public let id: String
-    public let name: String
-
-    public init(id: String, name: String) {
-        self.id = id
-        self.name = name
-    }
-}
-
-public struct TeamMemoryPrefs: Codable, Equatable, Sendable {
-    public var shareDictationToTeam: Bool
-    public var excludedApps: [TeamExcludedApp]
-    public var updatedAt: String?
-
-    enum CodingKeys: String, CodingKey {
-        case shareDictationToTeam = "share_dictation_to_team"
-        case excludedApps = "excluded_apps"
-        case updatedAt = "updated_at"
-    }
-
-    public init(shareDictationToTeam: Bool = true, excludedApps: [TeamExcludedApp] = [], updatedAt: String? = nil) {
-        self.shareDictationToTeam = shareDictationToTeam
-        self.excludedApps = excludedApps
-        self.updatedAt = updatedAt
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        shareDictationToTeam = try c.decodeIfPresent(Bool.self, forKey: .shareDictationToTeam) ?? true
-        excludedApps = try c.decodeIfPresent([TeamExcludedApp].self, forKey: .excludedApps) ?? []
-        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
-    }
-
-    /// Evaluates whether a dictation in the given front app may enter the team public pool.
-    public func evaluateDictation(bundle: String?, appName: String?) -> (eligible: Bool, reason: String?) {
-        if !shareDictationToTeam {
-            return (false, "user_disabled")
-        }
-        let b = (bundle ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let n = (appName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        for app in excludedApps {
-            let aid = app.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let aname = app.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !b.isEmpty && !aid.isEmpty && b == aid {
-                return (false, "excluded_app")
-            }
-            if !n.isEmpty && ((!aname.isEmpty && n == aname) || (!aid.isEmpty && n == aid)) {
-                return (false, "excluded_app")
-            }
-        }
-        return (true, nil)
-    }
-}
+// MARK: - Cloud Voice Assets & Two-Tier Vocabulary
 
 public struct TeamVoiceAsset: Codable, Equatable, Identifiable, Sendable {
     public let id: String
@@ -483,9 +428,10 @@ public struct TeamVoiceAsset: Codable, Equatable, Identifiable, Sendable {
     public let polishModel: String
     public let appName: String
     public let appBundle: String
-    public let teamMemoryStatus: String
-    public let teamExcludeReason: String?
-    public let teamSummary: String?
+    /// nil: Unassigned
+    public let projectID: String?
+    public let projectMemoryStatus: String
+    public let projectSummary: String?
     public let deletedAt: String?
     public let updatedAt: String?
 
@@ -503,9 +449,9 @@ public struct TeamVoiceAsset: Codable, Equatable, Identifiable, Sendable {
         case polishModel = "polish_model"
         case appName = "app_name"
         case appBundle = "app_bundle"
-        case teamMemoryStatus = "team_memory_status"
-        case teamExcludeReason = "team_exclude_reason"
-        case teamSummary = "team_summary"
+        case projectID = "project_id"
+        case projectMemoryStatus = "project_memory_status"
+        case projectSummary = "project_summary"
         case deletedAt = "deleted_at"
         case updatedAt = "updated_at"
     }
@@ -526,9 +472,9 @@ public struct TeamVoiceAsset: Codable, Equatable, Identifiable, Sendable {
         polishModel = try c.decodeIfPresent(String.self, forKey: .polishModel) ?? ""
         appName = try c.decodeIfPresent(String.self, forKey: .appName) ?? ""
         appBundle = try c.decodeIfPresent(String.self, forKey: .appBundle) ?? ""
-        teamMemoryStatus = try c.decodeIfPresent(String.self, forKey: .teamMemoryStatus) ?? "pending"
-        teamExcludeReason = try c.decodeIfPresent(String.self, forKey: .teamExcludeReason)
-        teamSummary = try c.decodeIfPresent(String.self, forKey: .teamSummary)
+        projectID = try c.decodeIfPresent(String.self, forKey: .projectID)
+        projectMemoryStatus = try c.decodeIfPresent(String.self, forKey: .projectMemoryStatus) ?? "unassigned"
+        projectSummary = try c.decodeIfPresent(String.self, forKey: .projectSummary)
         deletedAt = try c.decodeIfPresent(String.self, forKey: .deletedAt)
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
     }

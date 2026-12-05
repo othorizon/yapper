@@ -23,11 +23,9 @@ enum DictationCloud {
 
     /// The request's `cloud` for polish.py — nil while Polish runs on this Mac (or its service has no key).
     static func payload(takeID: String? = nil, sourceType: String? = nil, stage: String? = nil,
-                        appName: String? = nil, appBundle: String? = nil, teamEligible: Bool? = nil,
-                        teamExcludeReason: String? = nil) -> [String: Any]? {
+                        appName: String? = nil, appBundle: String? = nil) -> [String: Any]? {
         CloudStore.payload(.polish, takeID: takeID, sourceType: sourceType, stage: stage,
-                           appName: appName, appBundle: appBundle, teamEligible: teamEligible,
-                           teamExcludeReason: teamExcludeReason)
+                           appName: appName, appBundle: appBundle)
     }
 
     /// polish runs in the cloud: what the reminder and the rows ask

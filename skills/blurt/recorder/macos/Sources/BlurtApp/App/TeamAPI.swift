@@ -71,9 +71,7 @@ public enum TeamAPI {
     private struct SharesResp: Decodable { let shares: [TeamShare] }
     private struct MCPTokensResp: Decodable { let mcp_endpoint: String; let tokens: [TeamMCPToken] }
     private struct CreateMCPTokenResp: Decodable { let token: String; let token_info: TeamMCPToken }
-    private struct MemoryPrefsResp: Decodable { let prefs: TeamMemoryPrefs }
     private struct VoiceAssetsResp: Decodable { let assets: [TeamVoiceAsset]?; let total: Int?; let server_time: String? }
-    private struct VoiceAssetResp: Decodable { let asset: TeamVoiceAsset }
     private struct AudioURLResp: Decodable { let download_url: String }
 
     public struct PresignedDownloadInfo: Sendable {
@@ -421,21 +419,7 @@ public enum TeamAPI {
         _ = try await request(method: "POST", path: "/api/v1/assets/voice/finalize", body: payload)
     }
 
-    // MARK: Hindsight Memory Prefs, Cloud Voice Assets & Two-Tier Vocabulary
-
-    public static func getMemoryPrefs() async throws -> TeamMemoryPrefs {
-        let data = try await request(method: "GET", path: "/api/v1/memory/prefs")
-        return try JSONDecoder().decode(MemoryPrefsResp.self, from: data).prefs
-    }
-
-    public static func updateMemoryPrefs(shareDictationToTeam: Bool, excludedApps: [TeamExcludedApp]) async throws -> TeamMemoryPrefs {
-        let body: [String: Any] = [
-            "share_dictation_to_team": shareDictationToTeam,
-            "excluded_apps": excludedApps.map { ["id": $0.id, "name": $0.name] },
-        ]
-        let data = try await request(method: "PUT", path: "/api/v1/memory/prefs", body: body)
-        return try JSONDecoder().decode(MemoryPrefsResp.self, from: data).prefs
-    }
+    // MARK: Cloud Voice Assets & Two-Tier Vocabulary
 
     public static func listVoiceAssets(
         sourceType: String = "dictation",
@@ -465,14 +449,6 @@ public enum TeamAPI {
         let resp = try JSONDecoder().decode(AudioURLResp.self, from: data)
         guard let url = URL(string: resp.download_url) else { throw TeamAPIError.invalidURL }
         return url
-    }
-
-    public static func setVoiceAssetTeamVisibility(takeID: String, teamEligible: Bool) async throws -> TeamVoiceAsset {
-        let enc = takeID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? takeID
-        let data = try await request(method: "PATCH", path: "/api/v1/assets/voice/\(enc)", body: [
-            "team_eligible": teamEligible,
-        ])
-        return try JSONDecoder().decode(VoiceAssetResp.self, from: data).asset
     }
 
     public static func deleteVoiceAsset(takeID: String) async throws {

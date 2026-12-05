@@ -491,4 +491,14 @@ CREATE TABLE IF NOT EXISTS mental_model_states (
 
 - 线上尚未正式投产：**不做数据迁移、不兼容旧客户端**。改写迁移脚本为最终结构，部署 1.5.0 服务端前清空测试服务器的 PostgreSQL 与 Hindsight（执行前须 founder 确认），步骤见 [docs/release/team-cloud-reset.md](../release/team-cloud-reset.md)。
 - 客户端本机的听写历史原样保留，显示为「未归类」，不补传到新服务器。
+
+### 10.1 分票实施中的过渡状态（#6 拆掉团队池之后）
+
+#6 已删除 `user_memory_prefs`、团队记忆库 `team_workspace`、`X-*-Team-Eligible` / `X-*-Team-Exclude-Reason` 请求头和各端的团队动态开关、App 黑名单与「纳入团队动态 / 设为仅自己可见」。在后续票合入前，以下是有意保留的过渡状态，不是终态：
+
+- 听写还不能选项目（#8），所以全部是 `unassigned`；项目轨（§3.2）已按 `project_id` 分组写 `project_{pid}`，但要等 #8 才会有数据。旧的 `PATCH /api/v1/assets/voice/{take_id}`（改团队可见性）已删除，带 `project_id` 的移动接口由 #8 / #10 重新提供。
+- 事项只同步到个人库；`recall_memory` 的 `scope` 暂为 `mine` | `all`（`all` = 个人库 + PostgreSQL 中有权限的事项兜底），`project` 范围、项目库与 `shared_items` 的写入和检索由 #9 补上。
+- `get_team_daily_report` 暂留，只读 PostgreSQL，不再读写任何团队记忆库；团队日报行仍会生成，但不再含听写内容。#11 改为项目日报时一并删除。
+- 个人自动热词目前只从项目轨的听写挖掘（原来依赖团队动态开关），未归类听写暂时不贡献个人热词，由 #17 处理。
+- 删除听写时保留 `project_id` 与 `project_memory_status`，供 #10 的删除事件判断它是否曾进入项目；`project_summary` / `project_doc_id` 清空，项目库里的文档同时撤回。
 - 三个 PR 依次合入 `dev`：① 服务端 + MCP → ② Web → ③ macOS 与 Windows/Linux 客户端；每个阶段用 `dev-build.yml` 出测试包。三个都合入后，`dev` → `main` 统一发 **1.5.0**。
