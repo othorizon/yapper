@@ -152,7 +152,7 @@ func (s *Service) IngestCandidates(ctx context.Context, userID uuid.UUID, teamEl
 func (s *Service) RunMiningCycle(ctx context.Context) error {
 	// 1. Mine explicit user corrections from voice_assets (raw_text vs corrected_text).
 	rows, err := s.pool.Query(ctx, `
-		SELECT user_id, raw_text, corrected_text, team_memory_status
+		SELECT user_id, raw_text, corrected_text, project_memory_status
 		FROM voice_assets
 		WHERE deleted_at IS NULL
 		  AND corrected_text IS NOT NULL
@@ -174,9 +174,10 @@ func (s *Service) RunMiningCycle(ctx context.Context) error {
 	var corrList []corrRow
 	for rows.Next() {
 		var r corrRow
-		var teamStatus string
-		if rows.Scan(&r.uid, &r.raw, &r.corrected, &teamStatus) == nil {
-			r.teamEligible = teamStatus == "included"
+		var projectStatus string
+		if rows.Scan(&r.uid, &r.raw, &r.corrected, &projectStatus) == nil {
+			// Only work content kept in a project may feed team vocabulary (#17 narrows this to public projects).
+			r.teamEligible = projectStatus == "included"
 			corrList = append(corrList, r)
 		}
 	}

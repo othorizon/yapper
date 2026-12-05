@@ -238,8 +238,7 @@ enum CloudStore {
     /// What a job's request carries to the scripts ({"provider", "base_url", "model", "protocol", "key"}, the model
     /// also as translate's and Copy Text from Screen's), nil when the job runs on this Mac or has no key.
     static func payload(_ job: CloudJob, takeID: String? = nil, sourceType: String? = nil, stage: String? = nil,
-                        appName: String? = nil, appBundle: String? = nil, teamEligible: Bool? = nil,
-                        teamExcludeReason: String? = nil) -> [String: Any]? {
+                        appName: String? = nil, appBundle: String? = nil) -> [String: Any]? {
         if let team = TeamAuthStore.currentCredentials() {
             let model = teamModel(job, from: team)
             var out: [String: Any] = [
@@ -258,8 +257,6 @@ enum CloudStore {
             if let stage, !stage.isEmpty { out["stage"] = stage }
             if let appName, !appName.isEmpty { out["app_name"] = appName }
             if let appBundle, !appBundle.isEmpty { out["app_bundle"] = appBundle }
-            if let teamEligible { out["team_eligible"] = teamEligible }
-            if let teamExcludeReason, !teamExcludeReason.isEmpty { out["team_exclude_reason"] = teamExcludeReason }
             return out
         }
         guard !TeamAuthStore.requiresTeam, case .cloud(let id, let model) = route(job),

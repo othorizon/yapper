@@ -22,7 +22,11 @@ import (
 	"github.com/blurt/team-server/internal/proxy"
 )
 
-const TeamBankID = "team_workspace"
+// ProjectBankID returns the Hindsight memory bank ID for one project.
+// There is no team-wide bank: shared memory always belongs to a project (ADR 0001).
+func ProjectBankID(projectID string) string {
+	return "project_" + projectID
+}
 
 // UserBankID returns the isolated Hindsight memory bank ID for a single user.
 func UserBankID(userID uuid.UUID) string {
@@ -168,15 +172,6 @@ func (s *Service) EnqueueProjectSync(projectID string) {
 
 func (s *Service) episodeLoop() {
 	defer s.wg.Done()
-	// Run an initial shared-item backfill once on startup if Hindsight is enabled.
-	if s.Enabled() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		if err := s.BackfillSharedItems(ctx); err != nil {
-			s.logger.Warn("shared items backfill finished with error", "err", err)
-		}
-		cancel()
-	}
-
 	ticker := time.NewTicker(45 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -227,7 +222,8 @@ type pendingAssetRow struct {
 	PolishedText         string
 	CorrectedText        *string
 	PersonalMemoryStatus string
-	TeamMemoryStatus     string
+	ProjectID            *string
+	ProjectMemoryStatus  string
 }
 
 func (r pendingAssetRow) effectiveText() string {
@@ -257,15 +253,16 @@ func isTrivialNoise(text string) bool {
 }
 
 // ProcessPendingEpisodes groups pending voice_assets by user into time-window episodes
-// and ingests personal + desensitive team work signals.
+// and ingests the personal track plus, for takes filed in a project, filtered work content.
 // When forceFlush is true (used in tests), windows are sealed immediately regardless of idle time.
 func (s *Service) ProcessPendingEpisodes(ctx context.Context, forceFlush bool) error {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, take_id, user_id, timestamp, source_type, app_name, app_bundle,
-		       raw_text, polished_text, corrected_text, personal_memory_status, team_memory_status
+		       raw_text, polished_text, corrected_text, personal_memory_status, project_id, project_memory_status
 		FROM voice_assets
 		WHERE deleted_at IS NULL
-		  AND (personal_memory_status = 'pending' OR team_memory_status = 'pending')
+		  AND (personal_memory_status = 'pending'
+		       OR (project_id IS NOT NULL AND project_memory_status = 'pending'))
 		ORDER BY user_id, timestamp ASC
 		LIMIT 500
 	`)
@@ -280,7 +277,7 @@ func (s *Service) ProcessPendingEpisodes(ctx context.Context, forceFlush bool) e
 		var r pendingAssetRow
 		if err := rows.Scan(
 			&r.ID, &r.TakeID, &r.UserID, &r.Timestamp, &r.SourceType, &r.AppName, &r.AppBundle,
-			&r.RawText, &r.PolishedText, &r.CorrectedText, &r.PersonalMemoryStatus, &r.TeamMemoryStatus,
+			&r.RawText, &r.PolishedText, &r.CorrectedText, &r.PersonalMemoryStatus, &r.ProjectID, &r.ProjectMemoryStatus,
 		); err != nil {
 			return err
 		}
@@ -349,16 +346,12 @@ func (s *Service) processOneEpisode(ctx context.Context, userID uuid.UUID, ep []
 	}
 	episodeID := httpx.NewULID()
 
-	// Load user info & current privacy prefs.
+	// Load user info.
 	var userDisplay, userEmail string
 	_ = s.pool.QueryRow(ctx, `SELECT display_name, email FROM users WHERE id = $1`, userID).Scan(&userDisplay, &userEmail)
 	authorLabel := strings.TrimSpace(userDisplay)
 	if authorLabel == "" {
 		authorLabel = userEmail
-	}
-	var prefs *assets.MemoryPrefs
-	if s.assets != nil {
-		prefs, _ = s.assets.GetMemoryPrefs(ctx, userID)
 	}
 
 	// 1. Personal track
@@ -410,43 +403,39 @@ func (s *Service) processOneEpisode(ctx context.Context, userID uuid.UUID, ep []
 		`, ids, userID, docID)
 	}
 
-	// 2. Team track (privacy gate + AI work-signal extraction)
-	teamCandidates := make([]pendingAssetRow, 0, len(ep))
+	// 2. Project track: takes filed in a project go through the light work filter
+	//    into that project's bank. Unassigned takes never leave the personal bank.
+	byProject := make(map[string][]pendingAssetRow)
+	projectOrder := make([]string, 0)
 	for _, r := range ep {
-		if r.TeamMemoryStatus != "pending" {
+		if r.ProjectID == nil || *r.ProjectID == "" || r.ProjectMemoryStatus != "pending" {
 			continue
 		}
 		if isTrivialNoise(r.effectiveText()) {
 			_, _ = s.pool.Exec(ctx, `
-				UPDATE voice_assets SET team_memory_status = 'filtered_non_work', updated_at = now()
+				UPDATE voice_assets SET project_memory_status = 'filtered_non_work', updated_at = now()
 				WHERE take_id = $1 AND user_id = $2
 			`, r.TakeID, userID)
 			continue
 		}
-		if prefs != nil {
-			if !prefs.ShareDictationToTeam {
-				_, _ = s.pool.Exec(ctx, `
-					UPDATE voice_assets SET team_memory_status = 'excluded', team_exclude_reason = 'setting_off', updated_at = now()
-					WHERE take_id = $1 AND user_id = $2
-				`, r.TakeID, userID)
-				continue
-			}
-			if r.SourceType == "dictation" && assets.MatchesExcludedApp(prefs.ExcludedApps, r.AppBundle, r.AppName) {
-				_, _ = s.pool.Exec(ctx, `
-					UPDATE voice_assets SET team_memory_status = 'excluded', team_exclude_reason = 'app_excluded', updated_at = now()
-					WHERE take_id = $1 AND user_id = $2
-				`, r.TakeID, userID)
-				continue
-			}
+		pid := *r.ProjectID
+		if _, ok := byProject[pid]; !ok {
+			projectOrder = append(projectOrder, pid)
 		}
-		teamCandidates = append(teamCandidates, r)
+		byProject[pid] = append(byProject[pid], r)
 	}
-
-	if len(teamCandidates) == 0 {
-		return nil
+	for _, pid := range projectOrder {
+		if err := s.processProjectEpisode(ctx, userID, authorLabel, pid, byProject[pid]); err != nil {
+			return err
+		}
 	}
+	return nil
+}
 
-	extracted, err := s.extractWorkSignals(ctx, authorLabel, teamCandidates)
+// processProjectEpisode filters one (member, project) episode and writes the kept
+// work content to the project bank.
+func (s *Service) processProjectEpisode(ctx context.Context, userID uuid.UUID, authorLabel, projectID string, candidates []pendingAssetRow) error {
+	extracted, err := s.extractWorkSignals(ctx, authorLabel, candidates)
 	if err != nil {
 		// If provider is not configured, keep pending until configured instead of marking failed permanently.
 		if errors.Is(err, proxy.ErrProviderNotConfigured) {
@@ -455,7 +444,6 @@ func (s *Service) processOneEpisode(ctx context.Context, userID uuid.UUID, ep []
 		return err
 	}
 
-	// Dispatch extracted candidate vocab terms (strictly respecting team eligibility).
 	if len(extracted.Vocab) > 0 {
 		s.mu.RLock()
 		vh := s.vocabHook
@@ -467,8 +455,7 @@ func (s *Service) processOneEpisode(ctx context.Context, userID uuid.UUID, ep []
 	}
 
 	summaryByTake := make(map[string]string, len(extracted.WorkItems))
-	var teamLines []string
-	includedTakes := make([]string, 0)
+	var lines []string
 	for _, wi := range extracted.WorkItems {
 		sum := strings.TrimSpace(wi.Summary)
 		if sum == "" {
@@ -477,11 +464,12 @@ func (s *Service) processOneEpisode(ctx context.Context, userID uuid.UUID, ep []
 		if wi.TakeID != "" {
 			summaryByTake[wi.TakeID] = sum
 		}
-		teamLines = append(teamLines, fmt.Sprintf("- [%s] %s", authorLabel, sum))
+		lines = append(lines, fmt.Sprintf("- [%s] %s", authorLabel, sum))
 	}
 
+	includedTakes := make([]string, 0)
 	filteredTakes := make([]string, 0)
-	for _, r := range teamCandidates {
+	for _, r := range candidates {
 		if sum, ok := summaryByTake[r.TakeID]; ok && sum != "" {
 			includedTakes = append(includedTakes, r.TakeID)
 		} else {
@@ -490,49 +478,47 @@ func (s *Service) processOneEpisode(ctx context.Context, userID uuid.UUID, ep []
 	}
 	if len(filteredTakes) > 0 {
 		_, _ = s.pool.Exec(ctx, `
-			UPDATE voice_assets SET team_memory_status = 'filtered_non_work', updated_at = now()
+			UPDATE voice_assets SET project_memory_status = 'filtered_non_work', updated_at = now()
 			WHERE take_id = ANY($1) AND user_id = $2 AND deleted_at IS NULL
 		`, filteredTakes, userID)
 	}
-
 	if len(includedTakes) == 0 {
 		return nil
 	}
 
-	teamDocID := "ep_team_" + episodeID
+	docID := "ep_proj_" + httpx.NewULID()
 	if s.Enabled() {
-		docContent := fmt.Sprintf("工作动态汇总（成员：%s，时间：%s）：\n%s",
+		docContent := fmt.Sprintf("工作动态（成员：%s，时间：%s）：\n%s",
 			authorLabel,
-			teamCandidates[0].Timestamp.UTC().Format("2006-01-02 15:04 UTC"),
-			strings.Join(teamLines, "\n"),
+			candidates[0].Timestamp.UTC().Format("2006-01-02 15:04 UTC"),
+			strings.Join(lines, "\n"),
 		)
-		tags := []string{"visibility:team", "author:" + userID.String(), "source:" + teamCandidates[0].SourceType}
-		if err := s.client.UpsertDocument(ctx, TeamBankID, DocumentItem{
-			DocumentID: teamDocID,
+		if err := s.client.UpsertDocument(ctx, ProjectBankID(projectID), DocumentItem{
+			DocumentID: docID,
 			Content:    docContent,
-			Timestamp:  teamCandidates[0].Timestamp.UTC().Format(time.RFC3339),
-			Tags:       tags,
+			Timestamp:  candidates[0].Timestamp.UTC().Format(time.RFC3339),
+			Tags:       []string{"project:" + projectID, "author:" + userID.String(), "source:" + candidates[0].SourceType},
 			Metadata: map[string]any{
 				"author_id":   userID.String(),
 				"author_name": authorLabel,
 				"take_ids":    includedTakes,
 			},
 		}); err != nil {
-			return fmt.Errorf("upsert team episode: %w", err)
+			return fmt.Errorf("upsert project episode: %w", err)
 		}
 	} else {
-		teamDocID = ""
+		docID = ""
 	}
 
 	for _, takeID := range includedTakes {
 		_, _ = s.pool.Exec(ctx, `
 			UPDATE voice_assets
-			SET team_memory_status = 'included',
-			    team_summary = $3,
-			    team_doc_id = $4,
+			SET project_memory_status = 'included',
+			    project_summary = $3,
+			    project_doc_id = $4,
 			    updated_at = now()
 			WHERE take_id = $1 AND user_id = $2 AND deleted_at IS NULL
-		`, takeID, userID, summaryByTake[takeID], teamDocID)
+		`, takeID, userID, summaryByTake[takeID], docID)
 	}
 	return nil
 }
@@ -594,19 +580,21 @@ func (s *Service) RetractOrReindexDoc(ctx context.Context, bankID, docID string)
 	if !s.Enabled() || strings.TrimSpace(bankID) == "" || strings.TrimSpace(docID) == "" {
 		return
 	}
-	if bankID == TeamBankID {
+	if strings.HasPrefix(bankID, "project_") {
+		projectID := strings.TrimPrefix(bankID, "project_")
 		rows, err := s.pool.Query(ctx, `
-			SELECT v.user_id, COALESCE(u.display_name, u.email), v.timestamp, v.source_type, v.team_summary
+			SELECT v.user_id, COALESCE(u.display_name, u.email), v.timestamp, v.source_type, v.project_summary
 			FROM voice_assets v
 			LEFT JOIN users u ON u.id = v.user_id
-			WHERE v.team_doc_id = $1
+			WHERE v.project_doc_id = $1
+			  AND v.project_id = $2
 			  AND v.deleted_at IS NULL
-			  AND v.team_memory_status = 'included'
-			  AND v.team_summary <> ''
+			  AND v.project_memory_status = 'included'
+			  AND v.project_summary <> ''
 			ORDER BY v.timestamp ASC
-		`, docID)
+		`, docID, projectID)
 		if err != nil {
-			s.logger.Warn("query remaining team doc rows failed", "doc_id", docID, "err", err)
+			s.logger.Warn("query remaining project doc rows failed", "bank_id", bankID, "doc_id", docID, "err", err)
 			return
 		}
 		defer rows.Close()
@@ -630,16 +618,16 @@ func (s *Service) RetractOrReindexDoc(ctx context.Context, bankID, docID string)
 			lines = append(lines, fmt.Sprintf("- [%s] %s", name, summary))
 		}
 		if len(lines) == 0 {
-			if err := s.client.DeleteDocument(ctx, TeamBankID, docID); err != nil {
-				s.logger.Warn("delete team hindsight doc failed", "doc_id", docID, "err", err)
+			if err := s.client.DeleteDocument(ctx, bankID, docID); err != nil {
+				s.logger.Warn("delete project hindsight doc failed", "bank_id", bankID, "doc_id", docID, "err", err)
 			}
 			return
 		}
-		_ = s.client.UpsertDocument(ctx, TeamBankID, DocumentItem{
+		_ = s.client.UpsertDocument(ctx, bankID, DocumentItem{
 			DocumentID: docID,
-			Content:    "工作动态汇总：\n" + strings.Join(lines, "\n"),
+			Content:    "工作动态：\n" + strings.Join(lines, "\n"),
 			Timestamp:  firstTS.UTC().Format(time.RFC3339),
-			Tags:       []string{"visibility:team", "author:" + authorID.String(), "source:" + sourceType},
+			Tags:       []string{"project:" + projectID, "author:" + authorID.String(), "source:" + sourceType},
 		})
 		return
 	}
@@ -647,7 +635,7 @@ func (s *Service) RetractOrReindexDoc(ctx context.Context, bankID, docID string)
 	// Personal bank re-index or delete
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, take_id, user_id, timestamp, source_type, app_name, app_bundle,
-		       raw_text, polished_text, corrected_text, personal_memory_status, team_memory_status
+		       raw_text, polished_text, corrected_text, personal_memory_status, project_id, project_memory_status
 		FROM voice_assets
 		WHERE personal_doc_id = $1
 		  AND deleted_at IS NULL
@@ -665,7 +653,7 @@ func (s *Service) RetractOrReindexDoc(ctx context.Context, bankID, docID string)
 		var r pendingAssetRow
 		if err := rows.Scan(
 			&r.ID, &r.TakeID, &r.UserID, &r.Timestamp, &r.SourceType, &r.AppName, &r.AppBundle,
-			&r.RawText, &r.PolishedText, &r.CorrectedText, &r.PersonalMemoryStatus, &r.TeamMemoryStatus,
+			&r.RawText, &r.PolishedText, &r.CorrectedText, &r.PersonalMemoryStatus, &r.ProjectID, &r.ProjectMemoryStatus,
 		); err == nil {
 			rem = append(rem, r)
 		}
@@ -684,42 +672,39 @@ func (s *Service) RetractOrReindexDoc(ctx context.Context, bankID, docID string)
 	})
 }
 
-// SyncItem idempotently synchronizes one collaboration item to its owner's personal bank
-// and (when shared via project or direct item share) to team_workspace with deterministic ACL tags.
+// SyncItem idempotently synchronizes one collaboration item to its owner's personal bank.
+// Project and direct-share banks for items are not written yet (ticket #9).
 func (s *Service) SyncItem(ctx context.Context, itemID string) error {
 	if !s.Enabled() || strings.TrimSpace(itemID) == "" {
 		return nil
 	}
 	var (
-		ownerID    uuid.UUID
-		ownerName  string
-		projectID  *string
-		projName   string
-		projVis    string
-		itemCode   string
-		itemVis    string
-		kind       string
-		state      string
-		title      string
-		bodyMD     string
-		quote      string
-		workBytes  []byte
-		updatedAt  time.Time
-		deletedAt  *time.Time
+		ownerID   uuid.UUID
+		ownerName string
+		projectID *string
+		projName  string
+		itemCode  string
+		kind      string
+		state     string
+		title     string
+		bodyMD    string
+		quote     string
+		workBytes []byte
+		updatedAt time.Time
+		deletedAt *time.Time
 	)
 	err := s.pool.QueryRow(ctx, `
-		SELECT i.owner_id, COALESCE(u.display_name, u.email), i.project_id, COALESCE(p.name, ''), COALESCE(p.visibility, ''),
-		       i.item_code, i.visibility, i.kind, i.state, i.title, i.body_md, i.quote, i.work_meta, i.updated_at, i.deleted_at
+		SELECT i.owner_id, COALESCE(u.display_name, u.email), i.project_id, COALESCE(p.name, ''),
+		       i.item_code, i.kind, i.state, i.title, i.body_md, i.quote, i.work_meta, i.updated_at, i.deleted_at
 		FROM items i
 		LEFT JOIN users u ON u.id = i.owner_id
 		LEFT JOIN projects p ON p.id = i.project_id
 		WHERE i.id = $1
 	`, itemID).Scan(
-		&ownerID, &ownerName, &projectID, &projName, &projVis,
-		&itemCode, &itemVis, &kind, &state, &title, &bodyMD, &quote, &workBytes, &updatedAt, &deletedAt,
+		&ownerID, &ownerName, &projectID, &projName,
+		&itemCode, &kind, &state, &title, &bodyMD, &quote, &workBytes, &updatedAt, &deletedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		_ = s.client.DeleteDocument(ctx, TeamBankID, "item_"+itemID)
 		return nil
 	}
 	if err != nil {
@@ -729,7 +714,6 @@ func (s *Service) SyncItem(ctx context.Context, itemID string) error {
 	docID := "item_" + itemID
 	if deletedAt != nil || state == "discarded" {
 		_ = s.client.DeleteDocument(ctx, UserBankID(ownerID), docID)
-		_ = s.client.DeleteDocument(ctx, TeamBankID, docID)
 		return nil
 	}
 
@@ -764,40 +748,17 @@ func (s *Service) SyncItem(ctx context.Context, itemID string) error {
 	}
 	content := strings.TrimSpace(sb.String())
 
-	// Personal bank always retains owner's items.
 	personalTags := []string{"source:item"}
 	if projectID != nil && *projectID != "" {
 		personalTags = append(personalTags, "project:"+*projectID)
 	}
-	if err := s.client.UpsertDocument(ctx, UserBankID(ownerID), DocumentItem{
+	return s.client.UpsertDocument(ctx, UserBankID(ownerID), DocumentItem{
 		DocumentID: docID,
 		Content:    content,
 		Timestamp:  updatedAt.UTC().Format(time.RFC3339),
 		Tags:       personalTags,
 		Metadata:   map[string]any{"item_id": itemID, "item_code": itemCode, "state": state},
-	}); err != nil {
-		return err
-	}
-
-	// Team bank retains only projects other members can see (public / invite-only) or explicitly shared items.
-	var teamTags []string
-	if projectID != nil && *projectID != "" && (projVis == "public" || projVis == "invite_only") {
-		teamTags = []string{"project:" + *projectID, "author:" + ownerID.String(), "source:item"}
-	} else if itemVis == "shared" {
-		teamTags = []string{"item:" + itemID, "author:" + ownerID.String(), "source:item"}
-	}
-	if len(teamTags) > 0 {
-		return s.client.UpsertDocument(ctx, TeamBankID, DocumentItem{
-			DocumentID: docID,
-			Content:    content,
-			Timestamp:  updatedAt.UTC().Format(time.RFC3339),
-			Tags:       teamTags,
-			Metadata:   map[string]any{"item_id": itemID, "item_code": itemCode, "state": state, "author_id": ownerID.String()},
-		})
-	}
-	// Item is private: ensure it does not linger in team_workspace.
-	_ = s.client.DeleteDocument(ctx, TeamBankID, docID)
-	return nil
+	})
 }
 
 // SyncProjectItems re-indexes every item belonging to projectID after project sharing changes.
@@ -825,43 +786,10 @@ func (s *Service) SyncProjectItems(ctx context.Context, projectID string) error 
 	return nil
 }
 
-// BackfillSharedItems idempotently indexes existing shared items into Hindsight on startup.
-func (s *Service) BackfillSharedItems(ctx context.Context) error {
-	if !s.Enabled() {
-		return nil
-	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT i.id
-		FROM items i
-		LEFT JOIN projects p ON p.id = i.project_id
-		WHERE i.deleted_at IS NULL AND i.state <> 'discarded'
-		  AND (i.visibility = 'shared' OR COALESCE(p.visibility, '') IN ('public', 'invite_only'))
-		ORDER BY i.updated_at DESC
-		LIMIT 500
-	`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err == nil {
-			ids = append(ids, id)
-		}
-	}
-	for _, id := range ids {
-		if err := s.SyncItem(ctx, id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // RecallParams holds arguments for ACL-enforced memory retrieval.
 type RecallParams struct {
 	Query     string `json:"query"`
-	Scope     string `json:"scope"` // "mine" | "team" | "all"
+	Scope     string `json:"scope"` // "mine" | "all"
 	ProjectID string `json:"project_id,omitempty"`
 	Member    string `json:"member,omitempty"`
 	StartDate string `json:"start_date,omitempty"`
@@ -881,15 +809,19 @@ type RecallResult struct {
 	Facts    []RecallFact `json:"facts"`
 }
 
-// RecallMemory queries personal and/or team Hindsight banks with strict two-level ACL enforcement.
+// RecallMemory queries the caller's Hindsight memory with ACL enforcement.
+// Project banks join "all" (and a "project" scope arrives) with ticket #9; there is no team scope.
 func (s *Service) RecallMemory(ctx context.Context, userID uuid.UUID, p RecallParams) (*RecallResult, error) {
 	query := strings.TrimSpace(p.Query)
 	if query == "" {
 		return nil, fmt.Errorf("query is required")
 	}
 	scope := strings.ToLower(strings.TrimSpace(p.Scope))
-	if scope != "mine" && scope != "team" && scope != "all" {
+	if scope == "" {
 		scope = "all"
+	}
+	if scope != "mine" && scope != "all" {
+		return nil, fmt.Errorf("scope must be mine or all")
 	}
 	mode := strings.ToLower(strings.TrimSpace(p.Mode))
 	if mode != "reflect" {
@@ -981,43 +913,6 @@ func (s *Service) RecallMemory(ctx context.Context, userID uuid.UUID, p RecallPa
 		}
 	}
 
-	// 2. Team bank query with strict ACL tag set
-	if scope == "team" || scope == "all" {
-		teamTags, err := s.buildTeamACLTags(ctx, userID, projectID)
-		if err != nil {
-			return nil, err
-		}
-		if mode == "reflect" {
-			resp, err := s.client.Reflect(ctx, TeamBankID, ReflectRequest{
-				Query:         query,
-				Tags:          teamTags,
-				TagsMatch:     "any_strict",
-				OccurredStart: startISO,
-				OccurredEnd:   endISO,
-			})
-			if err != nil {
-				return nil, err
-			}
-			if resp.Answer != "" {
-				answers = append(answers, "[团队记忆]\n"+resp.Answer)
-			}
-			allFacts = append(allFacts, filterFactsByMember(resp.BasedOn, memberUID)...)
-		} else {
-			resp, err := s.client.Recall(ctx, TeamBankID, RecallRequest{
-				Query:         query,
-				Tags:          teamTags,
-				TagsMatch:     "any_strict",
-				OccurredStart: startISO,
-				OccurredEnd:   endISO,
-				Limit:         limit,
-			})
-			if err != nil {
-				return nil, err
-			}
-			allFacts = append(allFacts, filterFactsByMember(resp.Results, memberUID)...)
-		}
-	}
-
 	// Deduplicate by (document_id, text) and enforce limit.
 	dedup := make([]RecallFact, 0, len(allFacts))
 	seen := make(map[string]struct{}, len(allFacts))
@@ -1046,56 +941,6 @@ func (s *Service) RecallMemory(ctx context.Context, userID uuid.UUID, p RecallPa
 		Answer: strings.Join(answers, "\n\n"),
 		Facts:  dedup,
 	}, nil
-}
-
-func (s *Service) buildTeamACLTags(ctx context.Context, userID uuid.UUID, projectID string) ([]string, error) {
-	if projectID != "" {
-		return []string{"project:" + projectID}, nil
-	}
-	tags := []string{"visibility:team"}
-	if s.collab != nil {
-		pids, err := s.collab.ListAccessibleProjectIDs(ctx, userID)
-		if err != nil {
-			return nil, err
-		}
-		for _, pid := range pids {
-			tags = append(tags, "project:"+pid)
-		}
-		iids, err := s.collab.ListDirectlySharedItemIDs(ctx, userID)
-		if err != nil {
-			return nil, err
-		}
-		for _, iid := range iids {
-			tags = append(tags, "item:"+iid)
-		}
-	}
-	return tags, nil
-}
-
-func filterFactsByMember(facts []RecallFact, memberUID *uuid.UUID) []RecallFact {
-	if memberUID == nil {
-		return facts
-	}
-	targetTag := "author:" + memberUID.String()
-	out := make([]RecallFact, 0, len(facts))
-	for _, f := range facts {
-		matched := false
-		for _, t := range f.Tags {
-			if t == targetTag {
-				matched = true
-				break
-			}
-		}
-		if !matched && f.Metadata != nil {
-			if aid, ok := f.Metadata["author_id"].(string); ok && aid == memberUID.String() {
-				matched = true
-			}
-		}
-		if matched {
-			out = append(out, f)
-		}
-	}
-	return out
 }
 
 func (s *Service) resolveMember(ctx context.Context, self uuid.UUID, member string) (uuid.UUID, error) {
@@ -1146,39 +991,7 @@ func (s *Service) fallbackRecallPG(ctx context.Context, userID uuid.UUID, query,
 			rows.Close()
 		}
 	}
-	if scope == "team" || scope == "all" {
-		args := []any{pattern, limit}
-		memberCond := ""
-		if memberUID != nil {
-			args = append(args, *memberUID)
-			memberCond = fmt.Sprintf(" AND v.user_id = $%d", len(args))
-		}
-		if projectID == "" {
-			rows, err := s.pool.Query(ctx, `
-				SELECT v.take_id, v.timestamp, v.team_summary, COALESCE(u.display_name, u.email)
-				FROM voice_assets v
-				LEFT JOIN users u ON u.id = v.user_id
-				WHERE v.deleted_at IS NULL AND v.team_memory_status = 'included'
-				  AND v.team_summary ILIKE $1`+memberCond+`
-				ORDER BY v.timestamp DESC LIMIT $2
-			`, args...)
-			if err == nil {
-				for rows.Next() {
-					var takeID, summary, author string
-					var ts time.Time
-					if rows.Scan(&takeID, &ts, &summary, &author) == nil && strings.TrimSpace(summary) != "" {
-						out = append(out, RecallFact{
-							DocumentID: "take_" + takeID,
-							Text:       fmt.Sprintf("[%s] %s", author, summary),
-							Type:       "team_summary",
-							OccurredAt: ts.UTC().Format(time.RFC3339),
-							Bank:       TeamBankID,
-						})
-					}
-				}
-				rows.Close()
-			}
-		}
+	if scope == "all" {
 		if s.collab != nil {
 			items, err := s.collab.ListItems(ctx, userID, collab.ListItemsQuery{
 				Scope:     "all",
@@ -1196,7 +1009,6 @@ func (s *Service) fallbackRecallPG(ctx context.Context, userID uuid.UUID, query,
 						Text:       fmt.Sprintf("[%s] %s: %s", it.ItemCode, it.Title, strings.TrimSpace(it.BodyMD)),
 						Type:       "item",
 						OccurredAt: it.UpdatedAt.UTC().Format(time.RFC3339),
-						Bank:       TeamBankID,
 					})
 				}
 			}
@@ -1216,7 +1028,7 @@ type SaveNoteParams struct {
 	Title     string `json:"title,omitempty"`
 }
 
-// SaveMemoryNote writes a curated note to either the caller's personal bank or a writable shared project in team_workspace.
+// SaveMemoryNote writes a curated note to either the caller's personal bank or the bank of a project they can write to.
 func (s *Service) SaveMemoryNote(ctx context.Context, userID uuid.UUID, p SaveNoteParams) (map[string]any, error) {
 	content := strings.TrimSpace(p.Content)
 	if content == "" {
@@ -1243,7 +1055,7 @@ func (s *Service) SaveMemoryNote(ctx context.Context, userID uuid.UUID, p SaveNo
 				return nil, collab.ErrForbidden
 			}
 		}
-		bankID = TeamBankID
+		bankID = ProjectBankID(projectID)
 		tags = []string{"project:" + projectID, "author:" + userID.String(), "source:note"}
 	}
 

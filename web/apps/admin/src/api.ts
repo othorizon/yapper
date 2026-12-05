@@ -145,9 +145,9 @@ export interface VoiceAssetRow {
   app_name?: string;
   app_bundle?: string;
   personal_memory_status?: string;
-  team_memory_status?: string;
-  team_exclude_reason?: string;
-  team_summary?: string;
+  project_id?: string | null;
+  project_memory_status?: string;
+  project_summary?: string;
 }
 
 export interface UsageLedgerRow {
@@ -179,7 +179,7 @@ export interface VoiceAssetQuery {
   user_id?: string;
   source_type?: string;
   personal_memory_status?: string;
-  team_memory_status?: string;
+  project_memory_status?: string;
   q?: string;
   from?: string;
   to?: string;

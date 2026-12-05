@@ -635,7 +635,6 @@ extension Dictation {
             DictationHistory.shared.append(entry, always: labKeep)
             if TeamAuthStore.currentCredentials() != nil {
                 let appDisplay = AppNames.name(for: bundle, running: app) ?? ""
-                let privacy = TeamMemoryStore.evaluateDictation(bundle: bundle, appName: appDisplay)
                 var finalizePayload: [String: Any] = [
                     "take_id": id,
                     "source_type": "dictation",
@@ -644,10 +643,8 @@ extension Dictation {
                     "duration_ms": Int((take.duration * 1000).rounded()),
                     "app_name": appDisplay,
                     "app_bundle": bundle ?? "",
-                    "team_eligible": privacy.eligible,
                     "timestamp": ISO8601DateFormatter().string(from: take.started),
                 ]
-                if let reason = privacy.reason, !reason.isEmpty { finalizePayload["exclude_reason"] = reason }
                 if let m = r.asrModel, !m.isEmpty { finalizePayload["asr_model"] = m }
                 if let m = r.model, !m.isEmpty { finalizePayload["polish_model"] = m }
                 Task.detached(priority: .utility) {

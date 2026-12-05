@@ -669,12 +669,18 @@ pub async fn dictation_words_sync(app: AppHandle) -> R<Value> {
     sync_words_impl(&app).await
 }
 
-/// Lists recent dictation apps (from local history + running apps) for the Excluded Apps picker in Settings.
+/// Lists recent dictation apps (from local history + running apps) for app pickers in Settings.
 #[tauri::command(async)]
 pub fn dictation_recent_apps() -> Value {
     let mut seen = std::collections::HashSet::<String>::new();
     let mut out = Vec::<Value>::new();
-    let platform = super::memory_prefs::current_platform();
+    let platform = if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
 
     for e in super::history::entries() {
         let bundle = e["bundle"].as_str().unwrap_or("").trim();

@@ -335,21 +335,11 @@ pub fn payload_with_meta(
     Some(v)
 }
 
-/// Attaches client privacy gating metadata (`team_eligible`, `team_exclude_reason`, `app_name`, `app_bundle`)
-/// to a Team Cloud polish payload so `polish_cloud.py` forwards them as `X-Blurt-*` headers.
-pub fn attach_privacy_meta(
-    v: &mut Value,
-    app_name: &str,
-    app_bundle: &str,
-    team_eligible: bool,
-    exclude_reason: Option<&str>,
-) {
+/// Attaches the take's front app (`app_name`, `app_bundle`) to a Team Cloud polish payload
+/// so `polish_cloud.py` forwards them as `X-Blurt-App-*` headers.
+pub fn attach_app_meta(v: &mut Value, app_name: &str, app_bundle: &str) {
     if v["provider"] != json!("team") {
         return;
-    }
-    v["team_eligible"] = json!(team_eligible);
-    if let Some(r) = exclude_reason.map(str::trim).filter(|s| !s.is_empty()) {
-        v["team_exclude_reason"] = json!(r);
     }
     if !app_name.trim().is_empty() {
         v["app_name"] = json!(app_name.trim());

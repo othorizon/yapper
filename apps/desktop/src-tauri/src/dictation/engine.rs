@@ -2833,7 +2833,6 @@ pub(super) fn recognise_with(
 ) -> Result<String, String> {
     // Team Cloud mode: call the Team Server ASR proxy directly in Rust (no uv / Python / local model loading).
     if super::cloud::team_managed() {
-        let (eligible, reason) = super::memory_prefs::evaluate_dictation(&field.app_bundle, &field.app);
         let ctx = super::team_asr::Context {
             before: field.before.clone(),
             hint: field.hint.clone(),
@@ -2841,8 +2840,6 @@ pub(super) fn recognise_with(
             app_bundle: field.app_bundle.clone(),
             prior: prior.to_string(),
             take_id: None,
-            team_eligible: Some(eligible),
-            team_exclude_reason: reason.map(String::from),
         };
         return super::team_asr::transcribe(wav, purpose, &ctx, give_up);
     }
@@ -3235,7 +3232,6 @@ fn deliver(app: &AppHandle, d: Done) -> Delivered {
     if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
         let app_bundle = into.map(|f| f.exe.clone()).unwrap_or_default();
         let app_name = into.and_then(ins::app_name).unwrap_or_else(|| apps::stem(&app_bundle));
-        let (eligible, reason) = super::memory_prefs::evaluate_dictation(&app_bundle, &app_name);
         let finalize_payload = json!({
             "take_id": d.id,
             "source_type": "dictation",
@@ -3244,8 +3240,6 @@ fn deliver(app: &AppHandle, d: Done) -> Delivered {
             "duration_ms": (d.duration * 1000.0).round() as i64,
             "app_name": app_name,
             "app_bundle": app_bundle,
-            "team_eligible": eligible,
-            "exclude_reason": reason.unwrap_or(""),
             "timestamp": d.wall.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         });
         tauri::async_runtime::spawn(async move {
@@ -3869,8 +3863,7 @@ fn polish_full_with(
                 let mut c = super::cloud::payload_with_meta("polish", take_id, source_type, Some(stage))?;
                 let app_bundle = app.unwrap_or("");
                 let app_name = app.map(apps::stem).unwrap_or_default();
-                let (eligible, reason) = super::memory_prefs::evaluate_dictation(app_bundle, &app_name);
-                super::cloud::attach_privacy_meta(&mut c, &app_name, app_bundle, eligible, reason);
+                super::cloud::attach_app_meta(&mut c, &app_name, app_bundle);
                 let mut req = if structure {
                     json!({"cmd": "structure", "text": raw, "timeout": budget * 2.0, "vocab": vocab(), "context": ctx, "cloud": c, "local_fallback": false})
                 } else {

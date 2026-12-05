@@ -394,25 +394,6 @@ final class DictationHistoryModel: ObservableObject {
         failedDeleteBatch = nil
     }
 
-    func setTeamVisibility(_ e: DictationEntry, eligible: Bool) {
-        Task { [weak self] in
-            let ok = await TeamMemoryStore.shared.setTeamVisibility(takeID: e.id, eligible: eligible)
-            if ok {
-                self?.reload()
-            }
-        }
-    }
-
-    func excludeApp(_ e: DictationEntry) {
-        let appName = AppNames.display(name: e.app, bundle: e.bundle) ?? e.app ?? ""
-        let appID = e.bundle ?? appName
-        guard !appID.isEmpty else { return }
-        Task { [weak self] in
-            _ = await TeamMemoryStore.shared.excludeApp(id: appID, name: appName)
-            self?.reload()
-        }
-    }
-
     func hasPlayableAudio(_ e: DictationEntry) -> Bool {
         if let a = e.audio, FileManager.default.fileExists(atPath: DictationHistory.shared.resolve(a).path) {
             return true
@@ -478,15 +459,6 @@ final class DictationHistoryModel: ObservableObject {
                     self.error = error.localizedDescription
                 }
             }
-        }
-    }
-
-    static func teamStatusText(_ status: String?) -> String? {
-        switch status {
-        case "included": return T("main.dictation.team_status.included")
-        case "pending", "processing": return T("main.dictation.team_status.pending")
-        case "excluded", "filtered_non_work": return T("main.dictation.team_status.excluded")
-        default: return nil
         }
     }
 
@@ -829,7 +801,6 @@ final class DictationPage {
         DictationModels.shared.loadIfNeeded()          // the models' names in the detail
         if TeamMemoryStore.shared.isSignedIn {
             Task { @MainActor [weak self] in
-                await TeamMemoryStore.shared.refreshPrefs()
                 await TeamMemoryStore.shared.syncCloudHistory()
                 await TeamMemoryStore.shared.syncVocab()
                 self?.model.reload()
@@ -1534,19 +1505,6 @@ struct DictationEntryMenu: View {
                 NSWorkspace.shared.activateFileViewerSelecting([DictationHistory.shared.resolve(a)])
             }
         }
-        if TeamMemoryStore.shared.isSignedIn {
-            Divider()
-            if e.teamMemoryStatus == "included" {
-                Button(T("main.dictation.team.remove")) { m.setTeamVisibility(e, eligible: false) }
-            } else if e.teamMemoryStatus == "pending" || e.teamMemoryStatus == "processing" || e.teamMemoryStatus == nil {
-                Button(T("main.dictation.team.make_private")) { m.setTeamVisibility(e, eligible: false) }
-            } else if (e.teamMemoryStatus == "excluded" || e.teamMemoryStatus == "filtered_non_work") && e.teamExcludeReason != "pre_feature" {
-                Button(T("main.dictation.team.share")) { m.setTeamVisibility(e, eligible: true) }
-            }
-            if let appLabel = AppNames.display(name: e.app, bundle: e.bundle) ?? e.app, !appLabel.isEmpty {
-                Button(T("main.dictation.team.exclude_app", appLabel)) { m.excludeApp(e) }
-            }
-        }
         Button(T("main.dictation.settings")) { m.openSettings() }
         Divider()
         Button(T("dictation.history.delete"), role: .destructive) { m.delete([e], undo: undo) }
@@ -2030,26 +1988,10 @@ struct DictationDetailView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 10)
                 }
-                if TeamMemoryStore.shared.isSignedIn, !editing,
-                   let statusText = DictationHistoryModel.teamStatusText(e.teamMemoryStatus) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            Text(statusText)
-                                .font(.system(size: 11, weight: .medium))
-                                .padding(.horizontal, 8).padding(.vertical, 2)
-                                .background(Capsule().fill(e.teamMemoryStatus == "included" ? Color.brandTint : Color.primary.opacity(0.06)))
-                                .foregroundStyle(e.teamMemoryStatus == "included" ? Color.brandInk : Color.secondary)
-                            if e.fromCloud {
-                                Text(T("main.dictation.from_cloud"))
-                                    .font(.system(size: 11)).foregroundStyle(.secondary)
-                            }
-                        }
-                        if let sum = e.teamSummary, !sum.isEmpty {
-                            Text(sum).font(.system(size: 12)).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .padding(.top, 12)
+                if TeamMemoryStore.shared.isSignedIn, !editing, e.fromCloud {
+                    Text(T("main.dictation.from_cloud"))
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .padding(.top, 12)
                 }
                 if !editing {
                     actions(e).padding(.top, 22)

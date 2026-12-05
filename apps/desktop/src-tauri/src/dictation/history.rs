@@ -171,9 +171,9 @@ pub fn merge_local_and_cloud(local: Vec<Value>, cloud: &std::collections::HashMa
             "corrected": corrected,
             "from_cloud": true,
             "cloud_has_audio": !c["audio_path"].as_str().unwrap_or("").is_empty(),
-            "team_memory_status": c["team_memory_status"].as_str().unwrap_or("pending"),
-            "team_exclude_reason": c["team_exclude_reason"].as_str().unwrap_or(""),
-            "team_summary": c["team_summary"].as_str().unwrap_or(""),
+            "project_id": c["project_id"].clone(),
+            "project_memory_status": c["project_memory_status"].as_str().unwrap_or("unassigned"),
+            "project_summary": c["project_summary"].as_str().unwrap_or(""),
         });
         if entry["corrected"].is_null() {
             entry.as_object_mut().unwrap().remove("corrected");
@@ -193,16 +193,14 @@ pub fn merge_local_and_cloud(local: Vec<Value>, cloud: &std::collections::HashMa
 
 fn overlay_cloud_fields(local: &mut Value, cloud: &Value) {
     if let Some(obj) = local.as_object_mut() {
-        if let Some(st) = cloud["team_memory_status"].as_str().filter(|s| !s.is_empty()) {
-            obj.insert("team_memory_status".into(), json!(st));
+        obj.insert("project_id".into(), cloud["project_id"].clone());
+        if let Some(st) = cloud["project_memory_status"].as_str().filter(|s| !s.is_empty()) {
+            obj.insert("project_memory_status".into(), json!(st));
         }
-        if let Some(r) = cloud["team_exclude_reason"].as_str().filter(|s| !s.is_empty()) {
-            obj.insert("team_exclude_reason".into(), json!(r));
-        }
-        if let Some(sum) = cloud["team_summary"].as_str().filter(|s| !s.is_empty()) {
-            obj.insert("team_summary".into(), json!(sum));
+        if let Some(sum) = cloud["project_summary"].as_str().filter(|s| !s.is_empty()) {
+            obj.insert("project_summary".into(), json!(sum));
         } else {
-            obj.remove("team_summary");
+            obj.remove("project_summary");
         }
         if !cloud["audio_path"].as_str().unwrap_or("").is_empty() {
             obj.insert("cloud_has_audio".into(), json!(true));
@@ -503,21 +501,6 @@ pub async fn dictation_history_commit_delete(app: AppHandle, ids: Vec<String>) -
 
     changed(&app);
     Ok(json!({ "ok": true, "deleted": ids.len() }))
-}
-
-/// Updates single-entry team memory visibility (`PATCH /api/v1/assets/voice/{take_id}`) and refreshes local cache.
-#[tauri::command]
-pub async fn dictation_history_set_team_visibility(app: AppHandle, take_id: String, team_eligible: bool) -> R<Value> {
-    let resp = crate::team_cloud::voice_asset_set_visibility(&take_id, team_eligible)
-        .await
-        .map_err(|e| e.message)?;
-    if let Some(asset) = resp.get("asset") {
-        let mut cache = load_cloud_cache();
-        cache.insert(take_id.clone(), asset.clone());
-        save_cloud_cache(&cache);
-    }
-    changed(&app);
-    Ok(resp)
 }
 
 /// Fetches a short-lived presigned playback URL for a cloud-archived dictation WAV.
