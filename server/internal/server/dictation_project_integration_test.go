@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -243,7 +242,6 @@ func TestDictationLandsInTheCurrentProjectOnlyWithWriteAccess(t *testing.T) {
 		t.Fatalf("edit finalize failed: %d", code)
 	}
 	wantLanding(t, e.dictations(bob)["take-writable"], writable, "Gateway", "pending")
-	_ = fmt.Sprintf
 }
 
 // waitForDictation polls who's history until takeID shows up (proxy archival is async).
@@ -399,5 +397,57 @@ func TestProjectDictationsReachProjectMemoryOnlyAsFilteredWorkContent(t *testing
 	}
 	if !sawGatewayTag || !sawUnassignedTag {
 		t.Fatalf("personal episodes should carry project:<pid> / project:unassigned tags, got %v", personal)
+	}
+}
+
+// TestWideningAProjectCountsItsDictations: the "N entries will be visible to
+// more people" count includes dictations whose work content readers can see,
+// not the ones the filter left out.
+func TestWideningAProjectCountsItsDictations(t *testing.T) {
+	e := newDictationEnv(t)
+	owner := e.login("owner@company.com", "Owner")
+	pid := e.createProject(owner, map[string]any{"name": "Solo", "visibility": "private"})["id"].(string)
+	now := time.Now().UTC().Add(-time.Hour)
+	e.finalize(owner, "solo-work", "PROJ-21 排查完毕", pid, now)
+	e.finalize(owner, "solo-chat", "周末去爬山", pid, now.Add(time.Minute))
+	e.processEpisodes()
+	e.finalize(owner, "solo-pending", "PROJ-22 开始做", pid, now.Add(2*time.Minute))
+	e.finalize(owner, "solo-elsewhere", "PROJ-23", nil, now.Add(3*time.Minute))
+	if _, id := e.createItem(owner, pid, "an item"); id == "" {
+		t.Fatalf("create item failed")
+	}
+
+	code, resp := e.do("PATCH", "/api/v1/projects/"+pid, owner.token, map[string]any{"visibility": "public"})
+	if code != 409 || resp["code"] != "confirm_required" {
+		t.Fatalf("widen without confirm: want 409 confirm_required, got %d %v", code, resp)
+	}
+	if resp["affected"] != float64(3) {
+		t.Fatalf("affected = %v, want 3 (the item, the included and the pending dictation)", resp["affected"])
+	}
+}
+
+// TestProjectDictationTextAndAudioStayTheSpeakers: filing a take into a public
+// project shares only its filtered work content; the project owner sees neither
+// the take in their history nor its audio.
+func TestProjectDictationTextAndAudioStayTheSpeakers(t *testing.T) {
+	e := newDictationEnv(t)
+	owner := e.login("owner@company.com", "Owner")
+	bob := e.login("bob@company.com", "Bob")
+	pid := e.createProject(owner, map[string]any{"name": "Everyone", "visibility": "public"})["id"].(string)
+	code, resp := e.do("POST", "/api/v1/assets/voice/finalize", bob.token, map[string]any{
+		"take_id": "bob-audio", "raw_text": "PROJ-31 复现了", "project_id": pid,
+		"audio_path": "users/" + bob.id + "/asr-audio/2026/12/05/bob-audio.wav",
+	})
+	if code != 200 {
+		t.Fatalf("finalize failed: %d %v", code, resp)
+	}
+	if code, _ := e.do("GET", "/api/v1/assets/voice/bob-audio/audio-url", bob.token, nil); code != 200 {
+		t.Fatalf("the speaker should get their audio, got %d", code)
+	}
+	if code, _ := e.do("GET", "/api/v1/assets/voice/bob-audio/audio-url", owner.token, nil); code == 200 {
+		t.Fatalf("the project owner must not get a member's audio")
+	}
+	if _, ok := e.dictations(owner)["bob-audio"]; ok {
+		t.Fatalf("the project owner must not see a member's dictation in their history")
 	}
 }
