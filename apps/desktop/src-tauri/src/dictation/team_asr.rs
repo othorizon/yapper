@@ -281,7 +281,7 @@ pub(super) fn token_error_code(err: &str) -> &'static str {
     "server"
 }
 
-async fn post_chunk_once(
+async fn post_chunk(
     wav_bytes: &[u8],
     language: Option<&str>,
     context: &str,
@@ -289,6 +289,7 @@ async fn post_chunk_once(
     source_type: &str,
     privacy: &Context,
 ) -> Result<String, String> {
+    let t0 = Instant::now();
     let mut creds = team_auth::ensure_access_token().await.map_err(|e| {
         app_log::error("team-asr", &format!("token unavailable: {e}"));
         token_error_code(&e).to_string()
@@ -323,6 +324,7 @@ async fn post_chunk_once(
         let mut req = team_auth::http_client()
             .post(&url)
             .bearer_auth(&creds.1)
+            .header("X-Blurt-ASR-Echo-Retry", "server")
             .header("X-Blurt-Source-Type", source_type)
             .json(&payload);
         if let Some(tid) = take_id.filter(|t| !t.is_empty()) {
@@ -348,6 +350,7 @@ async fn post_chunk_once(
                 return Err(if e.is_timeout() { "timeout" } else { "network" }.into());
             }
         };
+        let retried = resp.headers().get("X-Blurt-ASR-Context-Retried").is_some_and(|v| v == "1");
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         let code = status_to_code(status.as_u16(), &body);
@@ -372,41 +375,27 @@ async fn post_chunk_once(
             app_log::error("team-asr", &format!("invalid JSON response: {e}"));
             "bad_response".to_string()
         })?;
-        return extract_transcript(&parsed);
+        let mut text = extract_transcript(&parsed)?;
+        // Older servers return the unverified echo. Don't insert it or submit a second billable request.
+        if !retried && !ctx_trimmed.is_empty() && text == ctx_trimmed {
+            text.clear();
+        }
+        if text.is_empty() {
+            let pcm_ms = (wav_pcm_bytes(wav_bytes) as u64 * 1000) / (SR as u64 * 2);
+            app_log::info(
+                "team-asr",
+                &format!(
+                    "empty transcript: take_id={} source={} pcm_ms={} wav_bytes={} elapsed_ms={}",
+                    take_id.unwrap_or("<none>"),
+                    source_type,
+                    pcm_ms,
+                    wav_bytes.len(),
+                    t0.elapsed().as_millis()
+                ),
+            );
+        }
+        return Ok(text);
     }
-}
-
-async fn post_chunk(
-    wav_bytes: &[u8],
-    language: Option<&str>,
-    context: &str,
-    take_id: Option<&str>,
-    source_type: &str,
-    privacy: &Context,
-) -> Result<String, String> {
-    let t0 = Instant::now();
-    let mut text = post_chunk_once(wav_bytes, language, context, take_id, source_type, privacy).await?;
-    let ctx_trimmed = context.trim();
-    if !ctx_trimmed.is_empty() && text == ctx_trimmed {
-        // Mirror transcribe.py: if the model echoed the system context verbatim, retry once without context
-        // instead of discarding legitimate speech that happened to match a short app name or prompt.
-        text = post_chunk_once(wav_bytes, language, "", take_id, source_type, privacy).await?;
-    }
-    if text.is_empty() {
-        let pcm_ms = (wav_pcm_bytes(wav_bytes) as u64 * 1000) / (SR as u64 * 2);
-        app_log::info(
-            "team-asr",
-            &format!(
-                "empty transcript: take_id={} source={} pcm_ms={} wav_bytes={} elapsed_ms={}",
-                take_id.unwrap_or("<none>"),
-                source_type,
-                pcm_ms,
-                wav_bytes.len(),
-                t0.elapsed().as_millis()
-            ),
-        );
-    }
-    Ok(text)
 }
 
 /// Transcribe `wav` synchronously via the Team Server ASR proxy, polling `give_up` so Esc cancels immediately.

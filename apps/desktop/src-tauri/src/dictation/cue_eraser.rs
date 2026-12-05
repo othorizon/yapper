@@ -92,7 +92,7 @@ impl CueEraser {
         if self.held.len() < (self.search_seconds * self.sample_rate) as usize + self.cue.len() + self.tail() {
             return vec![];
         }
-        self.release()
+        self.release(false)
     }
 
     /// The take ends while samples are held: they go out now, cue taken out if it is in them.
@@ -100,7 +100,7 @@ impl CueEraser {
         if !self.holding {
             return vec![];
         }
-        self.release()
+        self.release(true)
     }
 
     fn pre(&self) -> usize {
@@ -112,34 +112,40 @@ impl CueEraser {
         (0.04 * self.sample_rate) as usize
     }
 
-    fn release(&mut self) -> Vec<f32> {
+    fn release(&mut self, stopped: bool) -> Vec<f32> {
         self.holding = false;
         let mut y = std::mem::take(&mut self.held);
-        if let Some(r) = self.erase(&mut y) {
-            self.result = Some(r);
+        self.result = self.erase(&mut y, self.cue.len());
+        if stopped && self.result.is_none() {
+            // Key-up can split the cue itself. Match an 80 ms prefix at the tail
+            // of this take and subtract only the part actually recorded.
+            let prefix = (0.08 * self.sample_rate) as usize;
+            if prefix > 0 && prefix < self.cue.len() {
+                self.result = self.erase(&mut y, prefix);
+            }
         }
         y
     }
 
     /// Finds the cue in `y` and takes it out in place.
-    fn erase(&self, y: &mut [f32]) -> Option<CueResult> {
+    fn erase(&self, y: &mut [f32], match_len: usize) -> Option<CueResult> {
         let cue = &self.cue;
         let n = cue.len();
-        if y.len() <= n {
+        let prefix = &cue[..match_len];
+        let last = ((self.search_seconds * self.sample_rate) as usize).min(y.len().checked_sub(match_len)?);
+        let first = if match_len < n { y.len().saturating_sub(n) } else { 0 };
+        if first > last {
             return None;
         }
-        let lags = ((self.search_seconds * self.sample_rate) as usize).min(y.len() - n);
-        if lags == 0 {
-            return None;
-        }
-        // normalized cross-correlation: <y[k..k+n], cue> / (|y[k..k+n]| |cue|)
-        let corr: Vec<f32> = (0..=lags).map(|k| dot(&y[k..k + n], cue)).collect();
-        let cue_norm = cue.iter().map(|v| v * v).sum::<f32>().sqrt();
-        let mut energy: f32 = y[..n].iter().map(|v| v * v).sum();
+        // normalized cross-correlation: <window, prefix> / (|window| |prefix|)
+        let corr: Vec<f32> = (first..=last).map(|k| dot(&y[k..k + match_len], prefix)).collect();
+        let cue_norm = prefix.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let window = &y[first..];
+        let mut energy: f32 = window[..match_len].iter().map(|v| v * v).sum();
         let (mut best, mut best_match) = (0usize, -1f32);
-        for k in 0..=lags {
+        for k in 0..corr.len() {
             if k > 0 {
-                energy += y[k + n - 1] * y[k + n - 1] - y[k - 1] * y[k - 1];
+                energy += window[k + match_len - 1] * window[k + match_len - 1] - window[k - 1] * window[k - 1];
             }
             let m = corr[k] / (energy.max(1e-12).sqrt() * cue_norm);
             if m > best_match {
@@ -158,6 +164,7 @@ impl CueEraser {
             return None;
         }
 
+        let best = first + best;
         let a = best.saturating_sub(self.pre());
         let b = (best + n + self.tail()).min(y.len());
         let cue_end = (best + n).min(y.len());
@@ -519,6 +526,27 @@ mod tests {
         let _ = run(&mut e, &y, 320);
         let r = e.result().expect("found");
         assert!(r.offset.abs_diff(3300) <= 2 && r.muted && r.after_db < r.before_db - 25.0, "{r:?}");
+    }
+
+    #[test]
+    fn start_cue_alone_is_not_a_cloud_take() {
+        use crate::dictation::segmenter::DictationSegmenter;
+
+        let cue = clip_from_wav(include_bytes!("../../sounds/start.wav"), 16000).unwrap();
+        let mut recording = vec![0.0; 32000];
+        for (sample, c) in recording[3200..].iter_mut().zip(&cue) {
+            *sample = 0.25 * c;
+        }
+        // Also release while only the first 140 ms of the 200 ms cue has arrived.
+        for end in [32000, 3200 + 2240] {
+            let mut eraser = CueEraser::new(cue.clone(), RATE);
+            eraser.arm();
+            let cleaned = run(&mut eraser, &recording[..end], 320);
+            assert!(eraser.result().is_some());
+            let mut segmenter = DictationSegmenter::new(RATE);
+            segmenter.feed(&cleaned);
+            assert!(!segmenter.cloud_worth_sending(segmenter.piece_has_speech()));
+        }
     }
 
     #[test]

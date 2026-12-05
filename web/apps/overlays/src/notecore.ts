@@ -156,6 +156,12 @@ export function editApply(
   return { typed: edited, said: currentSaid };
 }
 
+/** Saving asks the recorder to check the final audio, even if its speech event hasn't reached the page. */
+export function snapVoice(recording: boolean, kept: boolean, typedOver: boolean): 'keep' | 'drop' | 'none' {
+  if (!recording && !kept) return 'none';
+  return typedOver ? 'drop' : 'keep';
+}
+
 /** NoteEdit.apply for the words taken with Tab (openedTyped nil, fieldHoldsSaid, not retaken). */
 export function takenNote(words: string, currentSaid: string | null, field: string): { typed: string | null; said: string | null } {
   const edited = clean(field);

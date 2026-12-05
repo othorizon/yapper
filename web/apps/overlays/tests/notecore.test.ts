@@ -17,6 +17,7 @@ import {
   placeChoices,
   shapePoints,
   snapTool,
+  snapVoice,
   takenNote,
   type KeyState,
 } from '../src/notecore';
@@ -29,6 +30,13 @@ const st = (o: Partial<KeyState> = {}): KeyState => ({
   picking: false,
   pickingKind: false,
   ...o,
+});
+
+it('asks the recorder to check a saved short note before any live words arrive', () => {
+  expect(snapVoice(true, false, false)).toBe('keep');
+  expect(snapVoice(true, false, true)).toBe('drop');
+  expect(snapVoice(false, true, false)).toBe('keep');
+  expect(snapVoice(false, false, false)).toBe('none');
 });
 
 describe('NoteKeys', () => {

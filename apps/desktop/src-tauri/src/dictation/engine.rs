@@ -296,7 +296,7 @@ struct Take {
     /// the segmenter heard speech in it (a cloud take with none isn't sent)
     spoke: bool,
     /// Volcengine: the take's audio streams to the speech server while it is said (`stream_take`)
-    stream: Option<Sender<StreamMsg>>,
+    stream: Option<TakeStream>,
     /// the loudest frame (mic.rs level) and how many frames: "No sound from <mic>"
     peak: f32,
     frames: usize,
@@ -979,7 +979,7 @@ impl Engine {
                 Ok(Msg::Context(n, c)) => {
                     if let Some(t) = self.take.as_mut().filter(|t| t.n == n) {
                         if let Some(s) = &t.stream {
-                            let _ = s.send(StreamMsg::Header(c.as_ref().map(Context::asr_before).unwrap_or_default()));
+                            let _ = s.tx.send(StreamMsg::Header(c.as_ref().map(Context::asr_before).unwrap_or_default()));
                         }
                         t.context = c;
                     } else if let Some(t) = self.flight.iter_mut().find(|t| t.n == n) {
@@ -1432,12 +1432,11 @@ impl Engine {
                 (super::flow::speech_models::selected_cloud(v), super::flow::speech_models::streams(v), v["selected"].as_str().map(String::from))
             })
         };
-        // Volcengine hears the take while it is said: the pre-roll goes now, the field's text when it is read
+        // Hold the pre-roll until the take qualifies, then stream from the beginning.
         let stream = streams.then(|| {
             let (tx, rx) = channel::<StreamMsg>();
-            if !audio.is_empty() {
-                let _ = tx.send(StreamMsg::Pcm(audio.clone()));
-            }
+            let mut stream = TakeStream { tx, sent: 0 };
+            stream.audio(&audio, seg.cloud_worth_sending(spoke));
             let raw_cfg = settings::read_config();
             let dict_cfg = cfg();
             let language = raw_cfg
@@ -1448,7 +1447,7 @@ impl Engine {
                 .to_string();
             stream_take(self.app.clone(), self.tx.clone(), n, rx, json!({"model_id": model, "language": language,
                 "vocab": true, "app": front.as_ref().map(display_name).unwrap_or_default(), "purpose": "dictation"}));
-            tx
+            stream
         });
         let name = front.as_ref().map(display_name).unwrap_or_default();
         self.remind_remembered(&stem, &name, base, translate);
@@ -1585,12 +1584,12 @@ impl Engine {
         if f.is_empty() {
             return;
         }
-        if let Some(s) = &t.stream {
-            let _ = s.send(StreamMsg::Pcm(f.to_vec()));
-        }
         t.audio.extend_from_slice(f);
         let cuts = t.seg.feed(f);
         t.spoke |= t.seg.piece_has_speech();
+        if let Some(s) = &mut t.stream {
+            s.audio(&t.audio, t.seg.cloud_worth_sending(t.spoke));
+        }
         let mut jobs: Vec<(Slot, usize, usize, usize)> = vec![];
         // a cloud model hears the whole take at key-up: no pieces (the segmenter still tells speech from quiet)
         for c in cuts.into_iter().filter(|_| !t.cloud) {
@@ -1674,8 +1673,7 @@ impl Engine {
         let last_piece = end > start + SR / 5 && !t.cloud;
         // a cloud model: the whole recording, once, at key-up (with the field's text before the cursor); never gate
         // on `t.spoke` alone (the segmenter can miss speech starting right after warmup, short words, or soft voices)
-        let total_frames = t.frames.max(t.audio.len() / mic::FRAME);
-        let worth_cloud = nothing_heard::cloud_worth_sending(t.audio.len(), SR, t.spoke, t.peak, total_frames);
+        let worth_cloud = t.seg.cloud_worth_sending(t.spoke);
         let whole = t.cloud && worth_cloud;
         let streamed = t.stream.is_some();
         if whole || streamed {
@@ -1683,7 +1681,7 @@ impl Engine {
         }
         // the stream's end: its answer comes as the take's whole
         if let Some(s) = t.stream.take() {
-            let _ = s.send(if worth_cloud { StreamMsg::End } else { StreamMsg::Drop });
+            let _ = s.tx.send(if worth_cloud { StreamMsg::End } else { StreamMsg::Drop });
             if !worth_cloud {
                 t.whole = None;
             }
@@ -2630,6 +2628,34 @@ pub(super) fn after_hard_cut(hard: &[bool], texts: &[Option<String>], i: usize, 
     }
 }
 
+struct TakeStream {
+    tx: Sender<StreamMsg>,
+    sent: usize,
+}
+
+impl TakeStream {
+    /// Send the buffered beginning once the gate opens, then only new samples.
+    fn audio(&mut self, audio: &[f32], ready: bool) {
+        if ready && self.sent < audio.len() {
+            let _ = self.tx.send(StreamMsg::Pcm(audio[self.sent..].to_vec()));
+            self.sent = audio.len();
+        }
+    }
+}
+
+#[test]
+fn stream_keeps_the_preroll_until_speech_then_sends_each_sample_once() {
+    let (tx, rx) = channel();
+    let mut stream = TakeStream { tx, sent: 0 };
+    stream.audio(&[0.0, 0.1], false);
+    assert!(rx.try_recv().is_err());
+    stream.audio(&[0.0, 0.1, 0.2], true);
+    stream.audio(&[0.0, 0.1, 0.2, 0.3], true);
+    assert!(matches!(rx.try_recv(), Ok(StreamMsg::Pcm(x)) if x == [0.0, 0.1, 0.2]));
+    assert!(matches!(rx.try_recv(), Ok(StreamMsg::Pcm(x)) if x == [0.3]));
+    assert!(rx.try_recv().is_err());
+}
+
 /// What a take's stream thread gets.
 enum StreamMsg {
     /// the field's text before the cursor: the stream's header goes now (or after 0.4 s without one)
@@ -2650,14 +2676,20 @@ fn stream_take(app: AppHandle, back: Sender<Msg>, n: u64, rx: Receiver<StreamMsg
         let t0 = Instant::now();
         // the header waits a moment for the field's text (read at the start, in parallel)
         let mut ended: Option<bool> = None;
-        loop {
-            let left = Duration::from_millis(400).saturating_sub(t0.elapsed());
-            match rx.recv_timeout(left) {
+        let mut got_header = false;
+        while pending.is_empty() || !got_header {
+            let event = if pending.is_empty() {
+                // No audio is put on the channel until the cleaned take qualifies.
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                rx.recv_timeout(Duration::from_millis(400).saturating_sub(t0.elapsed()))
+            };
+            match event {
                 Ok(StreamMsg::Header(b)) => {
                     if !b.is_empty() {
                         header["before"] = json!(b);
                     }
-                    break;
+                    got_header = true;
                 }
                 Ok(StreamMsg::Pcm(x)) => pending.extend(x),
                 Ok(StreamMsg::End) => {

@@ -150,9 +150,13 @@ func TestEndToEndTeamServer(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch model {
 		case "qwen3-asr-flash":
+			transcript := "嗯 我们 明天 下午 三点 开会"
+			if strings.Contains(string(raw), "context-echo-test") {
+				transcript = "context-echo-test"
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"choices": []map[string]any{
-					{"message": map[string]any{"content": "嗯 我们 明天 下午 三点 开会"}},
+					{"message": map[string]any{"content": transcript}},
 				},
 				"usage": map[string]any{"seconds": 2.4},
 			})
@@ -289,10 +293,11 @@ func TestEndToEndTeamServer(t *testing.T) {
 	resp, asrOut := doJSON("POST", "/api/v1/proxy/asr/chat/completions", bobJWT, map[string]any{
 		"model": "qwen3-asr-flash",
 		"messages": []map[string]any{
+			{"role": "system", "content": []map[string]any{{"type": "text", "text": "context-echo-test"}}},
 			{"role": "user", "content": []map[string]any{{"type": "input_audio", "input_audio": map[string]string{"data": wavB64}}}},
 		},
-	}, map[string]string{"X-Blurt-Take-Id": takeID, "X-Blurt-Source-Type": "dictation"})
-	if resp.StatusCode != 200 {
+	}, map[string]string{"X-Blurt-Take-Id": takeID, "X-Blurt-Source-Type": "dictation", "X-Blurt-ASR-Echo-Retry": "server"})
+	if resp.StatusCode != 200 || resp.Header.Get("X-Blurt-ASR-Context-Retried") != "1" {
 		t.Fatalf("ASR proxy failed: %d %v", resp.StatusCode, asrOut)
 	}
 
@@ -322,6 +327,13 @@ func TestEndToEndTeamServer(t *testing.T) {
 	}
 	if foundAsset == nil {
 		t.Fatal("expected voice_assets row with audio_path, raw_text, and polished_text")
+	}
+	if foundAsset["raw_text"] != "嗯 我们 明天 下午 三点 开会" || foundAsset["duration_ms"] != float64(2000) {
+		t.Fatalf("expected only final words and one WAV duration, got %v", foundAsset)
+	}
+	var charges, seconds int
+	if err := pool.QueryRow(ctx, "SELECT count(*), sum(asr_seconds) FROM usage_ledger WHERE take_id=$1 AND job_type='asr'", takeID).Scan(&charges, &seconds); err != nil || charges != 1 || seconds != 3 {
+		t.Fatalf("expected one charge for 2.4 upstream seconds, got %d charges, %d seconds, %v", charges, seconds, err)
 	}
 	audioPath := foundAsset["audio_path"].(string)
 	if !strings.HasPrefix(audioPath, "users/"+bobID+"/asr-audio/") || !ossMock.HasKey(audioPath) {

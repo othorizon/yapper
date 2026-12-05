@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -220,38 +221,27 @@ func (s *Service) proxyASRCompatible(w http.ResponseWriter, r *http.Request, u *
 		return
 	}
 
-	outBody, err := json.Marshal(payload)
-	if err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "encode_error", err.Error())
+	// The retry belongs to the same chunk. Only the accepted upstream response
+	// reaches the client, usage ledger and archive, including an empty transcript.
+	status, respBytes, ok := s.callASR(w, r.Context(), prov.BaseURL, prov.APIKey, payload)
+	if !ok {
 		return
 	}
-
-	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, prov.BaseURL+"/chat/completions", bytes.NewReader(outBody))
-	if err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "upstream_request_error", err.Error())
-		return
+	if r.Header.Get("X-Blurt-ASR-Echo-Retry") == "server" && status >= 200 && status < 300 {
+		text, _ := parseChatResponse(respBytes)
+		if clearEchoedContext(payload, text) {
+			status, respBytes, ok = s.callASR(w, r.Context(), prov.BaseURL, prov.APIKey, payload)
+			if !ok {
+				return
+			}
+			w.Header().Set("X-Blurt-ASR-Context-Retried", "1")
+		}
 	}
-	upReq.Header.Set("Authorization", "Bearer "+prov.APIKey)
-	upReq.Header.Set("Content-Type", "application/json")
-
-	upResp, err := s.httpClient.Do(upReq)
-	if err != nil {
-		httpx.WriteError(w, http.StatusBadGateway, "upstream_network_error", err.Error())
-		return
-	}
-	defer upResp.Body.Close()
-
-	respBytes, err := io.ReadAll(io.LimitReader(upResp.Body, 16<<20))
-	if err != nil {
-		httpx.WriteError(w, http.StatusBadGateway, "upstream_read_error", err.Error())
-		return
-	}
-
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(upResp.StatusCode)
+	w.WriteHeader(status)
 	_, _ = w.Write(respBytes)
 
-	if upResp.StatusCode < 200 || upResp.StatusCode >= 300 {
+	if status < 200 || status >= 300 {
 		return
 	}
 
@@ -286,6 +276,55 @@ func (s *Service) proxyASRCompatible(w http.ResponseWriter, r *http.Request, u *
 			Timestamp:         time.Now().UTC(),
 		})
 	}
+}
+
+// The desktop sends one system context followed by one audio message.
+func clearEchoedContext(payload map[string]any, transcript string) bool {
+	if transcript == "" {
+		return false
+	}
+	messages, _ := payload["messages"].([]any)
+	if len(messages) != 2 {
+		return false
+	}
+	system, _ := messages[0].(map[string]any)
+	role, _ := system["role"].(string)
+	if role != "system" || strings.TrimSpace(extractMessageContent(system["content"])) != transcript {
+		return false
+	}
+	system["content"] = []map[string]string{{"type": "text", "text": ""}}
+	return true
+}
+
+func (s *Service) callASR(w http.ResponseWriter, ctx context.Context, baseURL, apiKey string, payload map[string]any) (int, []byte, bool) {
+	outBody, err := json.Marshal(payload)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "encode_error", err.Error())
+		return 0, nil, false
+	}
+
+	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/chat/completions", bytes.NewReader(outBody))
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "upstream_request_error", err.Error())
+		return 0, nil, false
+	}
+	upReq.Header.Set("Authorization", "Bearer "+apiKey)
+	upReq.Header.Set("Content-Type", "application/json")
+
+	upResp, err := s.httpClient.Do(upReq)
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadGateway, "upstream_network_error", err.Error())
+		return 0, nil, false
+	}
+	defer upResp.Body.Close()
+
+	respBytes, err := io.ReadAll(io.LimitReader(upResp.Body, 16<<20))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadGateway, "upstream_read_error", err.Error())
+		return 0, nil, false
+	}
+
+	return upResp.StatusCode, respBytes, true
 }
 
 func (s *Service) handleASRNative(w http.ResponseWriter, r *http.Request) {
