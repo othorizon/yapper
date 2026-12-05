@@ -100,8 +100,30 @@ func (c *HTTPClient) UpsertDocument(ctx context.Context, bankID string, doc Docu
 	if !c.Enabled() {
 		return nil
 	}
+	wireItem := map[string]any{
+		"document_id": doc.DocumentID,
+		"content":     doc.Content,
+	}
+	if doc.Timestamp != "" {
+		wireItem["timestamp"] = doc.Timestamp
+	}
+	if len(doc.Tags) > 0 {
+		wireItem["tags"] = doc.Tags
+	}
+	if len(doc.Metadata) > 0 {
+		strMeta := make(map[string]string, len(doc.Metadata))
+		for k, v := range doc.Metadata {
+			if v == nil {
+				continue
+			}
+			strMeta[k] = fmt.Sprint(v)
+		}
+		if len(strMeta) > 0 {
+			wireItem["metadata"] = strMeta
+		}
+	}
 	payload := map[string]any{
-		"items": []DocumentItem{doc},
+		"items": []map[string]any{wireItem},
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -163,17 +185,22 @@ func (c *HTTPClient) Recall(ctx context.Context, bankID string, in RecallRequest
 		}
 		body["tags_match"] = match
 	}
-	if in.OccurredStart != "" {
-		body["occurred_start"] = in.OccurredStart
-	}
-	if in.OccurredEnd != "" {
-		body["occurred_end"] = in.OccurredEnd
+	if in.OccurredStart != "" || in.OccurredEnd != "" {
+		start := in.OccurredStart
+		end := in.OccurredEnd
+		if start == "" {
+			start = "2000-01-01T00:00:00Z"
+		}
+		if end == "" {
+			end = time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
+		}
+		body["temporal_window"] = map[string]string{
+			"start": start,
+			"end":   end,
+		}
 	}
 	if in.MaxTokens > 0 {
 		body["max_tokens"] = in.MaxTokens
-	}
-	if in.Limit > 0 {
-		body["limit"] = in.Limit
 	}
 	b, err := json.Marshal(body)
 	if err != nil {
@@ -287,12 +314,46 @@ func (c *HTTPClient) Reflect(ctx context.Context, bankID string, in ReflectReque
 		return nil, fmt.Errorf("hindsight reflect HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var parsed struct {
-		Text    string       `json:"text"`
-		Answer  string       `json:"answer"`
-		BasedOn []RecallFact `json:"based_on"`
+		Text    string          `json:"text"`
+		Answer  string          `json:"answer"`
+		BasedOn json.RawMessage `json:"based_on"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, err
+	}
+	var basedOn []RecallFact
+	if len(parsed.BasedOn) > 0 && string(parsed.BasedOn) != "null" {
+		if err := json.Unmarshal(parsed.BasedOn, &basedOn); err != nil {
+			// Hindsight 1.3+ returns based_on as an object: {"memories": [...], ...}
+			var obj struct {
+				Memories []struct {
+					ID         string         `json:"id"`
+					Text       string         `json:"text"`
+					Type       string         `json:"type"`
+					DocumentID string         `json:"document_id"`
+					OccurredAt string         `json:"occurred_start"`
+					Tags       []string       `json:"tags"`
+					Metadata   map[string]any `json:"metadata"`
+				} `json:"memories"`
+			}
+			if err2 := json.Unmarshal(parsed.BasedOn, &obj); err2 == nil {
+				for _, m := range obj.Memories {
+					if strings.TrimSpace(m.Text) == "" {
+						continue
+					}
+					basedOn = append(basedOn, RecallFact{
+						ID:         m.ID,
+						Text:       strings.TrimSpace(m.Text),
+						Type:       m.Type,
+						DocumentID: m.DocumentID,
+						OccurredAt: m.OccurredAt,
+						Tags:       m.Tags,
+						Bank:       bankID,
+						Metadata:   m.Metadata,
+					})
+				}
+			}
+		}
 	}
 	ans := strings.TrimSpace(parsed.Text)
 	if ans == "" {
@@ -300,6 +361,6 @@ func (c *HTTPClient) Reflect(ctx context.Context, bankID string, in ReflectReque
 	}
 	return &ReflectResponse{
 		Answer:  ans,
-		BasedOn: parsed.BasedOn,
+		BasedOn: basedOn,
 	}, nil
 }
