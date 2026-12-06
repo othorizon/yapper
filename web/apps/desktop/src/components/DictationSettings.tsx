@@ -171,8 +171,10 @@ export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalK
     loadHist();
     loadWords();
     api.dictationMics().then(setMics, () => {});
-    api.projects().then((r) => setWritable((r?.projects ?? []).filter((p) => p.permission !== 'read')), () => {});
+    const loadProjects = () => api.projects().then((r) => setWritable((r?.projects ?? []).filter((p) => p.permission !== 'read')), () => {});
+    loadProjects();
     api.dictationRecentApps().then((r) => setRecentApps(r?.apps ?? []), () => {});
+    return listen('projects://changed', loadProjects);
   }, []);
   const days: number = d.retention_days ?? hist?.retention_days ?? 30;
   const sel = models?.models.find((m) => m.id === models.selected);

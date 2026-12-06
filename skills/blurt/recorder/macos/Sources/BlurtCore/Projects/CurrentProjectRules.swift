@@ -35,6 +35,10 @@ public struct CurrentProjectRules: Equatable {
                   bindings: table(d["app_project_bindings"]), last: table(d["app_last_projects"]))
     }
 
+    public static func load(from config: Config = .shared) -> CurrentProjectRules {
+        CurrentProjectRules(dictation: (config["record.dictation"] as? [String: Any]) ?? [:])
+    }
+
     /// What the current project becomes: `current` nil = Unassigned; `notice`: the project asked for couldn't be used
     /// (deleted, or read-only now), so Unassigned it is — said on the island.
     public struct Switch: Equatable {

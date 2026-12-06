@@ -315,6 +315,7 @@ impl Capture {
     }
 
     fn start_inner(&self, app: &AppHandle, session: Option<PathBuf>, region: Option<Region>, pick: bool) -> Result<String, String> {
+        crate::project_rules::sync_front(app);
         let runner = app.state::<AppState>().runner();
         let record_py = runner.scripts.as_ref().map(|d| d.join("record.py")).filter(|p| p.is_file()).ok_or("scripts")?;
         let launcher = match &runner.uv {
@@ -340,7 +341,7 @@ impl Capture {
         } else {
             region
         };
-        let reg = Registry::load();
+        let reg = crate::project_rules::effective_registry();
         let (project, session) = match session {
             Some(s) => (reg.project_of_path(&s).filter(|p| p != "inbox"), s),
             None => projects::new_video_session(&reg),
@@ -1124,7 +1125,8 @@ pub fn voice_start(app: &AppHandle, hold: bool) {
         island::send(app, json!({"op": "toast", "kind": "dictation", "msg": "voice.dictation_busy"}));
         return;
     }
-    let reg = Registry::load();
+    crate::project_rules::sync_front(app);
+    let reg = crate::project_rules::effective_registry();
     let (mut project, session) = projects::shots_session(&reg);
     if project.is_none() && crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
         project = Some("inbox".into());
@@ -1234,7 +1236,8 @@ pub fn voice_start(app: &AppHandle, hold: bool) {
         return;
     }
     let runner = app.state::<AppState>().runner();
-    let reg = Registry::load();
+    crate::project_rules::sync_front(app);
+    let reg = crate::project_rules::effective_registry();
     let (mut project, session) = projects::shots_session(&reg);
     if project.is_none() && crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
         project = Some("inbox".into());

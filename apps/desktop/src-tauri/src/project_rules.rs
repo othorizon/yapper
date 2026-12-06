@@ -119,6 +119,28 @@ pub fn dictation_project_id(reg: &Registry) -> Option<String> {
     }
 }
 
+/// The registry with any rule-driven switch that is still running (`projects.py use`) applied, so a capture started in
+/// that window lands in the newly chosen project right away.
+pub fn effective_registry() -> Registry {
+    let mut reg = Registry::load();
+    if let Some(pending) = PENDING.lock().unwrap().clone() {
+        reg.current = pending;
+    }
+    reg
+}
+
+/// Check the app in front right now (before the poll notices a switch) so captures started immediately follow its rule.
+#[cfg(dict)]
+pub fn sync_front(handle: &tauri::AppHandle) {
+    use crate::dictation::{apps, insert};
+    if let Some(f) = insert::front().filter(|f| f.pid != std::process::id()) {
+        front_changed(handle, &apps::stem(&f.exe));
+    }
+}
+
+#[cfg(not(dict))]
+pub fn sync_front(_handle: &tauri::AppHandle) {}
+
 /// The app in front at launch: noted, no rule runs (the current project from before the restart stays).
 pub fn launched(app: &str) {
     *FRONT.lock().unwrap() = Some(app.to_string());

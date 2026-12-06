@@ -715,7 +715,8 @@ final class VoiceNoteStream {
     init(id: String, takeID: String? = nil, interim: Bool = false, rehear: Bool = true) {
         self.id = id
         self.takeID = takeID ?? id
-        self.projectID = ProjectStore.shared.dictationProjectID
+        ProjectRouting.shared.syncFront()
+        self.projectID = ProjectRouting.shared.dictationProjectID
         self.rehear = rehear
         live = DictationLiveDecode(sampleRate: NoteVoice.rate, off: interim ? nil : .setting)
         dir = BlurtPaths.home.appendingPathComponent("tmp/voice", isDirectory: true)

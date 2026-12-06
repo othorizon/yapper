@@ -434,3 +434,4 @@
 "capture.rec.split_badge" = "Split";
 "capture.text.translate_team_auth" = "Team sign-in expired · original copied";
 "capture.text.translate_team_quota" = "You’ve used your model quota · original copied";
+"capture.project.unavailable" = "Project unavailable. Using Unassigned.";

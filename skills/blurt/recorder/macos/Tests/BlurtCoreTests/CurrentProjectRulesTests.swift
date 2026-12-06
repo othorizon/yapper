@@ -81,4 +81,18 @@ final class CurrentProjectRulesTests: XCTestCase {
         XCTAssertEqual(r.last, [:])
         XCTAssertEqual(CurrentProjectRules(dictation: [:]), CurrentProjectRules())
     }
+
+    func testAReadOnlyOrMissingProjectIsNotUsable() {
+        let writable = Project(id: "w", name: "W", key: "W", slug: "w", description: "",
+                               path: URL(fileURLWithPath: "/tmp/w"), store: URL(fileURLWithPath: "/tmp/w/.blurt"),
+                               isInbox: false, isGitRepo: false, modules: [], lastUsed: nil, pinned: false,
+                               isCloud: true, permission: "write")
+        let readOnly = Project(id: "r", name: "R", key: "R", slug: "r", description: "",
+                               path: URL(fileURLWithPath: "/tmp/r"), store: URL(fileURLWithPath: "/tmp/r/.blurt"),
+                               isInbox: false, isGitRepo: false, modules: [], lastUsed: nil, pinned: false,
+                               isCloud: true, permission: "read")
+        XCTAssertTrue(CurrentProjectRules.usable(writable))
+        XCTAssertFalse(CurrentProjectRules.usable(readOnly))
+        XCTAssertFalse(CurrentProjectRules.usable(nil))
+    }
 }
