@@ -13,10 +13,21 @@ final class ProjectRouting {
 
     private enum Pending: Equatable { case none, to(String?) }
 
+    private struct DesiredSwitch: Equatable {
+        let current: String?
+        let generation: UInt64
+    }
+
     /// Bundle id of the last non-Yapper regular app in front.
     private var front: String?
     /// Target of an in-flight rule-driven `projects.py use`, so a capture started meanwhile uses it immediately.
     private var pending: Pending = .none
+    /// Latest rule-driven switch waiting to be applied by the single serial worker task.
+    private var desiredSwitch: DesiredSwitch?
+    /// Bumped on every enqueue and manual pick so a finished switch never clears or retries over a newer choice.
+    private var switchGeneration: UInt64 = 0
+    /// Single in-flight serial worker draining `desiredSwitch` latest-wins.
+    private var switchWorkerTask: Task<Void, Never>?
     private var observer: NSObjectProtocol?
 
     private init() {}
@@ -77,7 +88,12 @@ final class ProjectRouting {
         let store = ProjectStore.shared
         let rules = CurrentProjectRules.load()
         guard let sw = rules.onFront(app, usable: { CurrentProjectRules.usable(store.project(id: $0)) }) else { return }
-        if sw.current != store.currentID {
+        let effectiveCurrent: String?
+        switch pending {
+        case .to(let id): effectiveCurrent = id
+        case .none: effectiveCurrent = store.currentID
+        }
+        if sw.current != effectiveCurrent {
             setCurrent(sw.current)
         }
         if sw.notice {
@@ -88,6 +104,8 @@ final class ProjectRouting {
     /// A manual switch (island, menu bar, main window, Settings) to `id` (nil = Unassigned) succeeded: saved as the
     /// front app's last project while the setting is on.
     func picked(_ id: String?) {
+        switchGeneration &+= 1
+        desiredSwitch = nil
         pending = .none
         let rules = CurrentProjectRules.load()
         guard let app = rules.remembers(front: front) else { return }
@@ -113,15 +131,60 @@ final class ProjectRouting {
     }
 
     private func setCurrent(_ current: String?) {
-        let want: Pending = .to(current)
-        pending = want
-        Task {
-            do { try await ProjectStore.shared.use(current) }
-            catch { emit(["event": "project_rule_use_failed", "project": current ?? "inbox", "error": "\(error)"]) }
-            await MainActor.run {
-                if self.pending == want { self.pending = .none }
+        switchGeneration &+= 1
+        desiredSwitch = DesiredSwitch(current: current, generation: switchGeneration)
+        pending = .to(current)
+        guard switchWorkerTask == nil else { return }
+        switchWorkerTask = Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            await self.drainSwitchQueue()
+        }
+    }
+
+    @MainActor
+    private func drainSwitchQueue() async {
+        defer { switchWorkerTask = nil }
+        while let next = desiredSwitch {
+            desiredSwitch = nil
+            await Self.runUse(next.current)
+
+            // If another switch arrived while `runUse` was running, skip straight to the latest desired target.
+            if desiredSwitch != nil { continue }
+
+            // If a manual pick superseded this switch while it was in flight, stop without retrying or clearing newer state.
+            if switchGeneration != next.generation { break }
+
+            // Re-read projects.json to verify it settled on the latest wanted target (e.g. a concurrent sync-cloud
+            // may have raced with `use`). If mismatched and still valid, apply once more before clearing `pending`.
+            let store = ProjectStore.shared
+            store.reload()
+            if store.currentID != next.current {
+                let canRetry: Bool
+                if let targetID = next.current {
+                    canRetry = CurrentProjectRules.usable(store.project(id: targetID))
+                } else {
+                    canRetry = true
+                }
+                if canRetry && desiredSwitch == nil && switchGeneration == next.generation {
+                    await Self.runUse(next.current)
+                    if desiredSwitch != nil { continue }
+                    if switchGeneration != next.generation { break }
+                    store.reload()
+                }
+            }
+
+            if desiredSwitch == nil && switchGeneration == next.generation {
+                pending = .none
                 island.projectChanged()
             }
+        }
+    }
+
+    private static func runUse(_ current: String?) async {
+        do {
+            try await ProjectStore.shared.use(current)
+        } catch {
+            emit(["event": "project_rule_use_failed", "project": current ?? "inbox", "error": "\(error)"])
         }
     }
 

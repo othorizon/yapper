@@ -15,7 +15,7 @@
 //! holds the cases both apps must agree on.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use serde_json::{json, Value};
 
@@ -102,9 +102,211 @@ pub fn usable(reg: &Registry, id: &str) -> bool {
 
 /// The app in front as the rules last saw it (not Yapper itself).
 static FRONT: Mutex<Option<String>> = Mutex::new(None);
-/// The current project the rules just chose, until projects.json says so (projects.py takes a moment): a dictation
-/// started meanwhile goes there.
-static PENDING: Mutex<Option<Option<String>>> = Mutex::new(None);
+/// Single persistent serial worker that applies rule-driven `projects.py use` switches latest-wins.
+static WORKER: OnceLock<SwitchWorker> = OnceLock::new();
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DesiredSwitch {
+    /// None = Unassigned ("auto" for projects.py use).
+    current: Option<String>,
+    generation: u64,
+}
+
+#[derive(Default)]
+struct SwitchState {
+    /// Latest rule-driven switch waiting to be applied by the worker.
+    desired: Option<DesiredSwitch>,
+    /// Target of the rule-driven switch currently queued or in flight, so a dictation/capture started meanwhile
+    /// lands there right away.
+    pending: Option<Option<String>>,
+    /// Monotonically increasing counter bumped on every enqueue and manual pick so stale in-flight switches never
+    /// clear a newer pending target or overwrite a manual pick.
+    generation: u64,
+    working: bool,
+    closed: bool,
+}
+
+struct SwitchWorker {
+    pair: Arc<(Mutex<SwitchState>, Condvar)>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SwitchWorker {
+    fn spawn<A, R, S>(apply: A, read_registry: R, on_settled: S) -> Self
+    where
+        A: Fn(Option<&str>) -> Result<(), String> + Send + 'static,
+        R: Fn() -> Registry + Send + 'static,
+        S: Fn() + Send + 'static,
+    {
+        let pair = Arc::new((Mutex::new(SwitchState::default()), Condvar::new()));
+        let worker_pair = Arc::clone(&pair);
+        let thread = std::thread::Builder::new()
+            .name("project-rule-switch".into())
+            .spawn(move || run_worker_loop(worker_pair, apply, read_registry, on_settled))
+            .expect("spawn project-rule-switch worker");
+        SwitchWorker { pair, thread: Some(thread) }
+    }
+
+    fn spawn_for_app(handle: tauri::AppHandle) -> Self {
+        use tauri::{Emitter, Manager};
+        let h_apply = handle.clone();
+        let h_settled = handle;
+        Self::spawn(
+            move |target| {
+                let runner = h_apply.state::<crate::AppState>().runner();
+                let id = target.unwrap_or("auto");
+                crate::projects::use_project(&runner, id).map(|_| ())
+            },
+            Registry::load,
+            move || {
+                crate::island::refresh(&h_settled);
+                let _ = h_settled.emit("projects://changed", json!({}));
+            },
+        )
+    }
+
+    fn enqueue(&self, current: Option<String>) {
+        let (lock, cvar) = &*self.pair;
+        let mut st = lock.lock().unwrap();
+        st.generation = st.generation.wrapping_add(1);
+        let generation = st.generation;
+        st.pending = Some(current.clone());
+        st.desired = Some(DesiredSwitch { current, generation });
+        cvar.notify_one();
+    }
+
+    fn cancel_pending(&self) {
+        let (lock, cvar) = &*self.pair;
+        let mut st = lock.lock().unwrap();
+        st.generation = st.generation.wrapping_add(1);
+        st.desired = None;
+        st.pending = None;
+        cvar.notify_all();
+    }
+
+    fn pending(&self) -> Option<Option<String>> {
+        self.pair.0.lock().unwrap().pending.clone()
+    }
+
+    #[cfg(test)]
+    fn wait_idle(&self, timeout: std::time::Duration) -> bool {
+        let (lock, cvar) = &*self.pair;
+        let deadline = std::time::Instant::now() + timeout;
+        let mut st = lock.lock().unwrap();
+        while st.working || st.desired.is_some() {
+            let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return false;
+            };
+            let (guard, res) = cvar.wait_timeout(st, rem).unwrap();
+            st = guard;
+            if res.timed_out() && (st.working || st.desired.is_some()) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl Drop for SwitchWorker {
+    fn drop(&mut self) {
+        {
+            let (lock, cvar) = &*self.pair;
+            let mut st = lock.lock().unwrap();
+            st.closed = true;
+            cvar.notify_all();
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn run_worker_loop<A, R, S>(
+    pair: Arc<(Mutex<SwitchState>, Condvar)>,
+    apply: A,
+    read_registry: R,
+    on_settled: S,
+) where
+    A: Fn(Option<&str>) -> Result<(), String>,
+    R: Fn() -> Registry,
+    S: Fn(),
+{
+    let (lock, cvar) = &*pair;
+    loop {
+        let next = {
+            let mut st = lock.lock().unwrap();
+            loop {
+                if let Some(d) = st.desired.take() {
+                    st.working = true;
+                    break d;
+                }
+                st.working = false;
+                cvar.notify_all();
+                if st.closed {
+                    return;
+                }
+                st = cvar.wait(st).unwrap();
+            }
+        };
+
+        if let Err(e) = apply(next.current.as_deref()) {
+            eprintln!("blurt: projects.py use (app rule): {e}");
+        }
+
+        // If a newer switch arrived or a manual pick superseded this switch while `apply` ran, skip verification
+        // for this stale target and let the loop handle whatever is latest.
+        {
+            let st = lock.lock().unwrap();
+            if st.desired.is_some() || st.generation != next.generation {
+                continue;
+            }
+        }
+
+        // Re-read projects.json to verify it settled on the latest wanted value (e.g. a concurrent sync-cloud
+        // may have raced with `use`). If mismatched and still valid, apply once more before clearing `pending`.
+        let reg = read_registry();
+        if reg.current != next.current {
+            let can_retry = match next.current.as_deref() {
+                None => true,
+                Some(id) => usable(&reg, id),
+            };
+            if can_retry {
+                let still_latest = {
+                    let st = lock.lock().unwrap();
+                    st.desired.is_none() && st.generation == next.generation
+                };
+                if still_latest {
+                    if let Err(e) = apply(next.current.as_deref()) {
+                        eprintln!("blurt: projects.py use (app rule retry): {e}");
+                    }
+                }
+            }
+        }
+
+        let settled = {
+            let mut st = lock.lock().unwrap();
+            if st.desired.is_none() && st.generation == next.generation {
+                st.pending = None;
+                true
+            } else {
+                false
+            }
+        };
+        if settled {
+            on_settled();
+        }
+    }
+}
+
+fn pending() -> Option<Option<String>> {
+    WORKER.get().and_then(SwitchWorker::pending)
+}
+
+fn cancel_pending() {
+    if let Some(w) = WORKER.get() {
+        w.cancel_pending();
+    }
+}
 
 pub fn front() -> Option<String> {
     FRONT.lock().unwrap().clone()
@@ -112,7 +314,7 @@ pub fn front() -> Option<String> {
 
 /// The server project a dictation started now goes into: the current project, or the one the rules are switching to.
 pub fn dictation_project_id(reg: &Registry) -> Option<String> {
-    match PENDING.lock().unwrap().clone() {
+    match pending() {
         Some(Some(id)) => reg.server_project_id(&id),
         Some(None) => None,
         None => reg.dictation_project_id(),
@@ -122,9 +324,12 @@ pub fn dictation_project_id(reg: &Registry) -> Option<String> {
 /// The registry with any rule-driven switch that is still running (`projects.py use`) applied, so a capture started in
 /// that window lands in the newly chosen project right away.
 pub fn effective_registry() -> Registry {
+    // Read `pending` before loading projects.json so if the worker clears `pending` after writing projects.json,
+    // a reader that observes `None` is guaranteed to see the newly written file.
+    let p = pending();
     let mut reg = Registry::load();
-    if let Some(pending) = PENDING.lock().unwrap().clone() {
-        reg.current = pending;
+    if let Some(target) = p {
+        reg.current = target;
     }
     reg
 }
@@ -159,9 +364,11 @@ pub fn front_changed(handle: &tauri::AppHandle, app: &str) {
         }
         *f = Some(app.to_string());
     }
+    let p = pending();
     let reg = Registry::load();
     let Some(sw) = Rules::load().on_front(app, |id| usable(&reg, id)) else { return };
-    if sw.current != reg.current {
+    let effective_current = p.unwrap_or(reg.current);
+    if sw.current != effective_current {
         set_current(handle, sw.current.clone());
     }
     if sw.notice {
@@ -172,6 +379,7 @@ pub fn front_changed(handle: &tauri::AppHandle, app: &str) {
 /// A manual switch (the island, the tray, the main window) to `target` (a project id, or "auto" / "inbox" for
 /// Unassigned) went through: saved as the last project of the app in front, with the setting on.
 pub fn picked(target: &str) {
+    cancel_pending();
     let rules = Rules::load();
     let front = front();
     let Some(app) = rules.remembers(front.as_deref()) else { return };
@@ -205,23 +413,7 @@ pub fn after_sync(handle: &tauri::AppHandle, before: Option<&str>) {
 }
 
 fn set_current(handle: &tauri::AppHandle, current: Option<String>) {
-    use tauri::{Emitter, Manager};
-    *PENDING.lock().unwrap() = Some(current.clone());
-    let h = handle.clone();
-    std::thread::spawn(move || {
-        let runner = h.state::<crate::AppState>().runner();
-        let id = current.clone().unwrap_or_else(|| "auto".into());
-        if let Err(e) = crate::projects::use_project(&runner, &id) {
-            eprintln!("blurt: projects.py use (app rule): {e}");
-        }
-        let mut p = PENDING.lock().unwrap();
-        if p.as_ref() == Some(&current) {
-            *p = None;
-        }
-        drop(p);
-        crate::island::refresh(&h);
-        let _ = h.emit("projects://changed", json!({}));
-    });
+    WORKER.get_or_init(|| SwitchWorker::spawn_for_app(handle.clone())).enqueue(current);
 }
 
 fn say_unavailable(handle: &tauri::AppHandle) {
@@ -381,5 +573,297 @@ mod tests {
         assert!(usable(&reg, "w"));
         assert!(!usable(&reg, "r"));
         assert!(!usable(&reg, "gone"));
+    }
+
+    fn test_registry(current: Option<&str>, projects: Value) -> Registry {
+        Registry::parse(&json!({
+            "current": current,
+            "projects": projects,
+        }))
+    }
+
+    #[test]
+    fn rapid_switches_with_slow_first_call_settle_on_latest_unassigned() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let fake_reg = Arc::new(Mutex::new(test_registry(
+            None,
+            json!([{"id": "P", "cloud": true, "permission": "write", "path": "/c/p"}]),
+        )));
+        let calls: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_concurrent = Arc::new(AtomicUsize::new(0));
+        let settled = Arc::new(AtomicUsize::new(0));
+
+        // Gate that holds the first (slow) `use P` call until the test enqueues `unassigned` (None).
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new())); // (first_started, release_first)
+
+        let worker = {
+            let reg_apply = Arc::clone(&fake_reg);
+            let reg_read = Arc::clone(&fake_reg);
+            let calls = Arc::clone(&calls);
+            let active = Arc::clone(&active);
+            let max_concurrent = Arc::clone(&max_concurrent);
+            let settled = Arc::clone(&settled);
+            let gate = Arc::clone(&gate);
+            SwitchWorker::spawn(
+                move |target| {
+                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_concurrent.fetch_max(now, Ordering::SeqCst);
+                    calls.lock().unwrap().push(target.map(String::from));
+                    if target == Some("P") {
+                        let (lock, cvar) = &*gate;
+                        let mut g = lock.lock().unwrap();
+                        g.0 = true;
+                        cvar.notify_all();
+                        while !g.1 {
+                            g = cvar.wait(g).unwrap();
+                        }
+                        // Extra delay to mimic a slow first `projects.py use P` subprocess.
+                        std::thread::sleep(Duration::from_millis(30));
+                    }
+                    reg_apply.lock().unwrap().current = target.map(String::from);
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    Ok(())
+                },
+                move || reg_read.lock().unwrap().clone(),
+                move || {
+                    settled.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+        };
+
+        // Switch 1: Xcode (bound to public project P)
+        worker.enqueue(Some("P".into()));
+        assert_eq!(worker.pending(), Some(Some("P".into())));
+
+        // Wait until slow `use P` is actively in flight.
+        {
+            let (lock, cvar) = &*gate;
+            let mut g = lock.lock().unwrap();
+            while !g.0 {
+                g = cvar.wait(g).unwrap();
+            }
+        }
+
+        // Switch 2: rapidly Alt-Tab to WeChat (bound to unassigned = None) while `use P` is still in flight.
+        worker.enqueue(None);
+        // Immediate routing for a dictation started in WeChat must already see unassigned (None).
+        assert_eq!(worker.pending(), Some(None));
+
+        // Release slow first call; worker must finish P, then immediately apply unassigned, never settling on P.
+        {
+            let (lock, cvar) = &*gate;
+            let mut g = lock.lock().unwrap();
+            g.1 = true;
+            cvar.notify_all();
+        }
+
+        assert!(worker.wait_idle(Duration::from_secs(5)));
+        assert_eq!(worker.pending(), None);
+        assert_eq!(fake_reg.lock().unwrap().current, None);
+        assert_eq!(max_concurrent.load(Ordering::SeqCst), 1);
+        assert_eq!(*calls.lock().unwrap(), vec![Some("P".into()), None]);
+        assert_eq!(settled.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn intermediate_switches_are_coalesced_latest_wins() {
+        use std::time::Duration;
+
+        let fake_reg = Arc::new(Mutex::new(test_registry(
+            None,
+            json!([
+                {"id": "P1", "cloud": true, "permission": "write", "path": "/c/p1"},
+                {"id": "P2", "cloud": true, "permission": "write", "path": "/c/p2"},
+                {"id": "P3", "cloud": true, "permission": "write", "path": "/c/p3"}
+            ]),
+        )));
+        let calls: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+
+        let worker = {
+            let reg_apply = Arc::clone(&fake_reg);
+            let reg_read = Arc::clone(&fake_reg);
+            let calls = Arc::clone(&calls);
+            let gate = Arc::clone(&gate);
+            SwitchWorker::spawn(
+                move |target| {
+                    calls.lock().unwrap().push(target.map(String::from));
+                    if target == Some("P1") {
+                        let (lock, cvar) = &*gate;
+                        let mut g = lock.lock().unwrap();
+                        g.0 = true;
+                        cvar.notify_all();
+                        while !g.1 {
+                            g = cvar.wait(g).unwrap();
+                        }
+                    }
+                    reg_apply.lock().unwrap().current = target.map(String::from);
+                    Ok(())
+                },
+                move || reg_read.lock().unwrap().clone(),
+                || {},
+            )
+        };
+
+        worker.enqueue(Some("P1".into()));
+        {
+            let (lock, cvar) = &*gate;
+            let mut g = lock.lock().unwrap();
+            while !g.0 {
+                g = cvar.wait(g).unwrap();
+            }
+        }
+        // Rapidly switch P2 -> P3 -> unassigned while P1 is running; P2 and P3 must be skipped.
+        worker.enqueue(Some("P2".into()));
+        worker.enqueue(Some("P3".into()));
+        worker.enqueue(None);
+
+        {
+            let (lock, cvar) = &*gate;
+            let mut g = lock.lock().unwrap();
+            g.1 = true;
+            cvar.notify_all();
+        }
+
+        assert!(worker.wait_idle(Duration::from_secs(5)));
+        assert_eq!(*calls.lock().unwrap(), vec![Some("P1".into()), None]);
+        assert_eq!(fake_reg.lock().unwrap().current, None);
+    }
+
+    #[test]
+    fn post_switch_verification_recovers_from_concurrent_sync_mismatch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let fake_reg = Arc::new(Mutex::new(test_registry(
+            Some("P"),
+            json!([{"id": "P", "cloud": true, "permission": "write", "path": "/c/p"}]),
+        )));
+        let apply_count = Arc::new(AtomicUsize::new(0));
+
+        let worker = {
+            let reg_apply = Arc::clone(&fake_reg);
+            let reg_read = Arc::clone(&fake_reg);
+            let apply_count = Arc::clone(&apply_count);
+            SwitchWorker::spawn(
+                move |target| {
+                    let n = apply_count.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        // Simulate a concurrent sync-cloud leaving projects.json stuck on P.
+                        reg_apply.lock().unwrap().current = Some("P".into());
+                    } else {
+                        reg_apply.lock().unwrap().current = target.map(String::from);
+                    }
+                    Ok(())
+                },
+                move || reg_read.lock().unwrap().clone(),
+                || {},
+            )
+        };
+
+        worker.enqueue(None);
+        assert!(worker.wait_idle(Duration::from_secs(5)));
+        assert_eq!(apply_count.load(Ordering::SeqCst), 2);
+        assert_eq!(fake_reg.lock().unwrap().current, None);
+        assert_eq!(worker.pending(), None);
+    }
+
+    #[test]
+    fn post_switch_verification_does_not_reapply_readonly_or_deleted_project() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        // Project P turned read-only during sync-cloud, so sync-cloud cleared `current` to None.
+        let fake_reg = Arc::new(Mutex::new(test_registry(
+            None,
+            json!([{"id": "P", "cloud": true, "permission": "read", "path": "/c/p"}]),
+        )));
+        let apply_count = Arc::new(AtomicUsize::new(0));
+
+        let worker = {
+            let fake_reg = Arc::clone(&fake_reg);
+            let apply_count = Arc::clone(&apply_count);
+            SwitchWorker::spawn(
+                move |_target| {
+                    apply_count.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                },
+                move || fake_reg.lock().unwrap().clone(),
+                || {},
+            )
+        };
+
+        worker.enqueue(Some("P".into()));
+        assert!(worker.wait_idle(Duration::from_secs(5)));
+        // Must NOT retry selecting read-only project P.
+        assert_eq!(apply_count.load(Ordering::SeqCst), 1);
+        assert_eq!(worker.pending(), None);
+    }
+
+    #[test]
+    fn manual_pick_cancels_queued_rule_switch() {
+        use std::time::Duration;
+
+        let fake_reg = Arc::new(Mutex::new(test_registry(
+            None,
+            json!([
+                {"id": "P1", "cloud": true, "permission": "write", "path": "/c/p1"},
+                {"id": "P2", "cloud": true, "permission": "write", "path": "/c/p2"}
+            ]),
+        )));
+        let calls: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+
+        let worker = {
+            let reg_apply = Arc::clone(&fake_reg);
+            let reg_read = Arc::clone(&fake_reg);
+            let calls = Arc::clone(&calls);
+            let gate = Arc::clone(&gate);
+            SwitchWorker::spawn(
+                move |target| {
+                    calls.lock().unwrap().push(target.map(String::from));
+                    if target == Some("P1") {
+                        let (lock, cvar) = &*gate;
+                        let mut g = lock.lock().unwrap();
+                        g.0 = true;
+                        cvar.notify_all();
+                        while !g.1 {
+                            g = cvar.wait(g).unwrap();
+                        }
+                    }
+                    reg_apply.lock().unwrap().current = target.map(String::from);
+                    Ok(())
+                },
+                move || reg_read.lock().unwrap().clone(),
+                || {},
+            )
+        };
+
+        worker.enqueue(Some("P1".into()));
+        {
+            let (lock, cvar) = &*gate;
+            let mut g = lock.lock().unwrap();
+            while !g.0 {
+                g = cvar.wait(g).unwrap();
+            }
+        }
+        worker.enqueue(Some("P2".into()));
+        // User manually picks a project: cancels any queued rule switch and bumps generation.
+        worker.cancel_pending();
+        assert_eq!(worker.pending(), None);
+
+        {
+            let (lock, cvar) = &*gate;
+            let mut g = lock.lock().unwrap();
+            g.1 = true;
+            cvar.notify_all();
+        }
+
+        assert!(worker.wait_idle(Duration::from_secs(5)));
+        assert_eq!(*calls.lock().unwrap(), vec![Some("P1".into())]);
+        assert_eq!(worker.pending(), None);
     }
 }

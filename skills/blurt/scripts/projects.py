@@ -79,6 +79,10 @@ def registry_path() -> Path:
     return blurt_home() / "projects.json"
 
 
+def registry_lock_path() -> Path:
+    return blurt_home() / ".projects.lock"
+
+
 def load() -> dict:
     reg = load_json(registry_path(), None)
     if not isinstance(reg, dict):
@@ -94,8 +98,8 @@ def load() -> dict:
 
 @contextmanager
 def editing():
-    """Read-modify-write projects.json under its lock."""
-    with file_lock(blurt_home() / ".projects.lock"):
+    """Read-modify-write projects.json under its advisory file lock, writing atomically."""
+    with file_lock(registry_lock_path()):
         reg = load()
         yield reg
         write_text_atomic(registry_path(), json.dumps(reg, ensure_ascii=False, indent=2) + "\n")
@@ -543,6 +547,23 @@ def cmd_sync_cloud(payload: dict) -> dict:
     cloud_root.mkdir(parents=True, exist_ok=True)
     now = now_iso(timespec="milliseconds")
 
+    # Prepare cache folders and per-project stores before taking .projects.lock so the registry lock is held only
+    # across the projects.json read-modify-write (no nested store locks or bulk filesystem setup under it).
+    prepared: list[tuple[str, str, str, Path, dict]] = []
+    for raw in incoming:
+        if not isinstance(raw, dict):
+            continue
+        pid = str(raw.get("id") or "").strip()
+        name = str(raw.get("name") or "").strip()
+        if not pid or not name:
+            continue
+        key = str(raw.get("key") or "PRJ").strip().upper()
+        cache_dir = cloud_root / pid
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_real = real(cache_dir)
+        st.Store(cache_real / ".blurt").ensure(pid, key)
+        prepared.append((pid, name, key, cache_real, raw))
+
     with editing() as reg:
         existing_list = [p for p in reg["projects"] if isinstance(p, dict) and p.get("id")]
         existing_by_id = {p["id"]: p for p in existing_list}
@@ -550,22 +571,13 @@ def cmd_sync_cloud(payload: dict) -> dict:
 
         new_by_id: dict[str, dict] = {}
         taken_slugs = {p.get("slug") for p in existing_list if p.get("slug")}
-        for raw in incoming:
-            if not isinstance(raw, dict):
-                continue
-            pid = str(raw.get("id") or "").strip()
-            name = str(raw.get("name") or "").strip()
-            if not pid or not name:
-                continue
-            key = str(raw.get("key") or "PRJ").strip().upper()
-            cache_dir = cloud_root / pid
-            cache_dir.mkdir(parents=True, exist_ok=True)
+        for pid, name, key, cache_real, raw in prepared:
             prev = existing_by_id.get(pid) or {}
             slug = prev.get("slug") or default_slug(name, pid, taken_slugs)
             taken_slugs.add(slug)
             entry = {
                 "id": pid,
-                "path": str(real(cache_dir)),
+                "path": str(cache_real),
                 "name": name,
                 "key": key,
                 "slug": slug,
@@ -582,7 +594,6 @@ def cmd_sync_cloud(payload: dict) -> dict:
                 "owner_id": str(raw.get("owner_id") or ""),
                 "owner_name": str(raw.get("owner_name") or ""),
             }
-            store_of(entry).ensure(pid, key)
             new_by_id[pid] = entry
 
         ordered_out: list[dict] = []
@@ -594,12 +605,10 @@ def cmd_sync_cloud(payload: dict) -> dict:
             elif not prune:
                 ordered_out.append(existing_by_id[pid])
                 seen.add(pid)
-        for raw in incoming:
-            if isinstance(raw, dict):
-                pid = str(raw.get("id") or "").strip()
-                if pid in new_by_id and pid not in seen:
-                    ordered_out.append(new_by_id[pid])
-                    seen.add(pid)
+        for pid, *_ in prepared:
+            if pid in new_by_id and pid not in seen:
+                ordered_out.append(new_by_id[pid])
+                seen.add(pid)
 
         reg["projects"] = ordered_out
         cur = reg.get("current")
