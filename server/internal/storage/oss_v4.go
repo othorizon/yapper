@@ -24,11 +24,17 @@ type CompletedPart struct {
 	ETag       string `json:"etag"`
 }
 
+// ErrObjectNotFound is wrapped by GetObject when the key does not exist (HTTP 404).
+var ErrObjectNotFound = errors.New("object not found")
+
 // ObjectStore abstracts Alibaba Cloud OSS V4 operations for production and unit tests.
 type ObjectStore interface {
 	Configured() bool
 	PresignPut(key, contentType string, ttl time.Duration) (string, map[string]string, error)
 	PresignGet(key string, ttl time.Duration) (string, error)
+	// PresignGetWithParams is PresignGet with extra signed query parameters,
+	// e.g. response-content-disposition.
+	PresignGetWithParams(key string, ttl time.Duration, params map[string]string) (string, error)
 	InitMultipart(ctx context.Context, key, contentType string) (string, error)
 	PresignUploadPart(key, uploadID string, partNumber int, ttl time.Duration) (string, error)
 	CompleteMultipart(ctx context.Context, key, uploadID string, parts []CompletedPart) (string, error)
@@ -128,6 +134,13 @@ func (c *OSSV4Client) PresignPut(key, contentType string, ttl time.Duration) (st
 // PresignGet creates a short-lived OSS V4 presigned GET URL.
 func (c *OSSV4Client) PresignGet(key string, ttl time.Duration) (string, error) {
 	return c.presign("GET", key, "", nil, ttl, time.Now().UTC())
+}
+
+// PresignGetWithParams creates a presigned GET URL that also signs extra query
+// parameters such as response-content-disposition. The x-oss-* signing
+// parameters cannot be overridden.
+func (c *OSSV4Client) PresignGetWithParams(key string, ttl time.Duration, params map[string]string) (string, error) {
+	return c.presign("GET", key, "", params, ttl, time.Now().UTC())
 }
 
 // PresignUploadPart creates an OSS V4 presigned PUT URL for one multipart chunk.
@@ -319,6 +332,9 @@ func (c *OSSV4Client) GetObject(ctx context.Context, key string) ([]byte, string
 	if err != nil {
 		return nil, "", err
 	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, "", fmt.Errorf("OSS GetObject %s: %w", key, ErrObjectNotFound)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, "", fmt.Errorf("OSS GetObject HTTP %d: %s", resp.StatusCode, string(data))
 	}
@@ -432,6 +448,64 @@ func (c *OSSV4Client) CompleteMultipart(ctx context.Context, key, uploadID strin
 		return strings.Trim(out.ETag, `"`), nil
 	}
 	return strings.Trim(resp.Header.Get("ETag"), `"`), nil
+}
+
+// UploadPart uploads one multipart chunk from the server (used by releases-publish)
+// and returns its ETag.
+func (c *OSSV4Client) UploadPart(ctx context.Context, key, uploadID string, partNumber int, data []byte) (string, error) {
+	host, objectPath, canonicalURI, scheme, err := c.virtualHost(key)
+	if err != nil {
+		return "", err
+	}
+	query := map[string]string{
+		"partNumber": strconv.Itoa(partNumber),
+		"uploadId":   uploadID,
+	}
+	rawURL := fmt.Sprintf("%s://%s%s?%s", scheme, host, objectPath, buildCanonicalQuery(query))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, rawURL, bytes.NewReader(data))
+	if err != nil {
+		return "", err
+	}
+	req.Host = host
+	c.signRequest(req, canonicalURI, query, data, time.Now().UTC())
+
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("OSS UploadPart HTTP %d: %s", resp.StatusCode, string(body))
+	}
+	return strings.Trim(resp.Header.Get("ETag"), `"`), nil
+}
+
+// AbortMultipart cancels an unfinished multipart upload so its parts are freed.
+func (c *OSSV4Client) AbortMultipart(ctx context.Context, key, uploadID string) error {
+	host, objectPath, canonicalURI, scheme, err := c.virtualHost(key)
+	if err != nil {
+		return err
+	}
+	query := map[string]string{"uploadId": uploadID}
+	rawURL := fmt.Sprintf("%s://%s%s?%s", scheme, host, objectPath, buildCanonicalQuery(query))
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Host = host
+	c.signRequest(req, canonicalURI, query, nil, time.Now().UTC())
+
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound || (resp.StatusCode >= 200 && resp.StatusCode < 300) {
+		return nil
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	return fmt.Errorf("OSS AbortMultipart HTTP %d: %s", resp.StatusCode, string(body))
 }
 
 func hmacSHA256(key []byte, data string) []byte {
