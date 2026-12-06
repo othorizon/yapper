@@ -149,7 +149,8 @@ CI (GitHub Actions secrets):
 - `SPARKLE_ED_PRIVATE_KEY`: base64 Ed25519 private key for Sparkle's `sign_update --ed-key-file`. The public key is committed in `Info.plist`
   (`SUPublicEDKey`).
 - `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: Tauri's minisign key. The public key is committed in `tauri.conf.json`
-  (`plugins.updater.pubkey`); `bundle.createUpdaterArtifacts` is `true`.
+  (`plugins.updater.pubkey`). `bundle.createUpdaterArtifacts` stays `false` in the committed `tauri.conf.json` so local and E2E `tauri build`
+  runs succeed without the private key; CI turns it on via `--config '{"bundle":{"createUpdaterArtifacts":true}}'` when the key is set.
 - The `RELEASES_OSS_*` values above.
 
 `release.yml` always publishes to `stable` after building both platforms. `dev-build.yml` publishes to `dev` only with the input

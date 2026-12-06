@@ -12,10 +12,10 @@
 //!                     than record.delete_videos_after_days to the Recycle Bin (and daily); `transcribe.py auto --apply`
 //!                     and its model suggestion; shortcuts that won't work. (items.py / projects.py migrate and jobs.py
 //!                     gc already run in watcher::initial_scan.)
-//!   updates           the release feed the Mac's Sparkle reads (GitHub's latest release) and blurt.work's copy, the
-//!                     mainland copy first where setup.rs turns the mirrors on; a check at launch and every day while
-//!                     the app runs; a found version is said once in the island ("Blurt 1.2 is available · Update…")
-//!                     and named in the tray menu until it is installed.
+//!   updates           the team server's Tauri dynamic update endpoint (`/api/v1/releases/tauri`, docs/design/updates.md),
+//!                     authenticated with a fresh Bearer access token; a check at launch and every day while signed in;
+//!                     a found version is said once in the island ("Yapper 1.2 is available · Update…") and named in
+//!                     the tray menu until it is installed.
 //!   storage           sizes of what Blurt keeps; Move to Recycle Bin; the videos of organized recordings by age.
 //!   models per job    record.cloud.jobs (cloud.rs reads it) and asr.models / asr.auto (transcribe.py reads them).
 //!   agents            agents.json, Connect (agents.py install, a dry run first) and a test run.
@@ -204,9 +204,16 @@ pub fn start(app: &AppHandle) {
     }
     let h = app.clone();
     app.listen_any("team://auth-changed", move |_| {
+        if !updates_configured(&h) {
+            if let Some(m) = h.try_state::<Moments>() {
+                *m.update.lock().unwrap() = None;
+            }
+        }
         run_signed_in_launch(&h);
+        updates_loop(&h);
     });
     run_signed_in_launch(app);
+    updates_loop(app);
 }
 
 /// Cards dragged out into another app ("taken": the Cards panel's History keeps them 7 days) go to the Recycle Bin
@@ -461,59 +468,135 @@ pub fn contract_help(app: &AppHandle) {
 
 // ------------------------------------------------------------------ updates
 
-pub fn updater_config_valid(updater: Option<&Value>) -> bool {
-    let Some(u) = updater else { return false };
-    let has_pubkey = u.get("pubkey").and_then(Value::as_str).is_some_and(|k| !k.trim().is_empty());
-    let has_endpoint = u
-        .get("endpoints")
-        .and_then(Value::as_array)
-        .is_some_and(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .any(|s| (s.starts_with("https://") || s.starts_with("http://")) && tauri::Url::parse(s).is_ok())
-        });
-    has_pubkey && has_endpoint
+static UPDATES_LOOP_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Build-time 12-digit UTC build number (`YAPPER_BUILD_NUMBER`); absent or invalid counts as `"0"`,
+/// so a local build is always offered the latest release.
+pub fn normalize_build_number(raw: Option<&str>) -> String {
+    match raw.map(str::trim) {
+        Some(s) if s.len() == 12 && s.bytes().all(|b| b.is_ascii_digit()) => s.to_string(),
+        _ => "0".to_string(),
+    }
+}
+
+pub fn update_build_number() -> String {
+    normalize_build_number(option_env!("YAPPER_BUILD_NUMBER"))
+}
+
+/// Build-time update channel (`YAPPER_UPDATE_CHANNEL`): `"dev"` or `"stable"` (default).
+pub fn normalize_update_channel(raw: Option<&str>) -> &'static str {
+    if raw.is_some_and(|s| s.trim().eq_ignore_ascii_case("dev")) {
+        "dev"
+    } else {
+        "stable"
+    }
+}
+
+pub fn update_channel() -> &'static str {
+    normalize_update_channel(option_env!("YAPPER_UPDATE_CHANNEL"))
+}
+
+pub fn update_arch() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "aarch64"
+    } else {
+        "x86_64"
+    }
+}
+
+pub fn updater_pubkey_valid(updater: Option<&Value>) -> bool {
+    updater
+        .and_then(|u| u.get("pubkey"))
+        .and_then(Value::as_str)
+        .is_some_and(|k| !k.trim().is_empty())
+}
+
+fn valid_server_url(server_url: &str) -> Option<String> {
+    let clean = server_url.trim().trim_end_matches('/');
+    if !(clean.starts_with("https://") || clean.starts_with("http://")) {
+        return None;
+    }
+    let parsed = tauri::Url::parse(clean).ok()?;
+    parsed.has_host().then(|| clean.to_string())
+}
+
+pub fn updater_config_valid(updater: Option<&Value>, server_url: &str, signed_in: bool) -> bool {
+    updater_pubkey_valid(updater) && valid_server_url(server_url).is_some() && signed_in
+}
+
+pub fn update_endpoint_url(server_url: &str, channel: &str, arch: &str, build: &str) -> R<tauri::Url> {
+    let base = valid_server_url(server_url).ok_or_else(|| "team server URL is not configured".to_string())?;
+    let mut url = tauri::Url::parse(&format!("{base}/api/v1/releases/tauri")).map_err(|e| e.to_string())?;
+    url.query_pairs_mut()
+        .append_pair("channel", channel)
+        .append_pair("arch", arch)
+        .append_pair("build", build);
+    Ok(url)
+}
+
+fn signed_in_team_server() -> Option<String> {
+    crate::team_auth::current_credentials().map(|(server_url, _, _, _)| server_url)
 }
 
 pub fn updates_configured(app: &AppHandle) -> bool {
-    updater_config_valid(app.config().plugins.0.get("updater"))
+    let server_url = signed_in_team_server().unwrap_or_default();
+    updater_config_valid(
+        app.config().plugins.0.get("updater"),
+        &server_url,
+        !server_url.is_empty(),
+    )
 }
 
-fn feed_urls(app: &AppHandle) -> Vec<tauri::Url> {
-    let mut all: Vec<String> = app
-        .config()
-        .plugins
-        .0
-        .get("updater")
-        .and_then(|u| u.get("endpoints"))
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|e| e.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect())
-        .unwrap_or_default();
-    all.dedup();
-    all.iter().filter_map(|u| tauri::Url::parse(u).ok()).collect()
+/// Builds a Tauri updater pointing at the team server's dynamic endpoint with a fresh Bearer access
+/// token and a passthrough version comparator (the server compares the 12-digit build number).
+/// Download redirects to OSS go through reqwest's default redirect policy, which strips `Authorization`
+/// on cross-host redirects (`tauri-plugin-updater` 2.14.0 `Update::download` + `reqwest` 0.13 `remove_sensitive_headers`).
+async fn build_updater(app: &AppHandle, timeout: Option<Duration>) -> R<tauri_plugin_updater::Updater> {
+    use tauri_plugin_updater::UpdaterExt;
+    if !updater_pubkey_valid(app.config().plugins.0.get("updater")) {
+        return Err("updater public key is not configured".into());
+    }
+    let (server_url, access_token) = crate::team_auth::ensure_access_token().await?;
+    let endpoint = update_endpoint_url(&server_url, update_channel(), update_arch(), &update_build_number())?;
+    let mut builder = app
+        .updater_builder()
+        .endpoints(vec![endpoint])
+        .map_err(|e| e.to_string())?
+        .header("Authorization", format!("Bearer {access_token}"))
+        .map_err(|e| e.to_string())?
+        .version_comparator(|_, _| true);
+    if let Some(t) = timeout {
+        builder = builder.timeout(t);
+    }
+    builder.build().map_err(|e| e.to_string())
 }
 
 async fn check_now(app: &AppHandle) -> R<Option<String>> {
-    use tauri_plugin_updater::UpdaterExt;
-    let up = app.updater_builder().endpoints(feed_urls(app)).map_err(|e| e.to_string())?.timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
+    let up = build_updater(app, Some(Duration::from_secs(30))).await?;
     Ok(up.check().await.map_err(|e| e.to_string())?.map(|u| u.version))
 }
 
 /// At launch and once a day: a found version is said once in the island and named in the tray until installed.
 pub fn updates_loop(app: &AppHandle) {
-    if !updates_configured(app) || std::env::var_os("BLURT_NO_UPDATE_CHECK").is_some() {
+    if !updates_configured(app)
+        || std::env::var_os("BLURT_NO_UPDATE_CHECK").is_some()
+        || UPDATES_LOOP_STARTED.swap(true, Ordering::SeqCst)
+    {
         return;
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio_sleep(Duration::from_secs(20)).await; // after the launch's own work
         loop {
-            if let Ok(Some(v)) = check_now(&app).await {
-                let said = app.state::<Moments>().update.lock().unwrap().replace(v.clone()) == Some(v.clone());
-                crate::tray::refresh(&app);
-                if !said {
-                    island::send(&app, line("update.found", json!({"version": v}), "download", Some(("app.update", "update.found.action")), 15_000));
+            if updates_configured(&app) {
+                if let Ok(Some(v)) = check_now(&app).await {
+                    if updates_configured(&app) {
+                        let said = app.state::<Moments>().update.lock().unwrap().replace(v.clone()) == Some(v.clone());
+                        crate::tray::refresh(&app);
+                        if !said {
+                            island::send(&app, line("update.found", json!({"version": v}), "download", Some(("app.update", "update.found.action")), 15_000));
+                        }
+                    }
                 }
             }
             tokio_sleep(Duration::from_secs(24 * 3600)).await;
@@ -527,11 +610,17 @@ async fn tokio_sleep(d: Duration) {
 
 /// Download, install (the NSIS installer in passive mode) and restart; progress as `update://progress` events.
 pub fn install_update(app: AppHandle) {
-    use tauri_plugin_updater::UpdaterExt;
     tauri::async_runtime::spawn(async move {
         let res: R<()> = async {
-            let up = app.updater_builder().endpoints(feed_urls(&app)).map_err(|e| e.to_string())?.build().map_err(|e| e.to_string())?;
-            let Some(u) = up.check().await.map_err(|e| e.to_string())? else { return Ok(()) };
+            if !updates_configured(&app) {
+                return Err("updates not configured".into());
+            }
+            let up = build_updater(&app, Some(Duration::from_secs(30))).await?;
+            let Some(u) = up.check().await.map_err(|e| e.to_string())? else {
+                *app.state::<Moments>().update.lock().unwrap() = None;
+                crate::tray::refresh(&app);
+                return Ok(());
+            };
             let mut done = 0u64;
             let a2 = app.clone();
             u.download_and_install(
@@ -554,20 +643,29 @@ pub fn install_update(app: AppHandle) {
 
 #[tauri::command(async)]
 pub async fn update_check(app: AppHandle) -> R<Value> {
+    let supported = updater_pubkey_valid(app.config().plugins.0.get("updater"));
+    let signed_in = signed_in_team_server().is_some();
     if !updates_configured(&app) {
-        return Ok(json!({"configured": false}));
+        return Ok(json!({"configured": false, "signed_in": signed_in, "supported": supported}));
     }
     let v = check_now(&app).await?;
     *app.state::<Moments>().update.lock().unwrap() = v.clone();
     crate::tray::refresh(&app);
-    Ok(json!({"configured": true, "available": v.is_some(), "version": v}))
+    Ok(json!({"configured": true, "signed_in": true, "supported": true, "available": v.is_some(), "version": v}))
 }
 
 /// What the About line and the tray show without a network round trip: configured, and a version found earlier.
 #[tauri::command]
 pub fn update_state(app: AppHandle) -> Value {
-    let pending = app.try_state::<Moments>().and_then(|m| m.update.lock().unwrap().clone());
-    json!({"configured": updates_configured(&app), "pending": pending})
+    let configured = updates_configured(&app);
+    let supported = updater_pubkey_valid(app.config().plugins.0.get("updater"));
+    let signed_in = signed_in_team_server().is_some();
+    let pending = if configured {
+        app.try_state::<Moments>().and_then(|m| m.update.lock().unwrap().clone())
+    } else {
+        None
+    };
+    json!({"configured": configured, "signed_in": signed_in, "supported": supported, "pending": pending})
 }
 
 #[tauri::command]
@@ -1351,10 +1449,49 @@ mod tests {
     }
 
     #[test]
-    fn updater_requires_both_pubkey_and_endpoints() {
-        assert!(!updater_config_valid(None));
-        assert!(!updater_config_valid(Some(&json!({"pubkey": "abc", "endpoints": []}))));
-        assert!(!updater_config_valid(Some(&json!({"pubkey": "", "endpoints": ["https://example.com/latest.json"]}))));
-        assert!(updater_config_valid(Some(&json!({"pubkey": "abc", "endpoints": ["https://example.com/latest.json"]}))));
+    fn updater_requires_pubkey_server_url_and_sign_in() {
+        let valid_cfg = json!({"pubkey": "abc", "endpoints": []});
+        let empty_key = json!({"pubkey": "   ", "endpoints": []});
+        assert!(!updater_config_valid(None, "https://team.example.com", true));
+        assert!(!updater_config_valid(Some(&empty_key), "https://team.example.com", true));
+        assert!(!updater_config_valid(Some(&valid_cfg), "", true));
+        assert!(!updater_config_valid(Some(&valid_cfg), "ftp://team.example.com", true));
+        assert!(!updater_config_valid(Some(&valid_cfg), "https://team.example.com", false));
+        assert!(updater_config_valid(Some(&valid_cfg), "https://team.example.com", true));
+        assert!(updater_config_valid(Some(&valid_cfg), "https://team.example.com/", true));
+    }
+
+    #[test]
+    fn build_number_and_channel_defaults() {
+        assert_eq!(normalize_build_number(None), "0");
+        assert_eq!(normalize_build_number(Some("")), "0");
+        assert_eq!(normalize_build_number(Some("20261206")), "0");
+        assert_eq!(normalize_build_number(Some("20261206120a")), "0");
+        assert_eq!(normalize_build_number(Some(" 202612061200 ")), "202612061200");
+
+        assert_eq!(normalize_update_channel(None), "stable");
+        assert_eq!(normalize_update_channel(Some("")), "stable");
+        assert_eq!(normalize_update_channel(Some("stable")), "stable");
+        assert_eq!(normalize_update_channel(Some("beta")), "stable");
+        assert_eq!(normalize_update_channel(Some("dev")), "dev");
+        assert_eq!(normalize_update_channel(Some(" DEV ")), "dev");
+    }
+
+    #[test]
+    fn update_endpoint_url_formats_query_and_strips_trailing_slash() {
+        let url = update_endpoint_url("https://team.example.com/", "stable", "x86_64", "202612061200").unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://team.example.com/api/v1/releases/tauri?channel=stable&arch=x86_64&build=202612061200"
+        );
+
+        let dev_arm = update_endpoint_url("https://team.example.com/sub///", "dev", "aarch64", "0").unwrap();
+        assert_eq!(
+            dev_arm.as_str(),
+            "https://team.example.com/sub/api/v1/releases/tauri?channel=dev&arch=aarch64&build=0"
+        );
+
+        assert!(update_endpoint_url("", "stable", "x86_64", "0").is_err());
+        assert!(update_endpoint_url("not-a-url", "stable", "x86_64", "0").is_err());
     }
 }
