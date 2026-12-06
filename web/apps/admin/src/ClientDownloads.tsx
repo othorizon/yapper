@@ -179,8 +179,9 @@ function PlatformDownloadCard({
   const platformMeta =
     showPlatformVersion && platformRelease
       ? [
-          formatVersionLabel(platformRelease.version),
-          platformRelease.build ? `构建 ${platformRelease.build}` : '',
+          platformRelease.build
+            ? `${formatVersionLabel(platformRelease.version)} (${platformRelease.build})`
+            : formatVersionLabel(platformRelease.version),
           formatReleaseDate(platformRelease.publishedAt),
         ]
           .filter(Boolean)
@@ -317,8 +318,11 @@ export function ClientDownloadsSection({ state }: { state: ClientReleaseState })
           {status === 'loading' && <span className="dl-tag">正在获取最新版本…</span>}
           {status === 'ready' && release && (
             <>
-              {versionLabel && <span className="dl-tag version">{versionLabel}</span>}
-              {release.build && <span className="dl-tag">构建 {release.build}</span>}
+              {versionLabel && (
+                <span className="dl-tag version">
+                  {release.build ? `${versionLabel} (${release.build})` : versionLabel}
+                </span>
+              )}
               {publishedDate && <span className="dl-tag">发布于 {publishedDate}</span>}
             </>
           )}
@@ -350,8 +354,7 @@ export function ClientDownloadsSection({ state }: { state: ClientReleaseState })
 
       {status === 'empty' && (
         <div className="card dl-fallback">
-          <h3>尚未发布版本</h3>
-          <p className="muted">发布后可在此下载。</p>
+          <h3>暂无可下载的版本</h3>
         </div>
       )}
 

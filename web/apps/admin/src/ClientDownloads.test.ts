@@ -17,8 +17,7 @@ function baseState(overrides: Partial<ClientReleaseState> = {}): ClientReleaseSt
 describe('ClientDownloadsSection rendering', () => {
   it('renders a plain empty state with no GitHub link when nothing is published', () => {
     const html = renderToStaticMarkup(createElement(ClientDownloadsSection, { state: baseState({ status: 'empty' }) }));
-    expect(html).toContain('尚未发布版本');
-    expect(html).toContain('发布后可在此下载。');
+    expect(html).toContain('暂无可下载的版本');
     expect(html).not.toMatch(/github/i);
   });
 
@@ -87,7 +86,7 @@ describe('ClientDownloadsSection rendering', () => {
     );
 
     expect(html).toContain('v1.3.0');
-    expect(html).toContain('构建 202612061200');
+    expect(html).toContain('v1.3.0 (202612061200)');
     expect(html).toContain('发布于 2026-12-06');
     expect(html).toContain('/api/v1/releases/download/stable/202612061200/Yapper-1.3.0-202612061200-universal.dmg');
     expect(html).toContain('/api/v1/releases/download/stable/202612061200/Yapper_1.3.0_x64-setup.exe');
@@ -185,8 +184,8 @@ describe('ClientDownloadsSection rendering', () => {
       }),
     );
 
-    expect(html).toContain('v1.3.0 · 构建 202612061200 · 2026-12-06');
-    expect(html).toContain('v1.3.1 · 构建 202612071500 · 2026-12-07');
+    expect(html).toContain('v1.3.0 (202612061200) · 2026-12-06');
+    expect(html).toContain('v1.3.1 (202612071500) · 2026-12-07');
     expect(html).toContain('macOS release note');
     expect(html).toContain('Windows hotfix');
     expect(html).not.toMatch(/github/i);
