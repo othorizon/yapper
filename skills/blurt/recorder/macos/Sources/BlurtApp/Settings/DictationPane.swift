@@ -23,6 +23,7 @@
 // Strings: Resources/*.lproj/Dictation.strings (T("dictation.…")).
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import BlurtCore
 
 @MainActor
@@ -50,6 +51,9 @@ final class DictationSettings: ObservableObject {
     @Published var learnOn = Dictation.learnOn
     /// the Words summary: the user's own words, suggestions waiting
     @Published var wordCounts = (mine: 0, suggested: 0)
+    @Published var rememberLastProject = CurrentProjectRules.load().rememberLast
+    @Published var appProjectBindings: [String: String] = CurrentProjectRules.load().bindings
+    @Published var writableProjects: [Project] = ProjectStore.shared.projects.filter(\.canEdit)
     private var timer: Timer?
 
     func start() {
@@ -91,6 +95,11 @@ final class DictationSettings: ObservableObject {
         let wc = (mine: DictationVocabulary.groups(all).own.count,
                   suggested: all.filter { $0.state == .suggested }.count)
         if wc != wordCounts { wordCounts = wc }
+        let pr = CurrentProjectRules.load()
+        if pr.rememberLast != rememberLastProject { rememberLastProject = pr.rememberLast }
+        if pr.bindings != appProjectBindings { appProjectBindings = pr.bindings }
+        let wp = ProjectStore.shared.projects.filter(\.canEdit)
+        if wp != writableProjects { writableProjects = wp }
     }
 
     // MARK: words, microphone
@@ -201,6 +210,16 @@ final class DictationSettings: ObservableObject {
     }
     func setSuggestLists(_ v: Bool) { suggestLists = v; save("suggest_lists", v ? nil : false) }
     func setLearnStyles(_ v: Bool) { learnStyles = v; save("learn_styles", v ? nil : false) }
+    func setRememberLastProject(_ v: Bool) {
+        rememberLastProject = v
+        save("remember_last_project_per_app", v ? true : nil)
+    }
+    func setAppProjectBinding(_ bundle: String, to project: String?) {
+        var next = appProjectBindings
+        if let project = project, !project.isEmpty { next[bundle] = project } else { next.removeValue(forKey: bundle) }
+        appProjectBindings = next
+        save("app_project_bindings", next.isEmpty ? nil : next)
+    }
     /// an app's name from its bundle id (AppNames: the running or installed app's; else "Unknown app", never the id)
     func appName(_ bundle: String) -> String { AppNames.displayOrUnknown(name: nil, bundle: bundle) }
 
@@ -556,6 +575,7 @@ struct DictationPane: View {
     @ObservedObject var models = DictationModels.shared
     @ObservedObject var guide = PermissionGuide.shared
     @State var showByApp = false
+    @State var addingProjectApp = false
     @State var lab = DictationLabModel.enabled
 
     private let nav = SettingsNavigator.shared       // not observed: the pane needn't redraw as the search is typed
@@ -565,6 +585,7 @@ struct DictationPane: View {
             if guide.finished != nil { PermissionDoneBanner().padding(.top, 12) }   // the permission guide just finished
             notice
             SettingsGroup("dictation.main") { mainRows }
+            SettingsGroup("dictation.projects") { projectRows }
             SettingsGroup("dictation.text") { textRows }
             SettingsGroup("dictation.translation") { translateRows }
             SettingsGroup("dictation.data") {
@@ -761,6 +782,104 @@ struct DictationPane: View {
             }
             .padding(.top, SettingsMetrics.groupGap)
         }
+    }
+
+    // MARK: current project rules (docs/design/hindsight-memory.md §4)
+
+    private struct RecentProjectApp: Identifiable {
+        let id: String
+        let name: String
+    }
+
+    private var recentProjectApps: [RecentProjectApp] {
+        var seen = Set<String>()
+        var out: [RecentProjectApp] = []
+        for entry in DictationHistory.shared.load() {
+            let bundle = (entry.bundle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundle.isEmpty, m.appProjectBindings[bundle] == nil, seen.insert(bundle).inserted else { continue }
+            let name = AppNames.display(name: entry.app, bundle: bundle) ?? entry.app ?? bundle
+            out.append(RecentProjectApp(id: bundle, name: name))
+            if out.count >= 8 { break }
+        }
+        return out
+    }
+
+    @ViewBuilder var projectRows: some View {
+        SettingToggle("dictation.remember_last_project",
+                      isOn: Binding(get: { m.rememberLastProject }, set: { m.setRememberLastProject($0) }))
+        SettingRow("dictation.app_projects") {
+            Button(T("dictation.projects.add_app")) {
+                if recentProjectApps.isEmpty { pickProjectApps() } else { addingProjectApp.toggle() }
+            }
+            .buttonStyle(SettingsOutlinedButtonStyle())
+        }
+        ForEach(m.appProjectBindings.keys.sorted(), id: \.self) { app in
+            let current = m.appProjectBindings[app] ?? CurrentProjectRules.unassigned
+            let known = current == CurrentProjectRules.unassigned || m.writableProjects.contains { $0.id == current }
+            let choices: [(String, String)] = [(CurrentProjectRules.unassigned, T("project.inbox"))]
+                + m.writableProjects.map { ($0.id, $0.name) }
+                + (known ? [] : [(current, T("dictation.projects.unavailable"))])
+            SettingsLine(padding: 8) {
+                HStack(spacing: 8) {
+                    Text(m.appName(app)).font(.system(size: SettingsMetrics.titleSize))
+                        .lineLimit(1).truncationMode(.tail)
+                    Spacer()
+                    ChoicePopup(label: m.appName(app),
+                                choices: choices,
+                                selection: Binding(get: { current }, set: { m.setAppProjectBinding(app, to: $0) }),
+                                dividers: [1])
+                    Button(T("dictation.projects.remove_app")) { m.setAppProjectBinding(app, to: nil) }
+                        .buttonStyle(SettingsOutlinedButtonStyle(compact: true))
+                }
+            }
+        }
+        if addingProjectApp {
+            let recent = recentProjectApps
+            ForEach(recent) { a in
+                SettingsLine(padding: 8) {
+                    HStack(spacing: 8) {
+                        Text(a.name).font(.system(size: SettingsMetrics.titleSize))
+                            .lineLimit(1).truncationMode(.tail)
+                        Spacer()
+                        Button(T("dictation.projects.add")) {
+                            addingProjectApp = false
+                            m.setAppProjectBinding(a.id, to: CurrentProjectRules.unassigned)
+                        }
+                        .buttonStyle(SettingsOutlinedButtonStyle(compact: true))
+                    }
+                }
+            }
+            SettingsLine(padding: 8) {
+                HStack {
+                    Button(T("dictation.projects.other_app")) { pickProjectApps() }
+                        .buttonStyle(SettingsOutlinedButtonStyle(compact: true))
+                    Spacer()
+                }
+            }
+        }
+    }
+
+    private func pickProjectApps() {
+        addingProjectApp = false
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.application]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.prompt = T("dictation.projects.add")
+        let done: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK else { return }
+            let urls = panel.urls
+            Task { @MainActor in
+                for u in urls {
+                    guard let id = Bundle(url: u)?.bundleIdentifier, !id.isEmpty,
+                          m.appProjectBindings[id] == nil else { continue }
+                    m.setAppProjectBinding(id, to: CurrentProjectRules.unassigned)
+                }
+            }
+        }
+        if let w = NSApp.keyWindow { panel.beginSheetModal(for: w, completionHandler: done) } else { done(panel.runModal()) }
     }
 
     // MARK: what comes out: style, words, history, models

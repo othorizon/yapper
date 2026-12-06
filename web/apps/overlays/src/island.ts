@@ -587,11 +587,14 @@ function hkHint(key: string | undefined, label: string) {
 }
 
 /** A capability is on (the app's switches: capabilities.rs); off, its buttons and hints aren't drawn. */
-const on = (c: 'cards' | 'recording') => !S.off?.includes(c);
+const on = (c: 'cards' | 'recording' | 'dictation') => !S.off?.includes(c);
+/** The current project shows (the chip, the switcher's key) while it is where something goes: recordings or dictations
+ *  (island.rs sends no projects with both off). */
+const projectsOn = () => on('recording') || on('dictation');
 
 function homeBody() {
   // Peep at the row's left end whenever the island is open (BA-17): thinking while captures are organized, as in the ear
-  const head = `<div class="head">${mascotHtml(S.hatching ? 'thinking' : 'idle', { size: 24, className: 'home' })}${on('recording') ? projectChip() : ''}<span class="grow"></span>
+  const head = `<div class="head">${mascotHtml(S.hatching ? 'thinking' : 'idle', { size: 24, className: 'home' })}${projectsOn() ? projectChip() : ''}<span class="grow"></span>
     ${on('recording') ? toolBtn('record', recordGlyph(), t('island.record'), S.hotkeys.record) : ''}
     ${on('cards') ? toolBtn('snap', ic('snap', 15), t('island.snap'), S.hotkeys.snap) : ''}
     ${on('cards') ? toolBtn('voice', ic('mic', 15), t('island.voice'), S.hotkeys.voice) : ''}</div>`;
@@ -617,7 +620,7 @@ function homeBody() {
     const hint = [
       on('cards') && hkHint(S.hotkeys.snap, t('island.snap')),
       on('cards') && hkHint(S.hotkeys.voice, t('island.voice')),
-      on('recording') && hkHint(S.hotkeys.project, t('island.switch')),
+      projectsOn() && hkHint(S.hotkeys.project, t('island.switch')),
     ]
       .filter(Boolean)
       .join('   ·   ');

@@ -327,7 +327,7 @@ public final class ProjectStore {
     }
 
     public static func captureTarget(current: Project?, inbox: Project) -> Project {
-        current.flatMap { filing(project: $0.id, exists: $0.exists) == .file ? $0 : nil } ?? inbox
+        current.flatMap { $0.canEdit && filing(project: $0.id, exists: $0.exists) == .file ? $0 : nil } ?? inbox
     }
 
     /// May captures be filed into `project` now? Never into one whose folder is gone — moved, renamed, on a drive

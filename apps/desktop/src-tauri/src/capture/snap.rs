@@ -159,6 +159,9 @@ fn flow(app: &AppHandle, take: Option<TakeSnap>) {
     if !cap.claim() {
         return;
     }
+    if take.is_none() {
+        crate::project_rules::sync_front(app);
+    }
     // the island steps back while the picker and the note are up (its waiting lines hold until after)
     island::busy(app, true);
     let cfg = overlay_config();
@@ -172,7 +175,7 @@ fn flow(app: &AppHandle, take: Option<TakeSnap>) {
     };
     let g = GEN.fetch_add(1, SeqCst) + 1;
     *OPEN.lock().unwrap() = Some(g);
-    let reg = Registry::load();
+    let reg = crate::project_rules::effective_registry();
     let in_take = take.is_some();
     let (project, session, shoot_in_take) = match take {
         Some(t) => (t.project, t.session, Some(t.shoot)),

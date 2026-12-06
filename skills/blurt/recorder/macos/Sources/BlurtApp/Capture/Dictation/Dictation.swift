@@ -1132,8 +1132,9 @@ final class Dictation {
         let frontAppName = AppNames.name(for: frontBundle, running: front)
         opt.appName = frontAppName
         opt.appBundle = frontBundle
-        // the take goes into the current project as it is now, at the key-down (a switch while it listens doesn't move it)
-        opt.projectID = ProjectStore.shared.dictationProjectID
+        // the app in front at key-down picks its project (ProjectRouting), even before the notification arrived
+        ProjectRouting.shared.syncFront(front)
+        opt.projectID = ProjectRouting.shared.dictationProjectID
         opt.cloud = DictationCloud.payload(takeID: entryID, sourceType: "dictation", stage: "final",
                                            appName: frontAppName, appBundle: frontBundle, projectID: opt.projectID)
         opt.polish = Dictation.polishOn && (polishModel != nil || opt.cloud != nil) && base.polishes

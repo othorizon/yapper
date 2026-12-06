@@ -821,3 +821,15 @@
 "dictation.words.team.detail" = "Shared across your team. Removing a word only hides it for you.";
 "dictation.words.source.auto" = "From your dictations";
 "dictation.words.source.team" = "Team word";
+
+/* Current project rules */
+"dictation.projects.section" = "Projects";
+"dictation.projects.remember_last" = "Use Each App’s Last Project";
+"dictation.projects.remember_last.detail" = "When you switch to an app, use the project you last chose in it.";
+"dictation.projects.by_app" = "Default Project by App";
+"dictation.projects.by_app.detail" = "Switching to one of these apps always uses its project.";
+"dictation.projects.add_app" = "Add App…";
+"dictation.projects.add" = "Add";
+"dictation.projects.other_app" = "Other App…";
+"dictation.projects.remove_app" = "Remove";
+"dictation.projects.unavailable" = "Project unavailable";

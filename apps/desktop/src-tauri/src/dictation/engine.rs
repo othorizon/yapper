@@ -1467,7 +1467,13 @@ impl Engine {
             started: Instant::now(),
             wall,
             front: front.clone(),
-            project: crate::projects::Registry::load().dictation_project_id(),
+            // the app in front when the take starts picks its project (project_rules.rs), even before the poll saw it
+            project: {
+                if let Some(f) = front.as_ref().filter(|f| f.pid != std::process::id()) {
+                    crate::project_rules::front_changed(&self.app, &super::apps::stem(&f.exe));
+                }
+                crate::project_rules::dictation_project_id(&crate::projects::Registry::load())
+            },
             audio,
             seg,
             pieces: vec![],

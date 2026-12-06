@@ -191,41 +191,47 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
 
 ### 4.1 本机配置
 
-**当前项目沿用两端已有的那一个**：macOS `ProjectStore.current`、Tauri `projects.rs` 的 `Registry.current`。它本来就决定语音备注、截图、录屏落到哪个项目，并且已经跨重启保存。这次让听写也用它，再加上按 App 切换的规则。新增的本机配置只有：
+**当前项目沿用两端已有的那一个**：macOS `ProjectStore.current`、Tauri `projects.rs` 的 `Registry.current`。它本来就决定语音备注、截图、录屏落到哪个项目，并且已经跨重启保存。这次让听写也用它，再加上按 App 切换的规则。新增的本机配置保存在 `config.json` 的 `record.dictation` 下：
 
 ```json
 {
-  "dictation": {
-    "remember_last_project_per_app": true,
-    "app_project_bindings": {
-      "com.tencent.xinWeChat": "unassigned",
-      "com.todesktop.cursor": "01J...PROJECT_ID"
-    },
-    "app_last_projects": {
-      "com.apple.Terminal": "01J...PROJECT_ID"
+  "record": {
+    "dictation": {
+      "remember_last_project_per_app": false,
+      "app_project_bindings": {
+        "com.tencent.xinWeChat": "unassigned",
+        "com.todesktop.cursor": "01J...PROJECT_ID"
+      },
+      "app_last_projects": {
+        "com.apple.Terminal": "01J...PROJECT_ID"
+      }
     }
   }
 }
 ```
 
-- Windows / Linux 以规范化的可执行文件名或应用标识（如 `wechat.exe`、`cursor.exe`）作 key；`"unassigned"` 表示「未归类」。
-- 当前项目为空（`nil`）即「未归类」；只读项目视同「未归类」（沿用 `capture_store` 的现有判断）。
+- `remember_last_project_per_app` 默认关闭（`false`）；打开后才按 App 记录和恢复上次选择的项目。
+- macOS 以 Bundle ID 作 key；Windows / Linux 以小写可执行文件名（去 `.exe`，即 `apps::stem`，如 `wechat`、`cursor`）作 key；`"unassigned"` 表示「未归类」。
+- 当前项目为空（`nil`）即「未归类」；只读项目视同「未归类」（沿用 `capture_store` / `captureTarget` 的判断）。
 - 升级后配置里残留的旧字段（团队动态开关、App 黑名单等）直接忽略，不读也不删。
+- 两端规则由共用测试向量 `tests/current-project-rules/vectors.json` 校验（Rust `project_rules.rs` 与 macOS `CurrentProjectRulesTests` 同读）。
 
 ### 4.2 选择规则
 
-**前台切换到某个 App 时**，按顺序决定当前项目：
+**前台切换到某个 App 时**（不包括 Yapper 自身窗口和后台代理），按顺序决定当前项目：
 
 1. 这个 App 有**应用指定项目**（`app_project_bindings[app]`）→ 用它（含指定为「未归类」）；
 2. 开了「使用该 App 上次选择的项目」，且 `app_last_projects[app]` 有记录 → 用它；
 3. 以上都没有 → **当前项目保持不变**。
 
-**用户手动切换项目时**（浮窗、灵动岛、菜单栏）：
+启动时仅记录当前前台 App，不触发规则，以保留上次退出前的当前项目。
+
+**用户手动切换项目时**（浮窗、灵动岛、菜单栏、主窗口、设置）：
 
 - 只改变当前项目，不改这个 App 的应用指定项目；
 - 开了「使用该 App 上次选择的项目」时，同时写入 `app_last_projects[当前 App]`。
 
-**失效处理**：规则命中的项目已删除或当前用户已无写权限时，按「未归类」处理，并在浮窗上显示。
+**失效处理**：规则命中的项目已删除或当前用户已无写权限时（或云同步移除/降权当前项目后），按「未归类」处理，并在浮窗上显示提示。
 
 **适用范围**：听写、语音备注、录屏、截图都用同一个当前项目，以**开始录制那一刻**的前台 App 为准。
 
@@ -233,8 +239,8 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
 
 ### 4.3 界面入口
 
-- **浮窗 / 灵动岛**：显示当前项目（或「未归类」），点击展开列表切换（只列出有写权限的项目 +「未归类」）；
-- **菜单栏 / 系统托盘**：查看和切换当前项目；
+- **浮窗 / 灵动岛**：显示当前项目（或「未归类」），点击展开列表切换（只列出有写权限的项目 +「未归类」）；只要「录屏与事项」或「听写」任一开启即显示；
+- **菜单栏 / 系统托盘**：查看和切换当前项目（同上，只列有写权限的项目 +「未归类」）；
 - **设置 → 听写**：「使用该 App 上次选择的项目」开关；「按应用指定项目」列表（从近期或已安装的应用添加，可选任意可写项目或「未归类」）；
 - **听写历史**：每条显示所属项目（或「未归类」），支持「移动到项目…」；`filtered_non_work` 显示「未计入项目日报」；
 - **请求**：ASR / 润色代理请求带 `X-Blurt-Project-Id`（未归类不传；`X-Yapper-Project-Id` 同义）；`POST /api/v1/assets/voice/finalize` 带 `project_id`。语音备注同样带上（取开始录音时的项目）。服务端校验写权限，无权或项目不存在时按「未归类」保存，不阻塞上屏：代理请求的归档与校验都在后台队列里做。
@@ -527,7 +533,7 @@ CREATE TABLE IF NOT EXISTS mental_model_states (
 
 #6 已删除 `user_memory_prefs`、团队记忆库 `team_workspace`、`X-*-Team-Eligible` / `X-*-Team-Exclude-Reason` 请求头和各端的团队动态开关、App 黑名单与「纳入团队动态 / 设为仅自己可见」。在后续票合入前，以下是有意保留的过渡状态，不是终态：
 
-- 听写已按当前项目归类（#8），可以在两端的听写历史里移动（#10，§3.3）。按 App 切换当前项目的规则由 #16 补上，在那之前当前项目只在浮窗、灵动岛、菜单栏里手动切换。
+- 听写已按当前项目归类（#8），可以在两端的听写历史里移动（#10，§3.3），按 App 切换当前项目的规则也已由 #16 补上（§4）。
 - 事项已按 §3.2 第 4 条进入项目库与 `shared_items`（#9），`recall_memory` 已是 `mine` | `project` | `all`。删除项目时把事项重同步到 `shared_items`、清掉项目库由 #15 补上；在那之前，被删项目里事项的 `item_*` 文档留在已不可检索的项目库里（检索只查可访问的项目）。
 - 团队日报与 `get_team_daily_report` 已由 #11 删除，换成项目日报（§6.1）；下一轮按内容时间更新今日日报、定稿昨日日报。
 - 删除听写时保留 `project_id` 与 `project_memory_status`，`project_summary` / `project_doc_id` 清空，并记一条 `delete` 事件；项目库里的文档在下一轮由事件消费者撤回（#10），个人库里的文档仍在删除时立即撤回。

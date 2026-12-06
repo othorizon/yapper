@@ -522,7 +522,13 @@ extension App {
             enrich(arg.split(separator: ",").map(String.init), project: ProjectStore.shared.currentID)
         case "deleteall": snapper.deleteAllCards()
         case "project":
-            Task { try? await ProjectStore.shared.use(["inbox", "none", "auto"].contains(arg) ? nil : arg); await MainActor.run { island.projectChanged() } }
+            let target = ["inbox", "none", "auto"].contains(arg) ? nil : arg
+            Task {
+                if (try? await ProjectStore.shared.use(target)) != nil {
+                    await MainActor.run { ProjectRouting.shared.picked(target) }
+                }
+                await MainActor.run { island.projectChanged() }
+            }
         case "commit": NoteBubble.shared.commit()
         case "cancel": NoteBubble.shared.cancel()
         case "edit":
@@ -667,7 +673,7 @@ extension App {
             if Capability.dictation.isOn { Dictation.shared.nudge("voice_key") }
         case .voiceEsc: if VoiceInput.shared.escCancels { VoiceInput.shared.cancel() }     // (held only while it cancels)
         case .dictationEsc: Dictation.shared.escFromHotkey()
-        case .project: if resident, Capability.projectsShown { island.toggleSwitcher() }       // (projects: Recording & Items')
+        case .project: if resident, Capability.currentProjectShown { island.toggleSwitcher() }
         // ⌥H: the main window in front on the Cards page; in front on it already, away again (toggleCards)
         case .cards: if resident { AppEnvironment.mainWindow?.toggleCards(via: "hotkey") }
         case .reformat: if resident { Dictation.shared.reformatLast(via: "hotkey") }      // ⌥L (dictation-styles.md)

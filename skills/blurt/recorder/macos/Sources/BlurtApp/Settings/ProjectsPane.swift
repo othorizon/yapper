@@ -42,9 +42,13 @@ final class ProjectsModel: ObservableObject {
     }
 
     func setCurrent(_ id: String) {
+        let target: String? = id == "inbox" ? nil : id
         run {
-            try await ProjectStore.shared.use(id == "inbox" ? nil : id)
-            await MainActor.run { island.projectChanged() }
+            try await ProjectStore.shared.use(target)
+            await MainActor.run {
+                ProjectRouting.shared.picked(target)
+                island.projectChanged()
+            }
         }
     }
 

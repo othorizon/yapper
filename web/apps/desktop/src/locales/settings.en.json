@@ -1495,5 +1495,17 @@
   "st.settings.kw.recording.split_items": "split, multiple, items, single, recording, organize",
   "st.settings.storage.cloud.archive_video": "Sync full recordings",
   "st.settings.storage.cloud.archive_video.detail": "When off, only each item’s pictures and clips are synced.",
-  "st.settings.kw.storage.cloud_archive_video": "sync, full, recording, video, cloud, archive"
+  "st.settings.kw.storage.cloud_archive_video": "sync, full, recording, video, cloud, archive",
+  "st.dictation.projects.section": "Projects",
+  "st.dictation.projects.remember_last": "Use Each App’s Last Project",
+  "st.dictation.projects.remember_last.detail": "When you switch to an app, use the project you last chose in it.",
+  "st.dictation.projects.by_app": "Default Project by App",
+  "st.dictation.projects.by_app.detail": "Switching to one of these apps always uses its project.",
+  "st.dictation.projects.add_app": "Add App…",
+  "st.dictation.projects.add": "Add",
+  "st.dictation.projects.other_app": "Other App…",
+  "st.dictation.projects.remove_app": "Remove",
+  "st.dictation.projects.unavailable": "Project unavailable",
+  "st.settings.kw.dictation.remember_last_project": "project, current project, last, app",
+  "st.settings.kw.dictation.app_projects": "project, current project, default, app, unassigned"
 }
