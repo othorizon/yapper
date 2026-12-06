@@ -10,6 +10,7 @@ export function ShareSheet({
   title,
   visibility: initialVisibility,
   dailyReport: initialDailyReport,
+  overview: initialOverview,
   currentUserId,
   onClose,
   onChanged,
@@ -21,6 +22,8 @@ export function ShareSheet({
   visibility?: ProjectVisibility;
   /** A cloud project's daily report switch; the owner can change it here. */
   dailyReport?: boolean;
+  /** A cloud project's standing overview switch; the owner can change it here. */
+  overview?: boolean;
   currentUserId?: string;
   onClose: () => void;
   onChanged?: () => void;
@@ -29,6 +32,7 @@ export function ShareSheet({
   // A widening change waiting for the owner to confirm, with how many entries it would expose.
   const [pendingVisibility, setPendingVisibility] = useState<{ to: ProjectVisibility; affected: number } | null>(null);
   const [dailyReport, setDailyReport] = useState<boolean | undefined>(initialDailyReport);
+  const [overview, setOverview] = useState<boolean | undefined>(initialOverview);
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [shares, setShares] = useState<TeamShare[]>([]);
   const [pickMember, setPickMember] = useState('');
@@ -112,6 +116,21 @@ export function ShareSheet({
     try {
       const p = await teamApi.setCloudProjectDailyReport(id, on);
       setDailyReport(p.daily_report_enabled ?? on);
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function changeOverview(on: boolean) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const p = await teamApi.setCloudProjectOverview(id, on);
+      setOverview(p.overview_enabled ?? on);
       onChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -204,6 +223,24 @@ export function ShareSheet({
               <span>
                 <span className="team-share-name">{t('team.daily_report.title')}</span>
                 <span className="team-share-meta">{t('team.daily_report.detail')}</span>
+              </span>
+            </label>
+          </div>
+        )}
+
+        {kind === 'project' && overview !== undefined && (
+          <div className="team-visibility" data-testid="project-overview">
+            <label className="team-visibility-row">
+              <input
+                type="checkbox"
+                checked={overview}
+                disabled={busy}
+                onChange={(e) => void changeOverview(e.target.checked)}
+                data-testid="overview-switch"
+              />
+              <span>
+                <span className="team-share-name">{t('team.overview.title')}</span>
+                <span className="team-share-meta">{t('team.overview.detail')}</span>
               </span>
             </label>
           </div>

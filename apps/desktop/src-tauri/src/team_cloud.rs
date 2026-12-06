@@ -177,6 +177,17 @@ pub async fn set_project_daily_report(id: &str, enabled: bool) -> Result<Value, 
     Ok(out["project"].clone())
 }
 
+/// Turns a project's standing overview on or off (owner only); returns the updated project.
+pub async fn set_project_overview(id: &str, enabled: bool) -> Result<Value, ApiError> {
+    let out = request(
+        reqwest::Method::PATCH,
+        &format!("/api/v1/projects/{id}"),
+        Some(json!({ "overview_enabled": enabled })),
+    )
+    .await?;
+    Ok(out["project"].clone())
+}
+
 pub async fn delete_project(id: &str) -> Result<(), ApiError> {
     let _ = request(reqwest::Method::DELETE, &format!("/api/v1/projects/{id}"), None).await?;
     Ok(())

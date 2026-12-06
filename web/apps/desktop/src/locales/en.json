@@ -1262,6 +1262,8 @@
   "team.visibility.confirm.change": "Change",
   "team.daily_report.title": "Daily Report",
   "team.daily_report.detail": "A daily summary of this project’s dictations and items.",
+  "team.overview.title": "Project Overview",
+  "team.overview.detail": "A standing summary of this project’s progress, decisions, and risks.",
   "team.action.add": "Add",
   "team.action.create": "Create",
   "team.action.close": "Close",

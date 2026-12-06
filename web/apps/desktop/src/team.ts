@@ -88,6 +88,7 @@ export interface TeamProject {
   description: string;
   visibility: ProjectVisibility;
   daily_report_enabled?: boolean;
+  overview_enabled?: boolean;
   permission: 'owner' | 'write' | 'read';
   open_items: number;
 }
@@ -276,6 +277,11 @@ export const teamApi = {
   /** Owner only. Turns the project daily report on or off. */
   setCloudProjectDailyReport: async (id: string, enabled: boolean): Promise<TeamProject> => {
     const r = await invoke<{ project: TeamProject }>('team_sync_set_project_daily_report', { id, enabled });
+    return r.project;
+  },
+  /** Owner only. Turns the standing project overview on or off. */
+  setCloudProjectOverview: async (id: string, enabled: boolean): Promise<TeamProject> => {
+    const r = await invoke<{ project: TeamProject }>('team_sync_set_project_overview', { id, enabled });
     return r.project;
   },
   updateCloudProject: async (id: string, name?: string, description?: string): Promise<TeamProject> => {

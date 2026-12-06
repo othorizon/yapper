@@ -1412,6 +1412,7 @@ fn cloud_project_row(p: &Value) -> Option<(String, Value)> {
         "permission": p["permission"].as_str().unwrap_or("owner"),
         "visibility": p["visibility"].as_str().unwrap_or("private"),
         "daily_report_enabled": p["daily_report_enabled"].as_bool().unwrap_or(false),
+        "overview_enabled": p["overview_enabled"].as_bool().unwrap_or(false),
         "owner_id": p["owner_id"].as_str().unwrap_or(""),
         "owner_name": p["owner_name"].as_str().unwrap_or(""),
     });
@@ -1799,6 +1800,17 @@ pub async fn team_sync_set_project_daily_report(app: AppHandle, id: String, enab
     Ok(json!({ "project": p }))
 }
 
+/// Turns a cloud project's standing overview on or off (owner only), then refreshes the local projects.
+#[tauri::command]
+pub async fn team_sync_set_project_overview(app: AppHandle, id: String, enabled: bool) -> Result<Value, String> {
+    let p = team_cloud::set_project_overview(&id, enabled)
+        .await
+        .map_err(|e| e.message)?;
+    pull_projects_inner(&app).await?;
+    notify_changed(Some(&app));
+    Ok(json!({ "project": p }))
+}
+
 #[tauri::command]
 pub async fn team_sync_delete_project(app: AppHandle, id: String) -> Result<Value, String> {
     team_cloud::delete_project(&id).await.map_err(|e| e.message)?;
@@ -1994,16 +2006,19 @@ mod tests {
     fn cloud_project_rows_carry_the_daily_report_switch() {
         let (id, row) = cloud_project_row(&json!({
             "id": "p1", "name": "Checkout", "key": "CHK", "permission": "owner",
-            "visibility": "invite_only", "daily_report_enabled": true, "owner_id": "u1", "owner_name": "Alice",
+            "visibility": "invite_only", "daily_report_enabled": true, "overview_enabled": true,
+            "owner_id": "u1", "owner_name": "Alice",
         }))
         .unwrap();
         assert_eq!(id, "p1");
         assert_eq!(row["daily_report_enabled"], json!(true));
+        assert_eq!(row["overview_enabled"], json!(true));
         assert_eq!(row["visibility"], json!("invite_only"));
 
         // Off unless the server says on.
         let (_, off) = cloud_project_row(&json!({ "id": "p2", "name": "Mobile" })).unwrap();
         assert_eq!(off["daily_report_enabled"], json!(false));
+        assert_eq!(off["overview_enabled"], json!(false));
 
         assert!(cloud_project_row(&json!({ "name": "no id" })).is_none());
     }
