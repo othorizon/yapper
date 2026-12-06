@@ -156,6 +156,8 @@
 "team.visibility.confirm.change" = "更改";
 "team.daily_report.title" = "项目日报";
 "team.daily_report.detail" = "每天整理该项目的听写和事项。";
+"team.overview.title" = "项目全景";
+"team.overview.detail" = "持续整理项目的进展、决策和风险。";
 "team.sync.syncing" = "同步中…";
 "team.sync.syncing.tip" = "正在上传到云端。";
 "team.sync.failed" = "同步失败";

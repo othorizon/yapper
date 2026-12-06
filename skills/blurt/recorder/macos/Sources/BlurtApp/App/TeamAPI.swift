@@ -142,6 +142,12 @@ public enum TeamAPI {
         return try JSONDecoder().decode(ProjectResp.self, from: data).project
     }
 
+    /// Owner only. Turns the standing project overview on or off.
+    public static func setProjectOverview(projectID: String, enabled: Bool) async throws -> TeamProject {
+        let data = try await request(method: "PATCH", path: "/api/v1/projects/\(projectID)", body: ["overview_enabled": enabled])
+        return try JSONDecoder().decode(ProjectResp.self, from: data).project
+    }
+
     public static func deleteProject(projectID: String) async throws {
         _ = try await request(method: "DELETE", path: "/api/v1/projects/\(projectID)")
     }

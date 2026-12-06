@@ -140,6 +140,8 @@ struct TeamShareSheet: View {
     @State private var pendingVisibility: (to: ProjectVisibility, affected: Int)?
     /// A cloud project's daily report switch (nil for items).
     @State private var dailyReport: Bool?
+    /// A cloud project's standing overview switch (nil for items).
+    @State private var overview: Bool?
 
     private var projectID: String? {
         if case .project(let id, _) = target { return id }
@@ -187,6 +189,17 @@ struct TeamShareSheet: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(T("team.daily_report.title")).font(.system(size: 13))
                         Text(T("team.daily_report.detail")).font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.checkbox)
+                .disabled(saving || loading)
+            }
+
+            if let on = overview {
+                Toggle(isOn: Binding(get: { on }, set: { changeOverview(to: $0) })) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(T("team.overview.title")).font(.system(size: 13))
+                        Text(T("team.overview.detail")).font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                 }
                 .toggleStyle(.checkbox)
@@ -326,10 +339,26 @@ struct TeamShareSheet: View {
         }
     }
 
+    private func changeOverview(to on: Bool) {
+        guard let id = projectID, on != overview, !saving else { return }
+        saving = true
+        errorText = nil
+        Task {
+            defer { saving = false }
+            do {
+                try await TeamSyncStore.shared.setProjectOverview(id: id, enabled: on)
+                overview = on
+            } catch {
+                errorText = error.localizedDescription
+            }
+        }
+    }
+
     private func loadInitial() async {
         if let id = projectID {
             visibility = TeamSyncStore.shared.visibility(of: id) ?? .private
             dailyReport = TeamSyncStore.shared.dailyReportEnabled(of: id)
+            overview = TeamSyncStore.shared.overviewEnabled(of: id)
         }
         loading = true
         errorText = nil
