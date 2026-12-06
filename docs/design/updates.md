@@ -20,6 +20,13 @@ How the Mac app and the Windows app learn about a new version, download it and i
   validation compares Team IDs and a self-signed certificate has none (`mapping process and mapped file (non-platform) have different Team IDs`,
   reproduced with both binaries signed by the same certificate). Not yet verified: the macOS 13+ App Management prompt on a Mac with SIP on
   (the cloud Mac had SIP and Gatekeeper off). Check it with the first dev-channel update on a real Mac.
+  End to end with the client, 2026-12-06 (macOS 26.6.2, SIP off): a scheduled check while signed out made no request; signed in, the feed
+  request carried the Bearer, neither download hop did, 1.3.0 → 1.3.1 installed and relaunched, and the designated requirement was unchanged.
+- **Open: the Keychain asks again after every update of a self-signed app.** macOS keys a Keychain item's access ("partition list") to the
+  Team ID of the app that created it, or, with no Team ID, to that build's CDHash. After an update the refresh token in the Keychain
+  (`TeamAuthStore.Key`, service `Yapper Team Auth`) belongs to the old CDHash, so the new build gets "Yapper wants to access key … enter the
+  login keychain password" at launch; Deny loses the session. Seen on the cloud Mac: partition list `apple-tool:, cdhash:<v1>`, running v2.
+  A Developer ID build doesn't have this. Fix before shipping self-signed updates, e.g. keep the refresh token in an owner-only file instead.
 - **No downgrades.** Sparkle refuses to install a lower `CFBundleVersion`, and the server only offers a higher build. To roll back, publish the
   old code again as a new build.
 
@@ -159,10 +166,18 @@ and publishes to `dev` only when `publish_updates=true` (failing if required sec
 
 ## Clients
 
-- **Mac** (`App/Updater.swift`): Sparkle starts only when `SUPublicEDKey` is valid. The feed URL comes from the delegate
-  (`feedURLString(for:)`): `<team server>/api/v1/releases/appcast.xml?channel=<channel>&arch=<arch>`; no check while signed out or without a
-  server. Before each check, set `httpHeaders` to a fresh `Authorization: Bearer …` from `TeamAuthStore`; strip it from the download request.
-  Checks once a day and from the menu, as today.
+- **Mac** (`App/Updater.swift`, URL building in `BlurtCore/UpdateFeed.swift`): Sparkle starts only when `SUPublicEDKey` is valid. The feed URL
+  comes from the delegate (`feedURLString(for:)`): `<team server>/api/v1/releases/appcast.xml?channel=<channel>&arch=<arch>`, `arch` being
+  the running process's (`arm64`, or `x86_64` also under Rosetta). `Info.plist` has no `SUFeedURL`. Signed out or without a server, no check
+  runs: "Check for Updates…" greys out, and `updater(_:mayPerform:)` refuses a scheduled check (Sparkle keeps its daily schedule) and runs it
+  once the session is back. Before each check, `updater(_:mayPerform:)` sets `httpHeaders` to `Authorization: Bearer <access token>`
+  (Sparkle 2.10 asks the delegate before it reads `httpHeaders` for the feed request); the menu refreshes the token first, and a scheduled
+  check with under a minute left on the token refreshes it and runs again. `updater(_:willDownloadUpdate:with:)` removes `Authorization`
+  from the download request (it is the request Sparkle then downloads). Checks once a day (`SUScheduledCheckInterval` 86400,
+  `SUEnableAutomaticChecks` on) and from the menu.
+- **Mac builds** (`scripts/macos-release/build.sh`, [README](../../scripts/macos-release/README.md)): `--channel stable|dev`,
+  `--build` exactly 12 digits; with `SPARKLE_ED_KEY_FILE` (base64 32-byte seed, the `generate_keys -x` format) it writes
+  `<dmg>.sparkle-sig` (the base64 `edSignature` alone, no newline) after checking it against the app's `SUPublicEDKey`.
 - **Windows** (`housekeeping.rs`): the endpoint is `<team server>/api/v1/releases/tauri?channel=…&arch=x86_64&build=<YAPPER_BUILD_NUMBER>`
   with `.header("Authorization", "Bearer …")` from `team_auth`, and `.version_comparator(|_, _| true)`. `updates_configured()` needs the
   pubkey, a server URL and a signed-in user. Install mode stays `passive`.

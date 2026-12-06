@@ -16,6 +16,11 @@
 #   scripts/macos-release/sign.sh                  # ensure identity exists; print public SHA-1
 #   scripts/macos-release/sign.sh --info           # print public fingerprint/subject/expiry JSON
 #   scripts/macos-release/sign.sh <path/to/Yapper.app|*.dmg>
+#
+# An app with Sparkle (Contents/Frameworks/Sparkle.framework) has its nested code signed first, innermost first and
+# with the same identity: XPC services (if any), Versions/B/Autoupdate, Versions/B/Updater.app, then the framework.
+# A self-signed app also gets com.apple.security.cs.disable-library-validation: library validation compares Team IDs,
+# and a self-signed certificate has none (docs/design/updates.md). Developer ID builds don't need it.
 set -euo pipefail
 set +x
 umask 077
@@ -188,6 +193,48 @@ notarize_dmg_if_configured() {
     xcrun stapler validate "$dmg"
 }
 
+# write_entitlements FILE [library-validation-off]: the app's entitlements (microphone; plus, for a self-signed app with
+# Sparkle, loading the framework it ships)
+write_entitlements() {
+    local extra=""
+    if [ "${2:-}" = "library-validation-off" ]; then
+        extra='    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>'
+    fi
+    cat > "$1" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+$extra
+</dict>
+</plist>
+PLIST
+}
+
+# sign_sparkle_nested APP SIGN-FUNCTION: calls SIGN-FUNCTION PATH IDENTIFIER for each piece of Sparkle's code, innermost
+# first; nothing when the app has no Sparkle
+sign_sparkle_nested() {
+    local fw="$1/Contents/Frameworks/Sparkle.framework" sign="$2"
+    [ -d "$fw" ] || return 0
+    local ver="$fw/Versions/B" item
+    if [ -d "$ver/XPCServices" ]; then
+        for item in "$ver/XPCServices"/*.xpc; do
+            [ -d "$item" ] || continue
+            "$sign" "$item" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$item/Contents/Info.plist")"
+        done
+    fi
+    if [ -f "$ver/Autoupdate" ]; then
+        "$sign" "$ver/Autoupdate" "org.sparkle-project.Sparkle.Autoupdate"
+    fi
+    if [ -d "$ver/Updater.app" ]; then
+        "$sign" "$ver/Updater.app" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$ver/Updater.app/Contents/Info.plist")"
+    fi
+    "$sign" "$fw" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$ver/Resources/Info.plist")"
+}
+
 if [ "$MODE" = "developer-id" ]; then
     IDENTITY="${YAPPER_SIGN_IDENTITY:?Set YAPPER_SIGN_IDENTITY for YAPPER_SIGN_MODE=developer-id}"
     TEAM_ID="${YAPPER_TEAM_ID:-}"
@@ -214,17 +261,13 @@ if [ "$MODE" = "developer-id" ]; then
         *)
             ENT=$(mktemp "${TMPDIR:-/tmp}/yapper-entitlements.XXXXXXXX.plist")
             trap 'rm -f "$ENT"' EXIT
-            cat > "$ENT" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>com.apple.security.device.audio-input</key>
-    <true/>
-</dict>
-</plist>
-PLIST
-            SIGN_ARGS=(--force --deep --options runtime --timestamp --entitlements "$ENT"
+            # same Team ID on the app and Sparkle: library validation passes, so no exception for it
+            write_entitlements "$ENT"
+            devid_sign_nested() {
+                codesign --force --options runtime --timestamp --sign "$IDENTITY" --identifier "$2" "$1"
+            }
+            sign_sparkle_nested "$TARGET" devid_sign_nested
+            SIGN_ARGS=(--force --options runtime --timestamp --entitlements "$ENT"
                        --sign "$IDENTITY" --identifier "$BUNDLE_ID")
             if [ -n "$TEAM_ID" ]; then
                 REQ="designated => anchor apple generic and identifier \"$BUNDLE_ID\" and (certificate leaf[field.1.2.840.113635.100.6.1.9] /* exists */ or certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = \"$TEAM_ID\")"
@@ -267,13 +310,27 @@ HELPER="$KEYCHAIN_DIR/signer"
 HELPER_HASH=$(codesign -dvvv "$HELPER" 2>&1 | sed -n 's/^CDHash=//p')
 [[ "$HELPER_HASH" =~ ^[0-9A-Fa-f]{40}$ ]] || { echo "Failed to read signing helper CDHash from $HELPER" >&2; exit 1; }
 security set-key-partition-list -S "cdhash:$HELPER_HASH" -s -k "$(cat "$KEYCHAIN_DIR/unlock")" "$KC" >/dev/null
-"$HELPER" "$KC" "$TARGET" "$ID" "$FINGERPRINT"
+REQ="identifier \"$ID\" and certificate leaf = H\"$FINGERPRINT\""
 
 case "$TARGET" in
     *.dmg)
-        codesign --verify --deep --strict -R="identifier \"$ID\" and certificate leaf = H\"$FINGERPRINT\"" "$TARGET"
+        "$HELPER" "$KC" "$TARGET" "$ID" "$FINGERPRINT"
+        codesign --verify --deep --strict -R="$REQ" "$TARGET"
         ;;
     *)
-        codesign --verify --all-architectures --deep --strict -R="identifier \"$ID\" and certificate leaf = H\"$FINGERPRINT\"" "$TARGET"
+        local_sign_nested() { "$HELPER" "$KC" "$1" "$2" "$FINGERPRINT"; }
+        sign_sparkle_nested "$TARGET" local_sign_nested
+        ENT=$(mktemp "${TMPDIR:-/tmp}/yapper-entitlements.XXXXXXXX.plist")
+        trap 'rm -f "$ENT"' EXIT
+        if [ -d "$TARGET/Contents/Frameworks/Sparkle.framework" ]; then
+            write_entitlements "$ENT" library-validation-off
+        else
+            write_entitlements "$ENT"
+        fi
+        "$HELPER" "$KC" "$TARGET" "$ID" "$FINGERPRINT" "$ENT"
+        codesign --verify --all-architectures --deep --strict -R="$REQ" "$TARGET"
+        # TCC (microphone, screen recording) keys its grants to this exact requirement: an update must keep it
+        GOT_REQ=$(codesign -d -r- "$TARGET" 2>&1 | sed -n 's/^designated => //p')
+        [ "$(printf '%s' "$GOT_REQ" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$REQ" | tr '[:upper:]' '[:lower:]')" ] || { echo "Unexpected designated requirement: $GOT_REQ (expected $REQ)" >&2; exit 1; }
         ;;
 esac
