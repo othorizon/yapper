@@ -9,6 +9,7 @@ export function ShareSheet({
   id,
   title,
   visibility: initialVisibility,
+  dailyReport: initialDailyReport,
   currentUserId,
   onClose,
   onChanged,
@@ -18,6 +19,8 @@ export function ShareSheet({
   title: string;
   /** A cloud project's visibility; the owner can change it here. Members only matter while invite_only. */
   visibility?: ProjectVisibility;
+  /** A cloud project's daily report switch; the owner can change it here. */
+  dailyReport?: boolean;
   currentUserId?: string;
   onClose: () => void;
   onChanged?: () => void;
@@ -25,6 +28,7 @@ export function ShareSheet({
   const [visibility, setVisibility] = useState<ProjectVisibility | undefined>(initialVisibility);
   // A widening change waiting for the owner to confirm, with how many entries it would expose.
   const [pendingVisibility, setPendingVisibility] = useState<{ to: ProjectVisibility; affected: number } | null>(null);
+  const [dailyReport, setDailyReport] = useState<boolean | undefined>(initialDailyReport);
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [shares, setShares] = useState<TeamShare[]>([]);
   const [pickMember, setPickMember] = useState('');
@@ -101,6 +105,21 @@ export function ShareSheet({
     }
   }
 
+  async function changeDailyReport(on: boolean) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const p = await teamApi.setCloudProjectDailyReport(id, on);
+      setDailyReport(p.daily_report_enabled ?? on);
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function removeShare(targetUserId: string) {
     if (busy) return;
     setBusy(true);
@@ -169,6 +188,24 @@ export function ShareSheet({
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {kind === 'project' && dailyReport !== undefined && (
+          <div className="team-visibility" data-testid="project-daily-report">
+            <label className="team-visibility-row">
+              <input
+                type="checkbox"
+                checked={dailyReport}
+                disabled={busy}
+                onChange={(e) => void changeDailyReport(e.target.checked)}
+                data-testid="daily-report-switch"
+              />
+              <span>
+                <span className="team-share-name">{t('team.daily_report.title')}</span>
+                <span className="team-share-meta">{t('team.daily_report.detail')}</span>
+              </span>
+            </label>
           </div>
         )}
 

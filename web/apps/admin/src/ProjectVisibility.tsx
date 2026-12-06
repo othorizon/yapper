@@ -101,7 +101,7 @@ export function ProjectDailyReportSwitch({ project, onChanged }: { project: Proj
           onChange={(e) => void toggle(e.target.checked)}
         />
         <span>
-          <strong>项目日报</strong> <span className="muted small">每天整理这个项目的听写和事项。</span>
+          <strong>项目日报</strong> <span className="muted small">每天整理该项目的听写和事项。</span>
         </span>
       </label>
       {error && <div className="alert-error">{error}</div>}

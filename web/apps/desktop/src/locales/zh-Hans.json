@@ -1231,6 +1231,8 @@
   "team.visibility.confirm.title": "要更改「{a}」的可见性吗？",
   "team.visibility.confirm.detail_other": "已有 {n} 条内容将对更多人可见。",
   "team.visibility.confirm.change": "更改",
+  "team.daily_report.title": "项目日报",
+  "team.daily_report.detail": "每天整理该项目的听写和事项。",
   "team.action.add": "添加",
   "team.action.create": "新建",
   "team.action.close": "关闭",
