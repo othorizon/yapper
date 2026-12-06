@@ -1,12 +1,15 @@
 package server
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/blurt/team-server/internal/assets"
@@ -17,8 +20,11 @@ import (
 	"github.com/blurt/team-server/internal/mcp"
 	"github.com/blurt/team-server/internal/memory"
 	"github.com/blurt/team-server/internal/organize"
+	"github.com/blurt/team-server/internal/projectevents"
 	"github.com/blurt/team-server/internal/proxy"
+	"github.com/blurt/team-server/internal/releases"
 	"github.com/blurt/team-server/internal/reports"
+	"github.com/blurt/team-server/internal/scheduler"
 	"github.com/blurt/team-server/internal/storage"
 	"github.com/blurt/team-server/internal/users"
 	"github.com/blurt/team-server/internal/vocab"
@@ -38,9 +44,12 @@ type App struct {
 	Organize *organize.Service
 	Memory   *memory.Service
 	Reports  *reports.Service
-	Vocab    *vocab.Service
-	MCP      *mcp.Server
-	Router   chi.Router
+	// Scheduler runs timed jobs; Tick runs one round at a given time.
+	Scheduler *scheduler.Scheduler
+	Vocab     *vocab.Service
+	Releases  *releases.Service
+	MCP       *mcp.Server
+	Router    chi.Router
 }
 
 // NewApp constructs and connects all services and HTTP routes.
@@ -68,13 +77,39 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 	reportSvc := reports.NewService(pool, proxySvc, collabSvc, memSvc, reports.Options{
 		Timezone:     cfg.TeamTimezone,
 		FinalizeHour: cfg.DailyReportFinalizeHour,
-		StartWorkers: cfg.MemoryWorkerEnabled,
 	}, logger)
+	sched := scheduler.New(reportSvc, logger)
+	if cfg.MemoryWorkerEnabled {
+		sched.Start()
+	}
 	vocabSvc := vocab.NewService(pool, cfg.MemoryWorkerEnabled, logger)
+	proxySvc.SetVocabularyLookup(vocabSvc.ModelWords)
+	sched.SetTeamVocab(vocabSvc)   // nightly team vocabulary pass (#17)
+	sched.SetProjectPurger(memSvc) // retries deleted projects' memory purge (#15)
 
 	memSvc.SetVocabHook(vocabSvc.IngestCandidates)
 	assetPipe.SetRetractHook(memSvc.RetractOrReindexDoc)
+	// A take goes into the client's current project only when the speaker can write there.
+	assetPipe.SetProjectAccess(func(ctx context.Context, uid uuid.UUID, pid string) bool {
+		acc, err := collabSvc.ResolveProjectAccess(ctx, uid, pid)
+		return err == nil && acc.CanWrite()
+	})
 	collabSvc.SetMemoryHooks(memSvc.EnqueueItemSync, memSvc.EnqueueProjectSync)
+	collabSvc.SetOverviewEnabledHook(reportSvc.EnsureOverview)
+	collabSvc.SetProjectDeletedHook(memSvc.EnqueueProjectPurge)
+	// Moves and deletes are recorded as project events, dated in the team timezone;
+	// the scheduler consumes them.
+	events := projectevents.NewRecorder(reportSvc.Location())
+	assetPipe.SetEventRecorder(events)
+	collabSvc.SetEventRecorder(events)
+
+	// Desktop app updates (docs/design/updates.md)
+	releaseSvc := releases.NewService(ossStore, authSvc, releases.Options{
+		Prefix:        cfg.OSSReleasesPrefix,
+		PublicBaseURL: cfg.PublicBaseURL,
+		PresignTTL:    cfg.OSSPresignTTL,
+		JWTSigningKey: cfg.JWTSigningKey,
+	}, logger)
 
 	mcpSrv := mcp.NewServer(collabSvc, storeSvc)
 	mcpSrv.SetMemoryAndReports(memSvc, reportSvc)
@@ -99,6 +134,10 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 	// Public OIDC & auth endpoints
 	authSvc.RegisterPublicRoutes(r)
 
+	// Release downloads authenticate themselves: a signed ticket (Sparkle may download
+	// after the access token expired) or the usual Bearer/cookie.
+	releaseSvc.RegisterDownloadRoute(r)
+
 	// Authenticated member API routes (JWT Bearer or Web Session Cookie)
 	r.Group(func(pr chi.Router) {
 		pr.Use(authSvc.RequireUser)
@@ -111,6 +150,7 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 		orgSvc.RegisterRoutes(pr)
 		reportSvc.RegisterRoutes(pr)
 		vocabSvc.RegisterMemberRoutes(pr)
+		releaseSvc.RegisterRoutes(pr)
 
 		// Admin-only routes
 		pr.Group(func(ar chi.Router) {
@@ -118,6 +158,8 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 			userSvc.RegisterAdminRoutes(ar)
 			assetPipe.RegisterAdminRoutes(ar)
 			vocabSvc.RegisterAdminRoutes(ar)
+			collabSvc.RegisterAdminRoutes(ar)
+			reportSvc.RegisterAdminRoutes(ar)
 		})
 	})
 
@@ -133,31 +175,41 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 		collabSvc.RegisterAgentRoutes(ar)
 	})
 
-	// Embedded Admin & Member Web Portal (SPA)
-	r.Handle("/*", webui.SPAHandler())
+	// Embedded Admin & Member Web Portal (SPA); unmatched /api/* routes return JSON 404.
+	// Using NotFound preserves chi's 405 Method Not Allowed on real /api/* endpoints.
+	spa := webui.SPAHandler()
+	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
+			httpx.WriteError(w, http.StatusNotFound, "not_found", "endpoint not found")
+			return
+		}
+		spa.ServeHTTP(w, r)
+	})
 
 	return &App{
-		Config:   cfg,
-		Pool:     pool,
-		Auth:     authSvc,
-		Users:    userSvc,
-		Storage:  storeSvc,
-		Assets:   assetPipe,
-		Proxy:    proxySvc,
-		Collab:   collabSvc,
-		Organize: orgSvc,
-		Memory:   memSvc,
-		Reports:  reportSvc,
-		Vocab:    vocabSvc,
-		MCP:      mcpSrv,
-		Router:   r,
+		Config:    cfg,
+		Pool:      pool,
+		Auth:      authSvc,
+		Users:     userSvc,
+		Storage:   storeSvc,
+		Assets:    assetPipe,
+		Proxy:     proxySvc,
+		Collab:    collabSvc,
+		Organize:  orgSvc,
+		Memory:    memSvc,
+		Reports:   reportSvc,
+		Scheduler: sched,
+		Vocab:     vocabSvc,
+		Releases:  releaseSvc,
+		MCP:       mcpSrv,
+		Router:    r,
 	}
 }
 
 // Close gracefully stops background workers.
 func (a *App) Close() {
-	if a.Reports != nil {
-		a.Reports.Stop()
+	if a.Scheduler != nil {
+		a.Scheduler.Stop()
 	}
 	if a.Vocab != nil {
 		a.Vocab.Stop()
@@ -179,7 +231,7 @@ func corsMiddleware(next http.Handler) http.Handler {
 		if origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Blurt-Take-Id, X-Blurt-Source-Type, X-Blurt-Stage, X-Blurt-Job, X-Blurt-Team-Eligible, X-Blurt-Team-Exclude-Reason, X-Blurt-App-Name, X-Blurt-App-Bundle, X-Yapper-Take-Id, X-Yapper-Source-Type, X-Yapper-Stage, X-Yapper-Job, X-Yapper-Team-Eligible, X-Yapper-Team-Exclude-Reason, X-Yapper-App-Name, X-Yapper-App-Bundle")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Blurt-Take-Id, X-Blurt-Source-Type, X-Blurt-Stage, X-Blurt-Job, X-Blurt-App-Name, X-Blurt-App-Bundle, X-Blurt-Project-Id, X-Yapper-Take-Id, X-Yapper-Source-Type, X-Yapper-Stage, X-Yapper-Job, X-Yapper-App-Name, X-Yapper-App-Bundle, X-Yapper-Project-Id")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		}
 		if r.Method == http.MethodOptions {

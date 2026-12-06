@@ -799,7 +799,7 @@ def _session_all_items_discarded(session_dir: Path, cache: dict[Path, bool] | No
             return bool(removed)
         import store as st  # noqa: PLC0415
 
-        stores = [st.inbox_store()] + [st.Store(root, pid, "") for pid, root in _all_project_stores()]
+        stores = [st.inbox_store()] + [st.Store(root) for _, root in _all_project_stores()]
         uid_state: dict[str, str] = {}
         for s in stores:
             if not s.items_dir.is_dir():

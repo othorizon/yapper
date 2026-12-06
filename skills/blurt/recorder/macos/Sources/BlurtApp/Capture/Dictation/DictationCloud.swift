@@ -23,11 +23,9 @@ enum DictationCloud {
 
     /// The request's `cloud` for polish.py — nil while Polish runs on this Mac (or its service has no key).
     static func payload(takeID: String? = nil, sourceType: String? = nil, stage: String? = nil,
-                        appName: String? = nil, appBundle: String? = nil, teamEligible: Bool? = nil,
-                        teamExcludeReason: String? = nil) -> [String: Any]? {
+                        appName: String? = nil, appBundle: String? = nil, projectID: String? = nil) -> [String: Any]? {
         CloudStore.payload(.polish, takeID: takeID, sourceType: sourceType, stage: stage,
-                           appName: appName, appBundle: appBundle, teamEligible: teamEligible,
-                           teamExcludeReason: teamExcludeReason)
+                           appName: appName, appBundle: appBundle, projectID: projectID)
     }
 
     /// polish runs in the cloud: what the reminder and the rows ask
@@ -37,7 +35,7 @@ enum DictationCloud {
     /// 6 ms a character, polish_cloud) — after it the local model answers instead.
     static func requestBudget(chars: Int) -> Double { 4 + 0.006 * Double(chars) }
 
-    // MARK: the key (login Keychain): CloudStore's, by the old provider's account
+    // MARK: the key (SecretFile): CloudStore's, by the old provider's account
 
     enum Key {
         static func read(_ p: Provider) -> String? { CloudStore.Key.read(p.rawValue) }

@@ -59,7 +59,7 @@
 //    into the app the take started in; when the user moved on, the text is copied ("Copied — paste with ⌘V").
 //    History: DictationHistory (history.jsonl, with asr / polish / load / total ms). A take whose speech recognition
 //    failed keeps its audio and a history row, and the island says what failed, with Retry.
-//  • words (DictationVocabulary, vocabulary.json): sent with every request as hints, never rewrites — the speech
+//  • words: Team Server selects hints for cloud recognition and polish. For local models the speech
 //    model is biased toward them where it can be (transcribe.py), polish gets them as spelling hints with
 //    the text around the cursor (DictationContext, read at the start, never stored). After the text goes in, the
 //    field is watched for a minute (DictationWatch) and the user's own fixes become words (DictationLearn).
@@ -441,8 +441,7 @@ final class Dictation {
                                              builtInAvailable: AudioDevices.builtInInput() != nil)
     }
 
-    /// The words every user obviously says: the agents, Blurt itself, each project's name and key (source "project",
-    /// once; a removed one stays removed). At launch and when Settings → Dictation opens.
+    /// Retire local defaults and seed project names and keys at launch and when Dictation settings open.
     func seedVocabulary() {
         let ps = ProjectStore.shared.projects.map { (name: $0.name, key: $0.key) }
         DispatchQueue.global(qos: .utility).async {
@@ -1130,30 +1129,31 @@ final class Dictation {
         // it is the only one
         let frontBundle = DictationInsert.testMode ? testStyleBundle ?? front?.bundleIdentifier : front?.bundleIdentifier
         let frontAppName = AppNames.name(for: frontBundle, running: front)
-        let privacy = TeamMemoryStore.evaluateDictation(bundle: frontBundle, appName: frontAppName)
         opt.appName = frontAppName
         opt.appBundle = frontBundle
-        opt.teamEligible = privacy.eligible
-        opt.teamExcludeReason = privacy.reason
+        // the app in front at key-down picks its project (ProjectRouting), even before the notification arrived
+        ProjectRouting.shared.syncFront(front)
+        opt.projectID = ProjectRouting.shared.dictationProjectID
         opt.cloud = DictationCloud.payload(takeID: entryID, sourceType: "dictation", stage: "final",
-                                           appName: frontAppName, appBundle: frontBundle,
-                                           teamEligible: privacy.eligible, teamExcludeReason: privacy.reason)
+                                           appName: frontAppName, appBundle: frontBundle, projectID: opt.projectID)
         opt.polish = Dictation.polishOn && (polishModel != nil || opt.cloud != nil) && base.polishes
         if opt.cloud != nil, Dictation.contextOn {
             opt.recent = DictationCloud.recent(bundle: DictationInsert.testMode ? testStyleBundle ?? front?.bundleIdentifier : front?.bundleIdentifier)
         }
         // macOS's recogniser beside the chosen one (docs/design/dictation.md §Second transcript, §Cloud recognition):
-        // cloud polish gets its transcript of the same audio as "Also heard"; a cloud recogniser gets the whole take at
-        // key-up while macOS's gives the live text — or, where macOS's can't run, the take isn't cut at all
+        // cloud polish gets its transcript of the same audio as "Also heard"; a cloud recogniser gets the whole take
+        // (or 25 s / 45 s streaming pre-uploaded chunks for long takes) while macOS's gives the live text when ready.
         let appleBeside = !AppleSpeech.forDictation && AppleSpeech.ready()
         if AppleSpeech.cloudSelected {
             // a recogniser that hears the take while it is said (Volcengine): the samples stream to it from the first
-            // one, with or without macOS's live text beside it (DictationStream §streamCloud)
+            // one, with or without macOS's live text beside it (DictationStream §streamCloud). Any other cloud
+            // recogniser (Team Cloud / DashScope) also uses wholeAtKeyUp (25s soft / 45s hard streaming pre-upload
+            // during listening, or single-shot at key-up for <25s takes), whether or not macOS's live text is ready.
             opt.streamCloud = speechModels?.selected == VolcengineSpeech.modelID
             opt.contextComing = Dictation.contextOn
             let live = opt.streaming && appleBeside
-            opt.wholeAtKeyUp = live || opt.streamCloud
-            if !live { opt.streaming = false }
+            opt.wholeAtKeyUp = true
+            opt.streaming = live
         }
         opt.second = opt.polish && opt.cloud != nil && appleBeside
         opt.voiceGate = Dictation.onlyMyVoice
@@ -1610,8 +1610,8 @@ final class Dictation {
     static func transcribe(_ wav: URL, vocab: [[String: Any]], language: String, prior: String, budget: Double,
                            hint: String = "", app: String = "", before: String = "", audioSeconds: Double,
                            voiceprint: Bool? = nil, takeID: String? = nil, sourceType: String? = nil,
-                           appName: String? = nil, appBundle: String? = nil,
-                           teamEligible: Bool? = nil, teamExcludeReason: String? = nil) -> [String: Any] {
+                           appName: String? = nil, appBundle: String? = nil, projectID: String? = nil,
+                           stage: String? = nil) -> [String: Any] {
         if AppleSpeech.forDictation { return AppleSpeech.transcribe(wav, language: language, vocab: vocab, purpose: "dictation") }
         var req: [String: Any] = ["cmd": "note", "wav": wav.path, "language": language, "purpose": "dictation", "vocab": vocab,
                                   "no_download": true]
@@ -1624,8 +1624,8 @@ final class Dictation {
         if let sourceType, !sourceType.isEmpty { req["source_type"] = sourceType }
         if let appName, !appName.isEmpty { req["app_name"] = appName }
         if let appBundle, !appBundle.isEmpty { req["app_bundle"] = appBundle }
-        if let teamEligible { req["team_eligible"] = teamEligible }
-        if let teamExcludeReason, !teamExcludeReason.isEmpty { req["team_exclude_reason"] = teamExcludeReason }
+        if let projectID, !projectID.isEmpty { req["project_id"] = projectID }
+        if let stage, !stage.isEmpty { req["stage"] = stage }
         let until = Date().addingTimeInterval(budget)
         while !WarmServer.running("asr-serve") && Date() < until && VoiceInput.serverStarting { usleep(50_000) }
         var restarted = false, replaced = false
@@ -1680,6 +1680,8 @@ final class Dictation {
                 var args = ["note", wav.path, "--language", language, "--dictation", "--vocab", "--no-server", "--no-download"]
                 if let takeID, !takeID.isEmpty { args += ["--take-id", takeID] }
                 if let sourceType, !sourceType.isEmpty { args += ["--source-type", sourceType] }
+                if let projectID, !projectID.isEmpty { args += ["--project-id", projectID] }
+                if let stage, !stage.isEmpty { args += ["--stage", stage] }
                 out = try await ScriptRunner.shared.json("transcribe.py", args, timeout: 120)
             } catch ScriptError.failed(_, let stdout, _) {
                 let line = String(decoding: stdout, as: UTF8.self).split(separator: "\n").last { $0.hasPrefix("{") }

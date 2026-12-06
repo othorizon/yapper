@@ -48,6 +48,8 @@ pub struct DictationSegmenter {
     pub on_delta: f32,
     pub min_loud_db: f32,
     pub warmup: f64,
+    /// Maximum rate (dB/s) the adaptive noise floor may rise while someone is continuously talking.
+    pub floor_rise_db_per_sec: f32,
 
     piece_start: usize,
     piece_speech: usize,
@@ -64,6 +66,8 @@ pub struct DictationSegmenter {
     history_at: usize,
     /// frames since the last speech frame
     quiet_run: usize,
+    // Consecutive audible frames, latched at the short-word threshold for this take.
+    audible_run: usize,
     /// the last 12 frames
     recent_loud: VecDeque<bool>,
     /// 6 of them loud
@@ -94,6 +98,7 @@ impl DictationSegmenter {
             on_delta: 10.0,
             min_loud_db: -62.0,
             warmup: 0.25,
+            floor_rise_db_per_sec: 2.0,
             piece_start: 0,
             piece_speech: 0,
             samples: 0,
@@ -105,6 +110,7 @@ impl DictationSegmenter {
             history: vec![],
             history_at: 0,
             quiet_run: 0,
+            audible_run: 0,
             recent_loud: VecDeque::new(),
             talking: false,
             last_loud_frame: -1,
@@ -146,6 +152,13 @@ impl DictationSegmenter {
     /// Whether the current (unfinished) piece has speech in it — the last piece at key-up, or a piece to skip.
     pub fn piece_has_speech(&self) -> bool {
         self.piece_speech >= Self::SPEECH_FRAMES_MIN
+    }
+
+    const SHORT_WORD_FRAMES: usize = 5; // 100 ms at the mic's 20 ms frame rate
+
+    /// After cue removal, accept detected speech or a sustained short sound missed by the adaptive floor.
+    pub fn cloud_worth_sending(&self, spoke: bool) -> bool {
+        self.frames() >= Self::SHORT_WORD_FRAMES && (spoke || self.audible_run == Self::SHORT_WORD_FRAMES)
     }
 
     fn frames(&self) -> usize {
@@ -199,6 +212,9 @@ impl DictationSegmenter {
     fn frame(&mut self, f: &[f32]) -> Option<Cut> {
         let db = level(f);
         self.levels.push(db);
+        if self.audible_run < Self::SHORT_WORD_FRAMES {
+            self.audible_run = if db >= -55.0 { self.audible_run + 1 } else { 0 };
+        }
         if Self::seconds(self.frames() as i64) > self.warmup + 1e-9 {
             // digital silence (a gap in a test file, a muted mic) counts as a very quiet room, not as nothing: a floor
             // made of speech alone would call the dips between syllables pauses
@@ -216,7 +232,7 @@ impl DictationSegmenter {
             // while someone talks the floor rises at most 2 dB/s (3 s of continuous speech would otherwise become
             // "the room", and the dips between syllables pauses); it follows the room freely otherwise
             self.floor_db = if self.talking {
-                p10.min(self.floor_db + (2.0 * Self::FRAME_SECONDS) as f32)
+                p10.min(self.floor_db + (self.floor_rise_db_per_sec as f64 * Self::FRAME_SECONDS) as f32)
             } else {
                 p10
             };
@@ -354,6 +370,17 @@ mod tests {
 
     fn run(parts: &[Vec<f32>]) -> (Vec<Cut>, DictationSegmenter) {
         run_cfg(parts, |_| {})
+    }
+
+    #[test]
+    fn cloud_short_word_survives_but_isolated_clicks_do_not() {
+        let (_, short) = run(&[quiet(0.24), speech(0.16), quiet(0.2)]);
+        assert!(!short.piece_has_speech());
+        assert!(short.cloud_worth_sending(false));
+        let (_, slip) = run(&[speech(0.08)]);
+        assert!(!slip.cloud_worth_sending(false));
+        let (_, clicks) = run(&[quiet(0.24), speech(0.02), quiet(0.3), speech(0.02), quiet(0.3)]);
+        assert!(!clicks.cloud_worth_sending(clicks.piece_has_speech()));
     }
 
     #[test]

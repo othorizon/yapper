@@ -369,7 +369,7 @@ func (s *Server) callTool(ctx context.Context, u *auth.Principal, name string, r
 		}
 		return res, false
 
-	case "get_team_daily_report":
+	case "get_project_daily_report":
 		if s.reports == nil {
 			return map[string]any{"error": "daily report service is not configured"}, true
 		}
@@ -378,6 +378,24 @@ func (s *Server) callTool(ctx context.Context, u *auth.Principal, name string, r
 			return map[string]any{"error": "invalid arguments: " + err.Error()}, true
 		}
 		res, err := s.reports.QueryReport(ctx, u.UserID, args)
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		return res, false
+
+	case "get_project_overview":
+		if s.reports == nil {
+			return map[string]any{"error": "project overview service is not configured"}, true
+		}
+		var args struct {
+			ProjectID string `json:"project_id"`
+		}
+		if len(rawArgs) > 0 {
+			if err := json.Unmarshal(rawArgs, &args); err != nil {
+				return map[string]any{"error": "invalid arguments: " + err.Error()}, true
+			}
+		}
+		res, err := s.reports.QueryOverview(ctx, u.UserID, args.ProjectID)
 		if err != nil {
 			return map[string]any{"error": err.Error()}, true
 		}
@@ -406,7 +424,7 @@ func toolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "list_projects",
-			"description": "List cloud projects owned by or shared with the authenticated user.",
+			"description": "List the cloud projects the authenticated user can read, each with its visibility (public | invite_only | private), daily_report_enabled, overview_enabled, and the caller's permission (owner | write | read).",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
@@ -498,13 +516,13 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "recall_memory",
-			"description": "Recall personal or ACL-authorized team historical memories (facts or multi-hop reflect synthesis) across dictations, voice memos, and items.",
+			"description": "Recall memories (facts or multi-hop reflect synthesis) from dictations, voice notes, items and project notes you can access. scope=mine searches only your personal memory; scope=project searches the project given by project_id (you need read access), or without project_id every project you can read plus items shared directly with you; scope=all (default) both.",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"query"},
 				"properties": map[string]any{
 					"query":      map[string]any{"type": "string"},
-					"scope":      map[string]any{"type": "string", "enum": []string{"mine", "team", "all"}},
+					"scope":      map[string]any{"type": "string", "enum": []string{"mine", "project", "all"}},
 					"project_id": map[string]any{"type": "string"},
 					"member":     map[string]any{"type": "string"},
 					"start_date": map[string]any{"type": "string"},
@@ -515,22 +533,32 @@ func toolDefinitions() []map[string]any {
 			},
 		},
 		{
-			"name":        "get_team_daily_report",
-			"description": "Query pre-aggregated team, project, or member daily/multi-day work progress reports with ACL filtering.",
+			"name":        "get_project_daily_report",
+			"description": "Read project daily reports you can access, for one day or a range of up to 31 days. Without project_id, returns every project you can read whose daily report is on, grouped by project. Optional member filter (me, email, name or user id). Reading never generates a report.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"date":       map[string]any{"type": "string"},
-					"start_date": map[string]any{"type": "string"},
-					"end_date":   map[string]any{"type": "string"},
-					"project_id": map[string]any{"type": "string"},
+					"project_id": map[string]any{"type": "string", "description": "Optional; omit for every project whose daily report is on."},
+					"date":       map[string]any{"type": "string", "description": "YYYY-MM-DD in the team timezone; default today."},
+					"start_date": map[string]any{"type": "string", "description": "YYYY-MM-DD; with end_date, at most 31 days."},
+					"end_date":   map[string]any{"type": "string", "description": "YYYY-MM-DD."},
 					"member":     map[string]any{"type": "string"},
 				},
 			},
 		},
 		{
+			"name":        "get_project_overview",
+			"description": "Read the standing project overview (ongoing work, confirmed decisions, open risks) for a project you can access. Without project_id, returns every project you can read whose overview is on. Reading never triggers a refresh.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project_id": map[string]any{"type": "string", "description": "Optional; omit for every project whose overview is on."},
+				},
+			},
+		},
+		{
 			"name":        "save_memory_note",
-			"description": "Save a curated finding or decision into personal memory (scope=mine) or a writable shared project memory (scope=project).",
+			"description": "Save a curated finding or decision into personal memory (scope=mine) or the memory of a project you can write to (scope=project).",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"content"},

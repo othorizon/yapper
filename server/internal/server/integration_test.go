@@ -3,14 +3,12 @@ package server_test
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -48,6 +46,10 @@ func (m *memOSS) PresignGet(key string, ttl time.Duration) (string, error) {
 	return "https://mock-oss.local/get/" + key, nil
 }
 
+func (m *memOSS) PresignGetWithParams(key string, ttl time.Duration, params map[string]string) (string, error) {
+	return "https://mock-oss.local/get/" + key, nil
+}
+
 func (m *memOSS) InitMultipart(ctx context.Context, key, contentType string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -78,7 +80,7 @@ func (m *memOSS) GetObject(ctx context.Context, key string) ([]byte, string, err
 	defer m.mu.Unlock()
 	d, ok := m.objects[key]
 	if !ok {
-		return nil, "", fmt.Errorf("not found: %s", key)
+		return nil, "", fmt.Errorf("%s: %w", key, storage.ErrObjectNotFound)
 	}
 	return d, "image/png", nil
 }
@@ -119,10 +121,7 @@ func testWAVBytes() []byte {
 }
 
 func TestEndToEndTeamServer(t *testing.T) {
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://blurt:blurt_dev_password@127.0.0.1:54329/blurt_team?sslmode=disable"
-	}
+	dbURL := testDatabaseURL(t)
 	ctx := context.Background()
 	pool, err := db.Connect(ctx, dbURL)
 	if err != nil {
@@ -150,9 +149,13 @@ func TestEndToEndTeamServer(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch model {
 		case "qwen3-asr-flash":
+			transcript := "嗯 我们 明天 下午 三点 开会"
+			if strings.Contains(string(raw), "context-echo-test") {
+				transcript = "context-echo-test"
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"choices": []map[string]any{
-					{"message": map[string]any{"content": "嗯 我们 明天 下午 三点 开会"}},
+					{"message": map[string]any{"content": transcript}},
 				},
 				"usage": map[string]any{"seconds": 2.4},
 			})
@@ -273,27 +276,30 @@ func TestEndToEndTeamServer(t *testing.T) {
 	bobJWT := bobEx["tokens"].(map[string]any)["access_token"].(string)
 	bobID := uObj.UserID.String()
 
-	// 2. Verify bootstrap returns Bailian defaults
+	// 2. Verify bootstrap returns Bailian defaults and unified ASR endpoint
 	resp, boot := doJSON("GET", "/api/v1/bootstrap", bobJWT, nil, nil)
 	if resp.StatusCode != 200 {
 		t.Fatalf("bootstrap failed: %d %v", resp.StatusCode, boot)
 	}
-	defaults := boot["models"].(map[string]any)["defaults"].(map[string]any)
+	modelsMap := boot["models"].(map[string]any)
+	if modelsMap["asr_base_url"] != ts.URL+"/api/v1/asr/transcribe" {
+		t.Fatalf("unexpected asr_base_url: %v", modelsMap["asr_base_url"])
+	}
+	defaults := modelsMap["defaults"].(map[string]any)
 	if defaults["asr"] != "qwen3-asr-flash" || defaults["polish"] != "deepseek-v4.1-flash" || defaults["vision"] != "qwen3.6-flash" {
 		t.Fatalf("unexpected defaults: %v", defaults)
 	}
 
-	// 3. ASR + Polish proxy -> voice_assets archival + usage_ledger
+	// 3. Unified ASR + Polish proxy -> voice_assets archival + usage_ledger
 	takeID := "d-20261202-170000-abcd"
-	wavB64 := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(testWAVBytes())
-	resp, asrOut := doJSON("POST", "/api/v1/proxy/asr/chat/completions", bobJWT, map[string]any{
-		"model": "qwen3-asr-flash",
-		"messages": []map[string]any{
-			{"role": "user", "content": []map[string]any{{"type": "input_audio", "input_audio": map[string]string{"data": wavB64}}}},
-		},
-	}, map[string]string{"X-Blurt-Take-Id": takeID, "X-Blurt-Source-Type": "dictation"})
-	if resp.StatusCode != 200 {
-		t.Fatalf("ASR proxy failed: %d %v", resp.StatusCode, asrOut)
+	resp, asrOut := postASRTranscribe(t, ts.URL, bobJWT, testWAVBytes(), map[string]string{
+		"model":          "qwen3-asr-flash",
+		"take_id":        takeID,
+		"source_type":    "dictation",
+		"context_before": "context-echo-test",
+	})
+	if resp.StatusCode != 200 || asrOut["ok"] != true || asrOut["retried"] != true || asrOut["echo"] != true || asrOut["text"] != "嗯 我们 明天 下午 三点 开会" {
+		t.Fatalf("ASR transcribe failed: %d %v", resp.StatusCode, asrOut)
 	}
 
 	resp, polOut := doJSON("POST", "/api/v1/proxy/chat/completions", bobJWT, map[string]any{
@@ -322,6 +328,19 @@ func TestEndToEndTeamServer(t *testing.T) {
 	}
 	if foundAsset == nil {
 		t.Fatal("expected voice_assets row with audio_path, raw_text, and polished_text")
+	}
+	if foundAsset["raw_text"] != "嗯 我们 明天 下午 三点 开会" || foundAsset["duration_ms"] != float64(2000) {
+		t.Fatalf("expected only final words and one WAV duration, got %v", foundAsset)
+	}
+	if foundAsset["project_memory_status"] != "unassigned" || foundAsset["project_id"] != nil {
+		t.Fatalf("expected proxied take Unassigned, got %v", foundAsset)
+	}
+	if _, ok := foundAsset["team_memory_status"]; ok {
+		t.Fatalf("proxied take still carries team_memory_status: %v", foundAsset)
+	}
+	var charges, seconds int
+	if err := pool.QueryRow(ctx, "SELECT count(*), sum(asr_seconds) FROM usage_ledger WHERE take_id=$1 AND job_type='asr'", takeID).Scan(&charges, &seconds); err != nil || charges != 1 || seconds != 3 {
+		t.Fatalf("expected one charge for 2.4 upstream seconds, got %d charges, %d seconds, %v", charges, seconds, err)
 	}
 	audioPath := foundAsset["audio_path"].(string)
 	if !strings.HasPrefix(audioPath, "users/"+bobID+"/asr-audio/") || !ossMock.HasKey(audioPath) {
@@ -382,7 +401,7 @@ func TestEndToEndTeamServer(t *testing.T) {
 	}
 
 	// 5. Two-Level ACL on Projects & Items + Optimistic Lock + Shared Attachment Download
-	resp, projResp := doJSON("POST", "/api/v1/projects", adminJWT, map[string]any{"name": "Checkout", "key": "CHK"}, nil)
+	resp, projResp := doJSON("POST", "/api/v1/projects", adminJWT, map[string]any{"name": "Checkout", "key": "CHK", "visibility": "invite_only"}, nil)
 	if resp.StatusCode != 201 {
 		t.Fatalf("create project failed: %d %v", resp.StatusCode, projResp)
 	}

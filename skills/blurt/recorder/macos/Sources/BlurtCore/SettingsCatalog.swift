@@ -243,6 +243,7 @@ public enum SettingsCatalog {
         // Dictation: how dictating works (untitled: named like the page), then what comes out — the style, the words,
         // the history, the models. Permissions are a notice at the top only while one is missing.
         sec("dictation.main", "dictation.settings.section", "Dictation"),
+        sec("dictation.projects", "dictation.projects.section", "Dictation"),
         sec("dictation.text", "dictation.text.section", "Dictation"),
         sec("dictation.translation", "dictation.translate.section", "Dictation"),
         sec("dictation.data", "dictation.data.section", "Dictation"),
@@ -364,6 +365,9 @@ public enum SettingsCatalog {
             row("dictation.only_my_voice", "dictation.main", D("dictation.only_my_voice"), detail: D("dictation.only_my_voice.detail")),
             row("dictation.sounds", "dictation.main", D("dictation.sounds")),
             row("dictation.stop_sound", "dictation.main", D("dictation.stop_sound")),
+            row("dictation.default_project", "dictation.projects", D("dictation.projects.default"), detail: D("dictation.projects.default.detail")),
+            row("dictation.remember_last_project", "dictation.projects", D("dictation.projects.remember_last"), detail: D("dictation.projects.remember_last.detail")),
+            row("dictation.app_projects", "dictation.projects", D("dictation.projects.by_app"), detail: D("dictation.projects.by_app.detail")),
             row("dictation.default_style", "dictation.text", D("dictation.style.default")),
             row("dictation.by_app", "dictation.text", D("dictation.style.by_app"), detail: D("dictation.style.by_app.detail")),
         ]
@@ -391,8 +395,6 @@ public enum SettingsCatalog {
             row("dictation.history_saved", "dictation.data", D("dictation.history.saved"), detail: D("dictation.history.saved.detail")),
             row("dictation.history_keep", "dictation.data", D("dictation.history.keep")),
             row("dictation.keep_audio", "dictation.data", D("dictation.history.keep_audio"), detail: D("dictation.history.keep_audio.detail")),
-            row("dictation.share_work_activity", "dictation.data", D("dictation.privacy.share_work"), detail: D("dictation.privacy.share_work.detail")),
-            row("dictation.excluded_apps", "dictation.data", D("dictation.privacy.excluded_apps"), detail: D("dictation.privacy.excluded_apps.detail")),
             // chosen and listed in Settings → Speech
             row("dictation.models", "dictation.data", D("dictation.models.section"), detail: D("dictation.models.detail")),
             row("dictation.lab", "dictation.advanced", "settings.general.dictation_lab", detail: S("settings.general.dictation_lab.hint")),

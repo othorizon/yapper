@@ -56,6 +56,8 @@ type Config struct {
 	OSSAccessKeySecret string
 	OSSPresignTTL      time.Duration
 	OSSPrefix          string
+	// OSSReleasesPrefix holds desktop app releases (docs/design/updates.md).
+	OSSReleasesPrefix string
 
 	// Hindsight memory sidecar, daily reports & background workers
 	HindsightBaseURL        string
@@ -116,6 +118,8 @@ func Load() (*Config, error) {
 		OrganizeWorkers:         envInt("ORGANIZE_WORKERS", 2),
 	}
 
+	cfg.OSSReleasesPrefix = ReleasesPrefix(envStr("OSS_RELEASES_PREFIX", ""), cfg.OSSPrefix)
+
 	if cfg.HindsightInternalToken == "" {
 		mac := hmac.New(sha256.New, []byte(cfg.EncryptionKey))
 		mac.Write([]byte("yapper-hindsight-internal-llm-v1"))
@@ -144,6 +148,18 @@ func Load() (*Config, error) {
 		cfg.HandoffTokenTTL = 7 * 24 * time.Hour
 	}
 	return cfg, nil
+}
+
+// ReleasesPrefix returns the OSS prefix for desktop app releases: the explicit
+// value when set, else "<ossPrefix>/releases" (or "releases"). Slashes are trimmed.
+func ReleasesPrefix(explicit, ossPrefix string) string {
+	if p := strings.Trim(strings.TrimSpace(explicit), "/"); p != "" {
+		return p
+	}
+	if p := strings.Trim(strings.TrimSpace(ossPrefix), "/"); p != "" {
+		return p + "/releases"
+	}
+	return "releases"
 }
 
 // IsInitialAdmin checks whether an email or OIDC subject is configured as an initial admin.

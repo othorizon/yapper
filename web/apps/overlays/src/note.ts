@@ -26,6 +26,7 @@ import {
   noteAction,
   placeChoices,
   snapTool,
+  snapVoice,
   takenNote,
   editApply,
   merged,
@@ -1059,11 +1060,7 @@ function snapNote() {
     if (editMode) return closeEdit(save, flash);
     const discard = !save;
     const hadTyping = !accepted && wordsInField === null && typed && field.value.trim() !== '';
-    let voice: SnapDone['voice'] = 'none';
-    if (listening) {
-      const said = speechStarted || (heard.committed + heard.pending).trim() !== '';
-      voice = said && !hadTyping ? 'keep' : 'drop';
-    } else if (voiceKept) voice = hadTyping ? 'drop' : 'keep';
+    const voice = snapVoice(listening, voiceKept, hadTyping);
     let text: string | null = clean(field.value);
     let said: string | null = null;
     if (wordsInField !== null) {
@@ -1116,15 +1113,16 @@ function snapNote() {
   /** Edit Note's outcome (NoteBubble.close, mode .edit): NoteEdit decides the typed part and the words; Esc puts
       everything back (a re-record goes, the note it would have replaced was never touched). */
   function closeEdit(save: boolean, flash: boolean) {
-    const said = speechStarted || voiceKept;
-    const retaken = save && (voiceKept || (listening && said));
-    const note = editApply(openedTyped, openedSaid, openedSaid, field.value, fieldHoldsSaid, retaken);
+    // Keep the original words if the recorder finds silence. Apply the replacement only once the audio is accepted.
+    const voice = snapVoice(listening, voiceKept, false);
+    const note = editApply(openedTyped, openedSaid, openedSaid, field.value, fieldHoldsSaid, false);
     const out = {
       n: shotN,
       save,
       text: note.typed,
       said: note.said,
-      voice: retaken ? 'keep' : listening || voiceKept ? 'drop' : 'none',
+      voice,
+      retakeText: clean(field.value),
       kind: chosenKind,
       place,
       strokes: strokes.map((s) => s.map((p) => [p.x, p.y])),

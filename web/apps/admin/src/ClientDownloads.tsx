@@ -1,50 +1,65 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { t } from './i18n';
 import {
+  clearReleaseCache,
   detectClientPlatform,
   fetchLatestClientRelease,
   formatBytes,
   formatReleaseDate,
-  getReleasesPageUrl,
+  formatVersionLabel,
   parseReleaseNotes,
   type ClientPlatform,
   type ClientRelease,
-  type ReleaseAsset,
+  type PlatformClientRelease,
 } from './releases';
 
 export interface ClientReleaseState {
   loading: boolean;
   status: 'loading' | 'ready' | 'empty' | 'error';
   release: ClientRelease | null;
-  releasesPageUrl: string;
+  error?: string;
   platform: ClientPlatform;
   refresh: (force?: boolean) => void;
 }
 
-export function useLatestClientRelease(): ClientReleaseState {
+export function useLatestClientRelease(enabled = true): ClientReleaseState {
   const [status, setStatus] = useState<'loading' | 'ready' | 'empty' | 'error'>('loading');
   const [release, setRelease] = useState<ClientRelease | null>(null);
-  const [releasesPageUrl, setReleasesPageUrl] = useState(() => getReleasesPageUrl());
+  const [error, setError] = useState<string | undefined>(undefined);
   const platform = useMemo(() => detectClientPlatform(), []);
+  const requestSeqRef = useRef(0);
 
   const load = useCallback(async (force = false) => {
+    const seq = ++requestSeqRef.current;
     setStatus('loading');
+    setError(undefined);
     const result = await fetchLatestClientRelease({ force });
-    setReleasesPageUrl(result.releasesPageUrl);
+    if (requestSeqRef.current !== seq) return;
     setRelease(result.release);
+    setError(result.error);
     setStatus(result.status);
   }, []);
 
   useEffect(() => {
+    if (!enabled) {
+      requestSeqRef.current += 1;
+      clearReleaseCache();
+      setRelease(null);
+      setError(undefined);
+      setStatus('loading');
+      return;
+    }
     void load(false);
-  }, [load]);
+  }, [enabled, load]);
 
   return {
     loading: status === 'loading',
     status,
     release,
-    releasesPageUrl,
+    error,
     platform,
     refresh: (force = true) => {
+      if (!enabled) return;
       void load(force);
     },
   };
@@ -89,7 +104,7 @@ function DownloadIcon() {
 function ReleaseNotesContent({ body }: { body: string }) {
   const blocks = useMemo(() => parseReleaseNotes(body), [body]);
   if (blocks.length === 0) {
-    return <p className="muted small">暂无更新说明。</p>;
+    return <p className="muted small">{t('downloads.no_notes')}</p>;
   }
   return (
     <div className="release-notes-body">
@@ -120,25 +135,59 @@ function ReleaseNotesContent({ body }: { body: string }) {
   );
 }
 
+function macSubtitleForArch(arch: string | undefined): string {
+  if (arch === 'arm64') return t('downloads.mac.arm64');
+  if (arch === 'x86_64') return t('downloads.mac.x86_64');
+  return t('downloads.mac.universal');
+}
+
 function PlatformDownloadCard({
   kind,
   recommended,
-  primaryAsset,
-  secondaryAsset,
-  releasesPageUrl,
+  platformRelease,
+  showPlatformVersion,
 }: {
   kind: 'macos' | 'windows';
   recommended: boolean;
-  primaryAsset: ReleaseAsset | null;
-  secondaryAsset?: ReleaseAsset | null;
-  releasesPageUrl: string;
+  platformRelease: PlatformClientRelease | null;
+  showPlatformVersion: boolean;
 }) {
+  const [copiedSha, setCopiedSha] = useState(false);
   const isMac = kind === 'macos';
   const title = isMac ? 'macOS' : 'Windows';
-  const subtitle = isMac ? '适用于 Apple 芯片与 Intel 处理器' : '适用于 Windows 10 及以上（64 位）';
-  const primaryBtnLabel = isMac ? '下载 macOS 版' : '下载 Windows 版';
+  const primaryAsset = platformRelease?.primaryAsset ?? null;
+  const secondaryAsset = platformRelease?.secondaryAsset ?? null;
+  const subtitle = isMac ? macSubtitleForArch(primaryAsset?.arch) : t('downloads.windows.subtitle');
+  const primaryBtnLabel = isMac ? t('downloads.download_mac') : t('downloads.download_windows');
   const primarySize = primaryAsset ? formatBytes(primaryAsset.size) : '';
   const secondarySize = secondaryAsset ? formatBytes(secondaryAsset.size) : '';
+
+  useEffect(() => {
+    setCopiedSha(false);
+  }, [primaryAsset?.sha256]);
+
+  async function copySha256(value: string) {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedSha(true);
+      setTimeout(() => setCopiedSha(false), 2000);
+    } catch {
+      // Clipboard API unavailable
+    }
+  }
+
+  const platformMeta =
+    showPlatformVersion && platformRelease
+      ? [
+          platformRelease.build
+            ? `${formatVersionLabel(platformRelease.version)} (${platformRelease.build})`
+            : formatVersionLabel(platformRelease.version),
+          formatReleaseDate(platformRelease.publishedAt),
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : '';
 
   return (
     <div className={`card dl-card ${recommended ? 'recommended' : ''}`}>
@@ -150,16 +199,35 @@ function PlatformDownloadCard({
             <p className="muted">{subtitle}</p>
           </div>
         </div>
-        {recommended && <span className="rec-badge">当前系统</span>}
+        {recommended && <span className="rec-badge">{t('downloads.current_os')}</span>}
       </div>
+
+      {platformMeta && <div className="dl-platform-version muted">{platformMeta}</div>}
 
       {primaryAsset ? (
         <>
           <div className="dl-file-meta">
-            <span className="dl-file-name" title={primaryAsset.name}>
-              {primaryAsset.name}
-            </span>
-            {primarySize && <span className="dl-file-size">{primarySize}</span>}
+            <div className="dl-file-row">
+              <span className="dl-file-name" title={primaryAsset.name}>
+                {primaryAsset.name}
+              </span>
+              {primarySize && <span className="dl-file-size">{primarySize}</span>}
+            </div>
+            {primaryAsset.sha256 && (
+              <div className="dl-checksum-row">
+                <span className="dl-checksum-label">SHA-256</span>
+                <code className="dl-checksum-value" title={primaryAsset.sha256}>
+                  {primaryAsset.sha256}
+                </code>
+                <button
+                  className="btn-ghost small dl-checksum-copy"
+                  type="button"
+                  onClick={() => void copySha256(primaryAsset.sha256)}
+                >
+                  {copiedSha ? t('common_ui.copied') : t('common_ui.copy')}
+                </button>
+              </div>
+            )}
           </div>
           <div className="dl-actions">
             <a
@@ -177,33 +245,16 @@ function PlatformDownloadCard({
                 href={secondaryAsset.downloadUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                title={secondaryAsset.sha256 ? `SHA-256: ${secondaryAsset.sha256}` : secondaryAsset.name}
               >
-                {secondarySize ? `MSI 安装包（${secondarySize}）` : 'MSI 安装包'}
-              </a>
-            )}
-            {primaryAsset.sha256Url && (
-              <a
-                className="btn-ghost"
-                href={primaryAsset.sha256Url}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                SHA-256 校验文件
+                {secondarySize ? t('downloads.msi_with_size', { size: secondarySize }) : t('downloads.msi')}
               </a>
             )}
           </div>
         </>
       ) : (
         <div className="dl-empty-platform">
-          <p className="muted">此版本未提供 {title} 安装包。</p>
-          <a
-            className="btn-secondary"
-            href={releasesPageUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            在 GitHub 查看 ↗
-          </a>
+          <p className="muted">{t('downloads.platform_unavailable', { platform: title })}</p>
         </div>
       )}
     </div>
@@ -213,10 +264,21 @@ function PlatformDownloadCard({
 export function ClientDownloadsSection({ state }: { state: ClientReleaseState }) {
   const [copiedServer, setCopiedServer] = useState(false);
   const serverUrl = typeof window !== 'undefined' ? window.location.origin : '';
-  const { status, release, releasesPageUrl, platform, refresh } = state;
+  const { status, release, platform, refresh } = state;
+  const versionLabel = release ? formatVersionLabel(release.version) : '';
   const publishedDate = release ? formatReleaseDate(release.publishedAt) : '';
   const isWin = platform === 'windows';
   const isMac = platform === 'macos';
+
+  const platformsDiffer = Boolean(
+    release?.macos &&
+      release?.windows &&
+      (release.macos.version !== release.windows.version || release.macos.build !== release.windows.build),
+  );
+
+  const separateNotes = Boolean(
+    release?.macos?.notes && release?.windows?.notes && release.macos.notes !== release.windows.notes,
+  );
 
   async function copyServerUrl() {
     if (!serverUrl) return;
@@ -234,8 +296,8 @@ export function ClientDownloadsSection({ state }: { state: ClientReleaseState })
       key="macos"
       kind="macos"
       recommended={isMac}
-      primaryAsset={release.macDmg}
-      releasesPageUrl={release.htmlUrl || releasesPageUrl}
+      platformRelease={release.macos}
+      showPlatformVersion={platformsDiffer}
     />
   ) : null;
 
@@ -244,39 +306,34 @@ export function ClientDownloadsSection({ state }: { state: ClientReleaseState })
       key="windows"
       kind="windows"
       recommended={isWin}
-      primaryAsset={release.winExe ?? release.winMsi}
-      secondaryAsset={release.winExe && release.winMsi ? release.winMsi : null}
-      releasesPageUrl={release.htmlUrl || releasesPageUrl}
+      platformRelease={release.windows}
+      showPlatformVersion={platformsDiffer}
     />
   ) : null;
 
   return (
     <section>
       <div className="section-head dl-section-head">
-        <h2>客户端下载</h2>
+        <h2>{t('downloads.title')}</h2>
         <div className="dl-meta-row">
-          {status === 'loading' && <span className="dl-tag">正在获取最新版本…</span>}
+          {status === 'loading' && <span className="dl-tag">{t('downloads.checking')}</span>}
           {status === 'ready' && release && (
             <>
-              <span className="dl-tag version">{release.tagName}</span>
-              {publishedDate && <span className="dl-tag">发布于 {publishedDate}</span>}
+              {versionLabel && (
+                <span className="dl-tag version">
+                  {release.build ? `${versionLabel} (${release.build})` : versionLabel}
+                </span>
+              )}
+              {publishedDate && <span className="dl-tag">{t('downloads.published_at', { date: publishedDate })}</span>}
             </>
           )}
-          <a
-            className="btn-ghost"
-            href={releasesPageUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            全部版本 ↗
-          </a>
           <button
             className="btn-secondary small"
             type="button"
             disabled={status === 'loading'}
             onClick={() => refresh(true)}
           >
-            刷新
+            {t('downloads.refresh')}
           </button>
         </div>
       </div>
@@ -296,28 +353,20 @@ export function ClientDownloadsSection({ state }: { state: ClientReleaseState })
         </div>
       )}
 
-      {(status === 'empty' || status === 'error') && (
+      {status === 'empty' && (
         <div className="card dl-fallback">
-          <h3>{status === 'empty' ? '尚未发布正式版本' : '无法获取最新版本'}</h3>
-          <p className="muted">
-            {status === 'empty'
-              ? '请前往 GitHub 查看全部版本。'
-              : '请重试，或前往 GitHub 查看全部版本。'}
-          </p>
+          <h3>{t('downloads.empty')}</h3>
+        </div>
+      )}
+
+      {status === 'error' && (
+        <div className="card dl-fallback">
+          <h3>{t('downloads.error.title')}</h3>
+          <p className="muted">{t('downloads.error.body')}</p>
           <div className="dl-fallback-actions">
-            <a
-              className="btn-primary"
-              href={releasesPageUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              在 GitHub 查看 ↗
-            </a>
-            {status === 'error' && (
-              <button className="btn-secondary" type="button" onClick={() => refresh(true)}>
-                重试
-              </button>
-            )}
+            <button className="btn-primary" type="button" onClick={() => refresh(true)}>
+              {t('common_ui.retry')}
+            </button>
           </div>
         </div>
       )}
@@ -329,13 +378,13 @@ export function ClientDownloadsSection({ state }: { state: ClientReleaseState })
       {serverUrl && (
         <div className="card dl-server-card mt">
           <div className="dl-server-info">
-            <div className="dl-server-title">服务器地址</div>
-            <div className="muted small">安装后，在客户端登录团队账号时填写此地址。</div>
+            <div className="dl-server-title">{t('downloads.server.title')}</div>
+            <div className="muted small">{t('downloads.server.desc')}</div>
           </div>
           <div className="dl-server-copy">
             <code>{serverUrl}</code>
             <button className="btn-secondary" type="button" onClick={() => void copyServerUrl()}>
-              {copiedServer ? '已复制' : '复制'}
+              {copiedServer ? t('common_ui.copied') : t('common_ui.copy')}
             </button>
           </div>
         </div>
@@ -344,131 +393,28 @@ export function ClientDownloadsSection({ state }: { state: ClientReleaseState })
       {status === 'ready' && release && (
         <div className="card dl-notes-card mt">
           <div className="dl-notes-head">
-            <h3>更新说明</h3>
-            <a
-              className="btn-ghost"
-              href={release.htmlUrl || releasesPageUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              在 GitHub 查看 ↗
-            </a>
+            <h3>{t('downloads.notes_title')}</h3>
           </div>
-          <ReleaseNotesContent body={release.body} />
+          {separateNotes ? (
+            <div className="dl-notes-split">
+              {release.macos?.notes && (
+                <div>
+                  <h4 className="release-notes-heading">macOS</h4>
+                  <ReleaseNotesContent body={release.macos.notes} />
+                </div>
+              )}
+              {release.windows?.notes && (
+                <div>
+                  <h4 className="release-notes-heading">Windows</h4>
+                  <ReleaseNotesContent body={release.windows.notes} />
+                </div>
+              )}
+            </div>
+          ) : (
+            <ReleaseNotesContent body={release.notes} />
+          )}
         </div>
       )}
     </section>
-  );
-}
-
-export function LoginDownloadCard({ state }: { state: ClientReleaseState }) {
-  const { status, release, releasesPageUrl, platform, refresh } = state;
-  const publishedDate = release ? formatReleaseDate(release.publishedAt) : '';
-
-  const primaryKind: 'macos' | 'windows' = platform === 'windows' ? 'windows' : 'macos';
-  const primaryAsset =
-    primaryKind === 'windows'
-      ? (release?.winExe ?? release?.winMsi ?? null)
-      : (release?.macDmg ?? null);
-  const altKind: 'macos' | 'windows' = primaryKind === 'windows' ? 'macos' : 'windows';
-  const altAsset =
-    altKind === 'windows'
-      ? (release?.winExe ?? release?.winMsi ?? null)
-      : (release?.macDmg ?? null);
-
-  const primarySize = primaryAsset ? formatBytes(primaryAsset.size) : '';
-  const primaryLabel =
-    primaryKind === 'windows'
-      ? primarySize
-        ? `下载 Windows 版（${primarySize}）`
-        : '下载 Windows 版'
-      : primarySize
-        ? `下载 macOS 版（${primarySize}）`
-        : '下载 macOS 版';
-  const altLabel = altKind === 'windows' ? 'Windows 版' : 'macOS 版';
-
-  return (
-    <div className="login-download-card">
-      <div className="login-download-head">
-        <span>桌面客户端</span>
-        {status === 'loading' && <small>正在获取最新版本…</small>}
-        {status === 'ready' && release && (
-          <small>
-            {release.tagName}
-            {publishedDate ? ` · ${publishedDate}` : ''}
-          </small>
-        )}
-      </div>
-
-      {status === 'loading' && <div className="skel" style={{ height: 36, width: '100%' }} />}
-
-      {(status === 'empty' || status === 'error') && (
-        <div className="login-download-body">
-          <p className="muted login-download-msg">
-            {status === 'empty' ? '尚未发布正式版本。' : '无法获取最新版本。'}
-          </p>
-          <div className="login-download-fallback-row">
-            <a
-              className="btn-secondary full"
-              href={releasesPageUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              在 GitHub 查看 ↗
-            </a>
-            {status === 'error' && (
-              <button className="btn-ghost" type="button" onClick={() => refresh(true)}>
-                重试
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {status === 'ready' && release && (
-        <div className="login-download-body">
-          {primaryAsset ? (
-            <a
-              className="btn-secondary full"
-              href={primaryAsset.downloadUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <DownloadIcon />
-              <span>{primaryLabel}</span>
-            </a>
-          ) : (
-            <a
-              className="btn-secondary full"
-              href={release.htmlUrl || releasesPageUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              在 GitHub 下载 ↗
-            </a>
-          )}
-
-          <div className="login-download-links">
-            {altAsset ? (
-              <a href={altAsset.downloadUrl} target="_blank" rel="noopener noreferrer">
-                下载 {altLabel}
-              </a>
-            ) : (
-              <span />
-            )}
-            <a href={releasesPageUrl} target="_blank" rel="noopener noreferrer">
-              全部版本 ↗
-            </a>
-          </div>
-
-          {release.body && (
-            <details className="login-release-notes">
-              <summary>更新说明</summary>
-              <ReleaseNotesContent body={release.body} />
-            </details>
-          )}
-        </div>
-      )}
-    </div>
   );
 }

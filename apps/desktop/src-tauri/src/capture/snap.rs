@@ -107,6 +107,7 @@ pub fn noting(session: &Path, n: u64) -> bool {
 }
 
 struct Discarded {
+    voice: Option<MicHandle>,
     session: PathBuf,
     n: u32,
     project: Option<String>,
@@ -158,6 +159,9 @@ fn flow(app: &AppHandle, take: Option<TakeSnap>) {
     if !cap.claim() {
         return;
     }
+    if take.is_none() {
+        crate::project_rules::sync_front(app);
+    }
     // the island steps back while the picker and the note are up (its waiting lines hold until after)
     island::busy(app, true);
     let cfg = overlay_config();
@@ -171,7 +175,7 @@ fn flow(app: &AppHandle, take: Option<TakeSnap>) {
     };
     let g = GEN.fetch_add(1, SeqCst) + 1;
     *OPEN.lock().unwrap() = Some(g);
-    let reg = Registry::load();
+    let reg = crate::project_rules::effective_registry();
     let in_take = take.is_some();
     let (project, session, shoot_in_take) = match take {
         Some(t) => (t.project, t.session, Some(t.shoot)),
@@ -473,20 +477,14 @@ fn settle(
     }
     let rel = format!("shots/{n:03}.wav");
     let keep_voice = d["voice"] == "keep";
-    // the recording: kept as the snap's voice with its words (the page's, when the words were taken and edited); a
-    // discarded snap's words come in on their own thread, for its Undo
-    let (said, voice_thread) = if save {
-        (mic.and_then(|m| mic_finish(&m, keep_voice, &session.join(&rel))), None)
+    let (said, undo_voice) = if !save && keep_voice {
+        #[cfg(dict)]
+        if let Some(m) = &mic {
+            m.pause_for_undo();
+        }
+        (None, mic)
     } else {
-        let (s, rel, wav) = (session.to_path_buf(), rel.clone(), session.join(&rel));
-        let t = mic.map(|m| {
-            std::thread::spawn(move || {
-                if let Some(words) = mic_finish(&m, keep_voice, &wav) {
-                    append_line(&s, &json!({"n": n, "voice": rel, "said": words}));
-                }
-            })
-        });
-        (None, t)
+        (mic.and_then(|m| mic_finish(&m, keep_voice, &session.join(&rel))), None)
     };
     let text = d["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
     let mut line = json!({"n": n, "text": text, "kind": d.get("kind").cloned().unwrap_or(Value::Null)});
@@ -552,22 +550,20 @@ fn settle(
         }
         return;
     }
-    // discarded (said above); what was said, typed and drawn comes back with Undo
+    // Undo restores the screenshot, typing and ink. Cancelling never submits the open microphone.
     let at = Instant::now();
-    *DISCARDED.lock().unwrap() = Some(Discarded { session: session.to_path_buf(), n, project: place, card, at });
+    *DISCARDED.lock().unwrap() = Some(Discarded { voice: undo_voice, session: session.to_path_buf(), n, project: place, card, at });
     // its files stay while Undo can bring it back, then go to the Recycle Bin (the Mac's Trash: recoverable)
     let (session, base) = (session.to_path_buf(), format!("shots/{n:03}"));
     std::thread::spawn(move || {
         std::thread::sleep(UNDO);
-        // (its voice written first: never a wav left behind)
-        if let Some(t) = voice_thread {
-            let _ = t.join();
-        }
-        let mine = DISCARDED.lock().unwrap().as_ref().is_some_and(|d| d.n == n && d.session == session && d.at == at);
+        let mut discarded = DISCARDED.lock().unwrap();
+        let mine = discarded.as_ref().is_some_and(|d| d.n == n && d.session == session && d.at == at);
         if !mine {
             return;
         }
-        *DISCARDED.lock().unwrap() = None;
+        *discarded = None;
+        drop(discarded);
         let files: Vec<PathBuf> = ["png", "marked.png", "wav"].iter().map(|x| session.join(format!("{base}.{x}"))).filter(|p| p.is_file()).collect();
         recycle(&files);
     });
@@ -773,9 +769,8 @@ pub fn edit_note(app: &AppHandle, session: &Path, n: u32, under: Option<Region>,
     if let Some(m) = m {
         if let Some(words) = mic_finish(&m, d["voice"] == "keep", &session.join(&voice_rel)) {
             out["voice"] = json!(voice_rel);
-            if d["said"].is_null() {
-                out["said"] = json!(words);
-            }
+            out["text"] = d["retakeText"].clone();
+            out["said"] = json!(words);
         }
     }
     let strokes: Vec<Vec<[f64; 2]>> = serde_json::from_value(d["strokes"].clone()).unwrap_or_default();
@@ -817,9 +812,21 @@ fn note_gone(app: &AppHandle) {
 
 /// The island's Undo on "Snap discarded".
 pub fn undo(app: &AppHandle) {
-    let Some(d) = DISCARDED.lock().unwrap().take().filter(|d| d.at.elapsed() < UNDO) else { return };
+    let Some(mut d) = DISCARDED.lock().unwrap().take().filter(|d| d.at.elapsed() < UNDO) else { return };
     append_line(&d.session, &json!({"n": d.n, "deleted": false}));
-    captured(app, &d.session, d.project, d.card);
+    if let Some(mic) = d.voice {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let rel = format!("shots/{:03}.wav", d.n);
+            if let Some(words) = mic_finish(&mic, true, &d.session.join(&rel)) {
+                append_line(&d.session, &json!({"n": d.n, "voice": rel, "said": words}));
+                d.card.text = merged(d.card.text.as_deref(), words.as_deref());
+            }
+            captured(&app, &d.session, d.project, d.card);
+        });
+    } else {
+        captured(app, &d.session, d.project, d.card);
+    }
 }
 
 /// The note's text and its words as one (the card's: BlurtCore CardNote.merged).

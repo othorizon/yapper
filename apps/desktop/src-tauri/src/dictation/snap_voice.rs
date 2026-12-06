@@ -36,6 +36,7 @@ enum Ev {
     Frame(Vec<f32>),
     Piece(usize, Result<String, String>),
     Stop(bool),
+    PauseForUndo,
     /// the pen is on the picture: the no-speech stop waits a moment more
     Activity,
 }
@@ -82,6 +83,11 @@ impl NoteMic {
         let _ = self.tx.send(Ev::Stop(keep));
     }
 
+    /// Release the mic immediately. The discarded note is only transcribed if Undo asks for it.
+    pub fn pause_for_undo(&self) {
+        let _ = self.tx.send(Ev::PauseForUndo);
+    }
+
     /// The user is drawing: the no-speech stop waits for the pen.
     pub fn activity(&self) {
         let _ = self.tx.send(Ev::Activity);
@@ -100,6 +106,12 @@ impl NoteMic {
     }
 }
 
+impl Drop for NoteMic {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Ev::Stop(false));
+    }
+}
+
 fn joined(texts: &[Option<String>], pauses: &[Option<f64>], upto_done: bool) -> String {
     let t: Vec<String> = if upto_done {
         texts.iter().map_while(|x| x.clone()).collect()
@@ -108,6 +120,23 @@ fn joined(texts: &[Option<String>], pauses: &[Option<f64>], upto_done: bool) -> 
     };
     let p: Vec<Option<f64>> = (0..t.len()).map(|i| pauses.get(i).copied().flatten()).collect();
     stitch::join_pieces(&t, &p)
+}
+
+/// The save decision uses the recorder's samples even when the page has not received any words yet.
+fn keep_recording(requested: bool, team_cloud: bool, seg: &DictationSegmenter, heard: bool) -> bool {
+    requested && if team_cloud { seg.cloud_worth_sending(heard) } else { heard && seg.samples() >= SR / 3 }
+}
+
+#[test]
+fn saving_a_short_cloud_note_does_not_need_a_live_transcript() {
+    let mut seg = DictationSegmenter::new(SR as f64);
+    seg.feed(&vec![0.0; SR / 10]);
+    seg.feed(&[0.04; 320]); // a single audible frame
+    assert!(!keep_recording(true, true, &seg, false));
+    seg.feed(&vec![0.04; 4 * 320]); // 100 ms of sound in a take shorter than 1/3 s
+    assert!(!seg.piece_has_speech());
+    assert!(keep_recording(true, true, &seg, false));
+    assert!(!keep_recording(false, true, &seg, false));
 }
 
 fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value)) -> Option<Take> {
@@ -133,6 +162,9 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
     emit(json!({"op": "voice", "state": "listening"}));
     let runner = app.state::<AppState>().runner();
     let team_cloud = super::cloud::team_managed();
+    // the note's words go into the current project as it is when the note starts (None = Unassigned)
+    crate::project_rules::sync_front(app);
+    let server_project = crate::project_rules::dictation_project_id(&crate::projects::Registry::load());
     // its words come from the warm server (local/BYOK mode only; Team Cloud calls the proxy directly)
     if !team_cloud {
         let runner = runner.clone();
@@ -156,7 +188,7 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
     let tmp = crate::paths::blurt_home().join("dictation").join("audio").join("pieces");
     let _ = std::fs::create_dir_all(&tmp);
     let started = Instant::now();
-    let tag = format!("n-{}-{}", std::process::id(), started.elapsed().as_nanos() ^ 0x5eed);
+    let tag = format!("n-{}-{}", std::process::id(), chrono::Utc::now().format("%Y%m%d%H%M%S%9f"));
     let mut audio: Vec<f32> = vec![];
     let mut seg = DictationSegmenter::new(SR as f64);
     // the first piece is cut early, so the first grey words show within ~3 s of talking without a pause (the Mac's
@@ -169,8 +201,6 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
     let mut failed = false;
     let mut heard = false;
     let mut said_live = false;
-    let mut peak: f32 = 0.0;
-    let mut frames: usize = 0;
     let mut first_audio: Option<Instant> = None;
     let mut last_audio = Instant::now();
     let mut level_at = Instant::now();
@@ -182,7 +212,8 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
             let _ = ptx.send((i, wav, prior));
         }
     };
-    let keep = loop {
+    let mut paused_for_undo = false;
+    let requested = loop {
         let ev = match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(ev) => Some(ev),
             Err(RecvTimeoutError::Timeout) => None,
@@ -193,8 +224,6 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
                 last_audio = Instant::now();
                 first_audio.get_or_insert(last_audio);
                 let lvl = mic::level(&f);
-                peak = peak.max(lvl);
-                frames += 1;
                 audio.extend_from_slice(&f);
                 if team_cloud {
                     for _cut in seg.feed(&f) {
@@ -211,7 +240,7 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
                         queue(&audio, &texts, pieces.len() - 1, start, cut.end);
                     }
                 }
-                if seg.piece_has_speech() && !heard {
+                if !heard && (seg.piece_has_speech() || (team_cloud && seg.cloud_worth_sending(false))) {
                     heard = true;
                     emit(json!({"op": "speech"}));
                 }
@@ -234,13 +263,11 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
                 said_live |= !live.trim().is_empty();
                 emit(json!({"op": "live", "committed": live, "pending": ""}));
             }
-            Some(Ev::Stop(k)) => {
-                let worth = heard
-                    || said_live
-                    || (team_cloud
-                        && super::flow::nothing_heard::cloud_worth_sending(audio.len(), SR, heard, peak, frames));
-                break k && worth;
+            Some(Ev::PauseForUndo) => {
+                paused_for_undo = true;
+                break true;
             }
+            Some(Ev::Stop(keep)) => break keep,
             Some(Ev::Activity) => grace_until = Instant::now() + INK_GRACE,
             None => {}
         }
@@ -251,7 +278,7 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
         }
         if t >= MAX_LISTEN {
             emit(json!({"op": "ended", "why": "maxed"}));
-            break heard || said_live;
+            break true;
         }
         let gone = match first_audio {
             Some(_) => last_audio.elapsed().as_secs_f64() > LOST,
@@ -259,12 +286,21 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
         };
         if gone {
             emit(json!({"op": "ended", "why": "lost"}));
-            break heard || said_live;
+            break true;
         }
     };
     drop(m);
-    if !keep || audio.len() < SR / 3 {
+    if !keep_recording(requested, team_cloud, &seg, heard || said_live) {
         return None;
+    }
+    if paused_for_undo {
+        loop {
+            match rx.recv() {
+                Ok(Ev::Stop(true)) => break,
+                Ok(Ev::Stop(false)) | Err(_) => return None,
+                _ => {}
+            }
+        }
     }
     let mut said = String::new();
     if team_cloud {
@@ -272,6 +308,7 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
         if mic::write_wav(&wav, &audio).is_ok() {
             let ctx = super::team_asr::Context {
                 take_id: Some(tag.clone()),
+                project_id: server_project.clone(),
                 ..Default::default()
             };
             if let Ok(t) = super::team_asr::transcribe(&wav, Some("voice_memo"), &ctx, None) {

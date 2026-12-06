@@ -1,5 +1,5 @@
 // The cloud services the user connected and which model does each text job (Settings → Models; the rules are BlurtCore's
-// CloudServices.swift and CloudCurated.swift): record.cloud, the keys in the login Keychain, and what each job's request
+// CloudServices.swift and CloudCurated.swift): record.cloud, the keys in owner-only files (SecretFile), and what each job's request
 // carries — read by dictation's polish and translate, ⌥T and ⌥C's second reading. Which models a job offers is the
 // curated list's (CuratedModels); no service's own model list is read any more. The speech jobs keep their own settings (asr.*); a Model Studio or OpenAI key connected here is
 // also what cloud speech uses (CloudSpeech.environment).
@@ -13,7 +13,6 @@
 // every job stays where it ran. record.cloud v1 (Auto took a service's newest model): CuratedMigration pins an Auto job
 // that ran on a model the curated list doesn't have, read from the model lists v1 cached ($BLURT_HOME/cloud-models.json).
 import Foundation
-import Security
 import BlurtCore
 
 enum CloudStore {
@@ -132,7 +131,7 @@ enum CloudStore {
         emit(["event": "cloud_service", "action": "connect", "service": svc.id, "preset": svc.preset, "key": key?.isEmpty == false])
     }
 
-    /// Remove a service: its key leaves the Keychain; a job that was on it goes back to this Mac.
+    /// Remove a service: its key file is deleted; a job that was on it goes back to this Mac.
     static func remove(_ svc: CloudService) {
         var s = setup
         s.services.removeAll { $0.id == svc.id }
@@ -238,8 +237,7 @@ enum CloudStore {
     /// What a job's request carries to the scripts ({"provider", "base_url", "model", "protocol", "key"}, the model
     /// also as translate's and Copy Text from Screen's), nil when the job runs on this Mac or has no key.
     static func payload(_ job: CloudJob, takeID: String? = nil, sourceType: String? = nil, stage: String? = nil,
-                        appName: String? = nil, appBundle: String? = nil, teamEligible: Bool? = nil,
-                        teamExcludeReason: String? = nil) -> [String: Any]? {
+                        appName: String? = nil, appBundle: String? = nil, projectID: String? = nil) -> [String: Any]? {
         if let team = TeamAuthStore.currentCredentials() {
             let model = teamModel(job, from: team)
             var out: [String: Any] = [
@@ -258,8 +256,8 @@ enum CloudStore {
             if let stage, !stage.isEmpty { out["stage"] = stage }
             if let appName, !appName.isEmpty { out["app_name"] = appName }
             if let appBundle, !appBundle.isEmpty { out["app_bundle"] = appBundle }
-            if let teamEligible { out["team_eligible"] = teamEligible }
-            if let teamExcludeReason, !teamExcludeReason.isEmpty { out["team_exclude_reason"] = teamExcludeReason }
+            // the take's project on the server (polish_cloud.py: X-Blurt-Project-Id); none = Unassigned
+            if let projectID, !projectID.isEmpty { out["project_id"] = projectID }
             return out
         }
         guard !TeamAuthStore.requiresTeam, case .cloud(let id, let model) = route(job),
@@ -284,24 +282,20 @@ enum CloudStore {
         return (CuratedModels.list.option(job, on: s, model: model)?.name ?? model, name(s))
     }
 
-    // MARK: the key (login Keychain)
+    // MARK: the key (an owner-only file, SecretFile; moved there from the login Keychain)
 
     enum Key {
         static let service = "Yapper Cloud Polish"
 
-        /// A test build (BLURT_TEST_COMMANDS=1) never touches the login Keychain — never reads the user's real key
+        /// A test build (BLURT_TEST_COMMANDS=1) never touches the stored keys — never reads the user's real key
         /// (it would go to the service), never deletes it: BLURT_TEST_CLOUD_KEY, else what this run saved.
         static var testBuild: Bool { ProcessInfo.processInfo.environment["BLURT_TEST_COMMANDS"] == "1" }
         private static var testKeys: [String: String] = [:]
         private static let testLock = NSLock()
 
-        private static func query(_ account: String) -> [String: Any] {
-            [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
-        }
-
         static func has(_ account: String) -> Bool {
             if testBuild { return read(account) != nil }
-            return credentialExists(query(account))
+            return SecretFile.shared.exists(service: service, account: account)
         }
 
         static func read(_ account: String) -> String? {
@@ -310,13 +304,7 @@ enum CloudStore {
                 if let k = testKeys[account] { return k.isEmpty ? nil : k }
                 return ProcessInfo.processInfo.environment["BLURT_TEST_CLOUD_KEY"].flatMap { $0.isEmpty ? nil : $0 }
             }
-            var q = query(account)
-            q[kSecReturnData as String] = true
-            q[kSecMatchLimit as String] = kSecMatchLimitOne
-            var out: AnyObject?
-            guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data,
-                  let k = String(data: d, encoding: .utf8), !k.isEmpty else { return nil }
-            return k
+            return SecretFile.shared.readString(service: service, account: account)
         }
 
         @discardableResult
@@ -324,19 +312,10 @@ enum CloudStore {
             defer { CloudStore.invalidateKeys(); CloudSpeech.invalidate() }
             let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
             if testBuild { testLock.lock(); testKeys[account] = k; testLock.unlock(); return true }
-            // an empty key is the one way to remove it; otherwise update in place, and add only when there is none —
-            // never delete first (a failed add, a locked Keychain, would lose the key that worked)
-            guard !k.isEmpty else {
-                let r = SecItemDelete(query(account) as CFDictionary)
-                return r == errSecSuccess || r == errSecItemNotFound
-            }
-            let update = SecItemUpdate(query(account) as CFDictionary, [kSecValueData as String: Data(k.utf8)] as CFDictionary)
-            guard update == errSecItemNotFound else { return update == errSecSuccess }
-            var q = query(account)
-            q[kSecValueData as String] = Data(k.utf8)
-            q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            q[kSecAttrLabel as String] = "Yapper Cloud Polish (\(account))"
-            return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+            // an empty key is the one way to remove it; a new key replaces the old file atomically, so a failed write
+            // never loses the key that worked
+            guard !k.isEmpty else { return SecretFile.shared.delete(service: service, account: account) }
+            return SecretFile.shared.writeString(k, service: service, account: account)
         }
     }
 }
@@ -347,11 +326,3 @@ func M(_ key: String, _ args: CVarArg...) -> String {
     return args.isEmpty ? fmt : String(format: fmt, locale: Loc.locale, arguments: args)
 }
 
-// Presence checks must never request password data or show authentication UI.
-func credentialExists(_ query: [String: Any]) -> Bool {
-    var metadata = query
-    metadata[kSecReturnAttributes as String] = true
-    metadata[kSecMatchLimit as String] = kSecMatchLimitOne
-    metadata[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
-    return SecItemCopyMatching(metadata as CFDictionary, nil) == errSecSuccess
-}

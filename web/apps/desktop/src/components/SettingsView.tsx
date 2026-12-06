@@ -194,7 +194,6 @@ export function SettingsView({
       if (!dictation && (p === 'dictation' || e.id === 'shortcuts.dictation_key' || e.id === 'speech.dictation' || e.id === 'speech.polish' || e.id === 'speech.translate')) return false;
       if (!screenText && (p === 'screentext' || e.id === 'shortcuts.text' || e.id === 'shortcuts.translate' || e.id === 'speech.vision')) return false;
       if (teamManaged && (e.id === 'speech.services' || e.id === 'speech.batch' || e.id === 'speech.note' || e.id === 'speech.models' || e.id === 'dictation.models' || e.id === 'dictation.only_my_voice' || e.id === 'screentext.precise' || e.id === 'agents.list' || e.id === 'agents.organize')) return false;
-      if (!teamManaged && (e.id === 'dictation.share_work_activity' || e.id === 'dictation.excluded_apps')) return false;
       // the screenshot cards' and the card drag's settings are Windows' (island_drop_win, card_drag_win)
       if (!win && (e.section === 'cards.snaps' || e.section === 'cards.drag')) return false;
       if (portal && (e.id === 'dictation.cancel_key' || e.id === 'dictation.modifier_tap')) return false;
@@ -291,7 +290,7 @@ export function SettingsView({
           onToast={onToast}
         />
       ) : cur === 'general' ? (
-        <GeneralPane status={status} cfg={cfg} save={save} onToast={onToast} onLang={onLang} onWelcome={onWelcome} checkUpdates={checkUpdates} off={off} shown={shown} />
+        <GeneralPane status={status} cfg={cfg} save={save} onToast={onToast} onLang={onLang} onWelcome={onWelcome} checkUpdates={checkUpdates} off={off} shown={shown} signedIn={teamManaged} />
       ) : cur === 'cards' ? (
         <CardsPane cfg={cfg} save={save} win={win} />
       ) : cur === 'recording' ? (
@@ -457,7 +456,7 @@ export const CAP_ICON: Record<Capability, 'character-cursor' | 'cards' | 'text-v
   phone: 'devices',
 };
 
-function GeneralPane({ status, cfg, save, onToast, onLang, onWelcome, checkUpdates, off, shown }: {
+function GeneralPane({ status, cfg, save, onToast, onLang, onWelcome, checkUpdates, off, shown, signedIn }: {
   status: AppStatus;
   cfg: Record<string, any>;
   save: (patch: Record<string, unknown>) => Promise<void>;
@@ -467,6 +466,7 @@ function GeneralPane({ status, cfg, save, onToast, onLang, onWelcome, checkUpdat
   checkUpdates: number;
   off: Off;
   shown: (e: Entry) => boolean;
+  signedIn: boolean;
 }) {
   const [login, setLogin] = useState<LoginItem | null>(null);
   const [loginErr, setLoginErr] = useState(false);
@@ -474,18 +474,39 @@ function GeneralPane({ status, cfg, save, onToast, onLang, onWelcome, checkUpdat
   const [contract, setContract] = useState<'skill_older' | 'app_older' | null>(null);
   useEffect(() => {
     api.loginItem().then(setLogin, () => {});
-    // Check for Updates… only where this build can update itself (the Mac: Sparkle with a key); a version the
-    // background check found is named at once
-    api.updateState().then((r) => setUpdate({ configured: r.configured, found: r.pending, text: r.pending ? S('win.about.updates.available', r.pending) : undefined }), () => {});
     api.appContract().then((c) => setContract(c.mismatch), () => {});
     return listen<{ done?: number; total?: number | null; error?: string }>('update://progress', (p) =>
       setUpdate((u) => ({ ...u, busy: !p.error, text: p.error ? S('win.about.updates.failed') : S('win.update.downloading') })));
   }, []);
+  useEffect(() => {
+    // Check for Updates… when this build has a pubkey and a signed-in team server; signed-out builds say so.
+    api.updateState().then(
+      (r) =>
+        setUpdate({
+          configured: r.configured,
+          found: r.pending,
+          text: r.pending
+            ? S('win.about.updates.available', r.pending)
+            : !r.configured && r.supported && r.signed_in === false
+              ? S('win.about.updates.signed_out')
+              : undefined,
+        }),
+      () => {},
+    );
+  }, [signedIn]);
   const check = useCallback(async () => {
     setUpdate((u) => ({ ...u, busy: true, text: S('win.about.updates.checking') }));
     try {
       const r = await api.updateCheck();
-      setUpdate({ configured: r.configured, found: r.version ?? null, text: r.available ? S('win.about.updates.available', r.version ?? '') : S('win.about.updates.latest') });
+      if (!r.configured) {
+        setUpdate({
+          configured: false,
+          found: null,
+          text: r.supported && r.signed_in === false ? S('win.about.updates.signed_out') : undefined,
+        });
+        return;
+      }
+      setUpdate({ configured: true, found: r.version ?? null, text: r.available ? S('win.about.updates.available', r.version ?? '') : S('win.about.updates.latest') });
     } catch {
       setUpdate((u) => ({ ...u, busy: false, text: S('win.about.updates.failed') }));
     }
@@ -547,7 +568,12 @@ function GeneralPane({ status, cfg, save, onToast, onLang, onWelcome, checkUpdat
             )}
           </>
         )}
-        {update.text && <span>{update.text}</span>}
+        {!contract && update.text && (
+          <>
+            {!update.configured && <span aria-hidden>·</span>}
+            <span>{update.text}</span>
+          </>
+        )}
         <span aria-hidden>·</span>
         <TextLink onClick={() => api.openUrl(guideURL()).catch((e) => onToast(String(e)))}>{S('settings.general.help')}</TextLink>
         {onWelcome && (
@@ -923,7 +949,7 @@ function ProjectsPane({ onToast }: { onToast: (m: string) => void }) {
               icon="folder"
               glyph={<ProjectGlyph id={p.id} size={16} />}
               title={p.name}
-              detail={[p.key, p.permission && p.permission !== 'owner' ? t('main.sidebar.shared_projects') : null].filter(Boolean).join(' · ')}
+              detail={[p.key, p.cloud && p.visibility ? t(`team.visibility.${p.visibility}`) : null].filter(Boolean).join(' · ')}
             >
               <button className="link st-more" aria-label={S('agents.more.named', p.name)} onClick={(e) => setMenuAt({ entries: rowMenu(p), at: { x: 0, y: 0, anchor: e.currentTarget } })}>
                 <Icon name="more" size={14} />

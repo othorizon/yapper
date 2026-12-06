@@ -547,8 +547,7 @@ pub(crate) fn cloud_check(app: &AppHandle, preset: &str, key: &str, base_url: Op
         c["base_url"] = json!(b);
     }
     let runner = app.state::<AppState>().runner();
-    server::ensure(&runner, server::POLISH, "polish.py", &[])?;
-    if !server::wait_ready(server::POLISH, Duration::from_secs(30)) {
+    if !server::start_polish(&runner)?.ready(Duration::from_secs(30)) {
         return Err("polish server didn't start".into());
     }
     server::call(
@@ -590,31 +589,117 @@ fn vocab_doc() -> Value {
         .unwrap_or(json!({}))
 }
 
-/// The word list (Settings → Dictation → Words): every term but the removed ones, suggestions marked by `state`.
-#[tauri::command]
-pub fn dictation_words() -> Value {
-    json!({"terms": super::words::listed(&vocab_doc())})
+pub(super) fn legacy_words_pending() -> bool {
+    let path = vocab_path();
+    path.is_file() && !path.with_file_name("vocabulary-imported").is_file()
 }
 
-/// Edit the word list: `op` add (`term` may be "a, b, c") | remove | rename (`to`) | accept | reject | restore |
-/// suggest.
+pub(super) async fn word_document() -> R<Value> {
+    use crate::team_cloud::request;
+    use reqwest::Method;
+    if !cloud::team_managed() {
+        return Ok(vocab_doc());
+    }
+    let path = vocab_path();
+    let marker = path.with_file_name("vocabulary-imported");
+    if path.try_exists().map_err(|e| e.to_string())? && !marker.try_exists().map_err(|e| e.to_string())? {
+        let data = std::fs::read(&path).map_err(|e| e.to_string())?;
+        let legacy: Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+        if !legacy["terms"].is_array() {
+            return Err("Invalid vocabulary file".into());
+        }
+        let user = crate::team_auth::current_user_id().ok_or("not signed in")?;
+        let payload = json!({"user_id": user, "terms": super::words::payload_for_sync(&legacy)});
+        let result = request(Method::POST, "/api/v1/vocab/import", Some(payload)).await?;
+        std::fs::write(marker, b"1").map_err(|e| e.to_string())?;
+        return Ok(result);
+    }
+    Ok(request(Method::GET, "/api/v1/vocab/words", None).await?)
+}
+
 #[tauri::command]
-pub fn dictation_words_edit(app: AppHandle, op: String, term: String, to: Option<String>) -> R<Value> {
+pub async fn dictation_words() -> R<Value> {
+    Ok(json!({"terms": super::words::listed(&word_document().await?)}))
+}
+
+pub(super) async fn commit_word_changes(before: &Value, after: &Value) -> R<Value> {
+    use super::words::normalize_term_key;
+    use std::collections::BTreeMap;
+    let by_key = |doc: &Value| -> BTreeMap<String, Value> {
+        doc["terms"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| Some((normalize_term_key(t["term"].as_str()?), t.clone())))
+            .collect()
+    };
+    let mut previous = by_key(before);
+    let mut edits = Vec::new();
+    for (key, mut term) in by_key(after) {
+        let prior = previous.remove(&key);
+        if prior.as_ref() != Some(&term) {
+            term["if_revision"] = json!(prior.and_then(|w| w["restore_revision"].as_i64()).unwrap_or(0));
+            edits.push(term);
+        }
+    }
+    for mut removed in previous.into_values() {
+        removed["state"] = json!("removed");
+        removed["if_revision"] = json!(removed["restore_revision"].as_i64().unwrap_or(0));
+        edits.push(removed);
+    }
+    if edits.is_empty() {
+        return Ok(after.clone());
+    }
+    Ok(crate::team_cloud::request(
+        reqwest::Method::PATCH,
+        "/api/v1/vocab/words",
+        Some(json!({"user_id": before["user_id"], "terms": edits})),
+    )
+    .await?)
+}
+
+#[tauri::command]
+pub async fn dictation_words_edit(
+    app: AppHandle,
+    op: String,
+    term: String,
+    to: Option<String>,
+    restore_source: Option<String>,
+) -> R<Value> {
     use super::words;
-    let mut d = vocab_doc();
+    let before = word_document().await?;
+    let mut d = before.clone();
     let changed = match op.as_str() {
-        "add" => words::add(&mut d, &term, &chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)) > 0,
+        "add" => {
+            words::add(
+                &mut d,
+                &term,
+                &chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+            ) > 0
+        }
         "remove" => words::remove(&mut d, &term),
         "rename" => words::rename(&mut d, &term, to.as_deref().unwrap_or("")),
         "accept" | "restore" => words::set_state(&mut d, &term, "active"),
         "reject" => words::set_state(&mut d, &term, "rejected"),
-        // Undo of Add / Ignore on a word waiting for review: it waits again
         "suggest" => words::set_state(&mut d, &term, "suggested"),
         _ => return Err(format!("unknown op {op}")),
     };
     if changed {
-        save_vocab_doc(&d)?;
-        spawn_vocab_sync(app);
+        if cloud::team_managed() {
+            if op == "rename" {
+                let target = to.as_deref().unwrap_or("").trim();
+                if let Some(renamed) = d["terms"]
+                    .as_array_mut()
+                    .and_then(|ts| ts.iter_mut().find(|t| t["term"].as_str() == Some(target)))
+                {
+                    renamed["source"] = json!(restore_source.as_deref().unwrap_or("manual"));
+                }
+            }
+            d = commit_word_changes(&before, &d).await?;
+        } else {
+            save_vocab_doc(&d)?;
+        }
+        let _ = app.emit("dictation://words-changed", json!({}));
     }
     Ok(json!({"changed": changed, "terms": words::listed(&d)}))
 }
@@ -630,51 +715,24 @@ fn save_vocab_doc(d: &Value) -> R<()> {
     Ok(())
 }
 
-/// Triggers an asynchronous bidirectional vocabulary sync with Team Cloud when signed in.
-pub fn spawn_vocab_sync(app: AppHandle) {
-    if !crate::team_auth::is_signed_in() || crate::team_auth::gate_bypassed() {
-        return;
-    }
-    tauri::async_runtime::spawn(async move {
-        let _ = sync_words_impl(&app).await;
-    });
-}
-
-async fn sync_words_impl(app: &AppHandle) -> R<Value> {
-    use super::words;
-    if !crate::team_auth::is_signed_in() || crate::team_auth::gate_bypassed() {
-        return Ok(json!({"ok": true, "terms": words::listed(&vocab_doc())}));
-    }
-    let local_doc = vocab_doc();
-    let payload = json!({ "terms": words::payload_for_sync(&local_doc) });
-    let resp = crate::team_cloud::vocab_sync(payload)
-        .await
-        .map_err(|e| e.message)?;
-    let server_terms = resp["terms"].as_array().cloned().unwrap_or_default();
-    let server_overrides = resp["overrides"].as_array().cloned().unwrap_or_default();
-
-    let mut latest = vocab_doc();
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let changed = words::merge_cloud_sync(&mut latest, &server_terms, &server_overrides, &now);
-    if changed {
-        save_vocab_doc(&latest)?;
-        let _ = app.emit("dictation://words-changed", json!({}));
-    }
-    Ok(json!({ "ok": true, "changed": changed, "terms": words::listed(&latest) }))
-}
-
-/// Synchronizes personal + team vocabulary with Team Cloud using tombstone-first conflict-free merge.
 #[tauri::command]
-pub async fn dictation_words_sync(app: AppHandle) -> R<Value> {
-    sync_words_impl(&app).await
+pub async fn dictation_words_sync() -> R<Value> {
+    let result = dictation_words().await?;
+    Ok(json!({"ok":true, "terms":result["terms"]}))
 }
 
-/// Lists recent dictation apps (from local history + running apps) for the Excluded Apps picker in Settings.
+/// Lists recent dictation apps (from local history + running apps) for app pickers in Settings.
 #[tauri::command(async)]
 pub fn dictation_recent_apps() -> Value {
     let mut seen = std::collections::HashSet::<String>::new();
     let mut out = Vec::<Value>::new();
-    let platform = super::memory_prefs::current_platform();
+    let platform = if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
 
     for e in super::history::entries() {
         let bundle = e["bundle"].as_str().unwrap_or("").trim();

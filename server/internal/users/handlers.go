@@ -56,7 +56,7 @@ func (s *Service) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"models": map[string]any{
 			"provider":       prov.Provider,
 			"proxy_base_url": s.cfg.PublicBaseURL + "/api/v1/proxy",
-			"asr_base_url":   s.cfg.PublicBaseURL + "/api/v1/proxy/asr",
+			"asr_base_url":   s.cfg.PublicBaseURL + "/api/v1/asr/transcribe",
 			"defaults": map[string]string{
 				"asr":       prov.DefaultASR,
 				"polish":    prov.DefaultText,

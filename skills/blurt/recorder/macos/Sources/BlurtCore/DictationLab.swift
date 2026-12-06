@@ -496,7 +496,9 @@ public enum LabVocab {
             for c in changes {
                 let i = terms.firstIndex { $0["term"] as? String == c.term }
                 let now = i.map { terms[$0] }
-                guard same(now, c.after) else { continue }
+                // A server acknowledgement assigns a revision and normalizes the local creation date.
+                let content = { (word: [String: Any]?) in word?.filter { $0.key != "restore_revision" && $0.key != "added" } }
+                guard same(content(now), content(c.after)) else { continue }
                 if let b = c.before { if let i = i { terms[i] = b } else { terms.append(b) } } else if let i = i { terms.remove(at: i) }
                 done.append(c.term)
             }

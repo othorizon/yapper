@@ -1,9 +1,7 @@
-// TeamMemoryStore: local cache and cloud sync for Hindsight memory privacy preferences,
-// multi-device dictation history (with tombstone propagation & idempotent cloud delete),
-// and two-tier conflict-free vocabulary sync.
+// TeamMemoryStore: multi-device dictation history (with tombstone propagation & idempotent cloud delete),
+// and the signed-in member’s vocabulary.
 import Foundation
 import BlurtCore
-import os
 
 @MainActor
 public final class TeamMemoryStore: ObservableObject {
@@ -16,20 +14,12 @@ public final class TeamMemoryStore: ObservableObject {
         case timeout(String)
     }
 
-    @Published public var prefs: TeamMemoryPrefs
     @Published public var cloudAssets: [TeamVoiceAsset]
     @Published public var isSyncingHistory = false
-    @Published public var isSyncingPrefs = false
     @Published public var isSyncingVocab = false
-
-    nonisolated private static let cachedPrefs = OSAllocatedUnfairLock(initialState: loadPrefsFromDisk())
 
     nonisolated private static var dictationDir: URL {
         BlurtPaths.home.appendingPathComponent("dictation", isDirectory: true)
-    }
-
-    nonisolated private static var prefsURL: URL {
-        dictationDir.appendingPathComponent("memory_prefs.json")
     }
 
     private static var cloudHistoryURL: URL {
@@ -37,33 +27,7 @@ public final class TeamMemoryStore: ObservableObject {
     }
 
     private init() {
-        self.prefs = Self.currentPrefsSnapshot()
         self.cloudAssets = Self.loadCloudAssetsFromDisk()
-    }
-
-    // MARK: - Non-isolated synchronous privacy evaluation (safe on dictation background queues)
-
-    nonisolated public static func currentPrefsSnapshot() -> TeamMemoryPrefs {
-        cachedPrefs.withLock { $0 }
-    }
-
-    nonisolated public static func evaluateDictation(bundle: String?, appName: String?) -> (eligible: Bool, reason: String?) {
-        currentPrefsSnapshot().evaluateDictation(bundle: bundle, appName: appName)
-    }
-
-    nonisolated private static func loadPrefsFromDisk() -> TeamMemoryPrefs {
-        guard let data = try? Data(contentsOf: prefsURL),
-              let decoded = try? JSONDecoder().decode(TeamMemoryPrefs.self, from: data) else {
-            return TeamMemoryPrefs()
-        }
-        return decoded
-    }
-
-    private static func savePrefsToDisk(_ prefs: TeamMemoryPrefs) {
-        cachedPrefs.withLock { $0 = prefs }
-        guard let data = try? JSONEncoder().encode(prefs) else { return }
-        try? FileManager.default.createDirectory(at: dictationDir, withIntermediateDirectories: true)
-        try? data.write(to: prefsURL, options: .atomic)
     }
 
     private static func loadCloudAssetsFromDisk() -> [TeamVoiceAsset] {
@@ -82,60 +46,6 @@ public final class TeamMemoryStore: ObservableObject {
 
     public var isSignedIn: Bool {
         TeamAuthStore.currentCredentials() != nil
-    }
-
-    // MARK: - Privacy preferences
-
-    public func refreshPrefs() async {
-        guard isSignedIn else { return }
-        isSyncingPrefs = true
-        defer { isSyncingPrefs = false }
-        do {
-            let remote = try await TeamAPI.getMemoryPrefs()
-            prefs = remote
-            Self.savePrefsToDisk(remote)
-        } catch {
-            // Keep cached preferences on offline/transient failures.
-        }
-    }
-
-    @discardableResult
-    public func updatePrefs(shareDictationToTeam: Bool, excludedApps: [TeamExcludedApp]) async -> Bool {
-        let next = TeamMemoryPrefs(shareDictationToTeam: shareDictationToTeam, excludedApps: excludedApps, updatedAt: prefs.updatedAt)
-        prefs = next
-        Self.savePrefsToDisk(next)
-        guard isSignedIn else { return true }
-        isSyncingPrefs = true
-        defer { isSyncingPrefs = false }
-        do {
-            let saved = try await TeamAPI.updateMemoryPrefs(shareDictationToTeam: shareDictationToTeam, excludedApps: excludedApps)
-            prefs = saved
-            Self.savePrefsToDisk(saved)
-            return true
-        } catch {
-            return false
-        }
-    }
-
-    @discardableResult
-    public func excludeApp(id: String, name: String) async -> Bool {
-        let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let key = trimmedID.isEmpty ? trimmedName : trimmedID
-        guard !key.isEmpty else { return false }
-        let display = trimmedName.isEmpty ? key : trimmedName
-        if prefs.excludedApps.contains(where: { $0.id.caseInsensitiveCompare(key) == .orderedSame }) {
-            return true
-        }
-        var apps = prefs.excludedApps
-        apps.append(TeamExcludedApp(id: key, name: display))
-        return await updatePrefs(shareDictationToTeam: prefs.shareDictationToTeam, excludedApps: apps)
-    }
-
-    @discardableResult
-    public func removeExcludedApp(id: String) async -> Bool {
-        let apps = prefs.excludedApps.filter { $0.id.caseInsensitiveCompare(id) != .orderedSame }
-        return await updatePrefs(shareDictationToTeam: prefs.shareDictationToTeam, excludedApps: apps)
     }
 
     // MARK: - Cloud dictation history sync & delete
@@ -168,6 +78,35 @@ public final class TeamMemoryStore: ObservableObject {
         } catch {
             // Keep cached cloud assets if offline.
         }
+    }
+
+    /// Moves one of my dictations into a project, or to Unassigned (nil), and keeps the cached cloud row in step so the
+    /// history shows where it went at once. Throws what the server said (403: no write access to that project).
+    public func moveDictation(takeID: String, projectID: String?) async throws {
+        let asset = try await TeamAPI.moveVoiceAsset(takeID: takeID, projectID: projectID)
+        if let asset {
+            if let i = cloudAssets.firstIndex(where: { $0.takeID == takeID }) {
+                cloudAssets[i] = asset
+            } else {
+                cloudAssets.append(asset)
+            }
+            Self.saveCloudAssetsToDisk(cloudAssets)
+        }
+        DictationHistoryWindow.shared.reloadIfOpen()
+    }
+
+    /// Updates the cached cloud row after a local re-recognition replacement so `mergeCloudAssets` immediately reflects
+    /// the new text/models and does not re-overlay a stale `correctedText` before the server finalize finishes.
+    public func applyReRecognized(takeID: String, rawText: String, polishedText: String, asrModel: String?, polishModel: String?) {
+        guard let i = cloudAssets.firstIndex(where: { $0.takeID == takeID }) else { return }
+        var a = cloudAssets[i]
+        a.rawText = rawText
+        a.polishedText = polishedText
+        a.correctedText = nil
+        if let m = asrModel, !m.isEmpty { a.asrModel = m }
+        a.polishModel = polishModel ?? ""
+        cloudAssets[i] = a
+        Self.saveCloudAssetsToDisk(cloudAssets)
     }
 
     /// Commits a delayed delete after the 5-second Undo window naturally expires.
@@ -206,42 +145,44 @@ public final class TeamMemoryStore: ObservableObject {
         }
     }
 
-    @discardableResult
-    public func setTeamVisibility(takeID: String, eligible: Bool) async -> Bool {
-        guard isSignedIn else { return false }
-        do {
-            let updated = try await TeamAPI.setVoiceAssetTeamVisibility(takeID: takeID, teamEligible: eligible)
-            if let idx = cloudAssets.firstIndex(where: { $0.takeID == takeID }) {
-                cloudAssets[idx] = updated
-            } else {
-                cloudAssets.insert(updated, at: 0)
-            }
-            Self.saveCloudAssetsToDisk(cloudAssets)
-            DictationHistoryWindow.shared.reloadIfOpen()
-            return true
-        } catch {
-            return false
-        }
-    }
+    // MARK: - Cloud vocabulary
 
-    // MARK: - Two-tier vocabulary sync
+    private var vocabRequested = false
 
     public func syncVocab() async {
-        guard isSignedIn, !isSyncingVocab else { return }
+        guard isSignedIn else { return }
+        vocabRequested = true
+        guard !isSyncingVocab else { return }
         isSyncingVocab = true
         defer { isSyncingVocab = false }
-        do {
-            let payload = DictationVocabulary.shared.payloadForCloudSync()
-            let resp = try await TeamAPI.syncVocab(terms: payload)
-            let changed = DictationVocabulary.shared.mergeCloudSync(
-                serverTerms: resp.terms,
-                serverOverrides: resp.overrides
-            )
-            if changed {
+        let store = DictationVocabulary.shared
+        let marker = store.url.deletingLastPathComponent().appendingPathComponent("vocabulary-imported")
+        while vocabRequested {
+            vocabRequested = false
+            let auth = TeamAuthStore.shared
+            guard let user = auth.bootstrap?.user.id else { return }
+            let account = auth.serverURL + "/" + user
+            let edits = store.pendingEdits()
+            do {
+                if !FileManager.default.fileExists(atPath: marker.path) {
+                    let legacy = try store.legacyPayload()
+                    if !legacy.isEmpty { _ = try await TeamAPI.vocabulary(userID: user, terms: legacy, importing: true) }
+                    guard auth.bootstrap?.user.id == user, auth.serverURL + "/" + user == account else { continue }
+                    try FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try Data(account.utf8).write(to: marker, options: .atomic)
+                }
+                let response = try await TeamAPI.vocabulary(userID: user, terms: store.editPayload(edits))
+                store.receiveCloud(response.terms, acknowledged: edits, account: account)
                 NotificationCenter.default.post(name: Self.vocabSynced, object: nil)
+            } catch {
+                AppLogFile.error("vocab", error.localizedDescription)
+                if !edits.isEmpty, auth.bootstrap?.user.id == user, auth.serverURL + "/" + user == account {
+                    store.rejectCloudEdits(edits, account: account)
+                    if (error as? TeamAPIError)?.status == 409 { vocabRequested = true }
+                    NotificationCenter.default.post(name: Self.vocabSynced, object: nil)
+                    island.toast(error.localizedDescription, actionTitle: nil, action: nil)
+                }
             }
-        } catch {
-            // Silent retry on next window focus / edit.
         }
     }
 }

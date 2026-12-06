@@ -32,6 +32,18 @@ public enum TeamAPIError: Error, LocalizedError {
 /// Typed async HTTP client for Yapper Team Cloud Server (Projects, Items, 2-level ACL Shares, OSS Presign, Handoff, Cloud Organize, MCP Tokens).
 public enum TeamAPI {
     private static func request(method: String, path: String, body: [String: Any]? = nil, timeout: TimeInterval = 60) async throws -> Data {
+        let (status, data) = try await requestRaw(method: method, path: path, body: body, timeout: timeout)
+        guard (200...299).contains(status) else {
+            let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            let msg = obj["error"] as? String ?? "Request failed (HTTP \(status))"
+            let code = obj["code"] as? String ?? "server_error"
+            throw TeamAPIError.http(status: status, code: code, message: msg)
+        }
+        return data
+    }
+
+    /// The HTTP status and body of an authenticated request, whether or not it succeeded.
+    private static func requestRaw(method: String, path: String, body: [String: Any]? = nil, timeout: TimeInterval = 60) async throws -> (Int, Data) {
         let bodyData = try body.map { try JSONSerialization.data(withJSONObject: $0) }
         var creds = try await TeamAuthStore.shared.ensureFreshCredentials()
         for attempt in 0..<2 {
@@ -52,13 +64,7 @@ public enum TeamAPI {
                 creds = try await TeamAuthStore.shared.ensureFreshCredentials(force: true)
                 continue
             }
-            guard (200...299).contains(status) else {
-                let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-                let msg = obj["error"] as? String ?? "Request failed (HTTP \(status))"
-                let code = obj["code"] as? String ?? "server_error"
-                throw TeamAPIError.http(status: status, code: code, message: msg)
-            }
-            return data
+            return (status, data)
         }
         throw TeamAPIError.http(status: 401, code: "unauthorized", message: "Unauthorized")
     }
@@ -71,9 +77,7 @@ public enum TeamAPI {
     private struct SharesResp: Decodable { let shares: [TeamShare] }
     private struct MCPTokensResp: Decodable { let mcp_endpoint: String; let tokens: [TeamMCPToken] }
     private struct CreateMCPTokenResp: Decodable { let token: String; let token_info: TeamMCPToken }
-    private struct MemoryPrefsResp: Decodable { let prefs: TeamMemoryPrefs }
     private struct VoiceAssetsResp: Decodable { let assets: [TeamVoiceAsset]?; let total: Int?; let server_time: String? }
-    private struct VoiceAssetResp: Decodable { let asset: TeamVoiceAsset }
     private struct AudioURLResp: Decodable { let download_url: String }
 
     public struct PresignedDownloadInfo: Sendable {
@@ -108,9 +112,10 @@ public enum TeamAPI {
         return try JSONDecoder().decode(ProjectsResp.self, from: data).projects
     }
 
-    public static func createProject(name: String, key: String = "", description: String = "") async throws -> TeamProject {
+    public static func createProject(name: String, key: String = "", description: String = "",
+                                     visibility: ProjectVisibility = .private) async throws -> TeamProject {
         let data = try await request(method: "POST", path: "/api/v1/projects", body: [
-            "name": name, "key": key, "description": description,
+            "name": name, "key": key, "description": description, "visibility": visibility.rawValue,
         ])
         return try JSONDecoder().decode(ProjectResp.self, from: data).project
     }
@@ -120,6 +125,26 @@ public enum TeamAPI {
         if let name { body["name"] = name }
         if let description { body["description"] = description }
         let data = try await request(method: "PATCH", path: "/api/v1/projects/\(projectID)", body: body)
+        return try JSONDecoder().decode(ProjectResp.self, from: data).project
+    }
+
+    /// Owner only. Widening the visibility answers `.confirmRequired` until resent with `confirm`.
+    public static func setProjectVisibility(projectID: String, visibility: ProjectVisibility, confirm: Bool = false) async throws -> TeamVisibilityChange {
+        var body: [String: Any] = ["visibility": visibility.rawValue]
+        if confirm { body["confirm"] = true }
+        let (status, data) = try await requestRaw(method: "PATCH", path: "/api/v1/projects/\(projectID)", body: body)
+        return try TeamVisibilityChange.parse(status: status, body: data)
+    }
+
+    /// Owner only. Turns the project daily report on or off.
+    public static func setProjectDailyReport(projectID: String, enabled: Bool) async throws -> TeamProject {
+        let data = try await request(method: "PATCH", path: "/api/v1/projects/\(projectID)", body: ["daily_report_enabled": enabled])
+        return try JSONDecoder().decode(ProjectResp.self, from: data).project
+    }
+
+    /// Owner only. Turns the standing project overview on or off.
+    public static func setProjectOverview(projectID: String, enabled: Bool) async throws -> TeamProject {
+        let data = try await request(method: "PATCH", path: "/api/v1/projects/\(projectID)", body: ["overview_enabled": enabled])
         return try JSONDecoder().decode(ProjectResp.self, from: data).project
     }
 
@@ -421,21 +446,7 @@ public enum TeamAPI {
         _ = try await request(method: "POST", path: "/api/v1/assets/voice/finalize", body: payload)
     }
 
-    // MARK: Hindsight Memory Prefs, Cloud Voice Assets & Two-Tier Vocabulary
-
-    public static func getMemoryPrefs() async throws -> TeamMemoryPrefs {
-        let data = try await request(method: "GET", path: "/api/v1/memory/prefs")
-        return try JSONDecoder().decode(MemoryPrefsResp.self, from: data).prefs
-    }
-
-    public static func updateMemoryPrefs(shareDictationToTeam: Bool, excludedApps: [TeamExcludedApp]) async throws -> TeamMemoryPrefs {
-        let body: [String: Any] = [
-            "share_dictation_to_team": shareDictationToTeam,
-            "excluded_apps": excludedApps.map { ["id": $0.id, "name": $0.name] },
-        ]
-        let data = try await request(method: "PUT", path: "/api/v1/memory/prefs", body: body)
-        return try JSONDecoder().decode(MemoryPrefsResp.self, from: data).prefs
-    }
+    // MARK: Cloud Voice Assets & Two-Tier Vocabulary
 
     public static func listVoiceAssets(
         sourceType: String = "dictation",
@@ -467,17 +478,21 @@ public enum TeamAPI {
         return url
     }
 
-    public static func setVoiceAssetTeamVisibility(takeID: String, teamEligible: Bool) async throws -> TeamVoiceAsset {
-        let enc = takeID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? takeID
-        let data = try await request(method: "PATCH", path: "/api/v1/assets/voice/\(enc)", body: [
-            "team_eligible": teamEligible,
-        ])
-        return try JSONDecoder().decode(VoiceAssetResp.self, from: data).asset
-    }
-
     public static func deleteVoiceAsset(takeID: String) async throws {
         let enc = takeID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? takeID
         _ = try await request(method: "DELETE", path: "/api/v1/assets/voice/\(enc)", timeout: 30)
+    }
+
+    private struct VoiceAssetResp: Decodable { let asset: TeamVoiceAsset? }
+
+    /// Moves one of my dictations into a project, or to Unassigned when `projectID` is nil. Only the speaker can move a
+    /// dictation; the server refuses a project I can't add to (403).
+    public static func moveVoiceAsset(takeID: String, projectID: String?) async throws -> TeamVoiceAsset? {
+        let enc = takeID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? takeID
+        let data = try await request(method: "PATCH", path: "/api/v1/assets/voice/\(enc)", body: [
+            "project_id": projectID.map { $0 as Any } ?? NSNull(),
+        ], timeout: 30)
+        return (try? JSONDecoder().decode(VoiceAssetResp.self, from: data))?.asset
     }
 
     public static func batchDeleteVoiceAssets(takeIDs: [String]) async throws {
@@ -486,10 +501,10 @@ public enum TeamAPI {
         ], timeout: 30)
     }
 
-    public static func syncVocab(terms: [[String: Any]]) async throws -> TeamVocabSyncResponse {
-        let data = try await request(method: "POST", path: "/api/v1/vocab/sync", body: [
-            "terms": terms,
-        ])
+    public static func vocabulary(userID: String, terms: [[String: Any]] = [], importing: Bool = false) async throws -> TeamVocabSyncResponse {
+        let method = importing ? "POST" : terms.isEmpty ? "GET" : "PATCH"
+        let data = try await request(method: method, path: importing ? "/api/v1/vocab/import" : "/api/v1/vocab/words",
+                                     body: method == "GET" ? nil : ["user_id": userID, "terms": terms])
         return try JSONDecoder().decode(TeamVocabSyncResponse.self, from: data)
     }
 }

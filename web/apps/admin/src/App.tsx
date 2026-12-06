@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   api,
+  ApiError,
   buildMCPClientConfig,
   formatQuotaPercent,
   type AuthProviders,
@@ -8,22 +9,42 @@ import {
   type ItemRow,
   type MCPTokenInfo,
   type ProjectRow,
+  type ProjectVisibility,
   type ProviderSettings,
   type ShareEntry,
   type TeamMember,
   type UserRow,
 } from './api';
 import { AdminAssetsSection } from './AdminAssetsSection';
+import { AdminProjectsSection } from './AdminProjectsSection';
+import { PersonalWords } from './PersonalWords';
+import { HiddenTeamWords } from './HiddenTeamWords';
 import { AdminVocabSection } from './AdminVocabSection';
-import { ClientDownloadsSection, LoginDownloadCard, useLatestClientRelease } from './ClientDownloads';
+import { ClientDownloadsSection, useLatestClientRelease } from './ClientDownloads';
+import { formatVersionLabel } from './releases';
 import { DailyReportsSection } from './DailyReportsSection';
+import { DictationHistorySection } from './DictationHistorySection';
+import { ProjectNotesCard } from './ProjectNotesCard';
+import { liveSelection } from './projectSelection';
+import { formatDateTime, i18n, savedLangPick, t, type LangPick } from './i18n';
+import { LanguagePicker } from './LanguagePicker';
+import {
+  ProjectDailyReportSwitch,
+  ProjectOverviewSwitch,
+  ProjectVisibilityPicker,
+  VISIBILITY_VALUES,
+  visibilityLabel,
+} from './ProjectVisibility';
 
 type Tab =
   | 'overview'
+  | 'dictations'
+  | 'personal-words'
   | 'items'
   | 'reports'
   | 'mcp'
   | 'downloads'
+  | 'admin-projects'
   | 'admin-users'
   | 'admin-provider'
   | 'admin-assets'
@@ -34,8 +55,11 @@ export default function App() {
   const [boot, setBoot] = useState<BootstrapData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [sessionUnavailable, setSessionUnavailable] = useState(false);
   const [tab, setTab] = useState<Tab>('overview');
-  const clientRelease = useLatestClientRelease();
+  // Changing it re-renders the whole portal in the new language.
+  const [langPick, setLangPickState] = useState<LangPick>(savedLangPick);
+  const clientRelease = useLatestClientRelease(Boolean(boot));
 
   // Dev login form
   const [devEmail, setDevEmail] = useState('');
@@ -48,6 +72,7 @@ export default function App() {
   const [itemScope, setItemScope] = useState<'all' | 'mine' | 'shared'>('all');
   const [selectedProject, setSelectedProject] = useState<string>('');
   const [newProjName, setNewProjName] = useState('');
+  const [newProjVisibility, setNewProjVisibility] = useState<ProjectVisibility>('private');
   const [newItemTitle, setNewItemTitle] = useState('');
   const [newItemBody, setNewItemBody] = useState('');
   const [shareTarget, setShareTarget] = useState<{ kind: 'project' | 'item'; id: string; title: string } | null>(null);
@@ -63,24 +88,25 @@ export default function App() {
 
   // Admin data
   const [adminUsers, setAdminUsers] = useState<UserRow[]>([]);
+  const [adminProjects, setAdminProjects] = useState<ProjectRow[]>([]);
   const [providerCfg, setProviderCfg] = useState<ProviderSettings | null>(null);
   const [providerKeyInput, setProviderKeyInput] = useState('');
   const [notice, setNotice] = useState('');
 
   async function loadSession() {
     setLoading(true);
+    setSessionUnavailable(false);
     setError('');
     try {
-      const p = await api.providers();
-      setProviders(p);
-      try {
-        const b = await api.bootstrap();
-        setBoot(b);
-      } catch {
-        setBoot(null);
-      }
+      setProviders(await api.providers());
+      setBoot(await api.bootstrap());
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+        setBoot(null);
+        if (e.status === 403) setError(e.message);
+      } else {
+        setSessionUnavailable(true);
+      }
     } finally {
       setLoading(false);
     }
@@ -101,12 +127,17 @@ export default function App() {
       });
     } else if (tab === 'mcp') {
       void refreshMCP();
+    } else if (tab === 'admin-projects' && boot.user.role === 'admin') {
+      void api.teamMembers().then((r) => setMembers(r.members));
     } else if (tab === 'admin-users' && boot.user.role === 'admin') {
       void api.adminListUsers().then((r) => setAdminUsers(r.users));
     } else if (tab === 'admin-provider' && boot.user.role === 'admin') {
       void api.adminGetProvider().then((r) => setProviderCfg(r.provider));
     } else if (tab === 'admin-assets' && boot.user.role === 'admin') {
-      void api.teamMembers().then((r) => setMembers(r.members));
+      void Promise.all([api.teamMembers(), api.adminListProjects()]).then(([mr, pr]) => {
+        setMembers(mr.members);
+        setAdminProjects(pr.projects);
+      });
     }
   }, [boot, tab, itemScope, selectedProject]);
 
@@ -119,6 +150,9 @@ export default function App() {
     setProjects(pr.projects);
     setItems(ir.items);
     setMembers(mr.members);
+    // The selected project was deleted (or is no longer visible): show Unassigned.
+    const next = liveSelection(selectedProject, pr.projects, 'inbox');
+    if (next !== selectedProject) setSelectedProject(next);
   }
 
   async function refreshMCP() {
@@ -156,64 +190,79 @@ export default function App() {
     await refreshItems();
   }
 
+  // The project whose settings are open; members only matter while it is invite-only.
+  const settingsProject = shareTarget?.kind === 'project' ? projects.find((p) => p.id === shareTarget.id) : undefined;
+  const showMembers = shareTarget?.kind === 'item' || settingsProject?.visibility === 'invite_only';
+  const activeProject =
+    selectedProject && selectedProject !== 'inbox' ? projects.find((p) => p.id === selectedProject) : undefined;
+
   if (loading) {
-    return <div className="center-shell">加载中…</div>;
+    return <div className="center-shell">{t('common_ui.loading')}</div>;
+  }
+
+  if (sessionUnavailable) {
+    return (
+      <div className="center-shell">
+        <div className="login-card">
+          <p role="alert">{t('app.session_unavailable')}</p>
+          <button className="btn-secondary" onClick={() => void loadSession()}>{t('common_ui.retry')}</button>
+        </div>
+      </div>
+    );
   }
 
   if (!boot) {
     return (
-      <div className="center-shell login-shell">
-        <div className="login-stack">
-          <div className="login-card">
-            <div className="login-brand">
-              <img className="brand-logo" src="/yapper-logo.png" alt="Yapper" width={48} height={48} />
-              <div>
-                <h1>Yapper</h1>
-                <p className="slogan">You yap. We type.</p>
-              </div>
+      <div className="center-shell">
+        <div className="login-card">
+          <div className="login-brand">
+            <img className="brand-logo" src="/yapper-logo.png" alt="Yapper" width={48} height={48} />
+            <div>
+              <h1>Yapper</h1>
+              <p className="slogan">You yap. We type.</p>
             </div>
-            <p className="muted">登录团队账号以管理待办、额度与 MCP 凭证。</p>
-            {error && <div className="alert-error">{error}</div>}
-            {providers?.oidc_enabled && (
-              <a className="btn-primary full" href="/auth/login?return_to=/">
-                使用 EAT 账号登录
-              </a>
-            )}
-            {providers?.dev_local_auth && (
-              <form
-                className="dev-form"
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setError('');
-                  try {
-                    await api.devLogin(devEmail, devName);
-                    await loadSession();
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : String(err));
-                  }
-                }}
-              >
-                <div className="divider">开发登录</div>
-                <input
-                  type="email"
-                  required
-                  placeholder="邮箱"
-                  value={devEmail}
-                  onChange={(e) => setDevEmail(e.target.value)}
-                />
-                <input
-                  type="text"
-                  placeholder="姓名（可选）"
-                  value={devName}
-                  onChange={(e) => setDevName(e.target.value)}
-                />
-                <button className="btn-secondary full" type="submit">
-                  登录
-                </button>
-              </form>
-            )}
           </div>
-          <LoginDownloadCard state={clientRelease} />
+          <p className="muted">{t('app.login.subtitle')}</p>
+          {error && <div className="alert-error">{error}</div>}
+          {providers?.oidc_enabled && (
+            <a className="btn-primary full" href="/auth/login?return_to=/">
+              {t('app.login.oidc')}
+            </a>
+          )}
+          {providers?.dev_local_auth && (
+            <form
+              className="dev-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setError('');
+                try {
+                  await api.devLogin(devEmail, devName);
+                  await loadSession();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                }
+              }}
+            >
+              <div className="divider">{t('app.login.dev_divider')}</div>
+              <input
+                type="email"
+                required
+                placeholder={t('app.login.email')}
+                value={devEmail}
+                onChange={(e) => setDevEmail(e.target.value)}
+              />
+              <input
+                type="text"
+                placeholder={t('app.login.name_optional')}
+                value={devName}
+                onChange={(e) => setDevName(e.target.value)}
+              />
+              <button className="btn-secondary full" type="submit">
+                {t('app.login.submit')}
+              </button>
+            </form>
+          )}
+          <LanguagePicker value={langPick} onChange={setLangPickState} />
         </div>
       </div>
     );
@@ -233,45 +282,56 @@ export default function App() {
         </div>
         <nav>
           <button className={tab === 'overview' ? 'active' : ''} onClick={() => setTab('overview')}>
-            概览与额度
+            {t('nav.overview')}
+          </button>
+          <button className={tab === 'dictations' ? 'active' : ''} onClick={() => setTab('dictations')}>
+            {t('nav.dictations')}
+          </button>
+          <button className={tab === 'personal-words' ? 'active' : ''} onClick={() => setTab('personal-words')}>
+            {t('nav.personal_words')}
           </button>
           <button className={tab === 'items' ? 'active' : ''} onClick={() => setTab('items')}>
-            项目与事项
+            {t('nav.projects_items')}
           </button>
           <button className={tab === 'reports' ? 'active' : ''} onClick={() => setTab('reports')}>
-            团队日报
+            {t('nav.reports')}
           </button>
           <button className={tab === 'mcp' ? 'active' : ''} onClick={() => setTab('mcp')}>
-            MCP 访问
+            {t('nav.mcp')}
           </button>
           <button
             className={`nav-item-row ${tab === 'downloads' ? 'active' : ''}`}
             onClick={() => setTab('downloads')}
           >
-            <span>客户端下载</span>
-            {clientRelease.release && <span className="nav-version-badge">{clientRelease.release.tagName}</span>}
+            <span>{t('nav.downloads')}</span>
+            {clientRelease.release?.version && (
+              <span className="nav-version-badge">{formatVersionLabel(clientRelease.release.version)}</span>
+            )}
           </button>
           {isAdmin && (
             <>
-              <div className="nav-section">团队管理</div>
+              <div className="nav-section">{t('nav.admin_section')}</div>
+              <button className={tab === 'admin-projects' ? 'active' : ''} onClick={() => setTab('admin-projects')}>
+                {t('nav.admin_projects')}
+              </button>
               <button className={tab === 'admin-users' ? 'active' : ''} onClick={() => setTab('admin-users')}>
-                成员与额度
+                {t('nav.admin_users')}
               </button>
               <button className={tab === 'admin-provider' ? 'active' : ''} onClick={() => setTab('admin-provider')}>
-                百炼模型配置
+                {t('nav.admin_provider')}
               </button>
               <button className={tab === 'admin-assets' ? 'active' : ''} onClick={() => setTab('admin-assets')}>
-                用量与语音记录
+                {t('nav.admin_assets')}
               </button>
               <button className={tab === 'admin-vocab' ? 'active' : ''} onClick={() => setTab('admin-vocab')}>
-                团队词库
+                {t('nav.admin_vocab')}
               </button>
             </>
           )}
         </nav>
         <div className="sidebar-footer">
           <div className="user-name">{boot.user.display_name || boot.user.email}</div>
-          <div className="muted small">{isAdmin ? '管理员' : '成员'}</div>
+          <div className="muted small">{isAdmin ? t('app.role.admin') : t('app.role.member')}</div>
           <button
             className="btn-ghost small"
             onClick={async () => {
@@ -279,8 +339,9 @@ export default function App() {
               setBoot(null);
             }}
           >
-            退出登录
+            {t('app.sign_out')}
           </button>
+          <LanguagePicker value={langPick} onChange={setLangPickState} />
         </div>
       </aside>
 
@@ -293,12 +354,12 @@ export default function App() {
 
         {tab === 'overview' && (
           <section>
-            <h2>概览与额度</h2>
+            <h2>{t('app.overview.title')}</h2>
             <div className="cards-grid">
               <div className="card">
-                <div className="card-label">文本 / 视觉额度（Tokens）</div>
+                <div className="card-label">{t('app.overview.token_quota')}</div>
                 <div className="card-metric">
-                  {boot.quota.token_used.toLocaleString()} / {boot.quota.token_limit.toLocaleString()}
+                  {i18n().formatNumber(boot.quota.token_used)} / {i18n().formatNumber(boot.quota.token_limit)}
                 </div>
                 <div className="bar">
                   <div
@@ -308,9 +369,9 @@ export default function App() {
                 </div>
               </div>
               <div className="card">
-                <div className="card-label">语音识别额度（秒）</div>
+                <div className="card-label">{t('app.overview.asr_quota')}</div>
                 <div className="card-metric">
-                  {boot.quota.asr_seconds_used.toLocaleString()} / {boot.quota.asr_seconds_limit.toLocaleString()}
+                  {i18n().formatNumber(boot.quota.asr_seconds_used)} / {i18n().formatNumber(boot.quota.asr_seconds_limit)}
                 </div>
                 <div className="bar">
                   <div
@@ -320,39 +381,49 @@ export default function App() {
                 </div>
               </div>
               <div className="card">
-                <div className="card-label">默认模型（百炼托管）</div>
+                <div className="card-label">{t('app.overview.default_models')}</div>
                 <ul className="kv-list">
                   <li>
-                    <span>语音识别</span>
+                    <span>{t('app.overview.model_asr')}</span>
                     <code>{boot.models.defaults.asr}</code>
                   </li>
                   <li>
-                    <span>润色与翻译</span>
+                    <span>{t('app.overview.model_polish')}</span>
                     <code>{boot.models.defaults.polish}</code>
                   </li>
                   <li>
-                    <span>视觉理解</span>
+                    <span>{t('app.overview.model_vision')}</span>
                     <code>{boot.models.defaults.vision}</code>
                   </li>
                 </ul>
               </div>
               <div className="card">
-                <div className="card-label">云端存储目录</div>
+                <div className="card-label">{t('app.overview.storage_dir')}</div>
                 <code>{boot.storage.user_prefix}/</code>
-                <p className="muted small">录音、截图与备忘录通过直链上传至阿里云 OSS，语音文本将归档至企业资产库。</p>
+                <p className="muted small">{t('app.overview.storage_desc')}</p>
               </div>
             </div>
+          </section>
+        )}
+
+        {tab === 'dictations' && <DictationHistorySection key={boot.user.id} onNotice={setNotice} />}
+
+        {tab === 'personal-words' && (
+          <section>
+            <h2>{t('app.personal_words.title')}</h2>
+            <PersonalWords key={boot.user.id} userID={boot.user.id} />
+            <HiddenTeamWords />
           </section>
         )}
 
         {tab === 'items' && (
           <section>
             <div className="section-head">
-              <h2>项目与待办</h2>
+              <h2>{t('app.items.title')}</h2>
               <div className="segmented">
                 {(['all', 'mine', 'shared'] as const).map((sc) => (
                   <button key={sc} className={itemScope === sc ? 'active' : ''} onClick={() => setItemScope(sc)}>
-                    {sc === 'all' ? '全部' : sc === 'mine' ? '我的' : '共享给我'}
+                    {t(`app.items.scope.${sc}`)}
                   </button>
                 ))}
               </div>
@@ -360,13 +431,13 @@ export default function App() {
 
             <div className="two-col">
               <div className="card">
-                <h3>项目</h3>
+                <h3>{t('app.items.projects')}</h3>
                 <ul className="project-list">
                   <li className={selectedProject === '' ? 'selected' : ''} onClick={() => setSelectedProject('')}>
-                    <span>全部项目</span>
+                    <span>{t('common_ui.all_projects')}</span>
                   </li>
                   <li className={selectedProject === 'inbox' ? 'selected' : ''} onClick={() => setSelectedProject('inbox')}>
-                    <span>待处理</span>
+                    <span>{t('app.items.unassigned')}</span>
                   </li>
                   {projects.map((p) => (
                     <li
@@ -376,8 +447,9 @@ export default function App() {
                     >
                       <span>
                         <strong>{p.key}</strong> {p.name}
+                        <em className="badge">{visibilityLabel(p.visibility)}</em>
                         {p.permission !== 'owner' && (
-                          <em className="badge">{p.permission === 'write' ? '可编辑' : '只读'}</em>
+                          <em className="badge">{p.permission === 'write' ? t('common_ui.can_edit') : t('common_ui.can_view')}</em>
                         )}
                       </span>
                       {p.permission === 'owner' && (
@@ -388,7 +460,7 @@ export default function App() {
                             void openShareModal('project', p.id, p.name);
                           }}
                         >
-                          分享
+                          {t('app.items.project_settings')}
                         </button>
                       )}
                     </li>
@@ -399,105 +471,124 @@ export default function App() {
                   onSubmit={async (e) => {
                     e.preventDefault();
                     if (!newProjName.trim()) return;
-                    await api.createProject(newProjName.trim(), '', '');
+                    await api.createProject(newProjName.trim(), '', '', newProjVisibility);
                     setNewProjName('');
                     await refreshItems();
                   }}
                 >
                   <input
-                    placeholder="新建项目名称"
+                    placeholder={t('app.items.new_project_placeholder')}
                     value={newProjName}
                     onChange={(e) => setNewProjName(e.target.value)}
                   />
+                  <select
+                    value={newProjVisibility}
+                    onChange={(e) => setNewProjVisibility(e.target.value as ProjectVisibility)}
+                  >
+                    {VISIBILITY_VALUES.map((v) => (
+                      <option key={v} value={v}>
+                        {visibilityLabel(v)}
+                      </option>
+                    ))}
+                  </select>
                   <button className="btn-secondary" type="submit">
-                    新建
+                    {t('app.items.create_project')}
                   </button>
                 </form>
               </div>
 
-              <div className="card">
-                <h3>待办事项</h3>
-                <form
-                  className="stack-form"
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (!newItemTitle.trim()) return;
-                    await api.createItem({
-                      project_id: selectedProject && selectedProject !== 'inbox' ? selectedProject : undefined,
-                      title: newItemTitle.trim(),
-                      kind: 'task',
-                      body_md: newItemBody.trim(),
-                    });
-                    setNewItemTitle('');
-                    setNewItemBody('');
-                    await refreshItems();
-                  }}
-                >
-                  <input
-                    placeholder="添加待办标题…"
-                    value={newItemTitle}
-                    onChange={(e) => setNewItemTitle(e.target.value)}
-                  />
-                  <div className="inline-form">
+              <div className="stack-col">
+                <div className="card">
+                  <h3>{t('app.items.list_title')}</h3>
+                  <form
+                    className="stack-form"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!newItemTitle.trim()) return;
+                      await api.createItem({
+                        project_id: selectedProject && selectedProject !== 'inbox' ? selectedProject : undefined,
+                        title: newItemTitle.trim(),
+                        kind: 'task',
+                        body_md: newItemBody.trim(),
+                      });
+                      setNewItemTitle('');
+                      setNewItemBody('');
+                      await refreshItems();
+                    }}
+                  >
                     <input
-                      placeholder="补充说明（可选）"
-                      value={newItemBody}
-                      onChange={(e) => setNewItemBody(e.target.value)}
+                      placeholder={t('app.items.new_item_title')}
+                      value={newItemTitle}
+                      onChange={(e) => setNewItemTitle(e.target.value)}
                     />
-                    <button className="btn-primary" type="submit">
-                      创建
-                    </button>
-                  </div>
-                </form>
+                    <div className="inline-form">
+                      <input
+                        placeholder={t('app.items.new_item_body')}
+                        value={newItemBody}
+                        onChange={(e) => setNewItemBody(e.target.value)}
+                      />
+                      <button className="btn-primary" type="submit">
+                        {t('app.items.create_item')}
+                      </button>
+                    </div>
+                  </form>
 
-                <ul className="item-list">
-                  {items.map((it) => (
-                    <li key={it.id} className="item-row">
-                      <div>
-                        <div className="item-title">
-                          <code>{it.item_code}</code> {it.title}
-                          <span className="badge">{it.state}</span>
-                          {it.permission !== 'owner' && (
-                            <span className="badge">{it.permission === 'write' ? '协作可编辑' : '只读'}</span>
+                  <ul className="item-list">
+                    {items.map((it) => (
+                      <li key={it.id} className="item-row">
+                        <div>
+                          <div className="item-title">
+                            <code>{it.item_code}</code> {it.title}
+                            <span className="badge">{it.state}</span>
+                            {it.permission !== 'owner' && (
+                              <span className="badge">{it.permission === 'write' ? t('common_ui.can_edit') : t('common_ui.can_view')}</span>
+                            )}
+                          </div>
+                          {it.body_md && <div className="muted small">{it.body_md}</div>}
+                        </div>
+                        <div className="row-actions">
+                          {it.permission !== 'read' && it.state !== 'done' && (
+                            <button
+                              className="btn-secondary small"
+                              onClick={async () => {
+                                await api.updateItem(it.id, { state: 'done', expected_version: it.version });
+                                await refreshItems();
+                              }}
+                            >
+                              {t('app.items.mark_done')}
+                            </button>
+                          )}
+                          {it.permission === 'owner' && (
+                            <button
+                              className="btn-ghost small"
+                              onClick={() => void openShareModal('item', it.id, it.title)}
+                            >
+                              {t('app.items.share')}
+                            </button>
                           )}
                         </div>
-                        {it.body_md && <div className="muted small">{it.body_md}</div>}
-                      </div>
-                      <div className="row-actions">
-                        {it.permission !== 'read' && it.state !== 'done' && (
-                          <button
-                            className="btn-secondary small"
-                            onClick={async () => {
-                              await api.updateItem(it.id, { state: 'done', expected_version: it.version });
-                              await refreshItems();
-                            }}
-                          >
-                            标记完成
-                          </button>
-                        )}
-                        {it.permission === 'owner' && (
-                          <button
-                            className="btn-ghost small"
-                            onClick={() => void openShareModal('item', it.id, it.title)}
-                          >
-                            分享
-                          </button>
-                        )}
-                      </div>
-                    </li>
-                  ))}
-                  {items.length === 0 && <li className="muted">暂无事项</li>}
-                </ul>
+                      </li>
+                    ))}
+                    {items.length === 0 && <li className="muted">{t('app.items.empty')}</li>}
+                  </ul>
+                </div>
+
+                {activeProject && <ProjectNotesCard project={activeProject} currentUserId={boot.user.id} />}
               </div>
             </div>
 
             {shareTarget && (
               <div className="modal-backdrop" onClick={() => setShareTarget(null)}>
                 <div className="modal" onClick={(e) => e.stopPropagation()}>
-                  <h3>分享：{shareTarget.title}</h3>
+                  <h3>{shareTarget.kind === 'project' ? shareTarget.title : t('app.share.item_title', { title: shareTarget.title })}</h3>
+                  {settingsProject && <ProjectVisibilityPicker project={settingsProject} onChanged={refreshItems} />}
+                  {settingsProject && <ProjectDailyReportSwitch project={settingsProject} onChanged={refreshItems} />}
+                  {settingsProject && <ProjectOverviewSwitch project={settingsProject} onChanged={refreshItems} />}
+                  {showMembers && settingsProject && <div className="card-label">{t('app.share.members')}</div>}
+                  {showMembers && (
                   <div className="inline-form">
                     <select value={shareUserId} onChange={(e) => setShareUserId(e.target.value)}>
-                      <option value="">选择成员…</option>
+                      <option value="">{t('app.share.select_member')}</option>
                       {members
                         .filter((m) => m.id !== boot.user.id)
                         .map((m) => (
@@ -507,28 +598,33 @@ export default function App() {
                         ))}
                     </select>
                     <select value={sharePerm} onChange={(e) => setSharePerm(e.target.value as 'read' | 'write')}>
-                      <option value="read">只读</option>
-                      <option value="write">读写</option>
+                      <option value="read">{t('common_ui.can_view')}</option>
+                      <option value="write">{t('common_ui.can_edit')}</option>
                     </select>
                     <button className="btn-primary" onClick={() => void addShare()}>
-                      添加
+                      {t('common_ui.add')}
                     </button>
                   </div>
+                  )}
+                  {showMembers && (
                   <ul className="share-list">
                     {shares.map((s) => (
                       <li key={s.target_user_id}>
                         <span>
-                          {s.display_name || s.email} <em className="badge">{s.permission === 'write' ? '读写' : '只读'}</em>
+                          {s.display_name || s.email} <em className="badge">{s.permission === 'write' ? t('common_ui.can_edit') : t('common_ui.can_view')}</em>
                         </span>
                         <button className="btn-ghost small" onClick={() => void removeShare(s.target_user_id)}>
-                          移除
+                          {t('common_ui.remove')}
                         </button>
                       </li>
                     ))}
-                    {shares.length === 0 && <li className="muted small">当前为私有，未分享给任何人。</li>}
+                    {shares.length === 0 && (
+                      <li className="muted small">{settingsProject ? t('app.share.empty_project') : t('app.share.empty_item')}</li>
+                    )}
                   </ul>
+                  )}
                   <button className="btn-secondary" onClick={() => setShareTarget(null)}>
-                    关闭
+                    {t('common_ui.close')}
                   </button>
                 </div>
               </div>
@@ -540,9 +636,9 @@ export default function App() {
 
         {tab === 'mcp' && (
           <section>
-            <h2>Streamable HTTP MCP 接入</h2>
+            <h2>{t('app.mcp.title')}</h2>
             <div className="card">
-              <div className="card-label">接入地址</div>
+              <div className="card-label">{t('app.mcp.endpoint')}</div>
               <code>{mcpEndpoint || boot.mcp.endpoint}</code>
               <form
                 className="inline-form mt"
@@ -555,17 +651,17 @@ export default function App() {
                 }}
               >
                 <input
-                  placeholder="令牌名称（例如 Claude Code）"
+                  placeholder={t('app.mcp.token_name_placeholder')}
                   value={newTokenName}
                   onChange={(e) => setNewTokenName(e.target.value)}
                 />
                 <button className="btn-primary" type="submit">
-                  生成个人令牌
+                  {t('app.mcp.create_token')}
                 </button>
               </form>
               {createdToken && (
                 <div className="token-reveal">
-                  <div>新令牌仅展示一次，请妥善保存：</div>
+                  <div>{t('app.mcp.token_once_notice')}</div>
                   <code>{createdToken}</code>
                 </div>
               )}
@@ -575,29 +671,29 @@ export default function App() {
               <table className="table">
                 <thead>
                   <tr>
-                    <th>名称</th>
-                    <th>前缀</th>
-                    <th>最近使用</th>
+                    <th>{t('app.mcp.col.name')}</th>
+                    <th>{t('app.mcp.col.prefix')}</th>
+                    <th>{t('app.mcp.col.last_used')}</th>
                     <th />
                   </tr>
                 </thead>
                 <tbody>
-                  {mcpTokens.map((t) => (
-                    <tr key={t.id}>
-                      <td>{t.name}</td>
+                  {mcpTokens.map((tok) => (
+                    <tr key={tok.id}>
+                      <td>{tok.name}</td>
                       <td>
-                        <code>{t.token_prefix}…</code>
+                        <code>{tok.token_prefix}…</code>
                       </td>
-                      <td>{t.last_used_at ? new Date(t.last_used_at).toLocaleString() : '未使用'}</td>
+                      <td>{tok.last_used_at ? formatDateTime(tok.last_used_at) : t('app.mcp.never_used')}</td>
                       <td>
                         <button
                           className="btn-ghost small"
                           onClick={async () => {
-                            await api.revokeMCPToken(t.id);
+                            await api.revokeMCPToken(tok.id);
                             await refreshMCP();
                           }}
                         >
-                          吊销
+                          {t('app.mcp.revoke')}
                         </button>
                       </td>
                     </tr>
@@ -610,17 +706,17 @@ export default function App() {
 
         {tab === 'admin-users' && isAdmin && (
           <section>
-            <h2>成员与额度管理</h2>
+            <h2>{t('app.users.title')}</h2>
             <div className="card">
               <table className="table">
                 <thead>
                   <tr>
-                    <th>成员</th>
-                    <th>角色</th>
-                    <th>状态</th>
-                    <th>Token 用量 / 上限</th>
-                    <th>语音秒数 / 上限</th>
-                    <th>操作</th>
+                    <th>{t('app.users.col.member')}</th>
+                    <th>{t('app.users.col.role')}</th>
+                    <th>{t('app.users.col.status')}</th>
+                    <th>{t('app.users.col.tokens')}</th>
+                    <th>{t('app.users.col.asr')}</th>
+                    <th>{t('app.users.col.actions')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -633,10 +729,10 @@ export default function App() {
                       <td>{u.role}</td>
                       <td>{u.status}</td>
                       <td>
-                        {u.token_used.toLocaleString()} / {u.token_limit.toLocaleString()}
+                        {i18n().formatNumber(u.token_used)} / {i18n().formatNumber(u.token_limit)}
                       </td>
                       <td>
-                        {u.asr_seconds_used.toLocaleString()} / {u.asr_seconds_limit.toLocaleString()}
+                        {i18n().formatNumber(u.asr_seconds_used)} / {i18n().formatNumber(u.asr_seconds_limit)}
                       </td>
                       <td className="row-actions">
                         <button
@@ -647,17 +743,17 @@ export default function App() {
                             setAdminUsers((await api.adminListUsers()).users);
                           }}
                         >
-                          设为{u.role === 'admin' ? '成员' : '管理员'}
+                          {u.role === 'admin' ? t('app.users.make_member') : t('app.users.make_admin')}
                         </button>
                         <button
                           className="btn-secondary small"
                           onClick={async () => {
                             await api.adminUpdateUser(u.id, { token_limit: u.token_limit + 50_000_000 });
                             setAdminUsers((await api.adminListUsers()).users);
-                            setNotice(`已为 ${u.email} 增加 50M Token 额度`);
+                            setNotice(t('app.users.quota_added', { email: u.email }));
                           }}
                         >
-                          +50M 额度
+                          {t('app.users.add_quota')}
                         </button>
                       </td>
                     </tr>
@@ -670,7 +766,7 @@ export default function App() {
 
         {tab === 'admin-provider' && isAdmin && providerCfg && (
           <section>
-            <h2>阿里云百炼配置</h2>
+            <h2>{t('app.provider.title')}</h2>
             <form
               className="card stack-form"
               onSubmit={async (e) => {
@@ -684,7 +780,7 @@ export default function App() {
                 });
                 setProviderCfg(res.provider);
                 setProviderKeyInput('');
-                setNotice('百炼配置已保存');
+                setNotice(t('app.provider.saved'));
               }}
             >
               <label>
@@ -695,7 +791,7 @@ export default function App() {
                 />
               </label>
               <label>
-                <span>DashScope API Key（{providerCfg.has_api_key ? '已配置，留空保持不变' : '未配置'}）</span>
+                <span>{providerCfg.has_api_key ? t('app.provider.api_key_set') : t('app.provider.api_key_unset')}</span>
                 <input
                   type="password"
                   placeholder="sk-..."
@@ -704,28 +800,28 @@ export default function App() {
                 />
               </label>
               <label>
-                <span>默认语音识别模型（ASR）</span>
+                <span>{t('app.provider.default_asr')}</span>
                 <input
                   value={providerCfg.default_asr}
                   onChange={(e) => setProviderCfg({ ...providerCfg, default_asr: e.target.value })}
                 />
               </label>
               <label>
-                <span>默认文本润色 / 翻译模型</span>
+                <span>{t('app.provider.default_text')}</span>
                 <input
                   value={providerCfg.default_text}
                   onChange={(e) => setProviderCfg({ ...providerCfg, default_text: e.target.value })}
                 />
               </label>
               <label>
-                <span>默认视觉模型</span>
+                <span>{t('app.provider.default_vision')}</span>
                 <input
                   value={providerCfg.default_vision}
                   onChange={(e) => setProviderCfg({ ...providerCfg, default_vision: e.target.value })}
                 />
               </label>
               <button className="btn-primary" type="submit">
-                保存配置
+                {t('app.provider.save')}
               </button>
             </form>
           </section>
@@ -733,7 +829,9 @@ export default function App() {
 
         {tab === 'reports' && <DailyReportsSection projects={projects} members={members} />}
 
-        {tab === 'admin-assets' && isAdmin && <AdminAssetsSection members={members} />}
+        {tab === 'admin-projects' && isAdmin && <AdminProjectsSection members={members} onNotice={setNotice} />}
+
+        {tab === 'admin-assets' && isAdmin && <AdminAssetsSection members={members} projects={adminProjects} />}
 
         {tab === 'admin-vocab' && isAdmin && <AdminVocabSection onNotice={setNotice} />}
       </main>

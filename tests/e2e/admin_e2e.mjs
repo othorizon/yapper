@@ -75,8 +75,14 @@ async function run() {
   assert.equal(memberLogin.status, 200, `member dev-login failed: ${memberLogin.text}`);
   const memberToken = memberLogin.json.tokens.access_token;
 
-  const browser = await chromium.launch({ headless: true });
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const browser = await chromium.launch({
+    headless: true,
+    ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+      ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }
+      : {}),
+  });
+  // The portal follows the browser's language; these steps find controls by their Chinese names.
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' });
   const page = await context.newPage();
 
   try {
@@ -96,45 +102,81 @@ async function run() {
     await page.getByRole('heading', { name: '概览与额度' }).waitFor({ state: 'visible', timeout: 15000 });
     await snap(page, '02-admin-overview-oidc.png', 'Signed in via Mock OIDC — Overview & Quota dashboard');
 
-    // Step 3: Projects & Items tab — create project and item through real UI
+    // A transient bootstrap failure on reload must not send a signed-in user back to OIDC.
+    await page.route('**/api/v1/bootstrap', (route) => route.fulfill({ status: 503, body: '{}' }), { times: 1 });
+    await page.reload();
+    await page.getByRole('button', { name: '重试', exact: true }).click();
+    await page.getByRole('heading', { name: '概览与额度' }).waitFor();
+
+    // Step 3: Projects & Items tab — create project (default private) and item through real UI
     await page.getByRole('button', { name: '项目与事项' }).click();
-    await page.getByRole('heading', { name: '项目与待办' }).waitFor({ state: 'visible' });
+    await page.getByRole('heading', { name: '项目与事项' }).waitFor({ state: 'visible' });
     await page.getByPlaceholder('新建项目名称').fill('Yapper Cloud E2E');
     await page.getByRole('button', { name: '新建' }).click();
-    await page.getByText('Yapper Cloud E2E').first().waitFor({ state: 'visible', timeout: 10000 });
-    await page.getByText('Yapper Cloud E2E').first().click();
+    const projectRow = page.locator('.project-list li', { hasText: 'Yapper Cloud E2E' }).first();
+    await projectRow.waitFor({ state: 'visible', timeout: 10000 });
+    await projectRow.getByText('私有').waitFor({ state: 'visible', timeout: 5000 });
+    await projectRow.click();
+    await page.getByRole('heading', { name: '项目笔记' }).waitFor({ state: 'visible', timeout: 10000 });
 
-    await page.getByPlaceholder('添加待办标题…').fill('Verify OSS V4 presigned upload and Cloud Handoff');
+    await page.getByPlaceholder('事项标题').fill('Verify OSS V4 presigned upload and Cloud Handoff');
     await page.getByPlaceholder('补充说明（可选）').fill('Created during automated GitHub Actions E2E run.');
     await page.getByRole('button', { name: '创建' }).click();
     await page.getByText('Verify OSS V4 presigned upload and Cloud Handoff').waitFor({ state: 'visible', timeout: 10000 });
     await snap(page, '03-admin-projects-items.png', 'Created Team Cloud project and item');
 
-    // Step 4: Share project with member@yapper.local via UI modal
-    const projectRow = page.locator('.project-list li', { hasText: 'Yapper Cloud E2E' }).first();
-    await projectRow.getByRole('button', { name: '分享' }).click();
-    await page.locator('.modal').waitFor({ state: 'visible' });
-    const memberSelect = page.locator('.modal select').first();
+    // Step 4: Project settings modal — widen visibility to invite-only (with confirmation), enable daily report, and share with member@yapper.local
+    await projectRow.getByRole('button', { name: '设置' }).click();
+    const modal = page.locator('.modal');
+    await modal.waitFor({ state: 'visible' });
+    assert.equal(await modal.locator('.share-list').count(), 0, 'private project settings should hide member list');
+
+    await modal.locator('label.visibility-choice', { hasText: '邀请制' }).click();
+    const confirmBox = modal.locator('.confirm-box');
+    await confirmBox.waitFor({ state: 'visible', timeout: 10000 });
+    await confirmBox.getByRole('button', { name: '更改' }).click();
+    await confirmBox.waitFor({ state: 'hidden', timeout: 10000 });
+    await modal.locator('.share-list').waitFor({ state: 'visible', timeout: 10000 });
+
+    const dailyReportToggle = modal
+      .locator('label.visibility-choice', { hasText: '项目日报' })
+      .locator('input[type="checkbox"]');
+    await dailyReportToggle.click();
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('.modal input[type="checkbox"]');
+        return !!el && el.checked && !el.disabled;
+      },
+      null,
+      { timeout: 10000 },
+    );
+
+    const memberSelect = modal.locator('select').first();
     const memberOption = await memberSelect.locator('option', { hasText: 'member@yapper.local' }).getAttribute('value');
     assert.ok(memberOption, 'expected member@yapper.local in share dropdown');
     await memberSelect.selectOption(memberOption);
-    await page.locator('.modal').getByRole('button', { name: '添加' }).click();
-    await page.locator('.share-list').getByText('Lookee Member').waitFor({ state: 'visible', timeout: 10000 });
-    await snap(page, '04-admin-share-acl.png', 'Project ACL sharing modal with read-only teammate');
-    await page.locator('.modal').getByRole('button', { name: '关闭' }).click();
+    await modal.getByRole('button', { name: '添加' }).click();
+    await modal.locator('.share-list').getByText('Lookee Member').waitFor({ state: 'visible', timeout: 10000 });
+    await snap(page, '04-admin-share-acl.png', 'Project settings modal — invite-only visibility, daily report switch, and read-only teammate ACL');
+    await modal.getByRole('button', { name: '关闭' }).click();
+    await projectRow.getByText('邀请制').waitFor({ state: 'visible', timeout: 10000 });
 
     // Step 5: MCP Access tab — generate personal Bearer token and call real POST /mcp
     await page.getByRole('button', { name: 'MCP 访问' }).click();
-    await page.getByRole('heading', { name: 'Streamable HTTP MCP 接入' }).waitFor({ state: 'visible' });
+    await page.getByRole('heading', { name: 'MCP 访问', exact: true }).waitFor({ state: 'visible' });
     await page.getByPlaceholder('令牌名称（例如 Claude Code）').fill('CI Verification Agent');
-    await page.getByRole('button', { name: '生成个人令牌' }).click();
+    await page.getByRole('button', { name: '新建 MCP 令牌' }).click();
     const tokenCode = page.locator('.token-reveal code');
     await tokenCode.waitFor({ state: 'visible', timeout: 10000 });
     const mcpToken = (await tokenCode.textContent()).trim();
     assert.ok(mcpToken.startsWith('blt_mcp_'), `unexpected MCP token format: ${mcpToken}`);
     await snap(page, '05-admin-mcp-token.png', 'Streamable HTTP MCP personal token generated');
 
-    // Step 6: Admin tabs — Members & Quotas, Bailian Model Config, Usage & Voice Assets
+    // Step 6: Project Daily Reports & Overview + Admin tabs — Members & Quotas, Bailian Model Config, Team Vocab
+    await page.getByRole('button', { name: '日报与全景' }).click();
+    await page.getByRole('heading', { name: '项目日报与全景' }).waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('.report-project', { hasText: 'Yapper Cloud E2E' }).waitFor({ state: 'visible', timeout: 10000 });
+
     await page.getByRole('button', { name: '成员与额度' }).click();
     await page.getByText('member@yapper.local').waitFor({ state: 'visible', timeout: 10000 });
     await snap(page, '06-admin-members.png', 'Admin view — Team members and quota controls');
@@ -142,6 +184,12 @@ async function run() {
     await page.getByRole('button', { name: '百炼模型配置' }).click();
     await page.getByRole('heading', { name: '阿里云百炼配置' }).waitFor({ state: 'visible', timeout: 10000 });
     await snap(page, '07-admin-models.png', 'Admin view — Bailian model catalog and proxy settings');
+
+    await page.getByRole('navigation').getByRole('button', { name: '个人词库' }).click();
+    await page.getByRole('heading', { name: '个人词库', level: 2 }).waitFor();
+    await page.getByRole('heading', { name: '我隐藏的团队词' }).waitFor();
+    await page.getByRole('button', { name: '团队词库' }).click();
+    await page.getByRole('heading', { name: '团队词库' }).waitFor({ state: 'visible', timeout: 10000 });
 
     // Step 7: API-level end-to-end checks using the EXACT SAME OIDC-authenticated admin session cookie
     const sessionCookies = await context.cookies();
@@ -181,10 +229,12 @@ async function run() {
     });
     assert.equal(commit.status, 200, `storage/commit failed: ${commit.text}`);
 
-    // 7b. Create item referencing committed OSS file and trigger Cloud Handoff
+    // 7b. Verify project-centric settings, create item referencing committed OSS file, and trigger Cloud Handoff
     const projList = await apiJson(`${SERVER_URL}/api/v1/projects`, { headers: authHeaders });
     const proj = projList.json.projects.find((p) => p.name === 'Yapper Cloud E2E');
     assert.ok(proj, 'expected Yapper Cloud E2E project');
+    assert.equal(proj.visibility, 'invite_only', `expected invite_only visibility, got ${proj.visibility}`);
+    assert.equal(proj.daily_report_enabled, true, 'expected daily_report_enabled to be true');
 
     const createdItem = await apiJson(`${SERVER_URL}/api/v1/items`, {
       method: 'POST',
@@ -224,7 +274,7 @@ async function run() {
     });
     assert.equal(memberPatch.status, 403, `expected 403 for read-only member mutation, got ${memberPatch.status}`);
 
-    // 7c. Trigger Mock DashScope polish proxy & verify usage ledger + voice assets tab
+    // 7c. Trigger Mock DashScope polish proxy with project context & verify usage ledger + voice assets tab
     const chatRes = await apiJson(`${SERVER_URL}/api/v1/proxy/chat/completions`, {
       method: 'POST',
       headers: {
@@ -232,6 +282,7 @@ async function run() {
         'X-Blurt-Take-Id': 'ci-take-001',
         'X-Blurt-Source-Type': 'dictation',
         'X-Blurt-Stage': 'final',
+        'X-Blurt-Project-Id': proj.id,
       },
       body: JSON.stringify({
         model: 'deepseek-v4.1-flash',
@@ -253,16 +304,94 @@ async function run() {
     });
     assert.equal(mcpRes.status, 200, `MCP call failed: ${mcpRes.text}`);
     assert.ok(mcpRes.text.includes('Yapper Cloud E2E'), `expected project in MCP response: ${mcpRes.text}`);
+    assert.ok(mcpRes.text.includes('invite_only'), `expected invite_only visibility in MCP response: ${mcpRes.text}`);
+
+    const mcpNoteRes = await apiJson(`${SERVER_URL}/mcp`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${mcpToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'save_memory_note',
+          arguments: {
+            scope: 'project',
+            project_id: proj.id,
+            title: 'E2E Architecture Note',
+            content: 'Saved via Streamable HTTP MCP during Admin E2E verification.',
+          },
+        },
+      }),
+    });
+    assert.equal(mcpNoteRes.status, 200, `MCP save_memory_note failed: ${mcpNoteRes.text}`);
+    assert.ok(!mcpNoteRes.json?.result?.isError, `MCP save_memory_note returned error: ${mcpNoteRes.text}`);
+
+    const notesList = await apiJson(`${SERVER_URL}/api/v1/projects/${proj.id}/notes`, { headers: authHeaders });
+    assert.equal(notesList.status, 200, `list project notes failed: ${notesList.text}`);
+    assert.ok(
+      (notesList.json?.notes || []).some((n) => n.title === 'E2E Architecture Note'),
+      `expected E2E Architecture Note in project notes: ${notesList.text}`,
+    );
+
+    const mcpReportRes = await apiJson(`${SERVER_URL}/mcp`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${mcpToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'get_project_daily_report', arguments: { project_id: proj.id } },
+      }),
+    });
+    assert.equal(mcpReportRes.status, 200, `MCP get_project_daily_report failed: ${mcpReportRes.text}`);
+    assert.ok(!mcpReportRes.json?.result?.isError, `MCP get_project_daily_report returned error: ${mcpReportRes.text}`);
 
     // 7e. Verify Mock OSS actually received both uploaded attachment and handoff markdown
     const ossObjects = await apiJson(`${MOCK_OSS_URL}/_objects`);
     assert.equal(ossObjects.status, 200);
     assert.ok(ossObjects.json.count >= 2, `expected >= 2 objects in Mock OSS, got ${ossObjects.json.count}`);
 
-    // Step 8: Screenshot Usage & Voice Assets tab after proxy calls
-    await page.getByRole('button', { name: '用量与语音记录' }).click();
+    // Step 8: Verify Admin Console vs Member isolation (ticket #18):
+    // Member creates a private project; admin cannot see it on member API or MCP,
+    // non-admin gets 403 on /api/v1/admin/projects, and admin sees it in 全部项目.
+    const memberPrivProj = await apiJson(`${SERVER_URL}/api/v1/projects`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${memberToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Member Private Secret',
+        visibility: 'private',
+        daily_report_enabled: true,
+      }),
+    });
+    assert.equal(memberPrivProj.status, 201, `member create private project failed: ${memberPrivProj.text}`);
+
+    const adminMemberProjs = await apiJson(`${SERVER_URL}/api/v1/projects`, { headers: authHeaders });
+    assert.ok(
+      !(adminMemberProjs.json?.projects || []).some((p) => p.name === 'Member Private Secret'),
+      'admin must not see member private project on member /api/v1/projects',
+    );
+    const memberAdminDenied = await apiJson(`${SERVER_URL}/api/v1/admin/projects`, {
+      headers: { Authorization: `Bearer ${memberToken}` },
+    });
+    assert.equal(memberAdminDenied.status, 403, `expected 403 for member on /api/v1/admin/projects, got ${memberAdminDenied.status}`);
+    const adminAllProjs = await apiJson(`${SERVER_URL}/api/v1/admin/projects`, { headers: authHeaders });
+    assert.equal(adminAllProjs.status, 200, `admin /api/v1/admin/projects failed: ${adminAllProjs.text}`);
+    assert.ok(
+      (adminAllProjs.json?.projects || []).some((p) => p.name === 'Member Private Secret'),
+      'admin console /api/v1/admin/projects should list member private project',
+    );
+
+    await page.getByRole('button', { name: '全部项目' }).click();
+    await page.getByRole('heading', { name: '全部项目' }).waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByRole('cell', { name: /Member Private Secret/ }).waitFor({ state: 'visible', timeout: 10000 });
+    await snap(page, '08-admin-all-projects.png', 'Admin console — All projects (including private) with reports, overview, and notes');
+
+    // Step 9: Screenshot Usage & Voice Assets tab after proxy calls (including project filter)
+    await page.getByRole('button', { name: '用量与听写' }).click();
+    await page.getByLabel('按项目筛选').waitFor({ state: 'visible', timeout: 10000 });
     await page.waitForTimeout(800);
-    await snap(page, '08-admin-usage-assets.png', 'Admin view — Usage ledger and archived voice assets');
+    await snap(page, '09-admin-usage-assets.png', 'Admin view — Usage ledger and archived voice assets');
 
     fs.writeFileSync(
       path.join(SCREENSHOT_DIR, 'manifest.json'),

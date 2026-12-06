@@ -473,22 +473,7 @@ final class DictationLabModel: ObservableObject, DictationLabSink {
         let heard = take["raw"] as? String ?? ""
         guard !heard.isEmpty, fixed != heard, draft.json["learned_from"] as? String != fixed else { return }
         let id = draft.id
-        let url = DictationVocabulary.shared.url
-        let before = LabVocab.snapshot(url)
-        Scripts.call("dictation_lab.py", ["learn", "--raw", heard, "--corrected", fixed], timeout: 60) { [weak self] r in
-            guard let self = self else { return }
-            var changes: [LabVocab.Change] = []
-            var via = "dictation_vocab"
-            if case .success(let o) = r, o["available"] as? Bool == true {
-                changes = (o["changes"] as? [[String: Any]] ?? []).compactMap(LabVocab.Change.init(json:))
-            } else {
-                // not there yet (or the CLI failed): the app's own learner, on what was heard against the truth
-                via = "app"
-                for f in DictationLearn.fixes(typed: heard, edited: fixed, isCommonWord: DictationLearn.isCommonWord) {
-                    _ = DictationVocabulary.shared.learn(heard: f.heard, fixed: f.fixed)
-                }
-                changes = LabVocab.changes(before: before, after: LabVocab.snapshot(url))
-            }
+        func save(_ changes: [LabVocab.Change], via: String) {
             guard var c = LabStore.shared.load(id) else { return }
             c.json["learned_from"] = fixed
             c.json["learned"] = changes.map { ["term": $0.term, "before": $0.before ?? NSNull(), "after": $0.after ?? NSNull()] as [String: Any] }
@@ -500,6 +485,28 @@ final class DictationLabModel: ObservableObject, DictationLabSink {
                 self.learnedVia = via
             }
             emit(["event": "dictation_lab", "action": "learn", "id": id, "via": via, "changes": changes.map(\.summary)])
+        }
+        let vocabulary = DictationVocabulary.shared
+        func learnInApp() -> [LabVocab.Change] {
+            func snapshot() -> [String: [String: Any]] {
+                Dictionary(vocabulary.load().map { ($0.term, $0.json) }, uniquingKeysWith: { _, last in last })
+            }
+            let before = snapshot()
+            for f in DictationLearn.fixes(typed: heard, edited: fixed, isCommonWord: DictationLearn.isCommonWord) {
+                _ = vocabulary.learn(heard: f.heard, fixed: f.fixed, explicit: true)
+            }
+            return LabVocab.changes(before: before, after: snapshot())
+        }
+        if TeamAuthStore.currentCredentials() != nil {
+            save(learnInApp(), via: "app")
+            return
+        }
+        Scripts.call("dictation_lab.py", ["learn", "--raw", heard, "--corrected", fixed], timeout: 60) { r in
+            if case .success(let o) = r, o["available"] as? Bool == true {
+                save((o["changes"] as? [[String: Any]] ?? []).compactMap(LabVocab.Change.init(json:)), via: "dictation_vocab")
+            } else {
+                save(learnInApp(), via: "app")
+            }
         }
     }
 

@@ -1,0 +1,153 @@
+{
+  "_doc": "How the current project follows the app in front (docs/design/hindsight-memory.md §4.2). Both apps read this file: the macOS app in BlurtCoreTests (CurrentProjectRulesTests) and the Windows/Linux app in its Rust tests (project_rules.rs). Each case starts from `start` and plays `steps` in order; after each step `current` (null = Unassigned) and `notice` (the overlay says the project couldn't be used; false when left out) must match, and `last`, when given, is the whole saved app → last-project table. Steps: front (another app came to the front), launch (the app in front when Yapper starts: noted, no rule runs), pick (a manual switch: a project id or \"unassigned\"), delete (the project is gone from this computer's list), read_only (this member can no longer write to it), remember_last (the setting turned on or off), bind (Settings: {app: project id | \"unassigned\" | null to remove}). `projects`: the projects on this computer and this member's permission in each (owner, write, read). App names are opaque: each app uses its own key (a bundle id on the Mac, the executable's lower-case stem on Windows and Linux).",
+  "cases": [
+    {
+      "name": "an app binding, then an enabled last choice, then the default project",
+      "start": {"current": "B", "default_project": "C", "remember_last": true, "bindings": {"cursor": "A", "chat": "unassigned"}, "last": {"cursor": "B", "notes": "B", "mail": "unassigned"}, "projects": {"A": "write", "B": "write", "C": "write"}},
+      "steps": [
+        {"launch": "terminal", "current": "B"},
+        {"front": "cursor", "current": "A"},
+        {"front": "mail", "current": null},
+        {"front": "terminal", "current": "C", "last": {"cursor": "B", "notes": "B", "mail": "unassigned"}},
+        {"pick": "A", "current": "A"},
+        {"front": "notes", "current": "B"},
+        {"front": "terminal", "current": "A"},
+        {"remember_last": false, "current": "A"},
+        {"front": "notes", "current": "C"},
+        {"front": "chat", "current": null}
+      ]
+    },
+    {
+      "name": "Unassigned as the default clears the previous app's project",
+      "start": {"current": "A", "default_project": "unassigned", "projects": {"A": "write"}},
+      "steps": [{"front": "notes", "current": null, "last": {}}]
+    },
+    {
+      "name": "an unavailable default resolves to Unassigned with a notice",
+      "start": {"current": "A", "default_project": "B", "projects": {"A": "write", "B": "read"}},
+      "steps": [{"front": "notes", "current": null, "notice": true}]
+    },
+    {
+      "name": "the ticket's walk: Cursor picks A, an app with no rule keeps it, WeChat set to Unassigned, back to Cursor",
+      "start": {"current": null, "remember_last": true, "bindings": {"wechat": "unassigned"}, "last": {}, "projects": {"A": "write", "B": "owner"}},
+      "steps": [
+        {"front": "cursor", "current": null},
+        {"pick": "A", "current": "A", "last": {"cursor": "A"}},
+        {"front": "terminal", "current": "A"},
+        {"front": "wechat", "current": null},
+        {"front": "cursor", "current": "A"}
+      ]
+    },
+    {
+      "name": "an app's default project wins over its last project, and a manual switch there leaves the default alone",
+      "start": {"current": null, "remember_last": true, "bindings": {"cursor": "A"}, "last": {"cursor": "B"}, "projects": {"A": "write", "B": "write"}},
+      "steps": [
+        {"front": "cursor", "current": "A"},
+        {"pick": "B", "current": "B", "last": {"cursor": "B"}},
+        {"front": "terminal", "current": "B"},
+        {"front": "cursor", "current": "A"}
+      ]
+    },
+    {
+      "name": "with the setting off nothing is remembered and only defaults move the current project",
+      "start": {"current": "A", "remember_last": false, "bindings": {"wechat": "unassigned"}, "last": {"terminal": "B"}, "projects": {"A": "write", "B": "write"}},
+      "steps": [
+        {"front": "terminal", "current": "A"},
+        {"pick": "B", "current": "B", "last": {"terminal": "B"}},
+        {"front": "cursor", "current": "B"},
+        {"pick": "A", "current": "A", "last": {"terminal": "B"}},
+        {"front": "terminal", "current": "A"},
+        {"front": "wechat", "current": null},
+        {"front": "terminal", "current": null}
+      ]
+    },
+    {
+      "name": "turning the setting on starts remembering from the next switch",
+      "start": {"current": null, "remember_last": false, "bindings": {}, "last": {}, "projects": {"A": "write", "B": "write"}},
+      "steps": [
+        {"front": "cursor", "current": null},
+        {"remember_last": true, "current": null},
+        {"pick": "A", "current": "A", "last": {"cursor": "A"}},
+        {"front": "notes", "current": "A"},
+        {"pick": "B", "current": "B", "last": {"cursor": "A", "notes": "B"}},
+        {"front": "cursor", "current": "A"},
+        {"front": "notes", "current": "B"}
+      ]
+    },
+    {
+      "name": "Unassigned can be remembered for an app like any project",
+      "start": {"current": "A", "remember_last": true, "bindings": {}, "last": {}, "projects": {"A": "write"}},
+      "steps": [
+        {"front": "slack", "current": "A"},
+        {"pick": "unassigned", "current": null, "last": {"slack": "unassigned"}},
+        {"front": "cursor", "current": null},
+        {"pick": "A", "current": "A", "last": {"slack": "unassigned", "cursor": "A"}},
+        {"front": "slack", "current": null},
+        {"front": "cursor", "current": "A"}
+      ]
+    },
+    {
+      "name": "staying in the same app never undoes a manual switch",
+      "start": {"current": null, "remember_last": false, "bindings": {"cursor": "A"}, "last": {}, "projects": {"A": "write", "B": "write"}},
+      "steps": [
+        {"front": "cursor", "current": "A"},
+        {"pick": "B", "current": "B"},
+        {"front": "cursor", "current": "B"},
+        {"front": "terminal", "current": "B"},
+        {"front": "cursor", "current": "A"}
+      ]
+    },
+    {
+      "name": "the app in front at launch keeps the current project from before the restart",
+      "start": {"current": "B", "remember_last": true, "bindings": {"cursor": "A"}, "last": {}, "projects": {"A": "write", "B": "write"}},
+      "steps": [
+        {"launch": "cursor", "current": "B"},
+        {"front": "cursor", "current": "B"},
+        {"front": "terminal", "current": "B"},
+        {"front": "cursor", "current": "A"}
+      ]
+    },
+    {
+      "name": "a default project that was deleted or turned read-only gives Unassigned and says so",
+      "start": {"current": "B", "remember_last": true, "bindings": {"cursor": "GONE", "figma": "R"}, "last": {}, "projects": {"B": "write", "R": "read"}},
+      "steps": [
+        {"front": "cursor", "current": null, "notice": true},
+        {"front": "terminal", "current": null},
+        {"pick": "B", "current": "B", "last": {"terminal": "B"}},
+        {"front": "figma", "current": null, "notice": true}
+      ]
+    },
+    {
+      "name": "a last project that is gone gives Unassigned and says so",
+      "start": {"current": "A", "remember_last": true, "bindings": {}, "last": {"terminal": "B"}, "projects": {"A": "write", "B": "write"}},
+      "steps": [
+        {"delete": "B", "current": "A"},
+        {"front": "terminal", "current": null, "notice": true},
+        {"front": "cursor", "current": null}
+      ]
+    },
+    {
+      "name": "the current project deleted or turned read-only becomes Unassigned and says so; another project's change says nothing",
+      "start": {"current": "A", "remember_last": false, "bindings": {}, "last": {}, "projects": {"A": "write", "B": "write", "C": "owner"}},
+      "steps": [
+        {"delete": "B", "current": "A"},
+        {"read_only": "A", "current": null, "notice": true},
+        {"pick": "C", "current": "C"},
+        {"delete": "C", "current": null, "notice": true}
+      ]
+    },
+    {
+      "name": "settings changes take effect at the next switch to that app",
+      "start": {"current": null, "remember_last": false, "bindings": {}, "last": {}, "projects": {"A": "write", "B": "write"}},
+      "steps": [
+        {"front": "wechat", "current": null},
+        {"bind": {"wechat": "A"}, "current": null},
+        {"front": "cursor", "current": null},
+        {"front": "wechat", "current": "A"},
+        {"bind": {"wechat": null, "cursor": "B"}, "current": "A"},
+        {"front": "cursor", "current": "B"},
+        {"front": "wechat", "current": "B"}
+      ]
+    }
+  ]
+}

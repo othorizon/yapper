@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { t } from '../i18n';
-import { teamApi, type TeamProject } from '../team';
+import { teamApi, type ProjectVisibility, type TeamProject } from '../team';
 
 export function NewCloudProjectSheet({
   onClose,
@@ -12,6 +12,7 @@ export function NewCloudProjectSheet({
   const [name, setName] = useState('');
   const [key, setKey] = useState('');
   const [description, setDescription] = useState('');
+  const [visibility, setVisibility] = useState<ProjectVisibility>('private');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const nameRef = useRef<HTMLInputElement>(null);
@@ -32,7 +33,7 @@ export function NewCloudProjectSheet({
     setBusy(true);
     setError('');
     try {
-      const p = await teamApi.createCloudProject(cleanName, key.trim() || undefined, description.trim() || undefined);
+      const p = await teamApi.createCloudProject(cleanName, key.trim() || undefined, description.trim() || undefined, visibility);
       onCreated(p);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -84,6 +85,23 @@ export function NewCloudProjectSheet({
             disabled={busy}
             data-testid="new-project-desc"
           />
+        </label>
+
+        <label className="team-field">
+          <span>{t('team.visibility.title')}</span>
+          <select
+            value={visibility}
+            onChange={(e) => setVisibility(e.target.value as ProjectVisibility)}
+            disabled={busy}
+            data-testid="new-project-visibility"
+          >
+            {(['private', 'invite_only', 'public'] as const).map((v) => (
+              <option key={v} value={v}>
+                {t(`team.visibility.${v}`)}
+              </option>
+            ))}
+          </select>
+          <span className="team-share-meta">{t(`team.visibility.${visibility}.detail`)}</span>
         </label>
 
         {error && <div className="team-error">{error}</div>}

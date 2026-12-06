@@ -365,4 +365,97 @@ final class DictationHistoryTests: XCTestCase {
         XCTAssertEqual(DictationEntry.preview("今天下午要做的：\n1. 把听写\n\n2.  菜单栏 "), "今天下午要做的： 1. 把听写 2. 菜单栏")
         XCTAssertEqual(DictationEntry.preview("  plain  "), "plain")
     }
+
+    /// `asrChunks` round-trips through JSONL and prune; `recordedASRChunks` falls back to `pieces.count` or `nil`.
+    func testASRChunksRoundTripAndFallback() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dh-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let h = DictationHistory(url: dir.appendingPathComponent("history.jsonl"))
+
+        var e = entry("d-chunks", "hello world", Date().timeIntervalSince1970)
+        e.asrChunks = 3
+        h.append(e)
+        let line = try String(contentsOf: h.url, encoding: .utf8)
+        XCTAssertTrue(line.contains("\"asr_chunks\":3"))
+        XCTAssertEqual(h.load().first?.asrChunks, 3)
+        XCTAssertEqual(h.load().first?.recordedASRChunks, 3)
+        XCTAssertEqual(h.prune(days: 30), 0)
+        XCTAssertEqual(h.load().first?.asrChunks, 3)
+
+        // Explicit asrChunks > 0 overrides pieces.count
+        var withBoth = entry("d-both", "text", 1000)
+        withBoth.asrChunks = 1
+        withBoth.pieces = [
+            ["start": 0.0, "end": 1.0, "raw": "a"],
+            ["start": 1.0, "end": 2.0, "raw": "b"],
+            ["start": 2.0, "end": 3.0, "raw": "c"],
+        ].compactMap(DictationPieceRecord.init(json:))
+        XCTAssertEqual(withBoth.recordedASRChunks, 1)
+
+        // When asrChunks is nil or 0, fall back to pieces.count
+        withBoth.asrChunks = nil
+        XCTAssertEqual(withBoth.recordedASRChunks, 3)
+        withBoth.asrChunks = 0
+        XCTAssertEqual(withBoth.recordedASRChunks, 3)
+
+        // Legacy entry without asr_chunks or pieces returns nil
+        let legacy = DictationEntry(json: ["id": "d-legacy", "raw": "hi", "t": "2026-10-23T10:00:00+08:00"])
+        XCTAssertNil(legacy?.asrChunks)
+        XCTAssertNil(legacy?.recordedASRChunks)
+    }
+
+    /// Replacing an entry (re-recognize) updates text/models/chunks, clears any correction, and keeps item links & audio.
+    func testReplacePreservesItemAndAudioAndClearsCorrection() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dh-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let h = DictationHistory(url: dir.appendingPathComponent("history.jsonl"))
+
+        var orig = entry("d-rep", "old raw", Date().timeIntervalSince1970)
+        orig.audio = "audio/d-rep.wav"
+        orig.asrModel = "old-asr"
+        orig.model = "old-polish"
+        orig.asrChunks = 4
+        orig.style = DictationStyleRecord(style: "light", source: "default", category: "notes", base: "light")
+        h.append(orig)
+        h.markItem("d-rep", item: "BA-9", uid: "U9")
+        h.correct("d-rep", text: "manual correction")
+
+        let loaded = try XCTUnwrap(h.load().first)
+        XCTAssertEqual(loaded.item, "BA-9")
+        XCTAssertEqual(loaded.itemUID, "U9")
+        XCTAssertEqual(loaded.corrected, "manual correction")
+
+        var replaced = loaded
+        replaced.raw = "new raw"
+        replaced.polished = "New polished."
+        replaced.text = "New polished."
+        replaced.asrModel = "new-asr"
+        replaced.model = "new-polish"
+        replaced.asrChunks = 1
+        replaced.corrected = nil
+        h.replace(replaced)
+
+        let after = h.load()
+        XCTAssertEqual(after.count, 1)
+        let e = try XCTUnwrap(after.first)
+        XCTAssertEqual(e.raw, "new raw")
+        XCTAssertEqual(e.polished, "New polished.")
+        XCTAssertEqual(e.text, "New polished.")
+        XCTAssertEqual(e.finalText, "New polished.")
+        XCTAssertNil(e.corrected)
+        XCTAssertEqual(e.asrModel, "new-asr")
+        XCTAssertEqual(e.model, "new-polish")
+        XCTAssertEqual(e.asrChunks, 1)
+        XCTAssertEqual(e.audio, "audio/d-rep.wav")
+        XCTAssertEqual(e.item, "BA-9")
+        XCTAssertEqual(e.itemUID, "U9")
+        XCTAssertEqual(e.style?.category, "notes")
+
+        XCTAssertEqual(h.prune(days: 30), 0)
+        let pruned = try XCTUnwrap(h.load().first)
+        XCTAssertEqual(pruned.text, "New polished.")
+        XCTAssertNil(pruned.corrected)
+        XCTAssertEqual(pruned.item, "BA-9")
+        XCTAssertEqual(pruned.itemUID, "U9")
+    }
 }

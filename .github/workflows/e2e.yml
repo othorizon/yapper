@@ -201,12 +201,20 @@ jobs:
           go build -o "$RUNNER_TEMP/blurt-server.exe" ./cmd/blurt-server
           go build -o "$RUNNER_TEMP/ci-mock-services.exe" ./cmd/ci-mock-services
 
-      - name: Build Windows system service & Yapper desktop binary (debug for fast E2E)
+      - name: Build Windows system service
         run: |
           (cd crates/blurt-remote && cargo build --bin blurt-remote-service)
           mkdir -p apps/desktop/src-tauri/binaries
           cp crates/blurt-remote/target/debug/blurt-remote-service.exe apps/desktop/src-tauri/binaries/
-          (cd apps/desktop && pnpm tauri build --debug --no-bundle)
+
+      - name: Verify polish startup and environment recovery on Windows
+        # Run before `tauri build` (and with `tauri/custom-protocol`) so `cargo test`
+        # shares Tauri's custom-protocol artifacts and never overwrites `target/debug/yapper.exe`
+        # with a dev-mode binary that tries to load `http://localhost:1420`.
+        run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --features tauri/custom-protocol --test polish_start
+
+      - name: Build Yapper desktop binary (debug for fast E2E)
+        run: (cd apps/desktop && pnpm tauri build --debug --no-bundle)
 
       - name: Start mock services, blurt-server, and run Windows Desktop E2E
         run: |

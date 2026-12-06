@@ -13,8 +13,10 @@
 //!  • `dictation_history_item {id, project?, lang?}` → {item: {id, uid, title, kind, project, path} | {id, uid, already}}.
 //!  • `dictation_retry {id}` → {entry} (Windows; elsewhere an `unsupported` error).
 
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -123,7 +125,8 @@ fn save_cloud_cache(map: &std::collections::HashMap<String, Value>) {
 
 /// Pure merge of local `history.jsonl` entries with cloud `voice_assets` rows (source_type=dictation).
 /// - Cloud rows with `deleted_at != null` filter out matching local entries (multi-device delete sync).
-/// - Matching local entries retain local timings & audio_path while overlaying cloud team status & summary.
+/// - Matching local entries retain local timings & audio_path while overlaying the cloud's project (id, name, project
+///   memory status, filtered summary).
 /// - Cloud-only entries (recorded on other devices) are synthesized into the history list.
 pub fn merge_local_and_cloud(local: Vec<Value>, cloud: &std::collections::HashMap<String, Value>) -> Vec<Value> {
     let mut by_id = std::collections::HashMap::<String, Value>::new();
@@ -158,6 +161,9 @@ pub fn merge_local_and_cloud(local: Vec<Value>, cloud: &std::collections::HashMa
         let duration = c["duration_ms"].as_f64().unwrap_or(0.0) / 1000.0;
         let app_name = c["app_name"].as_str().unwrap_or("").trim().to_string();
         let app_bundle = c["app_bundle"].as_str().unwrap_or("").trim().to_string();
+        let asr_model = c["asr_model"].as_str().filter(|s| !s.is_empty()).map(String::from);
+        let polish_model = c["polish_model"].as_str().filter(|s| !s.is_empty()).map(String::from);
+        let asr_chunks = c.pointer("/metadata/asr_chunks").and_then(Value::as_u64);
         let mut entry = json!({
             "id": take_id,
             "t": c["timestamp"].as_str().unwrap_or(""),
@@ -169,14 +175,23 @@ pub fn merge_local_and_cloud(local: Vec<Value>, cloud: &std::collections::HashMa
             "polished": polished,
             "text": text,
             "corrected": corrected,
+            "asr_model": asr_model,
+            "model": polish_model,
+            "fell_back": false,
+            "reason": Value::Null,
+            "asr_chunks": asr_chunks,
             "from_cloud": true,
             "cloud_has_audio": !c["audio_path"].as_str().unwrap_or("").is_empty(),
-            "team_memory_status": c["team_memory_status"].as_str().unwrap_or("pending"),
-            "team_exclude_reason": c["team_exclude_reason"].as_str().unwrap_or(""),
-            "team_summary": c["team_summary"].as_str().unwrap_or(""),
+            "project_id": c["project_id"].clone(),
+            "project_name": c["project_name"].as_str().unwrap_or(""),
+            "project_memory_status": c["project_memory_status"].as_str().unwrap_or("unassigned"),
+            "project_summary": c["project_summary"].as_str().unwrap_or(""),
         });
         if entry["corrected"].is_null() {
             entry.as_object_mut().unwrap().remove("corrected");
+        }
+        if entry["asr_chunks"].is_null() {
+            entry.as_object_mut().unwrap().remove("asr_chunks");
         }
         by_id.insert(take_id.clone(), entry);
     }
@@ -193,16 +208,15 @@ pub fn merge_local_and_cloud(local: Vec<Value>, cloud: &std::collections::HashMa
 
 fn overlay_cloud_fields(local: &mut Value, cloud: &Value) {
     if let Some(obj) = local.as_object_mut() {
-        if let Some(st) = cloud["team_memory_status"].as_str().filter(|s| !s.is_empty()) {
-            obj.insert("team_memory_status".into(), json!(st));
+        obj.insert("project_id".into(), cloud["project_id"].clone());
+        obj.insert("project_name".into(), json!(cloud["project_name"].as_str().unwrap_or("")));
+        if let Some(st) = cloud["project_memory_status"].as_str().filter(|s| !s.is_empty()) {
+            obj.insert("project_memory_status".into(), json!(st));
         }
-        if let Some(r) = cloud["team_exclude_reason"].as_str().filter(|s| !s.is_empty()) {
-            obj.insert("team_exclude_reason".into(), json!(r));
-        }
-        if let Some(sum) = cloud["team_summary"].as_str().filter(|s| !s.is_empty()) {
-            obj.insert("team_summary".into(), json!(sum));
+        if let Some(sum) = cloud["project_summary"].as_str().filter(|s| !s.is_empty()) {
+            obj.insert("project_summary".into(), json!(sum));
         } else {
-            obj.remove("team_summary");
+            obj.remove("project_summary");
         }
         if !cloud["audio_path"].as_str().unwrap_or("").is_empty() {
             obj.insert("cloud_has_audio".into(), json!(true));
@@ -505,19 +519,20 @@ pub async fn dictation_history_commit_delete(app: AppHandle, ids: Vec<String>) -
     Ok(json!({ "ok": true, "deleted": ids.len() }))
 }
 
-/// Updates single-entry team memory visibility (`PATCH /api/v1/assets/voice/{take_id}`) and refreshes local cache.
+/// Moves one dictation into a server project, or to Unassigned when `project_id` is null or empty.
+/// Only my own dictations can be moved; the server refuses a project I can't add to.
 #[tauri::command]
-pub async fn dictation_history_set_team_visibility(app: AppHandle, take_id: String, team_eligible: bool) -> R<Value> {
-    let resp = crate::team_cloud::voice_asset_set_visibility(&take_id, team_eligible)
+pub async fn dictation_history_move(app: AppHandle, take_id: String, project_id: Option<String>) -> R<Value> {
+    let res = crate::team_cloud::voice_asset_move(&take_id, project_id.as_deref())
         .await
         .map_err(|e| e.message)?;
-    if let Some(asset) = resp.get("asset") {
+    if res["asset"].is_object() {
         let mut cache = load_cloud_cache();
-        cache.insert(take_id.clone(), asset.clone());
+        cache.insert(take_id.trim().to_string(), res["asset"].clone());
         save_cloud_cache(&cache);
     }
     changed(&app);
-    Ok(resp)
+    Ok(json!({ "ok": true, "asset": res["asset"].clone() }))
 }
 
 /// Fetches a short-lived presigned playback URL for a cloud-archived dictation WAV.
@@ -642,6 +657,8 @@ fn retry(app: &AppHandle, id: &str) -> R<Value> {
         false,
         Some(id),
         Some("dictation"),
+        // the take keeps the project it already has on the server
+        None,
     );
     let e = retried(
         &old,
@@ -657,6 +674,467 @@ fn retry(app: &AppHandle, id: &str) -> R<Value> {
 #[cfg(not(dict))]
 fn retry(_app: &AppHandle, _id: &str) -> R<Value> {
     Err("Retry isn't available on this system yet [unsupported]".into())
+}
+
+// ------------------------------------------------------------------ Re-recognize (preview / cancel / apply)
+
+static CANCELLED_JOBS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static TEMP_AUDIO_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn cancelled_jobs() -> &'static Mutex<HashSet<String>> {
+    CANCELLED_JOBS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn mark_cancelled(job_id: &str) {
+    let trimmed = job_id.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let mut set = cancelled_jobs().lock().unwrap();
+    if set.len() > 256 {
+        set.clear();
+    }
+    set.insert(trimmed.to_string());
+}
+
+fn is_cancelled(job_id: &str) -> bool {
+    let trimmed = job_id.trim();
+    !trimmed.is_empty() && cancelled_jobs().lock().unwrap().contains(trimmed)
+}
+
+fn clear_cancelled(job_id: &str) {
+    let trimmed = job_id.trim();
+    if !trimmed.is_empty() {
+        cancelled_jobs().lock().unwrap().remove(trimmed);
+    }
+}
+
+#[cfg_attr(not(dict), allow(dead_code))]
+struct JobCleanup(String);
+
+impl Drop for JobCleanup {
+    fn drop(&mut self) {
+        clear_cancelled(&self.0);
+    }
+}
+
+#[cfg_attr(not(dict), allow(dead_code))]
+struct TempAudioGuard(Option<PathBuf>);
+
+impl Drop for TempAudioGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+#[cfg(dict)]
+fn audio_download_client() -> reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(120))
+                .build()
+                .expect("build rerecognize audio client")
+        })
+        .clone()
+}
+
+/// Apply a preview re-recognize result onto an existing entry while preserving metadata
+/// (`id`, `t`, `app`, `bundle`, `duration`, `audio`, `insert`, `item`, `item_uid`, `style`, etc.)
+/// and clearing any previous user correction.
+pub(crate) fn applied_rerecognize(old: &Value, preview: &Value) -> Value {
+    let mut e = as_stored(old.clone());
+    if let Some(o) = e.as_object_mut() {
+        o.remove("corrected");
+        if let Some(raw) = preview.get("raw").and_then(Value::as_str) {
+            o.insert("raw".into(), json!(raw));
+        }
+        if let Some(pol) = preview.get("polished") {
+            o.insert("polished".into(), pol.clone());
+        }
+        if let Some(text) = preview
+            .get("text")
+            .and_then(Value::as_str)
+            .or_else(|| preview.get("raw").and_then(Value::as_str))
+        {
+            o.insert("text".into(), json!(text));
+        }
+        if let Some(asr_model) = preview.get("asr_model") {
+            if !asr_model.is_null() {
+                o.insert("asr_model".into(), asr_model.clone());
+            }
+        }
+        if let Some(model) = preview.get("model") {
+            o.insert("model".into(), model.clone());
+        }
+        if let Some(fell_back) = preview.get("fell_back") {
+            o.insert("fell_back".into(), fell_back.clone());
+        }
+        if let Some(reason) = preview.get("reason") {
+            o.insert("reason".into(), reason.clone());
+        }
+        if let Some(asr_ms) = preview.get("asr_ms") {
+            if !asr_ms.is_null() {
+                o.insert("asr_ms".into(), asr_ms.clone());
+            }
+        }
+        if let Some(polish_ms) = preview.get("polish_ms") {
+            if !polish_ms.is_null() {
+                o.insert("polish_ms".into(), polish_ms.clone());
+            }
+        }
+        if let Some(asr_chunks) = preview.get("asr_chunks") {
+            if !asr_chunks.is_null() {
+                o.insert("asr_chunks".into(), asr_chunks.clone());
+            }
+        }
+    }
+    e
+}
+
+#[cfg(dict)]
+fn find_entry_for_rerecognize(id: &str) -> Option<Value> {
+    let signed_in = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
+    if let Some(mut local) = entries().into_iter().find(|e| e["id"] == json!(id)) {
+        if signed_in {
+            let cache = load_cloud_cache();
+            if let Some(c) = cache.get(id) {
+                overlay_cloud_fields(&mut local, c);
+            }
+        }
+        return Some(with_audio_path(local));
+    }
+    if signed_in {
+        let cache = load_cloud_cache();
+        if let Some(c) = cache.get(id) {
+            let mut single = std::collections::HashMap::new();
+            single.insert(id.to_string(), c.clone());
+            return merge_local_and_cloud(Vec::new(), &single).into_iter().next();
+        }
+    }
+    None
+}
+
+/// Cancel an in-flight re-recognize preview job cleanly.
+#[tauri::command]
+pub fn dictation_rerecognize_cancel(job_id: String) -> R<Value> {
+    mark_cancelled(&job_id);
+    Ok(json!({ "ok": true }))
+}
+
+/// Preview re-recognition of a dictation recording without modifying history, clipboard, or cloud archival.
+#[tauri::command]
+pub async fn dictation_rerecognize_preview(app: AppHandle, id: String, job_id: String) -> R<Value> {
+    #[cfg(not(dict))]
+    {
+        let _ = (app, id, job_id);
+        return Err("Re-recognize isn't available on this system yet [unsupported]".into());
+    }
+    #[cfg(dict)]
+    {
+        use std::time::Instant;
+
+        let _cleanup = JobCleanup(job_id.clone());
+        if is_cancelled(&job_id) {
+            return Err("cancelled [cancelled]".into());
+        }
+        let entry = find_entry_for_rerecognize(&id)
+            .ok_or_else(|| format!("no dictation {id} [not_found]"))?;
+
+        // Resolve local audio file or download cloud-archived recording into a temporary WAV.
+        let local_wav = entry["audio"]
+            .as_str()
+            .map(|a| {
+                let p = PathBuf::from(a);
+                if p.is_absolute() { p } else { dir().join(a) }
+            })
+            .filter(|p| p.is_file());
+
+        let mut _temp_guard = TempAudioGuard(None);
+        let wav_path = if let Some(p) = local_wav {
+            p
+        } else if entry["cloud_has_audio"] == json!(true)
+            && crate::team_auth::is_signed_in()
+            && !crate::team_auth::gate_bypassed()
+        {
+            let info = crate::team_cloud::voice_asset_audio_url(&id).await.map_err(|e| {
+                if e.status == 404 || e.code == "not_found" {
+                    "The recording no longer exists [retry_gone]".to_string()
+                } else {
+                    e.message
+                }
+            })?;
+            if is_cancelled(&job_id) {
+                return Err("cancelled [cancelled]".into());
+            }
+            let dl_url = info["download_url"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "The recording no longer exists [retry_gone]".to_string())?;
+            let resp = audio_download_client()
+                .get(dl_url)
+                .send()
+                .await
+                .map_err(|e| format!("audio download failed: {e}"))?;
+            let status = resp.status();
+            if status.as_u16() == 404 {
+                return Err("The recording no longer exists [retry_gone]".into());
+            }
+            if !status.is_success() {
+                return Err(format!("audio download HTTP {}", status.as_u16()));
+            }
+            let bytes = resp
+                .bytes()
+                .await
+                .map_err(|e| format!("audio download read failed: {e}"))?;
+            if bytes.is_empty() {
+                return Err("The recording no longer exists [retry_gone]".into());
+            }
+            if is_cancelled(&job_id) {
+                return Err("cancelled [cancelled]".into());
+            }
+            let seq = TEMP_AUDIO_SEQ.fetch_add(1, Ordering::Relaxed);
+            let safe_id: String = id
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                .collect();
+            let tmp_path = std::env::temp_dir().join(format!("yapper-rerec-{safe_id}-{seq}.wav"));
+            std::fs::write(&tmp_path, &bytes)
+                .map_err(|e| format!("failed to write temp audio: {e}"))?;
+            _temp_guard = TempAudioGuard(Some(tmp_path.clone()));
+            let _ = app.emit(
+                "dictation://rerecognize-phase",
+                json!({ "job_id": job_id, "phase": "transcribing" }),
+            );
+            tmp_path
+        } else {
+            return Err("The recording no longer exists [retry_gone]".into());
+        };
+
+        let runner = app.state::<AppState>().runner();
+        let id_clone = id.clone();
+        let job_id_clone = job_id.clone();
+        let entry_clone = entry.clone();
+
+        let res = tauri::async_runtime::spawn_blocking(move || -> R<Value> {
+            let give_up = || is_cancelled(&job_id_clone);
+            if give_up() {
+                return Err("cancelled [cancelled]".into());
+            }
+            let asr_ctx = super::engine::AsrCtx {
+                before: entry_clone["before"].as_str().unwrap_or("").to_string(),
+                hint: entry_clone["hint"].as_str().unwrap_or("").to_string(),
+                app: entry_clone["app_name"]
+                    .as_str()
+                    .or_else(|| entry_clone["app"].as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                app_bundle: entry_clone["bundle"].as_str().unwrap_or("").to_string(),
+                project_id: None,
+            };
+            let t0 = Instant::now();
+            let rec = super::engine::recognise_preview(&runner, &wav_path, &asr_ctx, Some(&give_up))
+                .map_err(|code| {
+                    if code == "cancelled" || give_up() {
+                        "cancelled [cancelled]".to_string()
+                    } else {
+                        format!("not recognized [{code}]")
+                    }
+                })?;
+            if give_up() {
+                return Err("cancelled [cancelled]".into());
+            }
+            if rec.text.trim().is_empty() {
+                return Err("nothing was heard [nothing]".into());
+            }
+            let asr_ms = t0.elapsed().as_millis() as u64;
+
+            let style_str = entry_clone["style"].as_str();
+            let was_polish_off = entry_clone["polished"].is_null()
+                && !entry_clone["fell_back"].as_bool().unwrap_or(false);
+            let app_for_polish = entry_clone["bundle"]
+                .as_str()
+                .or_else(|| entry_clone["app"].as_str());
+            let p = super::engine::polish_preview(
+                &runner,
+                &rec.text,
+                app_for_polish,
+                style_str,
+                was_polish_off,
+                Some(&id_clone),
+                Some(&give_up),
+            );
+            if give_up() {
+                return Err("cancelled [cancelled]".into());
+            }
+            Ok(json!({
+                "ok": true,
+                "raw": rec.text,
+                "polished": p.polished,
+                "text": p.text,
+                "asr_model": rec.model,
+                "model": p.model,
+                "fell_back": p.fell_back,
+                "reason": p.reason,
+                "asr_ms": asr_ms,
+                "polish_ms": p.ms,
+                "asr_chunks": rec.chunks,
+            }))
+        })
+        .await
+        .map_err(|e| format!("re-recognize task failed: {e}"))??;
+
+        Ok(res)
+    }
+}
+
+/// Apply an accepted re-recognize preview result to local history and (when signed in) Team Cloud.
+#[tauri::command]
+pub async fn dictation_rerecognize_apply(app: AppHandle, id: String, result: Value) -> R<Value> {
+    let raw = result["raw"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("re-recognize apply: empty raw text")?
+        .to_string();
+    let text = result["text"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&raw)
+        .to_string();
+    let polished = result["polished"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let asr_model = result["asr_model"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let polish_model = result["model"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let asr_chunks = result["asr_chunks"].as_u64();
+
+    let signed_in = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
+    let local_old = entries().into_iter().find(|e| e["id"] == json!(id));
+
+    if local_old.is_none() && !(signed_in && load_cloud_cache().contains_key(&id)) {
+        return Err(format!("no dictation {id} [not_found]"));
+    }
+
+    let mut updated_local: Option<Value> = None;
+    if let Some(old) = &local_old {
+        let updated = applied_rerecognize(old, &result);
+        let runner = app.state::<AppState>().runner();
+        let to_store = updated.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            run(&runner, &["restore"], Some(&json!({ "entries": [to_store] })))
+        })
+        .await
+        .map_err(|e| format!("restore task failed: {e}"))??;
+        updated_local = Some(updated);
+    }
+
+    let mut updated_cloud_asset: Option<Value> = None;
+    if signed_in {
+        let mut payload = json!({
+            "take_id": id,
+            "source_type": "dictation",
+            "raw_text": raw,
+            "polished_text": polished.as_deref().unwrap_or(""),
+            "clear_corrected": true,
+        });
+        if let Some(m) = &asr_model {
+            payload["asr_model"] = json!(m);
+        }
+        if let Some(pm) = &polish_model {
+            payload["polish_model"] = json!(pm);
+        }
+        if let Some(chunks) = asr_chunks {
+            payload["metadata"] = json!({ "asr_chunks": chunks });
+        }
+        match crate::team_cloud::finalize_voice_asset(payload).await {
+            Ok(res) => {
+                let mut cache = load_cloud_cache();
+                if res["asset"].is_object() {
+                    let asset = res["asset"].clone();
+                    cache.insert(id.clone(), asset.clone());
+                    save_cloud_cache(&cache);
+                    updated_cloud_asset = Some(asset);
+                } else if let Some(existing) = cache.get_mut(&id) {
+                    if let Some(obj) = existing.as_object_mut() {
+                        obj.insert("raw_text".into(), json!(raw));
+                        obj.insert("polished_text".into(), json!(polished.as_deref().unwrap_or("")));
+                        obj.remove("corrected_text");
+                        if let Some(m) = &asr_model {
+                            obj.insert("asr_model".into(), json!(m));
+                        }
+                        if let Some(pm) = &polish_model {
+                            obj.insert("polish_model".into(), json!(pm));
+                        }
+                        if let Some(chunks) = asr_chunks {
+                            let meta = obj.entry("metadata").or_insert_with(|| json!({}));
+                            if let Some(mo) = meta.as_object_mut() {
+                                mo.insert("asr_chunks".into(), json!(chunks));
+                            }
+                        }
+                    }
+                    updated_cloud_asset = Some(existing.clone());
+                    save_cloud_cache(&cache);
+                }
+            }
+            Err(e) => {
+                if local_old.is_none() {
+                    return Err(e.message);
+                }
+                crate::app_log::error(
+                    "dictation",
+                    &format!("rerecognize finalize_voice_asset failed for {id}: {e}"),
+                );
+                // Clear stale corrected_text in local cache so overlay_cloud_fields doesn't resurrect it.
+                let mut cache = load_cloud_cache();
+                if let Some(existing) = cache.get_mut(&id) {
+                    if let Some(obj) = existing.as_object_mut() {
+                        obj.remove("corrected_text");
+                    }
+                    save_cloud_cache(&cache);
+                }
+            }
+        }
+    }
+
+    let returned_entry = if let Some(mut loc) = updated_local {
+        if let Some(c) = &updated_cloud_asset {
+            overlay_cloud_fields(&mut loc, c);
+        } else if signed_in {
+            let cache = load_cloud_cache();
+            if let Some(c) = cache.get(&id) {
+                overlay_cloud_fields(&mut loc, c);
+            }
+        }
+        with_audio_path(loc)
+    } else if let Some(c) = updated_cloud_asset {
+        let mut single = std::collections::HashMap::new();
+        single.insert(id.clone(), c);
+        merge_local_and_cloud(Vec::new(), &single)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| json!({ "id": id, "raw": raw, "polished": polished, "text": text }))
+    } else {
+        json!({ "id": id, "raw": raw, "polished": polished, "text": text })
+    };
+
+    changed(&app);
+    Ok(json!({ "ok": true, "entry": returned_entry }))
 }
 
 /// The tray's Retry last dictation (and the Mac's menu-bar row): the recording heard again, the text onto the clipboard
@@ -760,6 +1238,29 @@ mod tests {
     }
 
     #[test]
+    fn history_shows_each_dictations_project_from_the_cloud() {
+        let cloud: std::collections::HashMap<String, Value> = [
+            ("a".to_string(), json!({"take_id": "a", "deleted_at": null, "project_id": "01GW", "project_name": "Gateway",
+                "project_memory_status": "filtered_non_work", "project_summary": ""})),
+            ("c".to_string(), json!({"take_id": "c", "deleted_at": null, "timestamp": "2026-11-16T12:00:00Z", "raw_text": "hi",
+                "project_id": "01GW", "project_name": "Gateway", "project_memory_status": "included", "project_summary": "Did X"})),
+        ]
+        .into_iter()
+        .collect();
+        let local = vec![ok("a", "2026-11-16T10:00:00Z", "one"), ok("b", "2026-11-16T11:00:00Z", "two")];
+        let out = merge_local_and_cloud(local, &cloud);
+        let row = |id: &str| out.iter().find(|e| e["id"] == json!(id)).unwrap().clone();
+        assert_eq!(row("a")["project_id"], json!("01GW"));
+        assert_eq!(row("a")["project_name"], json!("Gateway"));
+        assert_eq!(row("a")["project_memory_status"], json!("filtered_non_work"));
+        assert_eq!(row("c")["project_name"], json!("Gateway"));
+        assert_eq!(row("c")["project_summary"], json!("Did X"));
+        // a local take the cloud doesn't know (from before the upgrade, or not signed in) has no project: Unassigned
+        assert!(row("b")["project_id"].is_null());
+        assert!(row("b").get("project_name").is_none());
+    }
+
+    #[test]
     fn the_retry_row_says_when_and_how_long() {
         use chrono::TimeZone;
         let now = chrono::Local.with_ymd_and_hms(2026, 11, 16, 15, 0, 0).unwrap();
@@ -792,5 +1293,109 @@ mod tests {
     fn retention_defaults_to_30_days() {
         assert_eq!(retention_days(&json!({})), 30);
         assert_eq!(retention_days(&json!({"record": {"dictation": {"retention_days": 7}}})), 7);
+    }
+
+    #[test]
+    fn applied_rerecognize_preserves_metadata_and_clears_correction() {
+        let old = json!({
+            "id": "d-42",
+            "t": "2026-12-01T10:00:00+08:00",
+            "app": "Feishu",
+            "bundle": "Feishu.exe",
+            "duration": 18.5,
+            "raw": "old raw",
+            "polished": "Old polished.",
+            "text": "Old polished.",
+            "corrected": "User fixed",
+            "asr_model": "old-asr",
+            "model": "old-polish",
+            "fell_back": false,
+            "reason": null,
+            "insert": "pasted",
+            "audio": "audio/d-42.wav",
+            "audio_path": "C:\\blurt\\dictation\\audio\\d-42.wav",
+            "item": "BA-9",
+            "item_uid": "01UID",
+            "style": "structured"
+        });
+        let preview = json!({
+            "raw": "new raw transcript",
+            "polished": "New polished transcript.",
+            "text": "New polished transcript.",
+            "asr_model": "qwen3-asr-flash",
+            "model": "deepseek-v4-flash",
+            "fell_back": false,
+            "reason": null,
+            "asr_ms": 820,
+            "polish_ms": 430,
+            "asr_chunks": 2
+        });
+        let updated = applied_rerecognize(&old, &preview);
+        assert_eq!(updated["id"], json!("d-42"));
+        assert_eq!(updated["t"], json!("2026-12-01T10:00:00+08:00"));
+        assert_eq!(updated["app"], json!("Feishu"));
+        assert_eq!(updated["bundle"], json!("Feishu.exe"));
+        assert_eq!(updated["duration"], json!(18.5));
+        assert_eq!(updated["insert"], json!("pasted")); // preserved, never forced to copied
+        assert_eq!(updated["audio"], json!("audio/d-42.wav"));
+        assert_eq!(updated["item"], json!("BA-9"));
+        assert_eq!(updated["item_uid"], json!("01UID"));
+        assert_eq!(updated["style"], json!("structured"));
+        assert!(updated.get("corrected").is_none());
+        assert!(updated.get("audio_path").is_none());
+        assert_eq!(updated["raw"], json!("new raw transcript"));
+        assert_eq!(updated["polished"], json!("New polished transcript."));
+        assert_eq!(updated["text"], json!("New polished transcript."));
+        assert_eq!(updated["asr_model"], json!("qwen3-asr-flash"));
+        assert_eq!(updated["model"], json!("deepseek-v4-flash"));
+        assert_eq!(updated["asr_ms"], json!(820));
+        assert_eq!(updated["polish_ms"], json!(430));
+        assert_eq!(updated["asr_chunks"], json!(2));
+    }
+
+    #[test]
+    fn cancellation_registry_and_temp_audio_guard_work() {
+        let jid = "test-job-cancel-1";
+        assert!(!is_cancelled(jid));
+        mark_cancelled(jid);
+        assert!(is_cancelled(jid));
+        {
+            let _cleanup = JobCleanup(jid.to_string());
+            assert!(is_cancelled(jid));
+        }
+        assert!(!is_cancelled(jid));
+
+        let tmp = std::env::temp_dir().join(format!("yapper-temp-guard-{}.wav", std::process::id()));
+        std::fs::write(&tmp, b"RIFF").unwrap();
+        assert!(tmp.is_file());
+        {
+            let _guard = TempAudioGuard(Some(tmp.clone()));
+            assert!(tmp.is_file());
+        }
+        assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn cloud_only_entry_carries_models_and_asr_chunks() {
+        let mut cloud = std::collections::HashMap::new();
+        cloud.insert(
+            "d-cloud".to_string(),
+            json!({
+                "take_id": "d-cloud",
+                "timestamp": "2026-12-05T10:00:00Z",
+                "raw_text": "hello cloud",
+                "polished_text": "Hello, cloud.",
+                "asr_model": "qwen3-asr-flash",
+                "polish_model": "deepseek-chat",
+                "audio_path": "oss://bucket/d-cloud.wav",
+                "metadata": { "asr_chunks": 3 }
+            }),
+        );
+        let merged = merge_local_and_cloud(Vec::new(), &cloud);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0]["asr_model"], json!("qwen3-asr-flash"));
+        assert_eq!(merged[0]["model"], json!("deepseek-chat"));
+        assert_eq!(merged[0]["asr_chunks"], json!(3));
+        assert_eq!(merged[0]["cloud_has_audio"], json!(true));
     }
 }

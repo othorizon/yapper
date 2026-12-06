@@ -2474,6 +2474,158 @@ tr.conflict td:first-child {
   background: color-mix(in srgb, var(--err) 18%, var(--raise));
 }
 
+/* Re-recognize (Transcribe Again) modal */
+.overlay:has(> .dict-rerec) {
+  align-items: center;
+  padding-top: 0;
+}
+[data-theme='dark'] .overlay:has(> .dict-rerec) {
+  background: rgba(0, 0, 0, 0.5);
+}
+.sheet.dict-rerec {
+  width: min(560px, calc(100vw - 48px));
+  max-height: min(82vh, 680px);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.dict-rerec-head {
+  padding: 20px 24px 12px;
+  flex: none;
+}
+.dict-rerec-head h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+.dict-rerec-body {
+  padding: 4px 24px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+}
+.dict-rerec-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dict-rerec-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--mute);
+}
+.dict-rerec-box {
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  font-size: 14px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow-y: auto;
+  user-select: text;
+}
+.dict-rerec-diff-text {
+  font-size: 14px;
+  line-height: 1.55;
+  text-wrap: wrap;
+}
+.dict-rerec-status,
+.dict-rerec-same,
+.dict-rerec-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  font-size: 13px;
+}
+.dict-rerec-status {
+  background: var(--panel-2);
+  color: var(--ink-2);
+}
+.dict-rerec-same {
+  background: color-mix(in srgb, var(--ok) 10%, var(--panel-2));
+  color: var(--ink);
+}
+.dict-rerec-same svg {
+  color: var(--ok);
+  flex: none;
+}
+.dict-rerec-error {
+  background: color-mix(in srgb, var(--err) 10%, var(--panel-2));
+  color: var(--err);
+}
+.dict-rerec-error svg {
+  flex: none;
+}
+.dict-rerec-details {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  font-size: 12.5px;
+}
+.dict-rerec-details summary {
+  cursor: pointer;
+  color: var(--mute);
+  user-select: none;
+  font-weight: 500;
+}
+.dict-rerec-details summary:hover {
+  color: var(--ink);
+}
+.dict-rerec-grid {
+  display: grid;
+  grid-template-columns: max-content 1fr 1fr;
+  gap: 8px 14px;
+  margin-top: 10px;
+  align-items: start;
+}
+.dict-rerec-gh {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--mute);
+}
+.dict-rerec-gk {
+  color: var(--mute);
+  white-space: nowrap;
+}
+.dict-rerec-gv {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.dict-rerec-raw {
+  white-space: pre-wrap;
+  max-height: 96px;
+  overflow-y: auto;
+}
+.dict-rerec-apply-err {
+  margin: 0;
+}
+.dict-rerec-foot {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 24px;
+  background: var(--panel-2);
+  border-top: 1px solid var(--line);
+  flex: none;
+}
+.app .dict-rerec-foot button {
+  min-height: 32px;
+  padding: 0 14px;
+  gap: 6px;
+}
+
 /* a slow pulse (a working bar: dictation's row) */
 @keyframes breathe {
   to {
@@ -2876,6 +3028,39 @@ tr.conflict td:first-child {
   font-weight: 500;
   font-size: 13px;
 }
+.team-visibility {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.team-visibility-head {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted, #666);
+}
+.team-visibility-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+.team-visibility-row > span {
+  display: flex;
+  flex-direction: column;
+}
+.team-visibility-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.14));
+}
+.team-visibility-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
 .team-share-meta,
 .team-muted {
   font-size: 12px;
@@ -2920,15 +3105,4 @@ tr.conflict td:first-child {
   justify-content: space-between;
   padding: 5px 14px;
   font-size: 13px;
-}
-.dict-team-box {
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--surface-2, rgba(127, 127, 127, 0.08));
-}
-.dict-team-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
 }

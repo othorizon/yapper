@@ -18,8 +18,8 @@ static void check(OSStatus status, NSString *operation) {
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc != 5) {
-            fprintf(stderr, "usage: signer <keychain-path> <target-path> <identifier> <cert-sha1>\n");
+        if (argc != 5 && argc != 6) {
+            fprintf(stderr, "usage: signer <keychain-path> <target-path> <identifier> <cert-sha1> [entitlements-plist]\n");
             return 2;
         }
         SecKeychainRef keychain = NULL;
@@ -43,12 +43,16 @@ int main(int argc, const char *argv[]) {
             (__bridge id)kSecCodeSignerRequireTimestamp: @NO,
         } mutableCopy];
 
-        if (![targetPath.lowercaseString hasSuffix:@".dmg"]) {
-            NSData *entitlements = [NSPropertyListSerialization
-                dataWithPropertyList:@{@"com.apple.security.device.audio-input": @YES}
-                              format:NSPropertyListXMLFormat_v1_0
-                             options:0
-                               error:NULL];
+        // Entitlements only when given (the app): Sparkle's nested code and the DMG are signed without any.
+        if (argc == 6) {
+            NSError *readError = nil;
+            NSData *entitlements = [NSData dataWithContentsOfFile:@(argv[5]) options:0 error:&readError];
+            if (!entitlements ||
+                ![[NSPropertyListSerialization propertyListWithData:entitlements options:0 format:NULL error:&readError]
+                    isKindOfClass:[NSDictionary class]]) {
+                NSLog(@"Reading entitlements %s: %@", argv[5], readError);
+                return 1;
+            }
             uint32_t header[] = {htonl(0xfade7171), htonl((uint32_t)entitlements.length + 8)};
             NSMutableData *blob = [NSMutableData dataWithBytes:header length:sizeof(header)];
             [blob appendData:entitlements];

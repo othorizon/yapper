@@ -18,9 +18,9 @@ pub mod voice_rules;
 pub mod words;
 
 pub mod cloud;
+pub mod cloud_chunker;
 pub mod commands;
 pub mod history;
-pub mod memory_prefs;
 #[cfg(dict)]
 pub mod engine;
 #[cfg(windows)]

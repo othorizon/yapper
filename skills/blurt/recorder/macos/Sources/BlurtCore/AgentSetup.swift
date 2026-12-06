@@ -1,6 +1,6 @@
 // Agent-assisted model setup (docs/design/agent-setup.md): the user's own coding agent (Claude Code, Codex, Kimi, Gemini
 // CLI…) sets up Blurt's speech, polish, translate and screen-text models through `scripts/setup.py`, which talks to
-// the running app over a local control socket. The app keeps every key: it tests it, stores it in the login Keychain
+// the running app over a local control socket. The app keeps every key: it tests it, stores it in an owner-only file (SecretFile)
 // and never sends one back. This file is the part without side effects:
 //
 //   AgentSetup          where the socket is, the protocol's limits, the setup session's project id
@@ -256,7 +256,7 @@ public enum AgentSetupChoice: Equatable {
     /// <service>:<model> (a curated model, or with `custom` any model — tested on the job before it is saved). For
     /// dictation: auto or a DictationChoice id (apple-speech, qwen3-asr-0.6b-mlx, fun-asr-nano-mlx, qwen3-asr-1.7b-mlx,
     /// cloud-polish, qwen3-asr-flash, volcengine-seedasr). `needsTest`: a custom model, saved only when the job's own
-    /// test passes. Only connected services (a key in the Keychain): never one the agent made up.
+    /// test passes. Only connected services (a key saved): never one the agent made up.
     public static func parse(job: String, option: String, custom: Bool, connected: [CloudService],
                              list: CuratedList) -> Result<(choice: AgentSetupChoice, needsTest: Bool), AgentSetupError> {
         let opt = option.trimmingCharacters(in: .whitespaces)

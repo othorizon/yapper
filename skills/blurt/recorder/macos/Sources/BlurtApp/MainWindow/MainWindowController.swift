@@ -830,6 +830,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         !it.readOnly && MainActor.assumeIsolated { TeamSyncStore.shared.canEdit(item: it.uid) }
     }
 
+    /// Items this user may move: their own, or any in a project they own (other writers only edit).
+    func movable(_ it: ItemRow) -> Bool {
+        !it.readOnly && MainActor.assumeIsolated { TeamSyncStore.shared.canMove(item: it.uid, inProject: it.projectID) }
+    }
+
     /// Items that can be handed off / copied to an agent (includes read-only shared cloud items once synced).
     func copyable(_ it: ItemRow) -> Bool {
         !it.discarded && !it.legacy && !it.unreadable
@@ -847,7 +852,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             tip: why ?? TP("main.selection.hand_off.tip", n),
             enabled: why == nil && hasCopyable)
         let move = SelectionPlan.Action(id: "move", title: T("main.selection.move"), tip: TP("main.selection.move.tip", n),
-                                        enabled: writable)
+                                        enabled: Scripts.canWrite && items.contains(where: movable))
         let states = writable ? StateMenu.actions(for: writableItems, canHandOff: false) : []
         let way = why != nil && states.contains("restore") && writableItems.allSatisfy(\.discarded) ? "restore" : nil
         let state = way ?? states.first { $0 != "discard" }
@@ -1279,7 +1284,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// writes, after anything still being written.
     func move(uids: [String], to project: String) {
         guard project == "inbox" || ProjectStore.shared.project(id: project)?.canEdit == true else { NSSound.beep(); return }
-        guard model.items(uids: uids).contains(where: { $0.projectID != project && editable($0) }) else { return }
+        guard model.items(uids: uids).contains(where: { $0.projectID != project && movable($0) }) else { return }
         move(uids: uids, to: project, toast: true)
     }
 
@@ -1289,7 +1294,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         register(moveUndoName(project), step) { c, s in c.undoMove(uids: uids, to: project, s) }
         writes.run { [weak self] in
             guard let self = self else { return }
-            let items = self.model.items(uids: uids).filter { $0.projectID != project && self.editable($0) }
+            let items = self.model.items(uids: uids).filter { $0.projectID != project && self.movable($0) }
             guard !items.isEmpty else { return self.drop(step) }
             step.value = items.map { (uid: $0.uid, project: $0.projectID) }
             switch await Scripts.awaiting({ Scripts.move(items.map(\.uid), to: project, done: $0) }) {
@@ -1754,7 +1759,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         } ?? false
         if bar || one { _ = add(m, T("team.share.menu"), #selector(mShareItem), "person.badge.plus") }
         if bar || hasFailed { _ = add(m, T("team.sync.retry"), #selector(mRetrySync), "arrow.clockwise.icloud") }
-        if !inSelection { m.addItem(submenu(T("main.menu.move_to"), "folder", moveMenu())) }
+        if !inSelection, items.map({ $0.contains(where: movable) }) ?? true { m.addItem(submenu(T("main.menu.move_to"), "folder", moveMenu())) }
         m.addItem(submenu(T("main.menu.kind"), "tag", kindMenu(items ?? [])))
         if bar || one { _ = add(m, T("main.menu.rename"), #selector(mRename), "pencil", key: "e", mods: []) }
         _ = add(m, T("main.menu.enrich"), #selector(mEnrich), "text.badge.plus")
@@ -1816,7 +1821,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     /// `anchor`: hang the popover from that view (the selection summary's button) instead of the selected rows.
     func pickProject(from anchor: NSView?) {
-        let items = list.selectedItems.filter { editable($0) }
+        let items = list.selectedItems.filter { movable($0) }
         guard !items.isEmpty, Scripts.canWrite else { NSSound.beep(); return }
         let here = Set(items.map(\.projectID))
         let uids = items.map(\.uid)

@@ -335,27 +335,20 @@ pub fn payload_with_meta(
     Some(v)
 }
 
-/// Attaches client privacy gating metadata (`team_eligible`, `team_exclude_reason`, `app_name`, `app_bundle`)
-/// to a Team Cloud polish payload so `polish_cloud.py` forwards them as `X-Blurt-*` headers.
-pub fn attach_privacy_meta(
-    v: &mut Value,
-    app_name: &str,
-    app_bundle: &str,
-    team_eligible: bool,
-    exclude_reason: Option<&str>,
-) {
+/// Attaches the take's front app (`app_name`, `app_bundle`) and server project (`project_id`, None = Unassigned) to a
+/// Team Cloud polish payload so `polish_cloud.py` forwards them as `X-Blurt-App-*` / `X-Blurt-Project-Id` headers.
+pub fn attach_app_meta(v: &mut Value, app_name: &str, app_bundle: &str, project_id: Option<&str>) {
     if v["provider"] != json!("team") {
         return;
-    }
-    v["team_eligible"] = json!(team_eligible);
-    if let Some(r) = exclude_reason.map(str::trim).filter(|s| !s.is_empty()) {
-        v["team_exclude_reason"] = json!(r);
     }
     if !app_name.trim().is_empty() {
         v["app_name"] = json!(app_name.trim());
     }
     if !app_bundle.trim().is_empty() {
         v["app_bundle"] = json!(app_bundle.trim());
+    }
+    if let Some(pid) = project_id.map(str::trim).filter(|p| !p.is_empty()) {
+        v["project_id"] = json!(pid);
     }
 }
 
@@ -367,10 +360,11 @@ pub fn speech_env() -> Vec<(&'static str, String)> {
     if let Some((server_url, token, defaults, _)) = crate::team_auth::current_credentials() {
         let asr_model = team_model_for("asr", &defaults);
         return vec![
-            ("BLURT_TEAM_SERVER_URL", server_url.clone()),
+            ("YAPPER_TEAM_SERVER_URL", server_url.clone()),
+            ("YAPPER_TEAM_TOKEN", token.clone()),
+            ("BLURT_TEAM_SERVER_URL", server_url),
             ("BLURT_TEAM_TOKEN", token.clone()),
             ("DASHSCOPE_API_KEY", token),
-            ("DASHSCOPE_BASE_URL", format!("{server_url}/api/v1/proxy/asr")),
             ("DASHSCOPE_ASR_MODEL", asr_model.clone()),
             ("BLURT_AVAILABLE_ASR", asr_model),
         ];

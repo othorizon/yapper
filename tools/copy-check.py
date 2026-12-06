@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 FILES = ["*.strings", "*.stringsdict", "*/locales/*.json", "web/packages/i18n/src/common/*.json", "*strings.xml", "*.xcstrings", "README*.md", "site/*.html"]
 # words that never belong in Yapper's UI (docs/design/copy.md); matched in added lines only. On the phones 这台 Mac names the Mac
@@ -54,18 +55,43 @@ def _merge_base(base: str) -> str:
     return res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else base
 
 
-def main() -> None:
-    BASE = sys.argv[1] if len(sys.argv) > 1 else _default_base()
-    COMPARE = _merge_base(BASE)
-    diff = subprocess.run(["git", "diff", "-U0", COMPARE, "--", *FILES], capture_output=True, text=True, check=True).stdout
-    current, bad, shown = None, [], 0
+def _git_paths(*args: str) -> list[str]:
+    output = subprocess.check_output(["git", *args])
+    return [os.fsdecode(path) for path in output.split(b"\0") if path]
+
+
+def _copy_lines(compare: str):
+    diff = subprocess.run(["git", "diff", "-U0", compare, "--", *FILES], capture_output=True, text=True, check=True).stdout
+    current = None
     for line in diff.splitlines():
         if line.startswith("+++ "):
             current = line[6:]
+        elif current and line.startswith("+") and not line.startswith("+++"):
+            yield current, line[1:]
+
+    for name in _git_paths("ls-files", "--others", "--exclude-standard", "-z", "--", *FILES):
+        print(f"Untracked copy file: {name}")
+        path = Path(name)
+        if path.is_symlink() or not path.is_file():
             continue
-        if not line.startswith("+") or line.startswith("+++"):
+        try:
+            content = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            print("  Review this file separately (non-UTF-8 content).")
             continue
-        text = line[1:].strip()
+        if "\0" in content:
+            print("  Review this file separately (binary content).")
+            continue
+        for line in content.splitlines():
+            yield name, line
+
+
+def main() -> None:
+    BASE = sys.argv[1] if len(sys.argv) > 1 else _default_base()
+    COMPARE = _merge_base(BASE)
+    bad, shown = [], 0
+    for current, line in _copy_lines(COMPARE):
+        text = line.strip()
         if not text or text.startswith(("//", "/*", "<!--", "#")):
             continue
         if current and current.endswith("strings.xml") and "<string" not in text:
@@ -77,14 +103,11 @@ def main() -> None:
             bad.append(f"{current}: {text}  ← {', '.join(hits)}")
 
     print(f"\n{shown} added or changed lines against {BASE}. Read each one (docs/design/copy.md).")
-    admin_changed = [
-        p for p in subprocess.run(
-            ["git", "diff", "--name-only", COMPARE, "--", "web/apps/admin/src/"],
-            capture_output=True, text=True, check=True,
-        ).stdout.splitlines() if p
-    ]
+    admin_paths = ["web/apps/admin/src/", ":(exclude)web/apps/admin/src/locales/*.json"]
+    admin_changed = set(_git_paths("diff", "--name-only", "--diff-filter=d", "-z", COMPARE, "--", *admin_paths))
+    admin_changed.update(_git_paths("ls-files", "--others", "--exclude-standard", "-z", "--", *admin_paths))
     if admin_changed:
-        print("Note: Team Web Portal files also changed (" + ", ".join(admin_changed) + "); include their user-facing strings in copy-judge review.")
+        print("Note: Team Web Portal files also changed (" + ", ".join(sorted(admin_changed)) + "); review any inline user-facing strings in both languages.")
     if bad:
         print("\nBanned words:\n" + "\n".join(bad))
         sys.exit(1)

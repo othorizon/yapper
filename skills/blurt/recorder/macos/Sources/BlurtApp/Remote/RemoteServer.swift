@@ -206,7 +206,7 @@ final class RemoteServer {
     private var pairingTimer: DispatchSourceTimer?
     private var showingPairing = false
     private var observers: [NSObjectProtocol] = []
-    /// test builds never touch the login Keychain: a file in their own BLURT_HOME
+    /// test builds never touch the secret files: a file in their own BLURT_HOME
     private var testKeysFile: URL { folder.appendingPathComponent("test-keys.json") }
     private var testKeys: [String: Data] {
         get { (try? Data(contentsOf: testKeysFile)).flatMap { try? JSONDecoder().decode([String: Data].self, from: $0) } ?? [:] }
@@ -346,26 +346,15 @@ final class RemoteServer {
     }
     #endif
 
-    private func keychainQuery(_ id: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: Self.serviceKeychain, kSecAttrAccount as String: id]
-    }
-
+    // a paired phone's key: an owner-only file (SecretFile; moved there from the login Keychain), account = the device id
     private func storedKey(_ id: String) -> Data? {
         if Self.testing { return testKeys[id] }
-        var q = keychainQuery(id)
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var out: AnyObject?
-        return SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess ? out as? Data : nil
+        return SecretFile.shared.read(service: Self.serviceKeychain, account: id)
     }
 
     private func store(_ key: Data, for id: String) {
         if Self.testing { testKeys[id] = key; return }
-        var q = keychainQuery(id)
-        q[kSecValueData as String] = key
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        q[kSecAttrLabel as String] = Self.serviceKeychain
-        SecItemAdd(q as CFDictionary, nil)
+        SecretFile.shared.write(key, service: Self.serviceKeychain, account: id)
     }
 
     /// What this Mac calls a device: the owner's name for it, else the name its hello gave. Only ever shown here: what goes to other
@@ -398,7 +387,7 @@ final class RemoteServer {
 
     func remove(_ id: String) {
         queue.async {
-            if Self.testing { self.testKeys[id] = nil } else { SecItemDelete(self.keychainQuery(id) as CFDictionary) }
+            if Self.testing { self.testKeys[id] = nil } else { SecretFile.shared.delete(service: Self.serviceKeychain, account: id) }
             self.save(self.devices().filter { $0.id != id })
             guard self.session?.id == id else { return self.updateListening() }
             // the phone hears it first, or it would only see the connection go and keep trying

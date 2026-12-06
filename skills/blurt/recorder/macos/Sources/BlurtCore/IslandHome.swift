@@ -37,8 +37,8 @@ public enum IslandHome {
 
     /// `jobs` / `cards` / `review`: the jobs at work, the cards hanging and the items in the Inbox, as counted.
     public static func rows(off: Set<Capability> = Capability.off, jobs: Int, cards: Int, review: Int) -> Rows {
-        let recording = !off.contains(.recording), hasCards = !off.contains(.cards)
-        var r = Rows(projectChip: recording,
+        let recording = !off.contains(.recording), hasCards = !off.contains(.cards), projects = recording || !off.contains(.dictation)
+        var r = Rows(projectChip: projects,
                      buttons: (recording ? [.record] : []) + (hasCards ? [.snap, .voice] : []),
                      jobs: recording ? max(0, jobs) : 0,
                      cards: hasCards ? max(0, cards) : 0,
@@ -48,14 +48,14 @@ public enum IslandHome {
         if r.isIdle {
             // the keys of what is on; the record key is said only when there is no snap or voice key to say first
             // (with everything on the line is as it always was: snap · voice · switch project)
-            r.hints = (hasCards ? [.snap, .voice] : []) + (recording ? (hasCards ? [] : [.record]) + [.project] : [])
+            r.hints = (hasCards ? [.snap, .voice] : []) + (recording && !hasCards ? [.record] : []) + (projects ? [.project] : [])
         }
         return r
     }
 
     /// The island opens (the pointer resting on it, a click, a command) only while its home has something on it.
     public static func opens(off: Set<Capability> = Capability.off) -> Bool {
-        !off.contains(.recording) || !off.contains(.cards)
+        !off.contains(.recording) || !off.contains(.cards) || !off.contains(.dictation)
     }
 
     /// The drawer a drag opens: `hang` — the row that hangs another app's files, pictures or text as cards (and the

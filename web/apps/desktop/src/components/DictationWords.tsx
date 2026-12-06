@@ -1,5 +1,5 @@
 // The Dictation page's Words tab (词库) — the Mac's MainWindow/DictationWords.swift: the one place the custom words are
-// managed ($BLURT_HOME/dictation/vocabulary.json through dictation/words.rs). The list column: one field that finds as
+// managed for the signed-in member. The list column: one field that finds as
 // you type and adds on Enter (pasting "a, b, c" adds three; a word already there is said under it), what the words are
 // for in one line under it, then the words learned once and waiting for the user (待确认) as plain rows whose Add and ×
 // show on the chosen row and on hover, the user's own words as chips that wrap, their projects' words one chip per
@@ -38,15 +38,21 @@ export function DictationWords({ header, onToast, onCount, teamManaged }: { head
   const undoTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const fieldRef = useRef<HTMLInputElement>(null);
 
-  const reload = useCallback(() => api.dictationWords().then((r) => setTerms(r.terms ?? []), (e) => onToast(String(e))), []);
+  const requestId = useRef(0);
+  const reload = useCallback(async () => {
+    const id = ++requestId.current;
+    try {
+      const result = await api.dictationWords();
+      if (requestId.current === id) setTerms(result.terms);
+    } catch (e) {
+      if (requestId.current === id) onToast(String(e));
+    }
+  }, [onToast]);
   useEffect(() => {
     reload();
     api.projects().then((p) => setProjects(p.projects ?? []), () => {});
-    if (teamManaged) {
-      api.dictationWordsSync().then((r) => { if (r.terms) setTerms(r.terms); }, () => {});
-    }
     const off = listen('dictation://words-changed', () => reload());
-    return () => off();
+    return () => { requestId.current++; off(); };
   }, [teamManaged]);
 
   const all = terms ?? [];
@@ -120,22 +126,24 @@ export function DictationWords({ header, onToast, onCount, teamManaged }: { head
   };
   const edit = async (op: Parameters<typeof api.dictationWordsEdit>[0], term: string, to?: string) => {
     try {
-      await api.dictationWordsEdit(op, term, to);
+      const result = await api.dictationWordsEdit(op, term, to);
+      return result.changed !== false;
     } catch (e) {
       onToast(String(e));
+      return false;
     }
   };
 
   const add = async () => {
     if (!addable.length) return;
-    await edit('add', addable.join(', '));
+    if (!await edit('add', addable.join(', '))) return;
     setField('');
     await reload();
     setSelected(addable[addable.length - 1]);
   };
   const remove = async (ts: VocabTerm[]) => {
     if (!ts.length) return;
-    for (const x of ts) await edit('remove', x.term);
+    for (const x of ts) if (!await edit('remove', x.term)) return;
     if (ts.some((x) => x.term === selected)) setSelected(null);
     await reload();
     const names = ts.map((x) => x.term).join(sep);
@@ -147,7 +155,7 @@ export function DictationWords({ header, onToast, onCount, teamManaged }: { head
   /** Add / Ignore a word waiting for review: the next one is chosen (the review goes on), else the word added. */
   const decide = async (x: VocabTerm, accept: boolean) => {
     const next = suggestions.find((s) => s.term !== x.term)?.term ?? null;
-    await edit(accept ? 'accept' : 'reject', x.term);
+    if (!await edit(accept ? 'accept' : 'reject', x.term)) return;
     await reload();
     setSelected(next ?? (accept ? x.term : null));
     offerUndo(t(accept ? 'dictation_words.accepted' : 'dictation_words.ignored', { w: x.term }), async () => {
@@ -165,12 +173,13 @@ export function DictationWords({ header, onToast, onCount, teamManaged }: { head
     if (!r) return;
     const n = r.text.trim();
     if (!n || n === r.term) return;
+    const oldSource = terms?.find((word) => word.term === r.term)?.source;
     const res = await api.dictationWordsEdit('rename', r.term, n).catch((e) => (onToast(String(e)), null));
     if (!res || res.changed === false) return;
     await reload();
     setSelected(n);
     offerUndo(t('dictation_words.renamed', { w: n }), async () => {
-      await edit('rename', n, r.term);
+      await api.dictationWordsEdit('rename', n, r.term, oldSource);
       setSelected(r.term);
     });
   };

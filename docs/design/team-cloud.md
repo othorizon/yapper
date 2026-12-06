@@ -11,7 +11,7 @@ Architecture and contracts for **Yapper** (the pure cloud-managed team edition: 
 - **URL Schemes**: `yapper://`, `yapper-app://`
 - **Spotlight Domain**: `dev.easyagentteam.yapper.items`
 - **Local Runtime & Data Directories**: `~/.yapper/`, `~/Yapper/`, `~/Downloads/Yapper/`, `~/Library/Caches/dev.easyagentteam.yapper/hotkeys`
-- **Keychain Services**: `Yapper Team Auth`, `Yapper Cloud Polish`, `Yapper Cloud Speech`, `Yapper Cloud Storage`, `Yapper iPhone Remote`, `Yapper Remote Viewer`
+- **Secrets (macOS)**: owner-only files in `~/Library/Application Support/dev.easyagentteam.yapper/secrets/` (0700 folder, 0600 files), one per former Keychain item, named after its service and account: `Yapper Team Auth`, `Yapper Cloud Polish`, `Yapper Cloud Speech`, `Yapper Cloud Storage`, `Yapper iPhone Remote`, `Yapper Remote Viewer`. Each item moves out of the login Keychain on its first read (desktop-app.md §3, Secrets; updates.md). Windows keeps Credential Manager; iOS keeps its Keychain.
 - **Coexistence**: `Yapper.app` coexists cleanly alongside open-source `Blurt.app` (`dev.blurt.recorder`, `~/.blurt/`) and `Blurt Dev.app` (`dev.blurt.recorder.dev`, `~/.blurt-dev/`) with zero config, Keychain, Spotlight, or data collision.
 
 ## 1. Goals & Product Boundaries
@@ -30,9 +30,9 @@ EAT Portal uses Casdoor with a single registered `redirectUri` (`https://<domain
 1. **Portal / Web Login**: Browser opens `GET /auth/login`. Server creates an ephemeral `state`, `nonce`, and upstream PKCE S256 `verifier` stored in a short-lived HttpOnly cookie-bound auth session, then redirects (`302`) to Casdoor's authorization endpoint (`scope=openid profile email`, `redirect_uri={PUBLIC_BASE_URL}/auth/callback`).
 2. **Desktop Login**: Desktop client binds a loopback listener on `http://127.0.0.1:<port>/callback`, generates client PKCE (`desktop_verifier`, `desktop_challenge`) and `desktop_state`, and opens system browser to `GET /auth/login?desktop_callback=http://127.0.0.1:<port>/callback&desktop_challenge=<S256>&desktop_state=<opaque>`. Server validates loopback host strictly (`127.0.0.1` or `localhost`) and follows the same single Casdoor callback.
 3. **Callback (`GET /auth/callback`)**: Server verifies `state`, exchanges code with `client_secret` + upstream PKCE verifier, validates ID Token signature, `iss`, `aud`, `exp`, and `nonce`, and upserts the local user by **`(oidc_issuer, oidc_sub)`**.
-   - Web sessions receive an HttpOnly SameSite=Lax session cookie.
+   - Web sessions use an HttpOnly, SameSite=Lax cookie (Secure on HTTPS). PostgreSQL stores its hash and expiry. The browser session uses the configured refresh lifetime (30 days by default). An authenticated portal request in the second half of that lifetime renews the cookie and its database expiry. Each request checks the current account status and role. Logout revokes the session. Desktop bearer tokens keep their short access lifetime.
    - Desktop logins receive a 60-second single-use `desktop_code` bound to `desktop_challenge`, redirected to `http://127.0.0.1:<port>/callback?code=...&state=...`.
-4. **Desktop Exchange (`POST /api/v1/auth/desktop/exchange`)**: Client presents `{code, code_verifier}` and receives a 15-minute JWT `access_token` plus a 30-day rotating `refresh_token` stored in the OS Keychain / Credential Manager.
+4. **Desktop Exchange (`POST /api/v1/auth/desktop/exchange`)**: Client presents `{code, code_verifier}` and receives a 15-minute JWT `access_token` plus a 30-day rotating `refresh_token`, stored in an owner-only file on macOS (`Yapper Team Auth`, see Secrets above) and in Credential Manager on Windows.
 5. **Dev / Emergency Login**: `POST /api/v1/auth/dev-login` returns `404` unless `DEV_LOCAL_AUTH_ENABLED=true`.
 6. **Admin Assignment**: Users matching `INITIAL_ADMIN_EMAILS` or `INITIAL_ADMIN_SUBS` are promoted to `admin` on sign-in; admins can promote/demote other members in the Admin Portal.
 
@@ -50,18 +50,20 @@ The server exclusively stores the DashScope API key (AES-256-GCM encrypted in `p
 - `GET /api/v1/bootstrap` delivers the active catalog, defaults, user quotas, OSS direct-upload policy, and `/mcp` URL. Clients bind these defaults automatically.
 - Both desktop clients use the team route for polish, structured dictation and translation, including retries from dictation history. The setup endpoint reports the assigned models and returns no personal provider or model download actions.
 - Automatic recording organization and manual retry use the same team job. The desktop sends speech, sampled frames and attached cards. A full-video attachment refers to a video already archived by the user. The local session remembers the job so retries can resume polling.
-- Proxy routes:
+- Proxy & ASR routes:
   - `POST /api/v1/proxy/chat/completions` (OpenAI-compatible JSON & SSE; injects `enable_thinking: false` for DashScope low-latency polish/translate; enforces quota pre-check and atomic ledger deduction).
-  - `POST /api/v1/proxy/asr/chat/completions` & `POST /api/v1/proxy/asr/native` (compatible with `skills/blurt/scripts/transcribe.py` `DashScope` backend).
+  - `POST /api/v1/asr/transcribe` (`multipart/form-data` with raw binary 16 kHz mono 16-bit PCM WAV `audio` plus structured fields `model`, `language`, `stage` (`chunk` | `final`), `take_id`, `source_type`, `app_name`, `app_bundle`, `project_id`, `context_before`, `context_prior`, `context_hint`, `prompt`, `use_cloud_vocab`). The server owns upstream DashScope protocol adaptation (`qwen3-asr-flash` compatible chat/completions vs. `qwen-audio-3.1-asr-flash` native multimodal generation), cloud vocabulary injection, and server-side echo / context-dump retry, returning `{"ok": true, "text", "model", "duration_ms", "asr_seconds", "retried", "echo", "context_dump"}`. Legacy `/api/v1/proxy/asr/*` routes are retired for updated clients.
 - Default per-user caps: `DEFAULT_TOKEN_LIMIT = 50,000,000` tokens, `DEFAULT_ASR_SECONDS_LIMIT = 360,000` seconds (100 hours). Exceeding quota returns HTTP `402` (`quota_exceeded`).
 
 ## 4. Enterprise Voice Asset Pipeline (`voice_assets`)
 
-- Clients attach `X-Blurt-Take-Id`, `X-Blurt-Source-Type` (`dictation` | `voice_memo` | `recording`), and `X-Blurt-Stage` (`window` | `final`) to ASR and polish requests.
-- Server returns ASR/polish results immediately without blocking on storage I/O. An async worker pool archives raw WAV bytes to OSS at `users/{user_id}/asr-audio/{YYYY}/{MM}/{DD}/{take_id}.wav` and upserts `voice_assets` by `take_id`.
-- Clients call `POST /api/v1/assets/voice/finalize` on take completion (for multi-chunk stitching and context metadata) or manual user correction (`corrected_text`).
-- Archival is mandatory and independent of client local disk cleanup settings.
-- Downstream Hindsight memory ingestion (personal vs. team banks, dictation privacy switch & per-app exclusion list, cloud dictation history sync/delete, two-tier auto-vocabulary, daily team reports, and memory MCP tools) is specified in [hindsight-memory.md](hindsight-memory.md).
+- Clients attach `take_id`, `source_type` (`dictation` | `voice_memo` | `recording`), `stage` (`chunk` | `final`), `app_name`, `app_bundle`, and `project_id` on `POST /api/v1/asr/transcribe` (and `X-Blurt-Take-Id`, `X-Blurt-Source-Type`, `X-Blurt-Stage` on polish requests).
+- Server returns ASR/polish results immediately without blocking on storage I/O. For single-shot `stage=final` requests, an async worker pool archives raw WAV bytes to OSS at `users/{user_id}/asr-audio/{YYYY}/{MM}/{DD}/{take_id}.wav` and upserts `voice_assets` by `take_id`. For multi-chunk `stage=chunk` requests (streaming pre-upload during long dictations or > 50 s server splits), the server skips per-chunk OSS audio archival so partial chunks never overwrite one another; instead, on take completion the client uploads the full local WAV via presigned OSS direct upload (`category: "asr_audio"`) and passes its `audio_file_id` to `POST /api/v1/assets/voice/finalize` (alongside stitched `raw_text`, `polished_text`, and context metadata).
+- Clients also call `POST /api/v1/assets/voice/finalize` on manual user correction (`corrected_text`).
+- Archival is mandatory and independent of client local disk cleanup settings (clients defer deleting the local WAV when `keep_audio` is off until the full-WAV archival upload finishes).
+- Signed-in clients read `GET /api/v1/vocab/words` and submit only changed entries with `PATCH`. A rename that changes the word key sends both entries in the same transaction. An optional `if_revision` rejects stale edits with HTTP 409. Each installation can import a legacy file through `POST /api/v1/vocab/import`. The server preserves newer member edits across repeated imports and legacy snapshot uploads.
+- Deploy the server and its migrations before upgrading clients. Updated ASR and polish clients send `X-Yapper-Vocabulary: cloud-v1`. The proxy resolves vocabulary from the authenticated account on each marked request. Older clients continue to send their own hints and can use the existing sync endpoint.
+- Every take carries the client's current project (`X-Blurt-Project-Id` on ASR/polish, `project_id` on finalize); the server stores it as `voice_assets.project_id` when the speaker can write to that project, and as Unassigned (`NULL`) otherwise. How the current project is chosen, what reaches project memory, project daily reports and overviews, cloud dictation history sync/move/delete (including the web portal's history page with filters and batch move/delete; the portal is in English and Simplified Chinese, following the browser unless the member picks a language in the sidebar), two-tier auto-vocabulary and the memory MCP tools are specified in [hindsight-memory.md](hindsight-memory.md); why there is no team pool any more is in [ADR 0001](../adr/0001-project-centric-memory.md).
 
 ## 5. OSS Presigned Direct Upload
 
@@ -72,9 +74,11 @@ The server exclusively stores the DashScope API key (AES-256-GCM encrypted in `p
 
 ## 6. Cloud Projects, Items & Two-Level ACL
 
-- Projects (`projects`) and Items (`items`) default to `visibility = 'private'`.
-- Sharing tables (`project_shares`, `item_shares`) grant `read` or `write` access to specific team members.
-- Effective access for `(user, item)` is `max(item_owner, project_owner, project_share, item_share)`:
+- A project's owner picks its visibility: `public` (every member reads and writes), `invite_only` (owner plus the members in `project_shares`, each `read` or `write`) or `private` (owner only); the default is `private`. Visibility is no longer derived from whether shares exist; `project_shares` rows are kept when the project leaves `invite_only` and apply again when it returns. Items not in a project are Unassigned and private to their owner. Widening the visibility answers `409 confirm_required` with `affected` (the entries more people would see) until the owner resends with `confirm: true`. The owner changes it in the web portal's project dialog and, on macOS and Windows/Linux, in the project's Share sheet, which lists members only while the project is invite-only. Details, including what changing visibility does to existing content, are in [hindsight-memory.md §1](hindsight-memory.md).
+- `item_shares` grants `read` or `write` on one item to specific members, whatever project it is in (a direct share).
+- Moving an item to another project or to Unassigned needs the item's owner or the project's owner, plus write access to the target project; other writers can edit but not move.
+- These rules apply to every member surface, admins included. Only the admin console (`/api/v1/admin/*`) sees all data.
+- Effective access for `(user, item)` is `max(item_owner, project_owner, project_access, item_share)`, where `project_access` is `write` for a public project, the member's `project_shares` row for an invite-only one, and nothing for a private one:
   - `owner`: full control (edit, state change, delete, move, manage shares).
   - `write`: edit content/metadata, transition K3 state, attach files, call MCP write tools (`update_item`, `mark_fixed`).
   - `read`: view item, presign-download attachments, and generate cloud hand-off instructions (without mutating state); all mutations return `403`.
@@ -83,7 +87,7 @@ The server exclusively stores the DashScope API key (AES-256-GCM encrypted in `p
 
 ## 7. Unified Local-First Cloud Mirror, Sync Copy Gate & Cloud Handoff
 
-- **No Separate Workspace Page or Local Folder Projects**: On both macOS (`Yapper.app` via `TeamSyncStore`) and Windows/Linux Tauri (`yapper` via `team_sync.rs`), the main sidebar's Items (`Inbox`, `In Progress`, `Unassigned`, `Shared with Me`, `All Items`), `Projects`, and `Shared Projects` are backed directly by Team Cloud. All local "Open Folder…" entry points are replaced with Cloud "New Project…" (`⇧⌘N` / `Ctrl+Shift+N`), and account/quota/MCP token management lives in `Settings → Account`.
+- **No Separate Workspace Page or Local Folder Projects**: On both macOS (`Yapper.app` via `TeamSyncStore`) and Windows/Linux Tauri (`yapper` via `team_sync.rs`), the main sidebar's Items (`Inbox`, `In Progress`, `Unassigned`, `Shared with Me`, `All Items`), `Projects`, and `Teammates’ Projects` (other members' public projects and invite-only projects you were invited to; was `Shared Projects`) are backed directly by Team Cloud. All local "Open Folder…" entry points are replaced with Cloud "New Project…" (`⇧⌘N` / `Ctrl+Shift+N`), and account/quota/MCP token management lives in `Settings → Account`.
 - **Instant Capture + Background Cloud Sync**: Voice notes (`⌥V`) and snaps (`⌥A`) with no current project selected file directly into `Unassigned` (`inbox`) and enter `TeamSyncStore`'s upload queue immediately (frames, compressed item video `clip` (`kind: "clip"`), voice `.wav`, and attachments upload directly to OSS via presigned PUT + commit, followed by `POST /api/v1/items` or `PATCH /api/v1/items/{id}`). `TeamSyncStore` also pulls remote projects (`projects.py sync-cloud`) and items (`items.py cloud-mirror`, including `local_clip`, `time`, and owner-only `source_video_file_id`) into `$BLURT_HOME/cloud/` every 20 s, on sign-in, on window activation, and on network recovery.
 - **Per-Take Split Mode & Two-Layer Recording Privacy**:
   - Recordings default to single-item mode (`record.split_items = false`); users can toggle "Split into multiple items" (`拆成多条事项`) mid-recording on the island for that take only (written to `meta.json` → `organize.split`), or change the default in Settings → Recording.

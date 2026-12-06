@@ -922,6 +922,11 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, any> = {})
       if (e.op === 'clear') dictations = [];
       return r({ ok: true });
     }
+    case 'dictation_history_move': {
+      const pid = (args.projectId as string | null) ?? null;
+      dictations = dictations.map((d) => (d.id === args.takeId ? { ...d, project_id: pid, project_name: pid ? pname(pid)?.name ?? '' : '', project_memory_status: pid ? 'pending' : 'unassigned', project_summary: '' } : d));
+      return r({ ok: true });
+    }
     case 'dictation_history_item': {
       await new Promise((ok) => setTimeout(ok, 1200));
       const key = `SF-${20 + Math.floor(Math.random() * 50)}`;
@@ -932,6 +937,45 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, any> = {})
       await new Promise((ok) => setTimeout(ok, 1500));
       const text = L('Add the invoice number to the email subject.', '在邮件标题里加上发票号。');
       dictations = dictations.map((d) => (d.id === args.id ? { ...d, raw: text.toLowerCase(), text, polished: text, reason: null, insert: 'copied', model: 'deepseek-v4-flash' } : d));
+      return r({ ok: true, entry: dictations.find((d) => d.id === args.id) });
+    }
+    case 'dictation_rerecognize_preview': {
+      await new Promise((ok) => setTimeout(ok, 900));
+      const entry = dictations.find((d) => d.id === args.id);
+      const text = entry ? `${entry.text}` : L('Updated transcription.', '新的识别结果。');
+      return r({
+        ok: true,
+        raw: entry?.raw ?? text,
+        polished: entry?.polished ?? text,
+        text,
+        asr_model: entry?.asr_model ?? 'qwen3-asr-flash',
+        model: entry?.model ?? 'deepseek-v4-flash',
+        fell_back: false,
+        reason: null,
+        asr_ms: 620,
+        polish_ms: 280,
+        asr_chunks: 1,
+      });
+    }
+    case 'dictation_rerecognize_cancel':
+      return r({ ok: true });
+    case 'dictation_rerecognize_apply': {
+      const res = args.result ?? {};
+      dictations = dictations.map((d) =>
+        d.id !== args.id
+          ? d
+          : (({ corrected: _, ...rest }) => ({
+              ...rest,
+              raw: res.raw ?? d.raw,
+              polished: res.polished ?? null,
+              text: res.text ?? res.raw ?? d.text,
+              asr_model: res.asr_model ?? d.asr_model,
+              model: res.model ?? null,
+              fell_back: Boolean(res.fell_back),
+              reason: res.reason ?? null,
+              asr_chunks: res.asr_chunks ?? d.asr_chunks,
+            }))(d),
+      );
       return r({ ok: true, entry: dictations.find((d) => d.id === args.id) });
     }
     case 'clipboard_write':
@@ -1055,6 +1099,12 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, any> = {})
     case 'agents_test':
       await new Promise((ok) => setTimeout(ok, 800));
       return r({ ok: true, secs: 3.2 });
+    case 'dictation_recent_apps':
+      return r({ apps: [
+        { platform: 'windows', id: 'Cursor.exe', name: 'Cursor', exe_path: 'C:\\Users\\me\\AppData\\Local\\Programs\\cursor\\Cursor.exe' },
+        { platform: 'windows', id: 'WeChat.exe', name: 'WeChat', exe_path: 'C:\\Program Files\\Tencent\\WeChat\\WeChat.exe' },
+        { platform: 'windows', id: 'WindowsTerminal.exe', name: 'Terminal', exe_path: 'WindowsTerminal.exe' },
+      ] });
     case 'dictation_mics':
       return r({ default: 'Microphone (Realtek(R) Audio)', devices: ['Microphone (Realtek(R) Audio)', 'Headset (Jabra Evolve2 65)'] });
     case 'dictation_words':

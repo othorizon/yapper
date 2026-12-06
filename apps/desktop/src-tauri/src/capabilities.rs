@@ -112,6 +112,10 @@ pub fn disabled_hotkeys(off: &BTreeSet<Capability>, recording: bool) -> BTreeSet
     if recording && !off.contains(&Capability::Recording) {
         out.remove("snap");
     }
+    // the current project is where dictations go too (hindsight-memory.md §4.3): switching it stays while Dictation is on
+    if cfg!(dict) && !off.contains(&Capability::Dictation) {
+        out.remove("project");
+    }
     out
 }
 

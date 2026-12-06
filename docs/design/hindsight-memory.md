@@ -1,429 +1,575 @@
-# Yapper — Hindsight 企业记忆、自动热词与团队日报设计
+# Yapper — 全项目制记忆、自动热词、项目日报与项目全景设计
 
-本文档定义 Yapper Team Cloud 基于 **Hindsight**（`vectorize-io/hindsight`）构建的长期记忆、双层自动热词、团队日报预聚合、听写历史云端联动及管理端分页优化方案（关联主架构文档：[team-cloud.md](team-cloud.md)、听写与词库设计：[dictation.md](dictation.md)、文案规范：[copy.md](copy.md)）。
+本文档定义 Yapper Team Cloud 基于 **全项目制** 与 **Hindsight**（`vectorize-io/hindsight`）构建的长期记忆、双层自动热词、项目日报、项目全景（Mental Model）、听写历史多端联动及客户端「当前项目」选择方案。
 
----
-
-## 1. 目标与核心边界
-
-- **化零散口述为结构化上下文**：将日常零散的语音输入（`dictation`、`voice_memo`、`recording`）与协作事项（`items`）异步整理为可跨时间线串联的个人记忆、团队协作记忆、每日工作汇总与专名热词库。
-- **捕获与上屏零阻塞**：客户端快捷键录音、ASR 识别、润色与文本上屏链路保持毫秒级响应，不等待任何记忆摄取、热词挖掘或日报计算任务。
-- **严格的隐私与权限隔离**：
-  1. **原始音频硬隔离**：日常听写（`dictation`）的原始 `.wav` 录音与口语逐字稿**仅说话人本人可访问/回放/删除**（管理后台仅作运维审计），永不通过团队记忆或 MCP 向其他成员暴露。`voice_memo` 与 `recording` 媒体严格遵循现有的双层项目/事项共享权限（完整长录屏 `recording.mp4` 仍仅本人可见）。
-  2. **听写三级隐私门控**：**全局开关 + App 黑名单事前硬拦截** → **10–15 分钟会话缓冲窗口** → **AI 工作信号脱敏提取**（仅客观工作进展/技术决策进入团队池，私人聊天与敏感内容自动丢弃）。
-  3. **透明可见与随时撤回**：客户端听写历史合并本地与云端记录，清晰展示每条记录是否纳入团队动态，支持单条设为「仅自己可见」或彻底删除（同步清理云端 DB、OSS 音频并拦截/撤回 Hindsight 索引）。
-- **热词零冲突演进**：个人级 + 团队共享级两层自动总结热词，与客户端现有本地词库（`vocabulary.json`）及本地纠错学习机制无冲突合并；删除墓碑优先级最高，删过永不复活。
+- 为什么选全项目制、放弃了什么：[ADR 0001](../adr/0001-project-centric-memory.md)
+- 术语以 [GLOSSARY.md](../../GLOSSARY.md) 为准（项目、未归类、移动、当前项目、项目笔记、管理后台……）
+- 关联文档：[team-cloud.md](team-cloud.md)、[dictation.md](dictation.md)、[copy.md](copy.md)
 
 ---
 
-## 2. 整体拓扑与 Hindsight Sidecar 部署
+## 1. 核心原则
+
+所有听写（`voice_assets`）、事项（`items`）与项目笔记（`memory_notes`）统一按 **项目（`projects`）** 分组，权限、记忆、日报与全景的边界都由项目决定。
+
+### 1.1 三种可见性与「未归类」
+
+| 归属 | 谁能看 | 谁能写 | 说明 |
+|---|---|---|---|
+| **公开项目**（`public`） | 全体成员 | 全体成员 | 可归类听写、建/改事项、写项目笔记 |
+| **邀请制项目**（`invite_only`） | owner + `project_shares` 中的受邀人 | owner + `write` 受邀人 | 没有受邀人也是合法状态 |
+| **私有项目**（`private`） | 仅 owner | 仅 owner | |
+| **未归类**（`project_id = NULL`） | 仅本人 | 仅本人 | 不进任何项目库、日报与全景，只进个人记忆 |
+
+- **可见性由 owner 直接选择**，不再由"有没有分享"推算（旧代码 `AddProjectShare` / `RemoveProjectShare` 改写 `visibility` 的逻辑删除）。
+- `project_shares` 只在 `invite_only` 下生效；切到 `public` / `private` 时邀请记录保留但不生效，切回 `invite_only` 自动恢复。
+- 修改项目名称、可见性、两个功能开关、邀请成员与删除项目仅限 owner。
+- 「私有」「仅本人」都是**对其他成员**而言。管理后台可以看到全部数据（见 §1.4），成员登录团队时的存档提示会说明这一点。
+
+### 1.2 修改可见性对已有内容的影响
+
+可见性只改变"谁能看"，不改变数据归属，也不触发记忆、日报或全景的重算：
+
+- **扩大可见范围**（私有/邀请制 → 公开，私有 → 邀请制）：允许，但 owner 确认前先看到"已有 N 条内容将对更多人可见"（N = 项目内听写、事项、笔记、日报的条数）。N 为 0 时客户端直接带 `confirm: true` 重发，不弹确认。N 由 `collab.countProjectContent` 计算：事项、日报、未删除的项目笔记（`memory_notes`），以及项目里将被或已被读者看到的听写（`project_memory_status` 为 `pending` / `processing` / `included`；被过滤的听写读者看不到，不计）。
+- 新建项目时可直接选可见性（默认私有），不需要确认：新项目里还没有内容。
+- 成员侧权限只有一处规则：`collab.resolveProjectPermission`（Go）与 `collab.projectPermissionSQL`（SQL，供 `ListProjects`、`ListItems`、`ListAccessibleProjectIDs` 使用）。新查询需要按项目权限过滤时用这两个，不要再写一遍。
+- **缩小可见范围**（含移除受邀人）：内容留在原项目，不自动挪走。失去访问权的作者仍能在自己的听写历史/事项列表里看到这条记录，并可随时把它移到「未归类」（§3.3）。
+- 团队热词每晚按当前仍公开的项目重算（§5），项目不再公开后，只来自它的词会被移除。
+
+### 1.3 移动与删除
+
+- 用户只有两个动作：**移动**（到另一项目或「未归类」）和 **删除**。旧的「撤回」「不纳入团队动态」「设为仅自己可见」全部取消。
+- **谁能移动**：
+  - 听写：只有说话人本人。目标是项目时需要该项目的写权限；移到「未归类」永远允许，不管他对原项目还有没有权限。
+  - 事项：事项 owner 或所在项目的 owner。其他有写权限的人只能改内容和状态。
+  - 客户端照此显示入口（#10）：听写历史的「移到项目」在登录团队后出现，列出「未归类」和有写权限的团队项目，当前所在的打勾；事项的「移到项目」只对事项 owner 或所在项目的 owner 出现。客户端同步事项时，也只在这两种情况下把项目带给服务端。
+- 听写归入任何项目后，**听写原文与 `.wav` 录音依然只属于说话人本人**，其他成员看不到。进入项目记忆与项目日报的，是经过单人轻度隐私与非工作过滤后的工作内容（§3.2）。
+
+### 1.4 管理后台与成员入口
+
+| 入口 | 管理员的身份 |
+|---|---|
+| **管理后台**（Web 管理后台页面 + `/api/v1/admin/*`） | 可以查看全部数据：所有项目、日报、全景、笔记、所有成员的听写原文与录音、用量流水；可以手动刷新任何项目的日报与全景 |
+| **成员入口**（macOS / Windows / Linux 客户端、Web 成员页面、`/api/v1/*` 非 admin 接口、MCP） | 和普通成员一样，按项目权限读写。管理员用自己的 MCP 令牌也只能查到自己有权限的项目 |
+
+- 全部数据只能经 `/api/v1/admin/*` 访问；成员接口的权限判断（`ResolveProjectAccess`）不认 `role = 'admin'`。
+- 这一期不记录管理员在后台查看了谁的数据；正式投产前如需要，再加查看记录表。
+
+### 1.5 其他原则
+
+- **捕获与上屏零阻塞**：录音、ASR、润色与上屏不等待记忆写入、热词挖掘或日报/全景计算。
+- **普通操作与查询不触发生成**：客户端的移动、删除、编辑只落库并记录事件；日报与全景只由服务端定时任务、项目 owner（成员入口）或管理员（管理后台）手动刷新生成。
+- **没有变化就不花钱**：定时任务只处理有新内容或待处理事件的项目（§6.1、§6.2）。
+
+---
+
+## 2. 整体拓扑与 Hindsight Sidecar
 
 ```mermaid
 flowchart LR
     subgraph Clients["客户端 (macOS / Windows / Linux)"]
-        D["听写 / 语音备注 / 录屏<br/>(App 黑名单 & 隐私打标)"]
-        VH["听写历史<br/>(本地 + 云端合并 / 状态与删除)"]
-        VC["本地词库 vocabulary.json<br/>(手动 + 本地学习 + 云端同步)"]
+        CP["当前项目<br/>(应用指定项目 > 上次项目 > 保持不变)"]
+        SW["浮窗 / 灵动岛 / 菜单栏<br/>(切换项目)"]
+        VH["听写历史<br/>(移动到项目… / 删除)"]
+        VC["本地词库 vocabulary.json"]
     end
 
     subgraph Server["Yapper Go Server (server/)"]
-        PX["Proxy & Assets API<br/>(/api/v1/proxy/*, /api/v1/assets/voice/*)"]
-        MW["Memory & Signal Worker<br/>(10-15m 窗口聚合 + 工作信号脱敏)"]
-        VW["Vocab Miner Worker<br/>(个人 + 团队专名与同音词总结)"]
-        RW["Daily Report Worker<br/>(增量汇总 + 每日归档)"]
-        MCP["Streamable HTTP MCP<br/>(recall_memory / get_team_daily_report)"]
+        PX["Proxy & Assets API<br/>(携带 project_id, 校验写权限)"]
+        MW["Memory Worker<br/>(个人轨 + 项目轨轻度过滤)"]
+        VW["Vocab Miner<br/>(个人 + 公开项目团队热词)"]
+        RW["Report & Overview Scheduler<br/>(事件消费 / 日报 / 全景)"]
+        MCP["Streamable HTTP MCP"]
+        ADM["管理后台 API<br/>(/api/v1/admin/*)"]
     end
 
     subgraph Storage["存储与记忆引擎"]
-        PG[("PostgreSQL<br/>(yapper 业务库 + hindsight schema)")]
+        PG[("PostgreSQL")]
         OSS[("Alibaba Cloud OSS<br/>(users/{uid}/...)")]
-        HS["Hindsight Sidecar<br/>(user_{uid} Banks + team_workspace Bank)"]
-        BL["阿里云百炼 DashScope<br/>(LLM & Embedding)"]
+        HS["Hindsight Sidecar<br/>(user_{uid} / project_{pid} / shared_items)"]
+        BL["阿里云百炼 DashScope"]
     end
 
-    D --> PX
+    CP --> SW --> PX
     VH <--> PX
     VC <--> Server
-    PX --> PG
-    PX --> OSS
-    MW --> PG
-    MW --> BL
-    MW --> HS
-    VW --> PG
-    VW --> BL
-    RW --> PG
-    RW --> HS
-    MCP --> HS
-    MCP --> PG
-    HS --> PG
-    HS --> BL
+    PX --> PG & OSS
+    MW --> PG & BL & HS
+    VW --> PG & BL
+    RW --> PG & BL & HS
+    MCP --> HS & PG
+    ADM --> PG & HS & OSS
+    HS --> PG & BL
 ```
 
-### 2.1 Hindsight Sidecar 运行约定（兼容 SAE 与 Docker Compose）
+### 2.1 Sidecar 运行约定
 
-- **镜像与服务**：以内部 Sidecar 容器（SAE 同应用 Sidecar `127.0.0.1:8888` 或独立内网 SAE 应用）运行 `ghcr.io/vectorize-io/hindsight`，不直接暴露公网；服务端通过 `HINDSIGHT_BASE_URL` 配置连接地址。**未配置 `HINDSIGHT_BASE_URL` 或 Sidecar 不可达时优雅降级**，不影响听写、整理与协作主链路。
-- **数据库复用**：生产复用现有阿里云 RDS PostgreSQL（控制台开启 `pgvector` / `vector` 插件并建独立数据库或 Schema 如 `hindsight`）；本地开发 `server/docker-compose.yml` 升级为 `pgvector/pgvector:pg17` 并提供可选 Hindsight 服务配置。
-- **内部计量代理与配额核算**：
-  - Yapper Go Server 提供内部 OpenAI 兼容网关（`/internal/llm/v1/chat/completions` 与 `/internal/llm/v1/embeddings`，通过内部共享令牌 `HINDSIGHT_INTERNAL_TOKEN` 鉴权）；
-  - Hindsight 的 `HINDSIGHT_API_LLM_BASE_URL` / `HINDSIGHT_API_EMBEDDINGS_BASE_URL` 指向该内部网关，动态复用 Web 管理端加密存储的百炼 `provider_settings`（管理端轮换 API Key 即刻生效，无需重启或修改 SAE 环境变量）；
-  - Hindsight 及后台 Worker 产生的 Token 消耗统一记入 `usage_ledger`（`job_type IN ('memory', 'vocab', 'report')`，`user_id` 允许为空或记系统归属），**单独统计系统后台开销，不扣减成员个人的日常听写/整理可用配额**。
+- **镜像与服务**：内部 Sidecar 容器（`ghcr.io/vectorize-io/hindsight`），不暴露公网；服务端通过 `HINDSIGHT_BASE_URL` 连接。**未配置或不可达时降级**：听写、整理、协作与项目日报照常运行，全景显示不可用。
+- **数据库**：生产复用阿里云 RDS PostgreSQL（`pgvector` + 独立 Schema `hindsight`）；本地 `server/docker-compose.yml` 使用 `pgvector/pgvector:pg17` 与可选 Hindsight profile。
+- **计量**：服务端提供内部 OpenAI 兼容网关（`/internal/llm/v1/chat/completions`、`/internal/llm/v1/embeddings`，`HINDSIGHT_INTERNAL_TOKEN` 鉴权），复用管理后台加密存储的百炼 `provider_settings`。Hindsight 与后台任务的 Token 消耗记入 `usage_ledger`（`job_type IN ('memory', 'vocab', 'report')`，`user_id` 可空），不扣成员个人额度。
 
-### 2.2 Memory Bank 与 `tags` 权限映射模型
+### 2.2 Memory Bank
 
-Hindsight 提供两级隔离原语：**`bank_id`**（物理分区隔离）与 **`tags`**（分区内确定性过滤标签）：
-
-| 记忆空间 | `bank_id` | 写入时的 `tags` 规范 | 检索鉴权策略（`recall` / `reflect`） |
+| 记忆库 | `bank_id` | 内容与 `tags` | 成员入口的检索权限 |
 |---|---|---|---|
-| **个人记忆库** | `user_{user_id}` | `["source:{dictation\|voice_memo\|recording\|item}", "project:{pid}"]` | 仅当认证身份 `u.UserID == user_id` 时允许调用，他人不可达。 |
-| **团队协作记忆库** | `team_workspace` | • 全员公共工作动态：<br>`["visibility:team", "author:{uid}", "source:{type}"]`<br>• 共享项目上下文：<br>`["project:{project_id}", "author:{uid}", "source:{type}"]`<br>• 单独共享事项（未归属共享项目）：<br>`["item:{item_id}", "author:{uid}", "source:item"]` | 服务端先查询调用者 `u.UserID` 有权访问的 `project_ids` 与 `item_ids`，构造允许集合：<br>`tags = ["visibility:team", "project:p1", ..., "item:i1", ...]`（若调用者指定了 `project_id` 则先校验 ACL 再收窄为 `["project:{pid}"]`），并强制传 **`tags_match: "any_strict"`**（严格排除未命中标签与无标签记忆）。若指定 `member`，再叠加成员过滤条件。 |
+| **个人记忆库** | `user_{user_id}` | 本人所有未删除听写（含未归类与各项目的完整原文）与本人创建的事项；`["source:{type}", "project:{pid\|unassigned}"]` | 仅本人 |
+| **项目记忆库** | `project_{project_id}` | • 过滤后的听写工作内容：`ep_proj_{episode_id}`，`["project:{pid}", "author:{uid}", "source:{type}"]`<br>• 事项：`item_{item_id}`，`["project:{pid}", "author:{uid}", "source:item"]`<br>• 项目笔记：`note_{note_id}`，`["project:{pid}", "author:{uid}", "source:note"]`<br>• 定稿日报：`daily_report:{YYYY-MM-DD}`，`["project:{pid}", "source:daily_report"]` | 先校验 `ResolveProjectAccess(uid, pid).CanRead()` |
+| **项目全景** | `project_{project_id}` / mental model `overview` | 仅 `overview_enabled = true` 时创建与维护 | 同项目 `CanRead()`；项目内 `reflect` 优先命中 |
+| **定向分享的事项** | `shared_items` | 不在公开项目里（未归类、私有或邀请制项目）、通过 `item_shares` 单独分享的事项：`["item:{item_id}", "author:{uid}", "source:item"]` | 用 `ListDirectlySharedItemIDs(uid)` 构造 tags，`tags_match: "any_strict"` |
+
+管理后台不受上表限制，可直接读任何库。
+
+- **邀请制项目里的定向分享也进 `shared_items`**：事项有效权限是 max(项目访问, 定向分享)，被单独分享、却不是项目受邀人的成员能读到这条事项，检索也要能找到。公开项目里的不进：全员本来就能读项目库。
+- **项目可见性变化**只影响有定向分享的事项是否在 `shared_items`（公开 ↔ 非公开），所以 `SyncProjectItems` 只重同步这些事项，不重写整个项目库。
+- **检索的成员筛选**（`member`）：项目库与 `shared_items` 按 `author:{uid}` 过滤；筛选别人时不查个人库（个人库只有本人的内容）。
 
 ---
 
-## 3. 音频分流规则与听写隐私门控
+## 3. 数据归属、轻度过滤与移动
 
-### 3.1 全场景分流矩阵
+### 3.1 分流矩阵
 
-| 音频/数据来源 | 产生场景 | 个人记忆库 (`user_{uid}`) | 团队记忆库 (`team_workspace`) & 团队日报 | 原始音频/视频文件访问权限 |
+| 数据 | 归属 | 个人记忆库 | 项目记忆库 / 日报 / 全景 | 原文与录音 |
 |---|---|---|---|---|
-| **1. 日常听写 (`dictation`)**<br>全局开关**开启**且**不在黑名单 App** | 在 IDE、终端、文档、协作工具等输入框口述打字 | **进入**（保留个人完整有效语义，过滤纯语气词噪音） | **经 AI 工作信号脱敏过滤后进入**：<br>• 私人聊天、生活琐事、情绪吐槽、薪酬人事、密钥密码 → **丢弃（`filtered_non_work`）**<br>• 客观研发/产品/项目进展、技术决策、问题排查结论 → 提炼为脱敏摘要进入团队库（`visibility:team` 或关联 `project:{id}`） | **仅本人** |
-| **2. 日常听写 (`dictation`)**<br>全局开关**关闭**或**命中黑名单 App** | 在微信等黑名单应用中听写，或用户关闭了团队动态开关 | **进入** | **物理跳过（`excluded`）**，不调用团队提取模型，不进团队库与日报 | **仅本人** |
-| **3. 语音备注 / 录屏解说**<br>归属**共享项目**或**已共享事项** | 在团队协作项目下录制 Bug 复现、评审语音备注、共享卡片 | **进入** | **完整进入**（打 `project:{id}` 或 `item:{id}` 标签，仅对该项目/事项有 `read`/`write` 权限的成员可检索，并纳入项目日报） | **本人 + 有该项目/事项权限的成员**（仅限事项级 `.wav` 与切片 `clip.mp4`；完整原录屏仅本人可见） |
-| **4. 语音备注 / 录屏解说**<br>在**未归类 (`Unassigned`)** 或**个人私有项目** | 随手录制的个人待办或未分享的私有项目记录 | **进入**（完整细节） | • 完整详情与附件不公开；<br>• **当「纳入团队动态」总开关开启时**，若属于正常业务开发工作且未标记排除，仅提炼一句客观工作动态纳入日报/公共池（私事或敏感内容自动拦截）；**若总开关关闭，则物理跳过（`excluded`）**；后续若移入共享项目，自动补齐项目级记忆索引 | **仅本人** |
-| **5. 已删除记录 / 密码框输入** | 用户在历史记录删除、丢弃捕获、或焦点位于密码框 | **不进**（已入库的触发删除/重算撤回） | **不进**（已入库的触发删除/重算撤回） | 已清理 |
+| 听写 | 某项目 | 进入（完整原文） | 过滤后进入 `project_{pid}`；被判为非工作内容的标 `filtered_non_work`，不进 | 仅本人（+ 管理后台） |
+| 听写 | 未归类 | 进入 | 不进（`project_memory_status = 'unassigned'`） | 仅本人（+ 管理后台） |
+| 语音备注 / 录屏 | 某项目 | 进入 | 生成的事项按事项规则进入 | 事项级 `.wav` 与 `clip.mp4` 跟随项目权限；完整录屏与原始听写仅本人（+ 管理后台） |
+| 事项 | 某项目 | 本人创建的进入 | 进入，计入日报与全景（若开启） | 跟随项目权限 |
+| 事项 | 未归类 | 本人创建的进入 | 不进；若有定向分享，受邀人经 `shared_items` 检索（私有、邀请制项目里有定向分享的事项同样进 `shared_items`） | 本人 + 定向分享对象 |
+| 项目笔记 | 某项目 | — | 进入，计入全景 | 跟随项目权限 |
+| 已删除记录 / 密码框输入 | — | 不进（已进入的清理） | 不进（已进入的清理、重算日报、全景标记需要全量重建） | 已销毁 |
 
-### 3.2 听写隐私设置与 App 黑名单
+### 3.2 单人 Episode 聚合与轻度过滤
 
-1. **云端同步的用户隐私偏好（`user_memory_prefs`）**：
-   - `share_dictation_to_team BOOLEAN NOT NULL DEFAULT true`：「纳入团队动态」总开关。关闭时，**同时停止**日常听写（`dictation`）及未归类/个人私有项目的语音备注与录屏解说进入团队公共记忆池与团队日报（已显式共享的项目/事项仍严格按项目/事项 ACL 运作）。
-   - `excluded_apps JSONB NOT NULL DEFAULT '[]'::jsonb`：**默认空数组 `[]`**（不预置任何应用，由用户按需自行加入），结构为 `[{"platform": "macos"|"windows"|"linux", "id": "com.tencent.xinWeChat"|"wechat.exe", "name": "微信"}]`。
-2. **双入口配置体验**：
-   - **设置页（设置 → 听写 / 隐私）**：提供「团队动态」总开关；开启时在下方展示「排除的应用」，默认列出本机最近听写使用过的应用（复用 macOS `AppNames` / Tauri `dictation/apps.rs` 读取图标与显示名，勾选即排除），并支持「添加应用…」从本地已安装应用中选取。
-   - **听写历史页快捷操作**：在任意历史记录的操作菜单中点击「排除 [应用名]」，立即将该应用的 `bundle` / `exe` 加入黑名单。
-3. **请求链路打标**：
-   - 客户端发起 ASR/Polish 代理请求及 `POST /api/v1/assets/voice/finalize` 时，若当前全局开关关闭或前台应用匹配 `excluded_apps`，附带请求头 `X-Blurt-Team-Eligible: false` 与 `X-Blurt-Team-Exclude-Reason: setting_off | app_excluded`（`finalize` JSON 体同步携带 `team_eligible`、`exclude_reason`、`app_name`、`app_bundle`）。
-   - 服务端一旦收到 `team_eligible = false`，直接将 `voice_assets.team_memory_status` 置为 `'excluded'`，后续团队记忆 Worker 通过 SQL `WHERE` 条件直接跳过。
+`memory.Worker` 的节奏：
 
-### 3.3 10–15 分钟会话窗口聚合与摄取流水线
+1. **Episode 切片**：
+   - 个人轨：按 `user_id` 聚合 `deleted_at IS NULL AND personal_memory_status = 'pending'` 的听写（静默 ≥ 10 分钟 / 跨度 ≥ 15 分钟 / 累计 3,000 字封口），写入 `user_{uid}`（`ep_user_{episode_id}`）。
+   - 项目轨：按 `(user_id, project_id)` 聚合 `deleted_at IS NULL AND project_id IS NOT NULL AND project_memory_status = 'pending'` 的听写。两条轨各自切片、互不影响：同一成员在别的项目里说的话不会把这个项目的 Episode 切断。个人轨的文档带 `project:{pid|unassigned}` 标签。
+2. **轻度隐私与非工作过滤**：每个项目轨 Episode 调一次百炼结构化提取，同时产出**过滤后的工作内容**与**候选专名热词**：
+   - 明显私人聊天、生活琐事、情绪吐槽、薪酬人事、密钥密码 → `project_memory_status = 'filtered_non_work'`；
+   - 工作内容 → 不过度压缩，保留工单号 `[item_code]`、PR/模块名、现象、回应对象、决策与结论，只去掉口语填充和无关私人细节。写入 `voice_assets.project_summary`，以 `ep_proj_{episode_id}` 写入 `project_{pid}`，标 `included`、记录 `project_doc_id`。
+3. **作者能看到过滤结果**：作者自己的听写历史里，`filtered_non_work` 的记录显示「未计入项目日报」。这一期不提供"强制计入"；作者认为判错时，可以把内容写成一条事项。
+4. **事项同步**：事项创建、编辑、状态流转、提交 `work_meta`、定向分享变化或移动时，异步以 `item_{item_id}` 同步到个人库、当前项目的 `project_{pid}` 与（按 §2.2）`shared_items`；移出时从旧项目库删除。丢弃（`discarded`）或删除的事项从三处都删掉。
+   - 实现：`collab` 的事项变更钩子让 `memory.EnqueueItemSync` 入队，后台 worker 逐条 `SyncItem`（个人库、当前项目库、`shared_items`）；`memory.FlushItemSyncs` 同步跑完队列，供没有 worker 的调用方（集成测试）使用。旧项目库里的 `item_*` 不在请求里删，由下一轮的事件消费者删（§3.3）。
 
-为避免单条 2–5 秒短语音碎片化导致上下文缺失及 LLM 调用浪费，服务端 `memory.Worker` 按如下节奏处理：
+### 3.3 移动、删除的事件记录与定时处理
 
-1. **会话切片（Episode Grouping）**：
-   - 扫描 `deleted_at IS NULL AND (personal_memory_status = 'pending' OR team_memory_status = 'pending')` 的记录。
-   - 按 `user_id` 将时间相邻的记录聚合成 **Episode（会话片段）**：当该用户最近一条语音距今已静默 **≥ 10 分钟**，或当前连续片段跨度已达 **15 分钟**（或累计文本达 3,000 字）时，切分封口进入消费。
-2. **个人轨摄取**：
-   - 过滤空文本与纯测试噪音（如单字语气词）后，拼接该 Episode 内的时间戳、前台应用名与最终文本（优先级：`corrected_text > polished_text > raw_text`），调用 Hindsight：
-     `POST /v1/default/banks/user_{uid}/memories`（绑定确定性 `document_id = "ep_user_{episode_id}"`），成功后更新这批行的 `personal_memory_status = 'indexed'`、`personal_doc_id = "ep_user_{episode_id}"`。
-3. **团队轨脱敏提炼与摄取**：
-   - 从同一 Episode 中仅筛选 `team_memory_status = 'pending'` 的行，送入百炼结构化提取 Prompt（一次调用同时产出 **脱敏工作动态事实列表** 与 **候选专名热词**）：
-     - 若判定无工作相关内容：更新各行 `team_memory_status = 'filtered_non_work'`。
-     - 若提取出工作动态：将对应摘要回填至 `voice_assets.team_summary`（供用户在听写历史中透明查看），并以 `document_id = "ep_team_{episode_id}"` 写入 Hindsight `team_workspace`（附带 `visibility:team` 或匹配的共享 `project:{id}` 标签），更新 `team_memory_status = 'included'`、`team_doc_id = "ep_team_{episode_id}"`。
-4. **协作事项（`items`）摄取**：
-   - 当事项创建、编辑正文、变更状态（如 `in_progress`、`to_verify`、`done`）、变更项目/共享可见性或 Agent 提交 `work_meta`（PR / Commit / 修复说明）时，异步以 `document_id = "item_{item_id}"` 执行 Hindsight Upsert（利用 Hindsight 同 `document_id` 自动先删旧记忆再建新记忆的幂等特性，始终保持事项最新状态与最新可见性 `tags`）。事项软删除或丢弃时调用 `DELETE /documents/item_{item_id}`。
-5. **存量数据回填边界**：
-   - 迁移执行前数据库中已存在的存量 `voice_assets` 行：保留 `personal_memory_status = 'pending'`（正常回填至各自个人记忆库），但统一置 `team_memory_status = 'excluded'`、`team_exclude_reason = 'pre_feature'`，**绝不将上线前（尚无开关与 App 黑名单时）的旧听写外泄到团队库**。
-   - 存量已共享的协作事项 `items` 正常回填至个人记忆库与 `team_workspace`（按现有项目/事项 ACL 打标）。
+请求路径只做即时落库并写一条事件到 `project_report_events`，**不直接调用模型、不生成日报**。下一轮定时任务（或 owner / 管理员手动刷新时）统一消费。
 
----
-
-## 4. 听写历史多端合并、状态展示与删除联动
-
-### 4.1 本地 + 云端双向合并
-- 客户端本地 `$BLURT_HOME/dictation/history.jsonl` 的 `entry.id` 与云端 `voice_assets.take_id` 已保持 1:1 一致。
-- 升级 `GET /api/v1/assets/voice`（支持 `source_type=dictation`、`cursor`/`after_updated_at` 增量同步、`include_deleted=true` 拉取删除墓碑）：
-  - **本机产生的记录**：保留本地独有的精细耗时指标（`asr_ms`、`polish_ms`）与本地 `.wav` 缓存，同时合并云端同步回来的 `team_memory_status` 与 `team_summary`。
-  - **其他设备产生的记录**：合并进客户端听写历史视图展示（支持复制、搜索、转为事项、保存改正，点击播放时通过短效预签名 URL 流式读取云端归档音频）。
-  - **改正联动**：用户在任一设备点击「保存改正」，本地更新的同时调用 `POST /api/v1/assets/voice/finalize` 更新 `corrected_text`；若该记录此前已索引，重新触发该 Episode 的幂等 Upsert 并送入热词纠错学习。
-
-### 4.2 团队记忆状态与单条控制
-客户端听写历史列表为每条记录展示简洁的状态标识与操作：
-
-- **仅自己可见**：未进入团队库（原因包括：黑名单应用、全局开关关闭、AI 判定为非工作对话、或用户手动排除）。
-- **等待整理**：处于 10–15 分钟缓冲期内，尚未进入团队库；用户可点 **「设为仅自己可见」** 立即拦截。
-- **已纳入团队动态**：已提取脱敏摘要进入团队库（详情中展示提取出的 `team_summary` 文本）；用户可点 **「从团队动态移除」**（调用 `PATCH /api/v1/assets/voice/{take_id}` 设 `team_eligible = false`，服务端重算对应 `ep_team_{episode_id}` 文档并覆盖更新或删除 Hindsight 文档，同时保留个人历史与个人记忆）。
-
-### 4.3 删除、撤销（Undo）与本地自动清理语义
-
-1. **手动删除与撤销窗口（客户端先隐藏、到期后再提交云端删除）**：
-   - **点删除后**：本机先隐藏这条（或这批）听写记录，暂保留本地 `.wav` 录音与 `history.jsonl` 文本，弹出「撤销」提示。
-   - **撤销或中途退出**：提示消失前点「撤销」即恢复显示；**若在提示消失前退出 App，也按取消删除处理**（不发送云端删除，下次启动记录仍在）。
-   - **提示自然到期后**：客户端发送 `DELETE /api/v1/assets/voice/{take_id}`（批量删除发 `POST /api/v1/assets/voice/batch-delete`）。服务端确认成功后，本机再删除本地音频原件并写入本地删除记录。
-   - **幂等与失败恢复**：
-     - 同一 `take_id` 重复请求删除，服务端**幂等按成功处理**；
-     - 请求失败时，设备端提示用户手动重试：若因断网请求未发出，直接恢复记录显示；若请求已发出后超时（服务端可能已删），保留待核对态并在下次云端同步时核对收敛。
-2. **服务端清理执行**：
-   - 若关联 `audio_path` / `audio_file_id`，立即删除 OSS 上的 `users/{uid}/asr-audio/.../{take_id}.wav` 对象并清理 `user_files` 记录；
-   - 将 `voice_assets` 行标记为已删除墓碑：`deleted_at = now()`，清空 `raw_text`、`polished_text`、`corrected_text`、`team_summary`、`audio_path`，置 `personal_memory_status = 'deleted'`、`team_memory_status = 'excluded'`（保留 `take_id` + `deleted_at` 以便该用户的其他在线设备拉取增量墓碑后同步从本地 `history.jsonl` 删除）；
-   - **记忆索引拦截与撤回**：
-     - 尚处 `pending` 缓冲期的记录直接被跳过，永不进入 Hindsight、热词挖掘与日报；
-     - 已处于 `indexed` / `included` 的记录，异步根据记录上的 `personal_doc_id` / `team_doc_id` 检查同批次是否还有未删条目：若无剩余条目则调用 Hindsight `DELETE /v1/default/banks/{bank}/documents/{doc_id}` 级联删除底层 Facts 与向量块；若有剩余条目则用剩余条目文本重新 Upsert 同一 `document_id`。
-3. **本地到期自动清理（`retention_days`）**：
-   - 客户端按 `record.dictation.retention_days` 定期清理旧本地录音/缓存时，**仅清理本地磁盘，绝不触发云端删除接口**。
+1. **请求路径**：
+   - **听写删除**：立即销毁 OSS 音频、清空文本、写 `deleted_at` 墓碑（多端立即可见）；若曾进入项目，记 `subject = voice, event = delete`。
+   - **听写移动**：按 §1.3 校验后立即改 `voice_assets.project_id`，重置 `project_memory_status`（移入项目为 `pending`，移到未归类为 `unassigned`），并清空 `project_summary` / `project_doc_id`；离开旧项目记 `move_out`，进入新项目记 `move_in`。
+   - **事项变更 / 移动 / 删除**：立即写 `items`；离开旧项目记 `move_out` 或 `delete`，新建、修改或进入新项目记 `change` / `move_in`。
+   - **笔记删除**：软删除 `memory_notes`，记 `subject = note, event = delete`。
+   - `move_out` 与 `delete` 带 `requires_overview_rebuild = true`。
+   - 实现（#10）：`projectevents.Recorder` 在改数据的同一个事务里写事件，`affected_date` 是团队时区的日期：听写用它的 `timestamp`；事项移出、删除用它最后一次修改的时间（旧项目的日报在那天显示过它），新建、修改、移入用当前时间。事项被丢弃（`discarded`）记 `change`，同样带 `requires_overview_rebuild = true`。
+   - 听写移动接口：`PATCH /api/v1/assets/voice/{take_id}`，请求体 `{"project_id": "<id>" | null}`（`null` 为未归类；缺少 `project_id` 返回 400）。不是说话人的听写返回 404，目标项目没有写权限返回 403。移动同时写 `voice_assets.project_moved_at`：之后客户端迟到的 ASR / 润色 / finalize 请求即使带着原项目，也不会再改它的归属，只有再次移动能改。
+   - 项目轨的过滤结果只写回仍在该项目、仍是 `pending` 的听写；过滤进行中被移走或删除的听写保持新状态，已写入的 `ep_proj_*` 按留下的听写重建。
+2. **定时任务消费**（按项目、按 `affected_date` 升序合并去重）：
+   - 实现（#10）：消费者是 `reports.ProcessPendingEvents`（`server/internal/reports/events.go`），作为一轮的第一步由 `scheduler/events.go` 调用；手动刷新可传项目 ID 只消费该项目。目前它做的是记忆库这一半：
+     - 听写 `move_out` / `delete`：按留下的听写重建旧项目库里的 `ep_proj_*`，没有留下的就删掉；被移动听写所在的个人 episode 重新写入，`project:<pid>` 标签跟着听写走。移入的听写由项目轨的过滤写进新项目库（`pending` → `included`），不在消费时写；
+     - 事项：只要它已不是该项目里未删除、未丢弃的事项，就从该项目库删掉 `item_*`；仍在项目里的由事项同步保持最新；
+     - 笔记 `delete`：从项目库删掉对应文档。
+     - 记忆库更新后，项目开着日报时重算受影响日期的日报并级联下游（#12，见下面两条与 §6.1）。
+     - 一个项目的记忆库更新或日报重算失败时，它的事件保持 `pending`，下一轮重试（记忆库操作可重复执行）；成功后标 `processed`。每个项目返回受影响的日期（升序）和是否需要全景全量重建，标记全景由全景（#14）接上。
+   - 清理或重算 `project_{pid}` 中的对应文档（`ep_proj_*`、`item_*`、`note_*`），并为目标项目写入新文档；
+   - `requires_overview_rebuild = true` 时，在 `mental_model_states` 标记 `needs_full_rebuild = true` 并合并 `dirty_dates`，**不立即刷新全景**；
+   - 重算受影响日期的项目日报（含已定稿日期：仍有内容就保持 `finalized` 并重新写入 `daily_report:{date}`；没有内容就删除该文档与日报行）；
+   - 按 `daily_report_references` 级联重算引用了这些日期的下游日报（§6.1）。
+3. **删除项目（软删除，仅 owner）**：`projects.deleted_at` 不触发外键级联，服务端显式处理。成员侧的 `DELETE /api/v1/projects/{id}` 只认 owner（受邀写者、公开项目的写者和管理员都是 403，已删除的项目 404）；管理后台不提供删除项目。
+   1. 项目内未删除的听写回到未归类：`project_id = NULL`、`project_memory_status = 'unassigned'`、清空 `project_summary` / `project_doc_id`，并更新 `updated_at`，让客户端的增量同步拿到新归属；个人记录、原文、录音与个人记忆不动。已删除的听写（墓碑）保持原样；
+   2. 项目内未删除的事项回到未归类（`version + 1`），保留附件与 `item_shares`；
+   3. 软删除项目笔记；删除该项目的 `daily_reports`、`daily_report_references`、`project_report_events`、`mental_model_states`、`project_shares` 与 `vocab_term_sources`（团队热词按来源重算，见 §5）；关闭两个开关；
+   以上在同一个事务里完成（先 `SELECT … FOR UPDATE` 锁住项目行，重复删除返回 404）。
+   4. 事务提交后：移出的事项逐条走事项同步（§3.2 第 4 条）：个人库里的标签改成 `project:unassigned`，有定向分享的进入 `shared_items`，受邀人仍能检索到；再把项目入队清理：清空 `overview`（`POST …/mental-models/overview/clear`），再 `DELETE /v1/default/banks/project_{pid}`（不存在的库也算成功）。Sidecar 不支持删库时（405、501，或不是"库不存在"的 404），改为 `GET /v1/default/banks/project_{pid}/documents` 分页列出文档并逐个删除。
+   5. 清理完成后写 `projects.memory_purged_at`。删除时 Hindsight 连不上，或清理失败，删除请求照常成功，由每一轮定时任务（`scheduler.Tick` 最后一步，`memory.PurgeDeletedProjects`）重试 `deleted_at IS NOT NULL AND memory_purged_at IS NULL` 的项目。从未配置 Hindsight 时不清理，也不写这个时间。
+   6. 已知限制：删除时 Hindsight 连不上，事项同步与其他事项改动一样不会重试，`shared_items` 要等事项下次变更才补上（检索在 Hindsight 降级时走 PostgreSQL，不受影响）。
+   7. 客户端：两端删除后立即同步项目列表，`projects.py sync-cloud` 清掉已不存在的当前项目，按「未归类」处理并在浮窗提示（§4.2 失效处理）；其他成员在下次同步时同样处理。Web 门户里选中的项目不在列表里时，事项页回到「未归类」，日报页回到全部项目。
+4. **删除的撤销窗口**：沿用现有"客户端先隐藏 + 撤销窗口（退出 App 视为放弃撤销）→ 到期发云端幂等 `DELETE` / `batch-delete`"；`retention_days` 本地清理只清本机磁盘。
 
 ---
 
-## 5. 个人 + 团队双层自动热词系统
+## 4. 客户端「当前项目」（本机保存）
 
-### 5.1 核心约束继承
-严格继承 [dictation.md §Custom words](dictation.md) 的设计准则：
-- **只做模型提示（Hint），不做硬替换**：词表仅用于 ASR 上下文偏置与 Polish 参考词单，`sounds_like` 仅用于提升该词在当次请求中的相关性排序。
-- **严守词表容量与纯净度**：单次听写传给 Qwen3-ASR 最多 64 词（Whisper 40 词），语言标签判定继续在不含词表的独立预填上运行，杜绝词表膨胀导致中英混说误翻译。
+macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存规则，不上传服务端。
 
-### 5.2 自动总结来源与防污染准入闸门
-后台 `vocab.Worker` 从三路信号挖掘候选词：
-1. **显式与隐式纠错配对**：对比 `voice_assets` 的 `raw_text` 与 `corrected_text` / `polished_text`，以及同一会话内语音文本与紧随其后创建的 `items` 标题/正文，复用并增强发音/拼写相似度判定（辅音骨架、编辑距离、汉语近音拼音），自动提取 `term` 与误听形式 `sounds_like`（例如 `term: "Hindsight"`, `sounds_like: ["handinsight", "handsight"]`）。
-2. **记忆与项目高频专名实体**：从 Hindsight 归一化的高频实体及共享 `projects` / `items` 中筛选专有名词（内部服务名、产品代号、技术库名、团队成员姓名/花名、项目缩写）。
-3. **准入过滤与隐私防泄露规则**：
-   - 格式校验：长度 2–30 字符，英文最多 3 个词，不含句号/逗号/问号等句中标点，剔除中英文通用基础词典词（普通动词、形容词、虚词）；
-   - **个人级自动热词（`scope = 'user'`）**：从该用户自己的全量有效记录中总结。满足明确纠错证据或跨 ≥ 2 个独立会话出现后，标记为 `active`（单次低置信候选标为 `suggested`）；
-   - **团队共享级热词（`scope = 'team'`）**：**严格仅从允许进入团队的数据源（`team_memory_status = 'included'` 的片段与共享 `projects`/`items`）中总结**，绝不从个人私密听写或黑名单 App 内容中提取团队词，防止通过共享词表侧面泄露私人词汇；当某专名跨 ≥ 2 位成员使用或在共享项目中高频出现时晋升为团队热词（管理员亦可在后台手动维护团队公共词表）。
+### 4.1 本机配置
 
-### 5.3 客户端 `vocabulary.json` 无冲突合并协议
+**当前项目沿用两端已有的那一个**：macOS `ProjectStore.current`、Tauri `projects.rs` 的 `Registry.current`。它本来就决定语音备注、截图、录屏落到哪个项目，并且已经跨重启保存。这次让听写也用它，再加上按 App 切换的规则。新增的本机配置保存在 `config.json` 的 `record.dictation` 下：
 
-在现有 `vocabulary.json`（`schema: 2`）上兼容扩展 `source` 枚举：保留原有的 `manual`、`learned`、`project`、`default`，新增 `auto`（个人自动总结）与 `team`（团队共享热词）。
+```json
+{
+  "record": {
+    "dictation": {
+      "remember_last_project_per_app": false,
+      "default_project": "01J...PROJECT_ID",
+      "app_project_bindings": {
+        "com.tencent.xinWeChat": "unassigned",
+        "com.todesktop.cursor": "01J...PROJECT_ID"
+      },
+      "app_last_projects": {
+        "com.apple.Terminal": "01J...PROJECT_ID"
+      }
+    }
+  }
+}
+```
 
-客户端定时（启动时、打开词库页时、后台每 20 分钟）与服务端 `POST /api/v1/vocab/sync` 双向同步，严格执行 **4 条无冲突合并规则**：
+- `remember_last_project_per_app` 默认关闭（`false`）；打开后才按 App 记录和恢复上次选择的项目。
+- macOS 以 Bundle ID 作 key；Windows / Linux 以小写可执行文件名（去 `.exe`，即 `apps::stem`，如 `wechat`、`cursor`）作 key；`"unassigned"` 表示「未归类」。
+- 当前项目为空（`nil`）即「未归类」；只读项目视同「未归类」（沿用 `capture_store` / `captureTarget` 的判断）。
+- 升级后配置里残留的旧字段（团队动态开关、App 黑名单等）直接忽略，不读也不删。
+- 两端规则由共用测试向量 `tests/current-project-rules/vectors.json` 校验（Rust `project_rules.rs` 与 macOS `CurrentProjectRulesTests` 同读）。
 
-1. **删除/拒绝墓碑最高优先级（永不复活）**：
-   - 用户在客户端删除任意自动总结词或团队热词，或拒绝待确认词时，本地置 `state = "removed"` / `"rejected"`，并同步写入服务端 `user_vocab_overrides (user_id, term_key, state = 'removed' | 'rejected')`。
-   - **个人删除团队热词仅写入本人的 `user_vocab_overrides`**，本机及本人其他设备立即隐藏并不再参与听写偏置，不影响团队其他成员；后续云端再次总结出该词时遇到墓碑一律跳过。
-2. **手动与本地纠错优先，支持多端漫游**：
-   - 用户手动添加的词（`manual`）与本地改错学会的词（`learned`）同步至该用户的个人云端词表，换机登录自动拉取；若某词同时存在于个人 `manual`/`learned` 与 `team`/`auto`，保留 `manual`/`learned` 身份与更高排序权重。
-3. **`sounds_like` 并集累加**：
-   - 同一词条在本地与云端存在不同 `sounds_like` 时取去重并集（上限 8 个近音提示），`hits` 取本地增量合并值。
-4. **词库 UI 分组清晰**：
-   - **你的词**：手动添加、本地改错学习、个人自动总结（自动总结词带轻量来源说明，支持一键移除）；
-   - **团队与项目**：团队共享热词 + 来自项目的名称与代号；
-   - **内置词**：单行折叠展示，与现有设计一致。
+### 4.2 选择规则
 
----
+**前台切换到某个 App 时**（不包括 Yapper 自身窗口和后台代理），按顺序决定当前项目：
 
-## 6. 团队日报预聚合与 MCP 能力设计
+1. 这个 App 有**应用指定项目**（`app_project_bindings[app]`）→ 用它（含指定为「未归类」）；
+2. 开了「使用该 App 上次选择的项目」，且 `app_last_projects[app]` 有记录 → 用它；
+3. 配置了「默认项目」（`default_project`）→ 用它（也可选「未归类」）；
+4. 以上都没有 → **沿用当前项目**。
 
-### 6.1 日报预聚合引擎（`daily_reports`）
-为避免 Agent 查询时临时跑向量检索导致遗漏成员或响应缓慢，服务端维护结构化日报表 `daily_reports`：
+「默认项目」初始为「沿用当前项目」。选回这一项会清除默认项目。与按 App 指定项目一样，设置在下次切换 App 时生效；自动切换不会写入该 App 的上次选择。
 
-1. **汇总数据源（指定日期 `00:00–24:00`，默认团队时区 `TEAM_TIMEZONE=Asia/Shanghai`）**：
-   - 当日有变更的协作事项 `items`（新建、状态流转 `in_progress` / `to_verify` / `done`、`work_meta` 中的 Commit / PR / 修复说明）；
-   - 当日全员 `team_memory_status = 'included'` 的工作动态摘要。
-2. **双阶段刷新**：
-   - **日内增量更新（`status = 'updating'`）**：每小时（或当请求今日日报且距上次刷新 > 15 分钟且有新数据时）增量更新各成员与各项目当日进展快照，保证日内随时查询秒回；
-   - **每日定稿归档（`status = 'finalized'`）**：次日 `02:00`（团队时区，可通过环境变量调整）对前一日全量记录做最终汇总，并将定稿内容以 `document_id = "daily_report:{YYYY-MM-DD}"` 写入 Hindsight `team_workspace`（`tags: ["visibility:team", "source:daily_report"]`；项目专属子报告打 `project:{id}` 标签），作为跨周/跨月回顾的高层记忆锚点。
-3. **输出结构与权限裁剪**：
-   - 结构包含：**核心完成与交付**、**推进中工作**、**关键技术决策与讨论**、**风险与阻塞项**、**按成员/项目明细**，每条均附带可溯源的 `[item_code]` 或时间戳引用；
-   - 查询时按调用者 `u.UserID` 过滤项目专属条目：公共工作动态（`visibility:team`）与调用者有权访问的共享项目条目正常返回，未授权私有共享项目的敏感明细自动隐去。
+启动时仅记录当前前台 App，不触发规则，以保留上次退出前的当前项目。
 
-### 6.2 Streamable HTTP MCP 新增工具（`server/internal/mcp/server.go`）
+**用户手动切换项目时**（浮窗、灵动岛、菜单栏、主窗口、设置）：
 
-复用现有的 `/mcp` 端点与个人长效令牌鉴权（`Authorization: Bearer blt_mcp_...`），新增以下工具：
+- 只改变当前项目，不改这个 App 的应用指定项目；
+- 开了「使用该 App 上次选择的项目」时，同时写入 `app_last_projects[当前 App]`。
 
-#### 1. `recall_memory` — 检索个人或团队历史记忆
-- **用途**：当用户想回忆自己之前提过的某个想法/细节，或查询团队某项工作、技术方案、历史问题的来龙去脉时调用。
-- **输入参数（`inputSchema`）**：
-  - `query` (`string`, 必填)：自然语言检索问题或关键词。
-  - `scope` (`string`, 可选，枚举 `"mine" | "team" | "all"`，默认 `"all"`）：
-    - `"mine"`：仅检索调用者本人的 `user_{uid}` 个人记忆库；
-    - `"team"`：仅检索 `team_workspace` 中调用者有权访问的团队与共享项目记忆；
-    - `"all"`：并行检索个人库与授权团队库，去重合并后按相关性与时间返回。
-  - `project_id` (`string`, 可选)：限定在某个具体项目范围内检索（校验项目读取权限）。
-  - `member` (`string`, 可选)：按团队成员姓名或邮箱筛选相关公开/共享工作记忆（仅对 `team` 范围生效）。
-  - `start_date` / `end_date` (`string`, 可选，`YYYY-MM-DD` 或 ISO 时间)：时间范围过滤（传入 Hindsight `occurred_start` / `occurred_end`）。
-  - `mode` (`string`, 可选，枚举 `"facts" | "reflect"`，默认 `"facts"`）：
-    - `"facts"`：走 Hindsight `recall` 四路混合检索，快速返回带发生时间、来源类型、成员与关联事项编码的原子事实列表；
-    - `"reflect"`：走 Hindsight `reflect` 多步推理，针对复杂历史问题直接合成带证据引用的完整综述。
-  - `limit` (`integer`, 可选，默认 `20`，最大 `50`）。
+**失效处理**：规则命中的项目已删除或当前用户已无写权限时（或云同步移除/降权当前项目后），按「未归类」处理，并在浮窗上显示提示。
 
-#### 2. `get_team_daily_report` — 查询团队 / 项目 / 个人日报与多日汇总
-- **用途**：查询某一天或某段时间（如周报）团队整体、特定项目或特定成员的工作进展总结。
-- **输入参数（`inputSchema`）**：
-  - `date` (`string`, 可选，`YYYY-MM-DD`，默认当天)；
-  - `start_date` / `end_date` (`string`, 可选，`YYYY-MM-DD`，用于跨多日/周报汇总查询，最多跨度 31 天)；
-  - `project_id` (`string`, 可选)：仅查看指定项目的进展汇总；
-  - `member` (`string`, 可选)：仅查看指定成员（或 `"me"`）的工作摘要。
-- **返回结果**：结构化 JSON + 渲染好的 Markdown 报告（含事项状态变更、交付 PR/Commit、口述工作动态提炼、阻塞风险及来源引用）。
+**适用范围**：听写、语音备注、录屏、截图都用同一个当前项目，以**开始录制那一刻**的前台 App 为准。
 
-#### 3. `save_memory_note` — 沉淀关键结论到记忆库（辅助闭环）
-- **用途**：Agent 协助用户完成问题排查或方案讨论后，将关键结论主动存入个人记忆库或有写权限的项目记忆库。
-- **输入参数**：`content` (`string`, 必填)、`scope` (`"mine" | "project"`，默认 `"mine"`)、`project_id` (`string`, 当 `scope="project"` 时必填并校验 `write` 权限)、`title` (`string`, 可选)。
+> 代价：没有应用指定项目、可用的上次选择规则或默认项目时，App 会沿用上一个 App 的项目。要防止，就把它指定为「未归类」；浮窗上始终显示当前项目。
+
+### 4.3 界面入口
+
+- **浮窗 / 灵动岛**：显示当前项目（或「未归类」），点击展开列表切换（只列出有写权限的项目 +「未归类」）；只要「录屏与事项」或「听写」任一开启即显示；
+- **菜单栏 / 系统托盘**：查看和切换当前项目（同上，只列有写权限的项目 +「未归类」）；
+- **设置 → 听写**：「默认项目」菜单（沿用当前项目、未归类或任意可写项目）；「使用该 App 上次选择的项目」开关；「按应用指定项目」列表（从近期或已安装的应用添加，可选任意可写项目或「未归类」）；
+- **听写历史**：每条显示所属项目（或「未归类」），支持「移动到项目…」；`filtered_non_work` 显示「未计入项目日报」；
+- **请求**：ASR / 润色代理请求带 `X-Blurt-Project-Id`（未归类不传；`X-Yapper-Project-Id` 同义）；`POST /api/v1/assets/voice/finalize` 带 `project_id`。语音备注同样带上（取开始录音时的项目）。服务端校验写权限，无权或项目不存在时按「未归类」保存，不阻塞上屏：代理请求的归档与校验都在后台队列里做。
+- **同一条听写的多个请求**（ASR 分片、润色、finalize 到达顺序不定）：带了可写项目的请求把它放进该项目，但只在项目轨还没开始处理之前（`project_memory_status` 为 `unassigned` / `pending`）；没带项目的请求（如之后只改文字的 finalize）不会把它移出项目。被说话人移动过的听写（`project_moved_at` 不为空）不再被这些请求改动，见 §3.3。
 
 ---
 
-## 7. Web 端升级（分页优化 + 团队日报 + 团队词库管理）
+## 5. 双层自动热词
 
-### 7.1 后端接口契约
-1. **`GET /api/v1/admin/assets/voice`（管理员）**：
-   - 查询参数：`page`（默认 `1`）、`page_size`（默认 `20`，最大 `100`）、`user_id`、`source_type`（`dictation|voice_memo|recording`）、`personal_memory_status`、`team_memory_status`、`q`（匹配原文/润色/订正文本）、`from`、`to`；
-   - 默认过滤 `deleted_at IS NULL`；
-   - 响应：`{"ok": true, "assets": [...], "total": 1240, "page": 1, "page_size": 20}`（附带成员 `user_email` / `user_display_name` 便于后台识别）。
-2. **`GET /api/v1/admin/usage/ledger`（管理员）**：
-   - 查询参数：`page`（默认 `1`）、`page_size`（默认 `20`，最大 `100`）、`user_id`、`job_type`（`asr|polish|translate|vision|organize|memory|vocab|report`）、`model`、`from`、`to`；
-   - 响应：`{"ok": true, "entries": [...], "total": 5820, "page": 1, "page_size": 20}`（系统后台跑批条目 `user_id` 为空时展示为系统任务）。
-3. **`GET /api/v1/reports/daily` & `POST /api/v1/reports/daily/refresh`（全员，按项目 ACL 裁剪）**：
-   - 查询参数：`date`、`start_date`、`end_date`、`project_id`、`member`；与 MCP `get_team_daily_report` 共用同一份服务层实现。
-4. **`GET/POST/PATCH/DELETE /api/v1/admin/vocab/team`（管理员）**：
-   - 查看团队共享热词列表（含自动总结与管理员手工添加，带 `sounds_like`、出现次数、来源）、手动新增/编辑/删除团队词条。
+团队版以 PostgreSQL 中的词库为准。Mac、Windows/Linux 和 Web 都读取当前成员的词库，编辑时只提交变动的词。桌面端首次升级时把旧文件中的个人词、纠错建议和隐藏记录导入，同一文件仅归入首次导入的账号。之后保存导入标记。Mac 升级后会清理旧文件中的预置词，保留用户教过的读音、个人词和隐藏记录。日常词库编辑写入服务端。
 
-### 7.2 Web 前端界面（`web/apps/admin`）
-1. **用量流水与企业语音资产（管理员 Tab）**：
-   - **状态与请求解耦**：「企业语音资产」与「模型调用流水」拆分为两个独立的数据状态/请求流，各自维护页码、每页条数（20 / 50 / 100）、加载态与筛选条件，翻页互不触发对方重刷。
-   - **多维筛选栏**：支持按成员下拉筛选、按来源/任务类型筛选、按记忆索引状态筛选及关键词搜索（300 ms 防抖）。
-   - **表格可读性优化**：长转写文本默认最多展示两行并省略截断，点击行或「展开」可查看完整原文、润色文本、脱敏团队摘要及关联元数据。
-2. **团队日报（全员 Tab）**：
-   - 支持按日期（或日期范围）、项目与成员筛选查看结构化团队日报（复用 ACL 裁剪逻辑），展示更新状态（日内更新中 / 已定稿）并支持手动触发刷新今日日报。
-3. **团队词库管理（管理员 Tab）**：
-   - 展示团队共享热词列表（区分自动总结与手动维护），支持搜索、新增词条（含 `sounds_like` 同音提示）、编辑与删除。
+团队服务端的预置词为零。Mac 和 Windows 团队版共用同一份服务端词库。每次团队 ASR 请求都由代理在调用模型前，用一条只读查询选取最多 64 个启用的词。词键忽略大小写、空白、连字符和下划线，送进模型的词保留配置的拼写。个人手动或学到的写法优先于团队词，隐藏或拒绝对本人所有设备生效。选词时优先考虑当前上下文提到的词和读音。云端润色按同一规则从输入里匹配最多 40 个词。它们都是模型提示，输出大小写由模型决定。
+
+- **个人热词**（`scope = 'user'`）：从本人全部有效听写与事项中总结，与项目、可见性无关。
+- **团队热词**（`scope = 'team'`）：**只从公开项目**的 `included` 听写与事项中总结。每个词记录来源项目（`vocab_term_sources`）；每晚只用当前仍公开的项目重算，某个词的来源都不再公开时，从团队词表移除。
+
+实现（#17）：
+
+- **候选词从哪来**：
+  - 归到项目的听写：项目轨的过滤调用（§3.2 第 2 条）同时给出候选词。所有候选词都进说话人的个人热词；只有**出现在被保留（`included`）的片段原文里**的词，才带上这个项目作为团队候选。被判为非工作内容的片段里的词只进个人热词。
+  - 未归类的听写：个人轨的 Episode 写入个人库之后，对其中未归类的听写单独做一次只提取热词的调用（`job_type = 'vocab'`），结果只进个人热词。每个 Episode 只做一次；未配置 Hindsight 时个人轨整体不处理，这一步也不做。
+  - 用户纠错（`vocab` 自己每 15 分钟一轮，看最近 7 天）：纠正后的词都进个人热词；听写是公开项目里的 `included` 时，同时作为该项目的团队候选。
+  - 公开项目的名称：每轮直接进团队热词，来源记为该项目。
+- **升级为团队热词**：团队候选先在 `vocab_term_sources` 记一笔（词, 来源项目），再沿用原规则：至少 2 名成员的个人热词里都有这个词（或它已在团队词表里）才进团队词表。
+- **每晚重算**：`scheduler.Tick` 的一步，团队时区到了定稿时刻（`DAILY_REPORT_FINALIZE_HOUR`）后每天一次（进程内记录）。删除来源里没有任何"仍公开且未删除"项目的团队词；管理员手动添加的词（`source = 'manual'`）不受影响。来源记录本身不删，项目重新公开后，新的候选会让词再升级回来。管理员改名时来源跟着新词走。
+- **墓碑优先级不变**：成员删除或拒绝的词仍记在 `user_vocab_overrides`，同步时照样挡住团队词；重算不动它们。
+- 成员在 Web 侧栏「个人词库」管理自己的词条，在同页的「我隐藏的团队词」可以恢复自己的团队词。列表按词键匹配，包括因拒绝同名纠错建议而隐藏的团队词。恢复时服务器递增该账号对该词的恢复版本；客户端收到新版本后，采用团队拼写、读音和来源，保留已启用的个人词。旧设备重传的删除记录不会覆盖这次恢复；收到新版本的设备仍可再次隐藏该词。
+- **事项暂未接入**：事项同步没有模型调用，目前还没有从事项里提取候选词的步骤（#17 之前也没有），个人与团队热词实际只来自听写和公开项目名称。接入时按同样的规则：所有候选进个人热词，公开项目里的事项才带项目作为团队候选。
 
 ---
 
-## 8. 数据库 Schema 迁移草案（`0003_hindsight_memory.sql`）
+## 6. 项目日报、项目全景与 MCP
+
+### 6.1 项目日报（`daily_reports`）
+
+只针对 `daily_report_enabled = true` 的项目（公开、邀请制、私有都可以开）。
+
+1. **数据源**（指定项目 + 指定日期 `00:00–24:00`，`TEAM_TIMEZONE=Asia/Shanghai`）：
+   - 该项目当天 `project_memory_status = 'included'` 的听写（`project_summary`、时间、说话人、`app_name`）；
+   - 该项目当天有变更的事项（未删除、非 `discarded`；`[item_code]`、负责人、状态、PR/Commit/修复说明）；
+   - 两路合并成一条按时间升序的时间线交给模型整理。
+2. **克制归并**：
+   - 默认每条值得记录的进展独立出现（`kind = "standalone"`）；
+   - 只有记录里有具体依据（同一 `[item_code]` / 工单 / PR、明确回应前面的反馈、同一事项当天连续推进）时，才合并成一条脉络（`kind = "linked_thread"`），并写明依据（`evidence_reason`）；
+   - 只写记录明确支持的进展，不推断没出现的起因、结论或计划；
+   - 当天全是零散动态时，一份简短的动态列表就是完整日报。
+3. **引用以前的日报**：
+   - 生成日期 `D` 的日报时，从 PostgreSQL 取该项目 `report_date < D` 的相关日报（近期日报、命中同一 `[item_code]` 的日报）作为可引用候选；Hindsight 可用且有明确延续线索时，再对 `project_{pid}` 做一次受限 `recall`（`OccurredEnd = 当天 00:00`）；
+   - 历史背景写进条目的 `history_context`，与 `today_progress` 分开；
+   - 模型输出实际引用的日期 `referenced_report_dates`，服务端校验（`< D`、该项目真实存在的日报）后写入 `daily_reports.referenced_dates` 与 `daily_report_references`（`CHECK (referenced_report_date < report_date)` 保证无环）；
+   - 某天 `D1` 的日报变化或被清空时，反查引用 `D1` 的下游日期，按日期升序重算；下游内容也变化时继续向后传播，直到不再变化。
+   - 实现（#12，`server/internal/reports/cite.go`）：
+     - 候选：该项目 `D` 之前最近 5 份日报，加上 60 天内正文里出现当天记录同一工单号（`PROJ-12` 这类）的最多 3 份；当天记录有工单号且 Hindsight 可用时，再对 `project_{pid}` 做一次 `recall`（标签 `source:daily_report`，时间窗截止当天 00:00），从结果的 `report_date` 元数据补最多 2 份。recall 失败只记日志，不影响生成。候选以 `[report:YYYY-MM-DD] 摘要` 加缩进的条目（含它自己的历史背景）写进提示词。
+     - 引用写在条目上：`history_context` 与 `referenced_report_dates`；`text` 只写当天进展。服务端只认**提供过的候选**里早于 `D` 的日期（候选本身就是该项目真实存在的日报），一个有效日期都没有的条目丢掉历史背景。日报的 `referenced_dates` 是各条目引用日期的并集（升序），与 `daily_report_references` 在同一事务里替换。
+     - "内容变了"按 `content_md` 比较（新建、删除也算）；只改状态（`updating` → `finalized`）不算。`content_md` 里有「历史背景」一节与引用日期，所以上游内容变了，引用它的日报重算后一般也会变。
+     - 删除日报时删掉它自己的引用行；**引用它的下游行保留**，这样下游能被反查到，重算时该日期已不是候选，引用随之消失。
+     - 级联在 `regenerateAndCascade` 里：每次取最小的待算日期，强制重算（不看 `source_watermark`，会调模型），定稿日期保持 `finalized` 并重写 `daily_report:{date}`，到了定稿时刻的未定稿日期按定稿写；内容变了才把引用它的日期加入待算。引用只指向更早的日期，所以一定会结束。晚于今天的日期忽略。
+     - 不只事件会触发级联：一轮里今日更新、02:00 定稿、owner 手动刷新，只要某天的内容变了，同样沿引用往后算（例如 02:00 定稿昨天时补进了深夜的新记录，今天已引用昨天的日报会跟着重算）。
+4. **调度**：
+   - **每 30 分钟**一轮：先消费 `project_report_events`；再只为**上次生成后有新听写、新事项或刚处理过事件**的已开启项目更新今日日报（`status = 'updating'`）；
+   - **次日 02:00**（团队时区，`DAILY_REPORT_FINALIZE_HOUR` 可调）：先消费事件，再定稿昨日日报（`finalized`）并写入 `daily_report:{date}`；**当天没有任何内容的项目不生成日报**；
+   - 查询（`GET /api/v1/reports/daily`、MCP）只读数据库已有的日报，不触发生成。
+   - **一轮的入口**：所有定时任务按"一轮"执行，入口是 `scheduler.Scheduler.Tick(ctx, now)`（`server/internal/scheduler`），`now` 由调用方给出。生产环境每 30 分钟用真实时间调一次（`MEMORY_WORKER_ENABLED` 打开时）；测试直接传要模拟的时间（白天某一轮、次日 02:00、满 7 天），不真实等待。定稿是否到点按 `now` 在团队时区的小时判断；"已定稿"直接读日报行的 `status`，所以重启后也不会重复定稿（同一日期已 `finalized` 且内容时间没变就跳过；仍是 `updating` 但内容没变的，直接改成 `finalized` 并写入项目记忆库，不再调模型）。事件消费、全景每日刷新和每晚团队热词重算都加进这一轮，顺序按上面的规则；个人热词的纠错挖掘与时间点无关，仍是 `vocab` 自己每 15 分钟一次。
+   - **"有没有变化"怎么判断**：`source_watermark` 是生成时该项目当天所有听写（含还在过滤、被过滤掉、已删除的）与事项的最晚变更时间；本轮算出的值与日报行里的相同就跳过，不调模型。当天没有可写的记录时删除已有的日报行与 `daily_report:{date}` 文档。
+5. **手动刷新**：
+   - 成员入口：只有项目 owner 能刷新（立即消费该项目事件、重算目标日期并级联下游；事件已经重算过目标日期时不再重复调模型）；
+   - 管理后台：管理员可刷新任何已开启的项目；
+   - 其他有读权限的成员只能查看。
+6. **输出**：单项目日报返回主视图（`summary`、`highlights`、`content_md`）与明细（`sections`、成员活跃统计）。接口与 MCP 返回同一结构：`{start_date, end_date, timezone, projects: [{project_id, project_name, permission, days: [...]}]}`，`days` 按日期倒序；每天是 `{report_date, status, summary, highlights[{kind, text, evidence_reason, source_refs, author_ids, author_names, time, history_context, referenced_report_dates}], content_md, sections{records, members}, referenced_dates, source_watermark, generated_at}`（`history_context`、`referenced_report_dates` 只在条目引用了以前的日报时出现）。按成员筛选时只留该成员的记录和其参与的条目，没有记录的日期不返回。指定的项目没开日报返回 `409 daily_report_off`。
+7. **开关在哪里**：项目 owner 在 Web 项目设置、Windows/Linux 与 Mac 的项目「共享」面板里打开或关闭「项目日报」（`PATCH /api/v1/projects/{id}` 的 `daily_report_enabled`）；本地项目列表随项目同步带上这个开关。指定 `project_id` 时校验 `CanRead()` 与开关，可查单日或多日（≤ 31 天）；不指定时返回调用者有权访问且已开启日报的所有项目，按项目分组。
+
+### 6.2 项目全景（`project_{pid}` / `overview`）
+
+只针对 `overview_enabled = true` 的项目。
+
+1. **定义**：`mental_model_id = "overview"`，`tags = ["project:{pid}"]`，`trigger = {mode: "delta", refresh_after_consolidation: false}`。`source_query` 按与日报一致的克制原则，维护持续推进事项的最新状态、已确认的决策与未解除的风险——只有新记录明确确认状态变化时才更新；一次性的零散动态只留在日报里。
+2. **每日刷新**（02:00 定稿之后，同项目开了日报则排在其定稿之后）：
+   1. 先消费该项目全部待处理事件，确认受影响的记忆文档、日报与下游日报都已更新；
+   2. **上次刷新后没有任何变化**（无新听写、事项、笔记、定稿日报，也无移出或删除）→ **整个跳过**，满 7 天也不重建；
+   3. 有变化时，检查项目是否还有有效内容：未删除且 `included` 的听写、未删除且非 `discarded` 的事项、非空日报、未删除的项目笔记。**四类全空** → 调用 `POST /v1/default/banks/project_{pid}/mental-models/overview/clear`；
+   4. 否则满足任一条件就做全量重建（`{"mode": "full"}`）：`needs_full_rebuild = true`（有移出或删除）；距 `last_full_rebuild_at` 满 7 天（或从未全量重建）。都不满足则增量（`{"mode": "delta"}`）；
+   5. 全量重建或清空成功后，清零 `needs_full_rebuild`、`dirty_dates`，重置 `last_full_rebuild_at = now()`。
+3. **手动刷新**：与日报相同（成员入口仅 owner；管理后台的管理员可刷新任何项目），同样先消费事件；手动刷新不受"没有变化就跳过"限制。
+4. **没有 Hindsight 时**：全景完全依托 Hindsight，不另建 PostgreSQL 版本。接口返回 `degraded: true`、`degraded_reason`（`"disabled"` 或 `"unreachable"`）与 `notice`，Web 显示不可用，日报不受影响。
+5. **实现（#14，`server/internal/reports/overview.go`）**：
+   - 开关在 Web 项目设置、Windows/Linux 与 Mac 的项目「共享」面板里由 owner 切换（`PATCH /api/v1/projects/{id}` 的 `overview_enabled`，也可在创建项目时传入）。开启时创建 `mental_model_states` 行并向 `POST /v1/default/banks/project_{pid}/mental-models` 发送 `{"id": "overview", "tags": ["project:{pid}"], "trigger": {"mode": "delta", "refresh_after_consolidation": false}}`（409 幂等；若当时连不上 Hindsight 则记录 `last_error`，开关仍保存，下次刷新若遇 404 自动补建）。
+   - `ProcessPendingEvents` 在标记事件 `processed` 的同一事务里把带 `requires_overview_rebuild = true` 的日期并入 `mental_model_states.dirty_dates` 并置 `needs_full_rebuild = true`。
+   - 每日刷新作为 `scheduler.Tick(ctx, now)` 里定稿之后的一步（每天一次，重启后按 `last_refreshed_at >= 当日定稿时刻` 跳过已刷新的项目；失败时不推进当日完成标记，下一轮重试）。`source_watermark` 取该项目有效 `included` 听写、未丢弃事项、已定稿日报与有效项目笔记的最大 `updated_at`。
+   - `GET /api/v1/reports/overview` 与 MCP `get_project_overview` 只读，返回 `{project_id?, degraded?, degraded_reason?, notice?, projects: [{project_id, project_name, permission, content, last_refreshed_at?, last_full_rebuild_at?, last_refresh_mode?, needs_full_rebuild?, dirty_dates?, degraded?, degraded_reason?, notice?}]}`；指定未开启全景的项目返回 `409 overview_off`。
+   - 定稿日报写入项目记忆库失败时（#11 遗留问题），`hindsight_doc` 保持为空，后续轮次看到定稿行且 `hindsight_doc = ''` 会直接重试写入 `project_{pid}`，不再重复调模型。
+
+### 6.3 项目笔记（`memory_notes`）
+
+- 只能由 Agent 通过 MCP `save_memory_note(scope="project")` 写入（需项目写权限，不认 `role = 'admin'`），在事务里落库 `memory_notes`（`hindsight_doc_id = "note_" + id`），Hindsight 启用时同步写入 `project_{pid}`（写入失败则回滚，不留孤立行）；未配置 Hindsight 时仍落库 `memory_notes` 并返回 `ok: true, degraded: true`。`scope="mine"` 只写个人库 `user_{uid}`，不进 `memory_notes`。
+- Web 项目页有只读的笔记列表（`GET /api/v1/projects/{id}/notes`，按 `CanRead()` 过滤，无管理员旁路）；**笔记作者（即使之后失去项目权限）或项目 owner** 可以删除（`DELETE /api/v1/projects/{id}/notes/{note_id}`，同事务软删除并记 `subject = note, event = delete` 事件，下一轮从项目库移除，见 §3.3）。这一期不提供网页新建或编辑。
+
+### 6.4 MCP 工具（`server/internal/mcp/server.go`）
+
+`/mcp` 端点，个人长效令牌（`Authorization: Bearer blt_mcp_...`）。**所有工具按调用者的成员权限执行，管理员没有例外。**
+
+1. **`list_projects`**：调用者可访问的项目，含 `visibility`、`permission`、`daily_report_enabled`、`overview_enabled`。
+2. **`recall_memory`**：`scope` 为 `mine` | `project` | `all`（默认）。`project` 传 `project_id` 时校验 `CanRead()` 后查该库；不传时并行检索所有可访问项目库 + 定向分享事项。支持 `mode="facts" | "reflect"`、`member`、`start_date` / `end_date`、`limit`。未配置 Hindsight 时退回 PostgreSQL 文本检索（返回 `degraded: true`），范围相同：`mine` = 本人听写与事项，`project` = 可读项目里的事项与项目笔记 + 分享给本人的事项。
+3. **`get_project_daily_report`**：`project_id`（可选）、`date`、`start_date` / `end_date`（≤ 31 天）、`member`；不传 `project_id` 时返回所有可访问且已开启日报的项目。
+4. **`get_project_overview`**：`project_id`（可选）；不传时返回所有可访问且已开启全景的项目。
+5. **`save_memory_note`**：`scope="mine"` 写 `user_{uid}`；`scope="project"` 校验写权限后写项目笔记。
+
+旧的 `get_team_daily_report`、`recall_memory(scope="team")` 删除，不保留别名。
+
+---
+
+## 7. HTTP API 与 Web
+
+### 7.1 成员接口
+
+1. **项目**（`server/internal/collab`）：`POST /api/v1/projects`、`PATCH /api/v1/projects/{id}` 设置 `visibility`（`public | invite_only | private`）、`daily_report_enabled`、`overview_enabled`（仅 owner）。扩大可见范围时，`PATCH` 先返回 `409 confirm_required` 与受影响条数，客户端确认后带 `confirm: true` 重发。邀请接口只改 `project_shares`，不再改 `visibility`。
+2. **听写**（`server/internal/assets`）：
+   - `POST /api/v1/assets/voice/finalize`：可带 `project_id`（无写权限则按未归类保存）；
+   - `PATCH /api/v1/assets/voice/{take_id}`：`project_id` 为字符串或 `null`（未归类），仅说话人本人可调用；
+   - `GET /api/v1/assets/voice`：返回 `project_id`、`project_name`（项目已删除或未归类时为空字符串）、`project_memory_status`、`project_summary`；录音下载只限本人。可按 `source_type`（不传为全部类型）、`project_id`（`unassigned` 为未归类）、`q`（文字或 App 名，`%` `_` 按字面匹配）、`from` / `to`（听写时间，RFC 3339；只写日期的 `to` 含当天）筛选，返回 `server_time`；
+   - `POST /api/v1/assets/voice/batch-move`：`{"project_id": "<id>" | null, "take_ids": [...]}` 或 `{"project_id": ..., "filter": {...}}`（`filter` 的字段同上面的筛选，另须带 `listed_at`，即列表返回的 `server_time`；服务端只处理 `created_at` 不晚于它的听写，所以列表加载之后才到服务端的听写，哪怕时间更早，也不会被一起处理。`filter` 里有未知字段、非字符串值（含 `null`）、无法解析的日期或缺少 `listed_at` 时返回 `400 bad_filter`，`take_ids` 与 `filter` 同时出现也返回 400）。目标项目先校验一次写权限（403 时一条都不动），然后逐条走单条移动的逻辑，所以每条听写的 `move_out` / `move_in` 事件、`project_moved_at` 都和单条移动一样；不属于调用者的 `take_id` 跳过。返回 `moved_count`（本来就在目标项目里的不计入）；有听写没能移动时返回 500 和 `failed_take_ids`，再移一次没有副作用；
+   - `POST /api/v1/assets/voice/batch-delete`：同样接受 `take_ids` 或 `filter`，每次最多同时删 4 条；某条失败时继续删其余的，最后返回 500 和 `failed_take_ids`（客户端照旧整批重试，删除是幂等的）；
+   - 用 `filter` 选择时最多 500 条（`assets.MaxFilteredBatch`），超出返回 `422 too_many` 和 `limit`，一条都不改。按 `take_ids` 选择不设上限，桌面端的批量删除不受影响。为什么批量不需要新的处理流程：事件消费者本来就按「项目 + 日期」合并，每个日期的日报只重算一次，全景每个项目只标记一次重建，每轮最多重算 20 个日期（§3.3、§6.1）；500 条的上限让一次请求和它带来的重算都控制在几轮定时任务之内。
+3. **事项**：`PATCH /api/v1/items/{id}` 改 `project_id` 时，要求调用者是事项 owner 或原项目 owner，并对目标项目有写权限。
+4. **日报与全景**（`server/internal/reports`）：
+   - `GET /api/v1/reports/daily`、`GET /api/v1/reports/overview`：只读，按 `CanRead()` 过滤；
+   - `POST /api/v1/reports/daily/refresh`、`POST /api/v1/reports/overview/refresh`：传 `project_id` 时要求调用者是该项目 owner，否则 `403`；不传时刷新调用者作为 owner 且已开启对应开关的项目，没有这样的项目返回 `403`。
+5. **项目笔记**：`GET /api/v1/projects/{id}/notes`（`CanRead()`）、`DELETE /api/v1/projects/{id}/notes/{note_id}`（作者或项目 owner）。
+
+### 7.2 管理后台接口（`/api/v1/admin/*`，`role = 'admin'`）
+
+- `GET /api/v1/admin/assets/voice`：所有成员的听写（含原文），按成员、项目（`project_id`，含 `project_id=unassigned` 筛未归类）、来源、状态筛选与服务端分页；
+- `GET /api/v1/admin/assets/voice/{take_id}/audio-url`：为任意成员未删除的听写生成短期 OSS 录音下载链接（成员侧 `/api/v1/assets/voice/{take_id}/audio-url` 仍只限本人）；
+- `GET /api/v1/admin/usage/ledger`：用量流水；
+- `GET /api/v1/admin/projects`、`GET /api/v1/admin/reports/daily`、`GET /api/v1/admin/reports/overview`、`GET /api/v1/admin/projects/{id}/notes`（只读，`can_delete: false`）：所有项目的数据，不受可见性限制；
+- `POST /api/v1/admin/reports/daily/refresh`、`POST /api/v1/admin/reports/overview/refresh`：刷新任何已开启的项目（不传 `project_id` 时刷新全部已开启项目；若无已开启项目返回空列表 `200`）。
+
+### 7.3 Web 界面（`web/apps/admin`）
+
+1. **项目设置**：选择可见性（公开 / 邀请制 / 私有）、两个开关；只有邀请制显示成员管理；扩大可见范围时弹出确认。
+2. **项目日报与全景页（成员页面）**：项目选择器（默认「全部已开启项目」）；只有当前用户是该项目 owner 时显示「刷新日报」「刷新全景」；全景卡片显示内容、更新时间与刷新方式；日报主视图区分「历史背景」与「今日进展」并标出引用的日期，底部折叠「详细记录」，支持日期范围、成员筛选与 Markdown 原文。
+3. **项目笔记**：项目页只读列表，作者或 owner 显示删除。
+4. **听写历史（成员页面，侧栏「听写历史」）**：只列本人的听写，默认只看听写，可切换语音备注、录屏或全部类型；按项目（含「未归类」）、关键字、日期范围筛选，服务端分页。可以逐条勾选、按住 Shift 连选、勾选整页（翻页后已选的保留），整页勾满且还有更多时可以「选择全部 N 条」（超过 500 条时提示缩小筛选范围）。选中后可以「移到项目…」（「未归类」和有写权限的项目）或「删除」。删除先确认，无法撤销；移进其他成员能看到日报或全景的项目（非私有且开了日报或全景）时先确认，确认框写明会计入日报、全景还是两者，并说明本人和团队管理员仍可查看原文和录音。确认框、提示和空列表按当前类型称呼（听写、语音备注、录屏，全部类型时称「记录」）。点「选择全部」时记下当时的筛选条件、条数和列表的 `server_time`，之后翻页、刷新都不改变它；操作时发送这份筛选和 `listed_at`。改筛选会清空选择；新筛选的结果到达之前不能勾选。
+5. **管理后台页面**（侧栏「管理后台」分区）：「全部项目」页展示所有项目（含私有与邀请制）的列表、项目笔记（只读）、项目全景与项目日报，支持单个项目与全部已开启项目手动刷新；「用量与听写」保留双表分页与筛选，新增按项目筛选（含「未归类」）、项目名列与录音下载按钮。
+
+---
+
+## 8. 数据库结构
+
+线上尚未投产，本次**不写增量迁移**：直接改写 `0001_init.sql` 与 `0003_hindsight_memory.sql` 为最终结构，部署时清空数据库与 Hindsight 重建（步骤见 [docs/release/team-cloud-reset.md](../release/team-cloud-reset.md)）。与当前结构相比的变化：
 
 ```sql
--- 1. 用户记忆与听写隐私偏好（含 App 黑名单）
-CREATE TABLE IF NOT EXISTS user_memory_prefs (
-    user_id                 UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    share_dictation_to_team BOOLEAN NOT NULL DEFAULT true,
-    excluded_apps           JSONB NOT NULL DEFAULT '[]'::jsonb,
-    updated_at              TIMESTAMPTZ NOT NULL DEFAULT now()
+-- 0001: projects —— 三种可见性 + 两个开关
+CREATE TABLE IF NOT EXISTS projects (
+    id                   TEXT PRIMARY KEY,
+    owner_id             UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    key                  TEXT NOT NULL,
+    name                 TEXT NOT NULL,
+    description          TEXT NOT NULL DEFAULT '',
+    visibility           TEXT NOT NULL DEFAULT 'private'
+                         CHECK (visibility IN ('public', 'invite_only', 'private')),
+    daily_report_enabled BOOLEAN NOT NULL DEFAULT false,
+    overview_enabled     BOOLEAN NOT NULL DEFAULT false,
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deleted_at           TIMESTAMPTZ,
+    memory_purged_at     TIMESTAMPTZ  -- 删除后项目记忆库已清理（§3.3 删除项目）
 );
 
--- 2. 扩展 voice_assets：拆分个人/团队记忆状态、应用标识、团队脱敏摘要与软删除墓碑
+-- 0003: 删除 user_memory_prefs 表
+
+-- 0003: voice_assets —— 项目归属与 project_* 状态（取代 team_*）
 ALTER TABLE voice_assets
     ADD COLUMN IF NOT EXISTS app_name               TEXT NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS app_bundle             TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS project_id             TEXT REFERENCES projects(id) ON DELETE SET NULL,
     ADD COLUMN IF NOT EXISTS personal_memory_status TEXT NOT NULL DEFAULT 'pending'
         CHECK (personal_memory_status IN ('pending', 'processing', 'indexed', 'skipped', 'deleted', 'failed')),
     ADD COLUMN IF NOT EXISTS personal_doc_id        TEXT NOT NULL DEFAULT '',
-    ADD COLUMN IF NOT EXISTS team_memory_status     TEXT NOT NULL DEFAULT 'pending'
-        CHECK (team_memory_status IN ('pending', 'processing', 'included', 'excluded', 'filtered_non_work', 'failed')),
-    ADD COLUMN IF NOT EXISTS team_exclude_reason    TEXT NOT NULL DEFAULT '',
-    ADD COLUMN IF NOT EXISTS team_summary           TEXT NOT NULL DEFAULT '',
-    ADD COLUMN IF NOT EXISTS team_doc_id            TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS project_memory_status  TEXT NOT NULL DEFAULT 'unassigned'
+        CHECK (project_memory_status IN ('unassigned', 'pending', 'processing', 'included', 'filtered_non_work', 'failed')),
+    ADD COLUMN IF NOT EXISTS project_summary        TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS project_doc_id         TEXT NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS deleted_at             TIMESTAMPTZ;
 
--- 存量数据安全隔离：迁移前已存在的 voice_assets 仅进入个人记忆，不外泄至团队记忆
-UPDATE voice_assets
-SET team_memory_status = 'excluded',
-    team_exclude_reason = 'pre_feature'
-WHERE team_memory_status = 'pending'
-  AND team_exclude_reason = '';
+CREATE INDEX IF NOT EXISTS idx_voice_assets_project_pending
+    ON voice_assets (user_id, project_id, timestamp ASC)
+    WHERE deleted_at IS NULL AND project_id IS NOT NULL AND project_memory_status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_voice_assets_project_ts
+    ON voice_assets (project_id, timestamp ASC)
+    WHERE deleted_at IS NULL AND project_id IS NOT NULL;
 
-CREATE INDEX IF NOT EXISTS idx_voice_assets_personal_pending
-    ON voice_assets (user_id, timestamp ASC)
-    WHERE deleted_at IS NULL AND personal_memory_status = 'pending';
-
-CREATE INDEX IF NOT EXISTS idx_voice_assets_team_pending
-    ON voice_assets (user_id, timestamp ASC)
-    WHERE deleted_at IS NULL AND team_memory_status = 'pending';
-
-CREATE INDEX IF NOT EXISTS idx_voice_assets_user_sync
-    ON voice_assets (user_id, updated_at ASC);
-
--- 3. 扩展 usage_ledger：支持后台系统跑批任务计量（user_id 允许为空）
-ALTER TABLE usage_ledger ALTER COLUMN user_id DROP NOT NULL;
-ALTER TABLE usage_ledger DROP CONSTRAINT IF EXISTS usage_ledger_job_type_check;
-ALTER TABLE usage_ledger ADD CONSTRAINT usage_ledger_job_type_check
-    CHECK (job_type IN ('asr', 'polish', 'translate', 'vision', 'organize', 'memory', 'vocab', 'report'));
-
--- 4. 个人 + 团队双层热词表与用户级屏蔽墓碑
-CREATE TABLE IF NOT EXISTS vocab_terms (
-    id          TEXT PRIMARY KEY,
-    scope       TEXT NOT NULL CHECK (scope IN ('user', 'team')),
-    owner_id    UUID REFERENCES users(id) ON DELETE CASCADE, -- scope='user' 时非空；scope='team' 时为 NULL
-    term        TEXT NOT NULL,
-    term_key    TEXT NOT NULL,                               -- 规范化小写去分隔符键，用于无冲突合并对齐
-    sounds_like JSONB NOT NULL DEFAULT '[]'::jsonb,
-    source      TEXT NOT NULL CHECK (source IN ('manual', 'learned', 'auto', 'team')),
-    state       TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'suggested')),
-    hits        INT NOT NULL DEFAULT 0,
-    seen        INT NOT NULL DEFAULT 1,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+-- 0003: 团队热词来源项目
+CREATE TABLE IF NOT EXISTS vocab_term_sources (
+    term_key   TEXT NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    hits       INT NOT NULL DEFAULT 1,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (term_key, project_id)
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_vocab_terms_user_key
-    ON vocab_terms (owner_id, term_key) WHERE scope = 'user';
-CREATE UNIQUE INDEX IF NOT EXISTS idx_vocab_terms_team_key
-    ON vocab_terms (term_key) WHERE scope = 'team';
-
-CREATE TABLE IF NOT EXISTS user_vocab_overrides (
-    user_id           UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    term_key          TEXT NOT NULL,
-    term              TEXT NOT NULL,
-    state             TEXT NOT NULL CHECK (state IN ('active', 'removed', 'rejected')),
-    extra_sounds_like JSONB NOT NULL DEFAULT '[]'::jsonb,
-    hits              INT NOT NULL DEFAULT 0,
-    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (user_id, term_key)
-);
-
--- 5. 团队与项目日报预聚合表
+-- 0003: daily_reports —— 只剩项目日报
 CREATE TABLE IF NOT EXISTS daily_reports (
-    id            TEXT PRIMARY KEY,
-    report_date   DATE NOT NULL,
-    scope         TEXT NOT NULL CHECK (scope IN ('team', 'project', 'user')),
-    project_id    TEXT REFERENCES projects(id) ON DELETE CASCADE,
-    user_id       UUID REFERENCES users(id) ON DELETE CASCADE,
-    status        TEXT NOT NULL DEFAULT 'updating' CHECK (status IN ('updating', 'finalized')),
-    content_md    TEXT NOT NULL DEFAULT '',
-    sections_json JSONB NOT NULL DEFAULT '{}'::jsonb,
-    source_refs   JSONB NOT NULL DEFAULT '[]'::jsonb,
-    hindsight_doc TEXT NOT NULL DEFAULT '',
-    generated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+    id               TEXT PRIMARY KEY,
+    project_id       TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    report_date      DATE NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'updating' CHECK (status IN ('updating', 'finalized')),
+    summary_text     TEXT NOT NULL DEFAULT '',
+    highlights_json  JSONB NOT NULL DEFAULT '[]'::jsonb,
+    content_md       TEXT NOT NULL DEFAULT '',
+    sections_json    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    source_refs      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    referenced_dates JSONB NOT NULL DEFAULT '[]'::jsonb,
+    hindsight_doc    TEXT NOT NULL DEFAULT '',
+    source_watermark TIMESTAMPTZ,            -- 生成时看到的最新内容时间，用于"没有变化就跳过"
+    generated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (project_id, report_date)
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_reports_unique
-    ON daily_reports (report_date, scope, COALESCE(project_id, ''), COALESCE(user_id, '00000000-0000-0000-0000-000000000000'::uuid));
+CREATE TABLE IF NOT EXISTS daily_report_references (
+    project_id             TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    report_date            DATE NOT NULL,
+    referenced_report_date DATE NOT NULL,
+    created_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (project_id, report_date, referenced_report_date),
+    CHECK (referenced_report_date < report_date)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_report_refs_target
+    ON daily_report_references (project_id, referenced_report_date);
+
+-- 0003: 移动 / 删除 / 变更事件
+CREATE TABLE IF NOT EXISTS project_report_events (
+    id                        TEXT PRIMARY KEY,
+    project_id                TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    affected_date             DATE NOT NULL,
+    subject_type              TEXT NOT NULL CHECK (subject_type IN ('voice', 'item', 'note')),
+    subject_id                TEXT NOT NULL,
+    event_type                TEXT NOT NULL CHECK (event_type IN ('move_in', 'move_out', 'change', 'delete')),
+    doc_id                    TEXT NOT NULL DEFAULT '',
+    requires_overview_rebuild BOOLEAN NOT NULL DEFAULT false,
+    status                    TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processed')),
+    created_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
+    processed_at              TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_project_report_events_pending
+    ON project_report_events (project_id, affected_date ASC)
+    WHERE status = 'pending';
+
+-- 0003: 项目笔记
+CREATE TABLE IF NOT EXISTS memory_notes (
+    id               TEXT PRIMARY KEY,
+    project_id       TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    author_id        UUID REFERENCES users(id) ON DELETE SET NULL,
+    title            TEXT NOT NULL DEFAULT '',
+    content          TEXT NOT NULL,
+    hindsight_doc_id TEXT NOT NULL UNIQUE,
+    deleted_at       TIMESTAMPTZ,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_memory_notes_project_active
+    ON memory_notes (project_id, updated_at DESC)
+    WHERE deleted_at IS NULL;
+
+-- 0003: 全景状态
+CREATE TABLE IF NOT EXISTS mental_model_states (
+    project_id           TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    model_id             TEXT NOT NULL DEFAULT 'overview',
+    last_refreshed_at    TIMESTAMPTZ,
+    last_full_rebuild_at TIMESTAMPTZ,
+    last_refresh_mode    TEXT NOT NULL DEFAULT '' CHECK (last_refresh_mode IN ('', 'delta', 'full', 'clear')),
+    source_watermark     TIMESTAMPTZ,        -- 上次刷新时看到的最新内容时间
+    needs_full_rebuild   BOOLEAN NOT NULL DEFAULT false,
+    dirty_dates          JSONB NOT NULL DEFAULT '[]'::jsonb,
+    last_error           TEXT NOT NULL DEFAULT '',
+    updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 ```
 
+`items`、`item_shares`、`project_shares`、`vocab_terms`、`user_vocab_overrides`、`usage_ledger` 保持现状（`project_shares` 的语义改为"只在邀请制下生效"）。
+
 ---
 
-## 9. 拟定 UI 文案对照（遵循 [copy.md](copy.md)）
+## 9. 拟定文案（待 copy-judge 审）
 
 > [!IMPORTANT]
-> 实际合入客户端与 Web 端代码前，所有新增/修改文案须运行 `python3 tools/copy-check.py` 并通过独立 `copy-judge` 评审流程。
+> 合入前所有新增/修改文案须运行 `python3 tools/copy-check.py` 并经独立 copy-judge 评审，再列新旧对照给 founder 确认。
 
-| 位置 / 概念 | 中文 | English |
+| 位置 | 中文 | English |
 |---|---|---|
-| 设置 → 听写：团队工作动态开关标题 | 纳入团队动态 | Share Work Activity |
-| 设置 → 听写：开关说明（一句话） | 打开后，与工作相关的听写要点会汇总到团队记忆和日报，私人对话和原录音仅自己可见。 | Work-related points from your dictations are included in team memory and daily reports; personal chats and audio stay private to you. |
-| 设置 → 听写：App 黑名单分组标题与按钮 | 排除的应用 · 添加应用… · 移除 | Excluded Apps · Add App… · Remove |
-| 设置 → 听写：App 黑名单说明 | 在这些应用中的听写不会纳入团队动态。 | Dictations in these apps are never included in team activity. |
-| 听写历史：单条快捷拉黑应用 | 排除「%@」的听写 | Exclude Dictations in %@ |
-| 听写历史：团队记忆状态标签 | 仅自己可见 · 等待整理 · 已纳入团队动态 | Only visible to you · Pending · In team activity |
-| 听写历史：单条团队控制操作 | 设为仅自己可见 · 从团队动态移除 | Make Private · Remove from Team Activity |
-| 词库页：自动总结与团队热词分组 | 自动添加 · 团队词库 | Added Automatically · Team Words |
+| 项目可见性 | 公开 · 仅受邀成员 · 仅自己 | Public · Invited Only · Only Me |
+| 扩大可见范围的确认 | 已有 %d 条内容将对更多人可见。 | %d existing entries will be visible to more people. |
+| 项目功能开关 | 项目日报 · 项目全景 | Daily Report · Project Overview |
+| 不属于任何项目 | 未归类 | Unassigned |
+| 设置：默认项目 | 默认项目 · 沿用当前项目 | Default Project · Keep Current Project |
+| 设置：记住上次项目 | 使用该 App 上次选择的项目 | Use last project for each app |
+| 设置：按应用指定 | 按应用指定项目 · 添加应用… · 移除 | Default Project by App · Add App… · Remove |
+| 浮窗 / 历史：切换与移动 | 切换项目 · 移动到项目… | Switch Project · Move to Project… |
+| 听写历史：被过滤 | 未计入项目日报 | Not in daily report |
+| Web 听写历史：批量操作 | 听写历史 · 已选择 %d 条 · 选择全部 %d 条 · 移到项目… · 删除 · 取消选择 · 删除 %d 条听写？ | Dictation History · %d selected · Select all %d · Move to Project… · Delete · Deselect All · Delete %d dictations? |
+| 日报与全景 | 项目全景 · 刷新全景 · 刷新日报 · 历史背景 · 今日进展 · 详细记录 | Project Overview · Refresh Overview · Refresh Report · Background · Today · Details |
+| 项目笔记列表 | 项目笔记 · 删除笔记 | Project Notes · Delete Note |
+| 没有 Hindsight | 记忆引擎未启用，暂时无法生成项目全景。 | The memory engine is off, so there's no project overview yet. |
+| 存档提示（补半句） | 听写、截图、语音备注和录屏会保存到团队云存储，团队管理员可以查看。 | Dictations, snaps, voice notes and recordings are saved to your team's cloud storage, where your team admin can see them. |
 
 ---
 
-## 10. 实施交付路线图
+## 10. 上线方式
 
-按 **先服务端 + Web 全量闭环，再双桌面客户端统一落地** 的两阶段顺序推进：
+- 线上尚未正式投产：**不做数据迁移、不兼容旧客户端**。改写迁移脚本为最终结构，部署 1.5.0 服务端前清空测试服务器的 PostgreSQL 与 Hindsight（执行前须 founder 确认），步骤见 [docs/release/team-cloud-reset.md](../release/team-cloud-reset.md)。
+- 客户端本机的听写历史原样保留，显示为「未归类」，不补传到新服务器。
 
-### 阶段 A — 服务端后端全量 + Web 端（Phase 1–4 后端与管理/浏览界面）
-1. **数据层与部署配置**：
-   - 落地 `0003_hindsight_memory.sql`（含存量 `voice_assets` 隔离为 `pre_feature` 与 `usage_ledger.user_id` 可空）；
-   - 更新 `server/docker-compose.yml`（`pgvector/pgvector:pg17` + 可选 Hindsight Sidecar 配置）及 `server/internal/config` 环境变量（`HINDSIGHT_BASE_URL`、`HINDSIGHT_INTERNAL_TOKEN`、`TEAM_TIMEZONE` 等，未配置时优雅降级）。
-2. **内部计量代理、听写历史同步/删除与隐私偏好接口**：
-   - 新增 `/internal/llm/v1/*` 内部 OpenAI 兼容计量代理（动态读 `provider_settings`，记 `usage_ledger` `job_type='memory'`）；
-   - 升级 `GET /api/v1/assets/voice`（增量同步 + 墓碑 + 状态字段）、`PATCH /api/v1/assets/voice/{take_id}`（单条移出团队动态）、幂等 `DELETE /api/v1/assets/voice/{take_id}` 与 `POST /api/v1/assets/voice/batch-delete`（同步删 OSS + 清文本 + 触发 Hindsight 撤回/重算）；
-   - 新增 `GET/PUT /api/v1/memory/prefs`（`share_dictation_to_team` 与 `excluded_apps`），并在 proxy / finalize 链路落库 `app_name` / `app_bundle` / 排除标记。
-3. **Hindsight 记忆引擎、团队日报与 MCP 工具**：
-   - 实现 `internal/memory`（Hindsight HTTP 客户端、10–15 分钟窗口聚合 Worker、工作信号脱敏提取、存量共享 `items` 回填与实时幂等 Upsert/Delete）；
-   - 实现 `internal/reports`（`daily_reports` 日内增量更新 + 次日 `02:00` 定稿归档回写 Hindsight、ACL 裁剪查询接口 `/api/v1/reports/daily`）；
-   - 在 `server/internal/mcp/server.go` 上线 `recall_memory`、`get_team_daily_report`、`save_memory_note`。
-4. **双层自动热词与同步接口**：
-   - 实现 `internal/vocab`（纠错与高频专名挖掘 Worker、隐私防外泄过滤、`POST /api/v1/vocab/sync` 墓碑优先无冲突合并、管理员 `/api/v1/admin/vocab/team` CRUD）。
-5. **Web 端升级（`web/apps/admin`）**：
-   - 用量流水与企业语音资产双表独立服务端分页、多维筛选与长文本展开；
-   - 新增全员「团队日报」浏览页（按日期/项目/成员筛选，支持刷新今日）；
-   - 新增管理员「团队词库管理」页（自动/手动团队热词增删改查）。
+### 10.1 分票实施中的过渡状态（#6 拆掉团队池之后）
 
-### 阶段 B — 客户端统一落地（macOS Swift + Windows/Linux Tauri）
-1. **听写历史多端合并与延迟删除/Undo 联动**：
-   - 合并本地 `history.jsonl` 与云端 `voice_assets`（跨设备记录可播放云端预签名音频、可改正同步）；
-   - 按「先隐藏 + 撤销窗口（退出 App 视为取消）→ 到期发云端幂等 DELETE → 确认后清本地原件；失败支持重试/恢复；`retention_days` 自动清理仅清本地」实现全链路删除语义。
-2. **隐私设置、App 黑名单与历史团队状态控制**：
-   - 设置页「纳入团队动态」开关与「排除的应用」选择器（默认空，优先列出近期听写应用 + 添加已安装应用）；
-   - 听写历史每条展示团队记忆状态与脱敏摘要，支持「排除此应用」「设为仅自己可见」「从团队动态移除」。
-3. **双层自动热词无冲突同步与 UI**：
-   - 打通 macOS（`DictationVocabulary.swift`）和 Windows/Linux（`dictation/words.rs`）与 `/api/v1/vocab/sync` 双向同步，词库页分组展示「你的词 / 团队与项目 / 内置词」，并完成 `copy-check.py` 与 `copy-judge` 文案评审。
+#6 已删除 `user_memory_prefs`、团队记忆库 `team_workspace`、`X-*-Team-Eligible` / `X-*-Team-Exclude-Reason` 请求头和各端的团队动态开关、App 黑名单与「纳入团队动态 / 设为仅自己可见」。在后续票合入前，以下是有意保留的过渡状态，不是终态：
+
+- 听写已按当前项目归类（#8），可以在两端的听写历史里移动（#10，§3.3），按 App 切换当前项目的规则也已由 #16 补上（§4）。
+- 事项已按 §3.2 第 4 条进入项目库与 `shared_items`（#9），`recall_memory` 已是 `mine` | `project` | `all`。删除项目时把事项重同步到 `shared_items`、清掉项目库已由 #15 补上（§3.3 删除项目）。
+- 团队日报与 `get_team_daily_report` 已由 #11 删除，换成项目日报（§6.1）；下一轮按内容时间更新今日日报、定稿昨日日报。
+- 删除听写时保留 `project_id` 与 `project_memory_status`，`project_summary` / `project_doc_id` 清空，并记一条 `delete` 事件；项目库里的文档在下一轮由事件消费者撤回（#10），个人库里的文档仍在删除时立即撤回。
+- 事件消费者（#10）更新记忆库、重算受影响日期的日报并按引用级联下游（#12，§6.1），同时在同一事务里为全景写上 `needs_full_rebuild` 与 `dirty_dates`；全景每日刷新、手动刷新、Web 卡片与 MCP `get_project_overview` 已由 #14 接上（§6.2）。
+- 管理后台接口与界面（所有项目、日报、全景、笔记、按项目筛选语音资产与录音下载，及任意/全部已开启项目的刷新）以及两端存档提示的「团队管理员可以查看」已由 #18 接上（§1.4、§7.2、§7.3）；成员接口与 MCP 全程无管理员旁路。
+- 三个 PR 依次合入 `dev`：① 服务端 + MCP → ② Web → ③ macOS 与 Windows/Linux 客户端；每个阶段用 `dev-build.yml` 出测试包。三个都合入后，`dev` → `main` 统一发 **1.5.0**。

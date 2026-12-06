@@ -743,17 +743,24 @@ def test_browser_keychain_internal_note_and_slow_handoff(p2, monkeypatch, mock_s
         nonlocal clock
         clock += datetime.timedelta(seconds=25 if "/shares/" in key else 65)
     bucket.block_put = advance
-    # Mock just Keychain's subprocess, so the real review handler, HMAC signer and HTTP uploads run.
+    # Populate owner-only Mac secret files under a fake HOME, so the real review handler, secret reader, HMAC signer and HTTP uploads run.
+    fake_home = p2.tmp / "fakehome"
+    secrets_dir = fake_home / "Library/Application Support/dev.easyagentteam.yapper/secrets"
+    secrets_dir.mkdir(parents=True)
+    os.chmod(secrets_dir, 0o700)
+    for account in ("access_key_id", "access_key_secret"):
+        sf = secrets_dir / handoff._secret_file_name("Yapper Cloud Storage", account)
+        sf.write_text(CREDS[account] + "\n", encoding="utf-8")
+        os.chmod(sf, 0o600)
+    monkeypatch.setenv("HOME", str(fake_home))
     calls = []
-    run = subprocess.run
-    def keychain(args, **kwargs):
-        if args[0] != "/usr/bin/security":
-            return run(args, **kwargs)
-        calls.append(args)
-        return subprocess.CompletedProcess(args, 0, CREDS[args[-2]] + "\n", "")
-    monkeypatch.setattr(subprocess, "run", keychain)
+    real_read_secret = handoff._read_secret_file
+    def spy_read_secret(service, account):
+        calls.append((service, account))
+        return real_read_secret(service, account)
+    monkeypatch.setattr(handoff, "_read_secret_file", spy_read_secret)
     monkeypatch.setattr(sys, "platform", "darwin")
-    # The clock & platform are only patched in the server process. Do not launch a real system Keychain or agent.
+    # The clock, HOME & platform are only patched in the server process. Do not touch real user secrets or launch an agent.
     handler = review.make_handler({"project": project["id"]}, threading.Event())
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -767,7 +774,7 @@ def test_browser_keychain_internal_note_and_slow_handoff(p2, monkeypatch, mock_s
         server.shutdown()
         server.server_close()
         thread.join()
-    assert [call[-2] for call in calls] == ["access_key_id", "access_key_secret"]
+    assert calls == [("Yapper Cloud Storage", "access_key_id"), ("Yapper Cloud Storage", "access_key_secret")]
     assert CREDS["access_key_secret"] not in str(out)
     qs = urllib.parse.parse_qs(urllib.parse.urlsplit(re.search(r"https?://\S+", out["text"])[0]).query)
     signed_at = datetime.datetime.strptime(qs["X-Amz-Date"][0], "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc)
@@ -787,6 +794,66 @@ def test_browser_keychain_internal_note_and_slow_handoff(p2, monkeypatch, mock_s
     with pytest.raises(handoff.CliError) as expired:
         handoff.create([fresh], mark=True)
     assert expired.value.code == "oss_timeout" and p2.get(fresh)["work"] == old_work
+
+
+def test_handoff_secret_file_name_and_security(tmp_path, monkeypatch):
+    import handoff
+
+    # Name escaping matches BlurtCore's SecretFile.fileName, including the >200-byte SHA-256 fallback.
+    assert handoff._secret_file_name("Yapper Cloud Storage", "access_key_id") == "Yapper_20Cloud_20Storage.access_5Fkey_5Fid"
+    long_account = "x" * 400
+    expected_hash = "h-" + hashlib.sha256(f"S\x00{long_account}".encode("utf-8")).hexdigest()
+    assert handoff._secret_file_name("S", long_account) == expected_hash
+
+    fake_home = tmp_path / "home"
+    secrets_dir = fake_home / "Library/Application Support/dev.easyagentteam.yapper/secrets"
+    secrets_dir.mkdir(parents=True)
+    os.chmod(secrets_dir, 0o700)
+    monkeypatch.setenv("HOME", str(fake_home))
+
+    # Valid owner-only regular file inside 0700 directory.
+    good = secrets_dir / handoff._secret_file_name("Yapper Cloud Storage", "good")
+    good.write_text("secret-val\n", encoding="utf-8")
+    os.chmod(good, 0o600)
+    assert handoff._read_secret_file("Yapper Cloud Storage", "good") == "secret-val"
+
+    # Loose file permissions (0644) are refused.
+    loose = secrets_dir / handoff._secret_file_name("Yapper Cloud Storage", "loose")
+    loose.write_text("bad", encoding="utf-8")
+    os.chmod(loose, 0o644)
+    assert handoff._read_secret_file("Yapper Cloud Storage", "loose") == ""
+
+    # Symlink file is refused.
+    target = tmp_path / "target"
+    target.write_text("stolen", encoding="utf-8")
+    os.chmod(target, 0o600)
+    link = secrets_dir / handoff._secret_file_name("Yapper Cloud Storage", "link")
+    link.symlink_to(target)
+    assert handoff._read_secret_file("Yapper Cloud Storage", "link") == ""
+
+    # Non-regular file (FIFO) is refused without blocking.
+    fifo = secrets_dir / handoff._secret_file_name("Yapper Cloud Storage", "fifo")
+    os.mkfifo(fifo, 0o600)
+    assert handoff._read_secret_file("Yapper Cloud Storage", "fifo") == ""
+
+    # Loose directory permissions (0755) are refused.
+    os.chmod(secrets_dir, 0o755)
+    assert handoff._read_secret_file("Yapper Cloud Storage", "good") == ""
+    os.chmod(secrets_dir, 0o700)
+
+    # Symlinked secrets directory is refused.
+    real_dir = tmp_path / "real-secrets"
+    real_dir.mkdir()
+    os.chmod(real_dir, 0o700)
+    real_good = real_dir / handoff._secret_file_name("Yapper Cloud Storage", "good")
+    real_good.write_text("via-symlink", encoding="utf-8")
+    os.chmod(real_good, 0o600)
+    fake_home2 = tmp_path / "home2"
+    parent2 = fake_home2 / "Library/Application Support/dev.easyagentteam.yapper"
+    parent2.mkdir(parents=True)
+    (parent2 / "secrets").symlink_to(real_dir)
+    monkeypatch.setenv("HOME", str(fake_home2))
+    assert handoff._read_secret_file("Yapper Cloud Storage", "good") == ""
 
 
 def test_cleanup_failure_retry_and_legacy_cloud_only_receipt(p2, mock_s3, monkeypatch):

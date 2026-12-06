@@ -75,7 +75,12 @@ enum MissingFolder {
             return locate(p) { found in use(found.id, via: via, failed: failed) }
         }
         Task {
-            do { try await ProjectStore.shared.use(id) } catch { await MainActor.run { failed() } }
+            do {
+                try await ProjectStore.shared.use(id)
+                await MainActor.run { ProjectRouting.shared.picked(id) }
+            } catch {
+                await MainActor.run { failed() }
+            }
             await MainActor.run { island.projectChanged() }
         }
     }

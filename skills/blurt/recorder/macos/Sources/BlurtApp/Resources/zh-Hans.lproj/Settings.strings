@@ -709,7 +709,7 @@
 "settings.storage.cloud.minutes_unit" = "分钟";
 "settings.storage.cloud.sheet.title" = "设置云存储";
 "settings.storage.cloud.sheet.edit_title" = "云存储设置";
-"settings.storage.cloud.sheet.note" = "AccessKey 仅保存在本机钥匙串中。";
+"settings.storage.cloud.sheet.note" = "AccessKey 仅保存在本机。";
 "settings.storage.cloud.provider" = "服务商";
 "settings.storage.cloud.provider.aliyun" = "阿里云 OSS";
 "settings.storage.cloud.provider.s3" = "其他（兼容 S3）";
@@ -739,7 +739,7 @@
 "settings.storage.cloud.save" = "保存";
 "settings.storage.cloud.remove" = "移除";
 "settings.storage.cloud.remove.title" = "移除云存储？";
-"settings.storage.cloud.remove.message" = "将停止同步并从本机钥匙串移除 AccessKey，云端已有文件不会被删除。";
+"settings.storage.cloud.remove.message" = "将停止同步并从本机移除 AccessKey，云端已有文件不会被删除。";
 "settings.storage.cloud.remove.confirm" = "移除";
 "settings.storage.cloud.err.endpoint" = "Endpoint 无效。请填写完整的 http 或 https 地址。";
 "settings.storage.cloud.err.bucket" = "Bucket 名称无效。请检查后再试。";
@@ -790,5 +790,6 @@
 "settings.storage.cloud.archive_video" = "同步完整录屏";
 "settings.storage.cloud.archive_video.detail" = "关闭后，仅同步事项的截图和视频片段。";
 "settings.kw.storage.cloud_archive_video" = "同步, 完整录屏, 原录屏, 视频, 云存储";
-"settings.kw.dictation.share_work_activity" = "共享, 团队, 动态, 日报, 隐私, 记忆";
-"settings.kw.dictation.excluded_apps" = "排除, 黑名单, 应用, 隐私, 仅自己可见";
+"settings.kw.dictation.default_project" = "项目, 默认, 应用, App";
+"settings.kw.dictation.remember_last_project" = "项目, 当前项目, 上次, 应用, App";
+"settings.kw.dictation.app_projects" = "项目, 当前项目, 指定, 应用, App, 未归类";

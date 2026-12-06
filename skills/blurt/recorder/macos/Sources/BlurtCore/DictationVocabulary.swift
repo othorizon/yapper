@@ -1,5 +1,5 @@
-// Dictation's custom words (docs/design/dictation.md §Custom words): $BLURT_HOME/dictation/vocabulary.json. The app
-// owns the file (the Dictation page's Words tab adds and removes, the learner suggests, the seed adds the obvious
+// Dictation's custom words (docs/design/dictation.md §Custom words). Signed-in sessions edit the server vocabulary.
+// The local harness owns $BLURT_HOME/dictation/vocabulary.json (the Dictation page's Words tab adds and removes, the learner suggests, the seed adds the obvious
 // ones); scripts/dictation_vocab.py reads it. The words are hints to the models — the speech model's context / prompt /
 // hotwords and polish's word list — never rules: nothing replaces one string with another.
 //
@@ -14,15 +14,12 @@
 //   rejected    a learned word the user turned down: never suggested again
 //   removed     a seeded word the user removed: never seeded again
 //
-// Schema 2 (`migrate`, run once by `seed`): the seed is a short list of product names; a word of the older, longer seed
-// the user never touched goes (people's names among them; one they used or corrected stays as theirs), and the
-// sounds-likes the old seed shipped are dropped.
+// Local upgrades retire product defaults and keep corrections and hidden states.
 import Foundation
 
 public struct VocabTerm: Equatable, Identifiable, Hashable {
     /// manual (the user's own), learned (from a fix), auto (mined from the user's own dictations), team (shared team
-    /// vocabulary), project (the projects' names and keys), default (built in: the product names nearly every user says,
-    /// `DictationVocabulary.builtIn`) — removable
+    /// vocabulary), project (names and keys), default (legacy built-in words).
     public enum Source: String { case manual, learned, auto, team, project, builtIn = "default" }
     public enum State: String { case active, suggested, rejected, removed }
 
@@ -33,6 +30,7 @@ public struct VocabTerm: Equatable, Identifiable, Hashable {
     public var added: Date
     public var hits: Int
     /// learned: how many times the user made this fix
+    public var restoreRevision = 0
     public var seen: Int
     public var id: String { term }
 
@@ -42,9 +40,9 @@ public struct VocabTerm: Equatable, Identifiable, Hashable {
         self.added = added; self.hits = hits; self.seen = seen
     }
 
-    var json: [String: Any] {
+    public var json: [String: Any] {
         ["term": term, "sounds_like": soundsLike, "source": source.rawValue, "state": state.rawValue,
-         "added": DictationEntry.iso.string(from: added), "hits": hits, "seen": seen]
+         "restore_revision": restoreRevision, "added": DictationEntry.iso.string(from: added), "hits": hits, "seen": seen]
     }
 
     init?(json o: [String: Any]) {
@@ -55,6 +53,7 @@ public struct VocabTerm: Equatable, Identifiable, Hashable {
         state = State(rawValue: o["state"] as? String ?? "") ?? .active
         added = (o["added"] as? String).flatMap { DictationEntry.iso.date(from: $0) } ?? Date(timeIntervalSince1970: 0)
         hits = o["hits"] as? Int ?? 0
+        restoreRevision = o["restore_revision"] as? Int ?? 0
         seen = o["seen"] as? Int ?? 0
     }
 }
@@ -68,10 +67,8 @@ public final class DictationVocabulary {
     public init(url: URL? = nil) { fixedURL = url }
     public var url: URL { fixedURL ?? DictationVocabulary.defaultURL }
 
-    /// The built-in words (source `default`): the agents, editors, AI labs and models this app's users dictate about
-    /// all day, and the app's own name. Short on purpose — no people, no sounds-likes: the speech model is told the
-    /// names (docs/design/dictation.md §Custom words). Removable: a removed one is never seeded again.
-    public static let builtIn: [String] = [
+    /// Schema 1 also used the project source for these former product defaults.
+    private static let formerProductNames: Set<String> = [
         "Claude Code", "Claude", "Codex", "Cursor", "Typeless", "MCP", "GitHub", "worktree", "tmux",
         "OpenAI", "Anthropic", "ChatGPT", "DeepSeek", "Qwen", "Gemini", "Kimi", "Ollama", "blurt", "口喷鸡",
     ]
@@ -79,18 +76,102 @@ public final class DictationVocabulary {
     /// The file format this code writes; an older file is migrated once by `seed`.
     public static let schema = 2
 
-    /// What the schema-1 seed added that `builtIn` no longer has, and the sounds-likes it shipped. Migration data
-    /// only: an untouched retired word goes, a shipped sounds-like is dropped.
-    static let retiredSeed: Set<String> = [
-        "GPT", "Grok", "xAI", "Llama", "Gemma", "Mistral", "Hugging Face", "Perplexity", "Copilot", "Windsurf",
-        "Midjourney", "Sora", "MiniMax", "Nvidia", "Wispr Flow", "OpenClaw", "PR", "Sam Altman", "Dario", "Musk",
-    ]
+    /// Sounds-likes shipped in schema 1, before aliases came only from corrections.
     static let retiredSoundsLikes: [String: [String]] = [
         "Claude Code": ["cloud code", "clock code", "claude co"], "Codex": ["codec", "codecs", "kodex"],
         "blurt": ["blurred", "blurr"], "口喷鸡": ["口喷机", "口碰鸡"], "ChatGPT": ["chat gpt"],
         "Typeless": ["type less", "TypePlus"], "OpenClaw": ["open claw"], "tmux": ["t mux"], "GitHub": ["git hub"],
         "worktree": ["work tree"],
     ]
+
+    // A signed-in session keeps only the server view and unacknowledged edits in memory.
+    private var cloudAccount: String?
+    private var confirmed: [VocabTerm] = []
+    private var snapshot: [VocabTerm] = []
+    private var pending: [String: VocabTerm] = [:]
+    private var onCloudEdit: (() -> Void)?
+
+    public func useCloud(account: String?, onEdit: @escaping () -> Void) {
+        lock.lock(); defer { lock.unlock() }
+        if account != cloudAccount { confirmed = []; snapshot = []; pending = [:] }
+        cloudAccount = account
+        onCloudEdit = onEdit
+    }
+
+    public func pendingEdits() -> [String: VocabTerm] {
+        lock.lock(); defer { lock.unlock() }
+        return pending
+    }
+
+    public func editPayload(_ edits: [String: VocabTerm]) -> [[String: Any]] {
+        lock.lock(); defer { lock.unlock() }
+        let revisions = Dictionary(confirmed.map { (Self.normalizeTermKey($0.term), $0.restoreRevision) }, uniquingKeysWith: max)
+        return edits.map { key, edit in
+            var payload = edit.json
+            payload["if_revision"] = revisions[key] ?? 0
+            return payload
+        }
+    }
+
+    public func legacyPayload() throws -> [[String: Any]] {
+        lock.lock(); defer { lock.unlock() }
+        return try migrateLocalFile().map(\.json)
+    }
+
+    /// Called under the store lock at launch and before the first cloud import.
+    /// Edit the file directly so cleaning an already-imported copy never edits the cloud account.
+    private func migrateLocalFile() throws -> [VocabTerm] {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        let data = try Data(contentsOf: url)
+        guard var doc = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = doc["terms"] as? [[String: Any]] else { throw CocoaError(.fileReadCorruptFile) }
+        let schema = doc["schema"] as? Int ?? 1
+        guard schema <= Self.schema else { throw CocoaError(.fileReadUnknown) }
+        var changed = schema < Self.schema
+        var kept: [VocabTerm] = []
+        var updated: [[String: Any]] = []
+        for row in rows {
+            guard let word = VocabTerm(json: row) else { throw CocoaError(.fileReadCorruptFile) }
+            guard let migrated = Self.migratedLocalWord(word, schema: schema) else { changed = true; continue }
+            kept.append(migrated)
+            var out = row
+            if migrated.source != word.source { out["source"] = migrated.source.rawValue; changed = true }
+            if migrated.soundsLike != word.soundsLike { out["sounds_like"] = migrated.soundsLike; changed = true }
+            updated.append(out)
+        }
+        if changed {
+            doc["schema"] = Self.schema
+            doc["terms"] = updated
+            let result = try JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys])
+            try result.write(to: url, options: .atomic)
+        }
+        return kept
+    }
+
+    public func receiveCloud(_ terms: [TeamVocabTerm], acknowledged: [String: VocabTerm], account: String) {
+        lock.lock(); defer { lock.unlock() }
+        guard cloudAccount == account else { return }
+        confirmed = terms.map { t in
+            var word = VocabTerm(term: t.term, soundsLike: t.soundsLike,
+                                 source: VocabTerm.Source(rawValue: t.source) ?? .manual,
+                                 state: VocabTerm.State(rawValue: t.state) ?? .active,
+                                 added: Date(timeIntervalSince1970: 0), hits: t.hits, seen: t.seen)
+            word.restoreRevision = t.restoreRevision
+            return word
+        }
+        finishEdits(acknowledged)
+    }
+
+    public func rejectCloudEdits(_ edits: [String: VocabTerm], account: String) {
+        lock.lock(); defer { lock.unlock() }
+        if cloudAccount == account { finishEdits(edits) }
+    }
+
+    private func finishEdits(_ edits: [String: VocabTerm]) {
+        for (key, edit) in edits where pending[key] == edit { pending.removeValue(forKey: key) }
+        snapshot = confirmed.filter { pending[Self.normalizeTermKey($0.term)] == nil }
+        snapshot.append(contentsOf: pending.values)
+    }
 
     // MARK: reading
 
@@ -103,11 +184,24 @@ public final class DictationVocabulary {
 
     /// The file's schema (nil: no file yet) and its terms.
     private func readFile() -> (schema: Int?, terms: [VocabTerm]) {
+        if cloudAccount != nil { return (Self.schema, snapshot) }
         guard let d = try? Data(contentsOf: url), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return (nil, []) }
         return (o["schema"] as? Int ?? 1, (o["terms"] as? [[String: Any]] ?? []).compactMap(VocabTerm.init(json:)))
     }
 
     private func write(_ terms: [VocabTerm], schema: Int) {
+        if cloudAccount != nil {
+            var before: [String: VocabTerm] = [:]
+            for t in snapshot { before[Self.normalizeTermKey(t.term)] = t }
+            for t in terms {
+                let key = Self.normalizeTermKey(t.term)
+                if before.removeValue(forKey: key) != t { pending[key] = t }
+            }
+            for (key, previous) in before { var t = previous; t.state = .removed; pending[key] = t }
+            snapshot = terms
+            onCloudEdit?()
+            return
+        }
         let o: [String: Any] = ["schema": schema, "terms": terms.map(\.json)]
         guard let d = try? JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys]) else { return }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -130,6 +224,12 @@ public final class DictationVocabulary {
     /// every key of a term is kept, also ones this app doesn't know).
     public func editRaw(_ change: (inout [[String: Any]]) -> Void) {
         lock.lock(); defer { lock.unlock() }
+        if cloudAccount != nil {
+            var terms = snapshot.map(\.json)
+            change(&terms)
+            write(terms.compactMap(VocabTerm.init(json:)), schema: Self.schema)
+            return
+        }
         let o = (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         var terms = o["terms"] as? [[String: Any]] ?? []
         change(&terms)
@@ -185,7 +285,8 @@ public final class DictationVocabulary {
         let t = term.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return false }
         return edit { all in
-            if let i = DictationVocabulary.index(all, t) {
+            let index = cloudAccount == nil ? Self.index(all, t) : all.firstIndex { Self.normalizeTermKey($0.term) == Self.normalizeTermKey(t) }
+            if let i = index {
                 if all[i].state == .active && soundsLike.allSatisfy(all[i].soundsLike.contains) { return false }
                 all[i].term = t
                 all[i].state = .active
@@ -213,19 +314,19 @@ public final class DictationVocabulary {
 
     /// Normalizes a term identically to the Go server (`vocab.NormalizeTermKey`) for conflict-free sync.
     public static func normalizeTermKey(_ s: String) -> String {
-        key(s.trimmingCharacters(in: .whitespacesAndNewlines))
+        s.lowercased().components(separatedBy: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-_"))).joined()
     }
 
     /// Payload uploaded to `POST /api/v1/vocab/sync`.
     public func payloadForCloudSync() -> [[String: Any]] {
         load().map {
             ["term": $0.term, "sounds_like": $0.soundsLike, "source": $0.source.rawValue,
-             "state": $0.state.rawValue, "hits": $0.hits, "seen": $0.seen]
+             "state": $0.state.rawValue, "hits": $0.hits, "seen": $0.seen, "restore_revision": $0.restoreRevision]
         }
     }
 
     /// Merges server terms and per-user overrides into local `vocabulary.json` without conflicts:
-    /// 1. Tombstone wins forever (`removed`/`rejected` locally or in server overrides).
+    /// 1. Except after an explicit web restore, a tombstone wins (`removed`/`rejected` locally or in server overrides).
     /// 2. `manual` / `learned` terms are never downgraded to `auto` / `team`.
     /// 3. `sounds_like` merges as a union; `hits` / `seen` take max.
     /// 4. Server `auto` and `team` terms not tombstoned locally are added cleanly.
@@ -264,8 +365,17 @@ public final class DictationVocabulary {
                 }()
                 let state: VocabTerm.State = st.state == "suggested" ? .suggested : .active
                 if let idx = byKey[k] {
+                    if st.restoreRevision > all[idx].restoreRevision {
+                        all[idx].restoreRevision = st.restoreRevision
+                        let personal = all[idx].source == .manual || all[idx].source == .learned
+                        if all[idx].state != .active || !personal {
+                            all[idx].term = t
+                            all[idx].source = src
+                            all[idx].state = state
+                        }
+                    }
                     if all[idx].state == .removed || all[idx].state == .rejected {
-                        continue // local tombstone wins forever
+                        continue
                     }
                     // Merge sounds_like union and max hits/seen; never downgrade manual/learned
                     for s in st.soundsLike where !s.isEmpty && s != all[idx].term && !all[idx].soundsLike.contains(s) {
@@ -279,6 +389,7 @@ public final class DictationVocabulary {
                 } else {
                     byKey[k] = all.count
                     all.append(VocabTerm(term: t, soundsLike: st.soundsLike.filter { $0 != t }, source: src, state: state, added: now, hits: st.hits, seen: st.seen))
+                    all[all.count - 1].restoreRevision = st.restoreRevision
                 }
             }
             return all != original
@@ -324,8 +435,12 @@ public final class DictationVocabulary {
         let n = new.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !n.isEmpty, n != term, !DictationVocabulary.hasSentencePunctuation(n) else { return false }
         return edit { all in
-            guard let i = all.firstIndex(where: { $0.term == term }), !all.contains(where: { $0.term == n }) else { return false }
+            guard let i = all.firstIndex(where: { $0.term == term }) else { return false }
+            if all.indices.contains(where: { j in
+                j != i && (all[j].term == n || (cloudAccount != nil && Self.normalizeTermKey(all[j].term) == Self.normalizeTermKey(n)))
+            }) { return false }
             all[i].term = n
+            if cloudAccount != nil { all[i].source = .manual }
             all[i].soundsLike.removeAll { $0 == n }
             return true
         }
@@ -344,26 +459,18 @@ public final class DictationVocabulary {
 
     // MARK: the seed
 
-    /// Adds the obvious words once: each project's name and key (source `project`; at most three words), then the
-    /// built-in ones (source `default`). A word the user removed stays removed; nothing already there is touched. An
-    /// older file is migrated first. Returns the words added.
+    /// Adds missing project names and keys after retiring defaults from older local files.
     @discardableResult
     public func seed(projects: [(name: String, key: String)]) -> [String] {
-        var want: [(term: String, source: VocabTerm.Source)] = []
-        for p in projects {
-            for t in [p.name, p.key] where DictationVocabulary.seedable(project: t) { want.append((t, .project)) }
-        }
-        want += DictationVocabulary.builtIn.map { (term: $0, source: VocabTerm.Source.builtIn) }
+        let want = projects.flatMap { [$0.name, $0.key] }.filter { Self.seedable(project: $0) }
         lock.lock(); defer { lock.unlock() }
-        let file = readFile()
-        var all = file.terms
-        if let s = file.schema, s < DictationVocabulary.schema { DictationVocabulary.migrate(&all) }
+        guard var all = try? migrateLocalFile(), cloudAccount == nil else { return [] }
         var added: [String] = []
-        for (t, source) in want where DictationVocabulary.index(all, t) == nil && !added.contains(t) {
-            all.append(VocabTerm(term: t, source: source))
+        for t in want where DictationVocabulary.index(all, t) == nil {
+            all.append(VocabTerm(term: t, source: .project))
             added.append(t)
         }
-        if all != file.terms || file.schema != DictationVocabulary.schema { write(all, schema: DictationVocabulary.schema) }
+        if !added.isEmpty { write(all, schema: Self.schema) }
         return added
     }
 
@@ -375,23 +482,24 @@ public final class DictationVocabulary {
         return t.count >= 2 && t.count <= 40 && !words.isEmpty && words.count <= 3 && cjk <= 12
     }
 
-    /// Schema 1 → 2: the old built-in words (source `project` then) become `default`; the sounds-likes the old seed
-    /// shipped go (the ones learned from the user's fixes stay). A retired seed (still source `default`) and a project
-    /// name too long to seed now go when the user never touched them; one the user did touch — used it, or taught it
-    /// a sounds-like by a correction — stays as their own word (`learned`, with its hints and hits).
-    static func migrate(_ all: inout [VocabTerm]) {
-        for i in all.indices {
-            if all[i].source == .project && builtIn.contains(all[i].term) { all[i].source = .builtIn }
-            if let old = retiredSoundsLikes[all[i].term] { all[i].soundsLike.removeAll { old.contains($0) } }
+    /// Older files may have shipped sounds-likes and product names tagged as projects.
+    /// Retain user-taught spellings and hidden states when retiring the original seed.
+    private static func migratedLocalWord(_ word: VocabTerm, schema: Int) -> VocabTerm? {
+        var t = word
+        if schema == 1 {
+            if t.source == .project && formerProductNames.contains(t.term) { t.source = .builtIn }
+            if let shipped = retiredSoundsLikes[t.term] { t.soundsLike.removeAll { shipped.contains($0) } }
+            // Preserve the schema-1 migration for overlong project names.
+            if t.source == .project && !seedable(project: t.term) {
+                guard t.state == .active, t.hits > 0 || !t.soundsLike.isEmpty else { return nil }
+                t.source = .learned
+            }
         }
-        all = all.compactMap { t in
-            let retired = (t.source == .builtIn && retiredSeed.contains(t.term)) || (t.source == .project && !seedable(project: t.term))
-            guard retired else { return t }
-            guard t.state == .active, t.hits > 0 || !t.soundsLike.isEmpty else { return nil }
-            var kept = t
-            kept.source = .learned
-            return kept
-        }
+        guard t.source == .builtIn else { return t }
+        if t.state == .removed || t.state == .rejected { return t }
+        if t.state == .active && t.soundsLike.isEmpty { return nil }
+        t.source = .learned
+        return t
     }
 
     // MARK: learning (DictationLearn decides what a fix is)
@@ -436,7 +544,11 @@ public final class DictationVocabulary {
         guard !h.isEmpty, !f.isEmpty, h != f, !DictationVocabulary.hasSentencePunctuation(f) else { return nil }
         let spelling = DictationVocabulary.key(h) == DictationVocabulary.key(f)
         return edit { all -> Learned? in
-            if let i = all.firstIndex(where: { $0.term == f }) {
+            if let i = all.firstIndex(where: { $0.term == f || (cloudAccount != nil && Self.normalizeTermKey($0.term) == Self.normalizeTermKey(f)) }) {
+                if cloudAccount != nil, all[i].term != f, all[i].state != .removed, all[i].state != .rejected {
+                    all[i].term = f
+                    if all[i].source != .manual { all[i].source = .learned }
+                }
                 switch all[i].state {
                 case .rejected, .removed: return nil
                 case .active:

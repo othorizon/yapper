@@ -194,7 +194,7 @@ private final class RunState: @unchecked Sendable {
 
 public final class ScriptRunner {
     public static let shared = ScriptRunner()
-    /// Variables every script gets on top of the login shell's (the app's cloud speech keys from the Keychain:
+    /// Variables every script gets on top of the login shell's (the app's cloud speech keys from their secret files:
     /// CloudSpeech); they win over the shell's.
     public static var extraEnvironment: (String, [String]) -> [String: String] = { _, _ in [:] }
     public init() {}

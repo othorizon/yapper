@@ -47,6 +47,7 @@ public struct DictationEntry: Identifiable, Hashable {
     public var insert: String
     public var audio: String?
     public var asrModel: String?
+    public var asrChunks: Int?
     public var language: String?
     /// set once it was turned into an item: its id ("BA-12") and uid
     public var item: String?
@@ -89,17 +90,29 @@ public struct DictationEntry: Identifiable, Hashable {
     /// Cloud-synced metadata (in-memory overlay from `TeamVoiceAsset`, not written to local `history.jsonl`).
     public var fromCloud: Bool = false
     public var cloudHasAudio: Bool = false
-    public var teamMemoryStatus: String? = nil
-    public var teamExcludeReason: String? = nil
-    public var teamSummary: String? = nil
+    /// Team Cloud project the take was filed in (nil: Unassigned) and how it went into that project's memory.
+    public var projectID: String? = nil
+    /// the project's name as the cloud reported it (nil: Unassigned, or not known)
+    public var projectName: String? = nil
+    public var projectMemoryStatus: String? = nil
+    public var projectSummary: String? = nil
+
+    /// How many ASR chunks produced this entry: explicit `asrChunks` when recorded, else `pieces.count` for streamed
+    /// takes that kept their pieces, else `nil` for legacy entries.
+    public var recordedASRChunks: Int? {
+        if let c = asrChunks, c > 0 { return c }
+        if let p = pieces, !p.isEmpty { return p.count }
+        return nil
+    }
 
     public init(id: String, time: Date, app: String?, bundle: String?, duration: Double, raw: String, polished: String?,
                 text: String, model: String?, fellBack: Bool, reason: String?, insert: String, audio: String? = nil,
                 asrModel: String? = nil, language: String? = nil, termsApplied: [String]? = nil, contextUsed: Bool? = nil,
-                context: String? = nil, timing: [String: Int]? = nil, repaired: [String]? = nil, fitted: [String]? = nil) {
+                context: String? = nil, timing: [String: Int]? = nil, repaired: [String]? = nil, fitted: [String]? = nil,
+                asrChunks: Int? = nil) {
         self.id = id; self.time = time; self.app = app; self.bundle = bundle; self.duration = duration; self.raw = raw
         self.polished = polished; self.text = text; self.model = model; self.fellBack = fellBack; self.reason = reason
-        self.insert = insert; self.audio = audio; self.asrModel = asrModel; self.language = language
+        self.insert = insert; self.audio = audio; self.asrModel = asrModel; self.asrChunks = asrChunks; self.language = language
         self.termsApplied = termsApplied; self.contextUsed = contextUsed; self.context = context
         self.timing = timing; self.repaired = repaired; self.fitted = fitted
     }
@@ -123,6 +136,7 @@ public struct DictationEntry: Identifiable, Hashable {
         o["reason"] = reason ?? NSNull()
         o["audio"] = audio ?? NSNull()
         if let a = asrModel { o["asr_model"] = a }
+        if let c = asrChunks { o["asr_chunks"] = c }
         if let l = language { o["language"] = l }
         if let t = termsApplied { o["terms_applied"] = t }
         if let c = contextUsed { o["context_used"] = c }
@@ -158,6 +172,7 @@ public struct DictationEntry: Identifiable, Hashable {
         insert = o["insert"] as? String ?? "none"
         audio = o["audio"] as? String
         asrModel = o["asr_model"] as? String
+        asrChunks = o["asr_chunks"] as? Int
         language = o["language"] as? String
         termsApplied = o["terms_applied"] as? [String]
         contextUsed = o["context_used"] as? Bool
@@ -374,6 +389,16 @@ public final class DictationHistory {
     public func append(_ e: DictationEntry, always: Bool = false) {
         if keepNothing && !always && !DictationHistory.awaitsRetry(e) { return }
         appendLine(e.json)
+    }
+
+    /// Replaces an existing entry in place while preserving any linked item (`op: "item"`), since a newer entry line
+    /// with the same `id` overwrites prior lines in `load()`.
+    public func replace(_ e: DictationEntry) {
+        if keepNothing && !DictationHistory.awaitsRetry(e) { return }
+        appendLine(e.json)
+        if let i = e.item, let u = e.itemUID {
+            appendLine(["op": "item", "id": e.id, "item": i, "uid": u, "t": DictationEntry.iso.string(from: Date())])
+        }
     }
 
     /// Deletes entries. Their kept recordings move aside (audio/.deleted/) for Undo — `restoreAudio` puts them back,
@@ -682,7 +707,8 @@ public final class DictationHistory {
 
     /// Merges local `history.jsonl` entries with cloud `TeamVoiceAsset` rows (`source_type == "dictation"`).
     /// - Cloud tombstones (`deleted_at != nil`) exclude matching local entries.
-    /// - Matching local entries retain local timings & audio path while overlaying team memory status & summary.
+    /// - Matching local entries retain local timings & audio path while overlaying the project (id, name, project memory
+    ///   status, filtered summary).
     /// - Cloud-only entries (from other devices) are synthesized into the history list.
     public static func mergeCloudAssets(local: [DictationEntry], cloud: [TeamVoiceAsset]) -> [DictationEntry] {
         guard !cloud.isEmpty else { return local }
@@ -696,9 +722,10 @@ public final class DictationHistory {
             seen.insert(entry.id)
             if let asset = byTakeID[entry.id] {
                 if asset.isDeleted { continue }
-                entry.teamMemoryStatus = asset.teamMemoryStatus
-                entry.teamExcludeReason = (asset.teamExcludeReason?.isEmpty == false) ? asset.teamExcludeReason : nil
-                entry.teamSummary = (asset.teamSummary?.isEmpty == false) ? asset.teamSummary : nil
+                entry.projectID = asset.projectID
+                entry.projectName = asset.projectName.isEmpty ? nil : asset.projectName
+                entry.projectMemoryStatus = asset.projectMemoryStatus
+                entry.projectSummary = (asset.projectSummary?.isEmpty == false) ? asset.projectSummary : nil
                 entry.cloudHasAudio = asset.hasCloudAudio
                 if (entry.corrected == nil || entry.corrected?.isEmpty == true),
                    let ct = asset.correctedText, !ct.isEmpty {
@@ -732,9 +759,10 @@ public final class DictationHistory {
             if let ct = asset.correctedText, !ct.isEmpty { entry.corrected = ct }
             entry.fromCloud = true
             entry.cloudHasAudio = asset.hasCloudAudio
-            entry.teamMemoryStatus = asset.teamMemoryStatus
-            entry.teamExcludeReason = (asset.teamExcludeReason?.isEmpty == false) ? asset.teamExcludeReason : nil
-            entry.teamSummary = (asset.teamSummary?.isEmpty == false) ? asset.teamSummary : nil
+            entry.projectID = asset.projectID
+            entry.projectName = asset.projectName.isEmpty ? nil : asset.projectName
+            entry.projectMemoryStatus = asset.projectMemoryStatus
+            entry.projectSummary = (asset.projectSummary?.isEmpty == false) ? asset.projectSummary : nil
             out.append(entry)
             seen.insert(asset.takeID)
         }

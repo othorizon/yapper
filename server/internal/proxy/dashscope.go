@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -13,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,10 +25,12 @@ import (
 
 // Service proxies Bailian (DashScope) model requests, enforces user quotas, records usage, and archives voice assets.
 type Service struct {
-	pool       *pgxpool.Pool
-	users      *users.Service
-	assets     *assets.Pipeline
-	httpClient *http.Client
+	vocabulary   VocabularyLookup
+	pool         *pgxpool.Pool
+	users        *users.Service
+	assets       *assets.Pipeline
+	httpClient   *http.Client
+	nativeModels sync.Map
 }
 
 // NewService constructs a model proxy service.
@@ -260,51 +262,33 @@ func ParseWAVDurationMS(data []byte) int {
 	return int(math.Round(float64(dataSize) * 1000.0 / float64(byteRate)))
 }
 
-// ExtractAudioFromPayload finds base64 `data:audio/...;base64,...` inside compatible or native DashScope payloads.
-func ExtractAudioFromPayload(raw []byte) []byte {
-	var doc any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil
+// ParseWAVSampleRate parses a RIFF/WAVE fmt chunk sample rate in Hz, defaulting to 16000.
+func ParseWAVSampleRate(data []byte) int {
+	if len(data) < 44 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WAVE" {
+		return 16000
 	}
-	var found string
-	var walk func(v any)
-	walk = func(v any) {
-		if found != "" {
-			return
+	pos := 12
+	for pos+8 <= len(data) {
+		chunkID := string(data[pos : pos+4])
+		chunkSize := binary.LittleEndian.Uint32(data[pos+4 : pos+8])
+		pos += 8
+		if chunkID == "fmt " && chunkSize >= 16 && pos+16 <= len(data) {
+			sr := binary.LittleEndian.Uint32(data[pos+4 : pos+8])
+			if sr > 0 {
+				return int(sr)
+			}
+			return 16000
 		}
-		switch t := v.(type) {
-		case map[string]any:
-			if ia, ok := t["input_audio"].(map[string]any); ok {
-				if d, ok := ia["data"].(string); ok && d != "" {
-					found = d
-					return
-				}
-			}
-			if a, ok := t["audio"].(string); ok && strings.HasPrefix(a, "data:audio/") {
-				found = a
-				return
-			}
-			for _, child := range t {
-				walk(child)
-			}
-		case []any:
-			for _, child := range t {
-				walk(child)
-			}
+		step := int(chunkSize)
+		if step%2 == 1 {
+			step++
 		}
+		if step < 0 || pos+step > len(data) {
+			break
+		}
+		pos += step
 	}
-	walk(doc)
-	if found == "" {
-		return nil
-	}
-	if idx := strings.Index(found, ","); idx >= 0 && strings.HasPrefix(found, "data:") {
-		found = found[idx+1:]
-	}
-	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(found))
-	if err != nil {
-		return nil
-	}
-	return decoded
+	return 16000
 }
 
 func payloadHasImage(raw map[string]any) bool {
@@ -314,7 +298,7 @@ func payloadHasImage(raw map[string]any) bool {
 
 func payloadHasAudio(raw map[string]any) bool {
 	b, _ := json.Marshal(raw["messages"])
-	return bytes.Contains(b, []byte(`"input_audio"`))
+	return bytes.Contains(b, []byte(`"input_audio"`)) || bytes.Contains(b, []byte(`"audio_url"`))
 }
 
 func parseChatResponse(body []byte) (string, UsageMetrics) {

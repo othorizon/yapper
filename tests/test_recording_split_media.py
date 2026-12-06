@@ -195,12 +195,20 @@ def test_handoff_renders_clip_and_time(env_home):
     assert "**Video clip**" in en
 
 
-def test_oss_sync_skips_original_video_when_disabled_or_all_discarded(env_home):
+@pytest.mark.parametrize("in_project", [False, True], ids=["inbox", "project"])
+def test_oss_sync_skips_original_video_when_disabled_or_all_discarded(env_home, in_project):
     import items
     import oss_sync
+    import projects
 
     home, ws = env_home
-    s = ws / "inbox" / "sessions" / "20261204-130000"
+    store_root = ws / "inbox"
+    if in_project:
+        project_dir = ws / "demo"
+        project_dir.mkdir()
+        projects.cmd_add(str(project_dir))
+        store_root = project_dir / ".blurt"
+    s = store_root / "sessions" / "20261204-130000"
     s.mkdir(parents=True)
     rec = s / "recording.mp4"
     rec.write_bytes(b"raw-video-bytes")

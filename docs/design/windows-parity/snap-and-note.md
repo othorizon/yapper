@@ -59,6 +59,8 @@ InkFit / InkStyle / InkHint / BubbleDock）、`CaptureRules.swift`（NoteEsc / N
 | 2.22 | 气泡出现：弹簧放大 0.92→1；Reduce Motion 只淡入 | pop 动画 | 对齐 | 已对齐 |
 | 2.23 | 前几次（InkHint 次数）项目列表下显示它的键「↑↓ choose · ↩ pick · Esc back」 | — | 对齐 | 已对齐（和舞台提示同一个「前 3 次」） |
 
+团队云备注点「完成」时，由录音线程决定是否有可识别的音频，不等待气泡收到语音事件。100 ms 的连续声音可以保留短词；孤立的一帧响声不够。打字覆盖录音时以文字为准，重新录音只有在新录音被接受时才替换旧备注。
+
 ## 3. 项目 chip 和类型 chip
 
 | # | Mac | Windows 之前 | 处理 | 结果 |
@@ -76,7 +78,7 @@ InkFit / InkStyle / InkHint / BubbleDock）、`CaptureRules.swift`（NoteEsc / N
 |---|-----|-------------|------|------|
 | 4.1 | 有项目 → 直接归档进去（captures.py，没有 agent），没备注也归；没项目 → 挂成卡片；岛上一行「已归入 X · KEY-12 · 更改」 | 等 8 s 合并后起一次 agent 整理（花 token，几分钟后才有事项，岛上什么都不说） | 对齐（2026-11-02 dogfood 后改）：`capture::file_now` 立刻跑 `captures.py file`（不起 agent、0 token），照样记一个 process job（带 `filed: true`，结束时不再弹「已整理」）；成功后岛上「已归入 X · AS-1 · 更改」，「更改」= 岛的项目选择器 → `items.py move`（只移还在原项目里的）→「已移到 Y · 撤销」；项目文件夹不在 → 留作卡片 +「找不到 X 的文件夹 · 卡片已保留 · 找到…」；captures.py 失败 → 留作卡片 + 一行说明。同一条路也用于：岛上把卡片拖到项目 / 未归类、Edit Note 里改项目、有当前项目时的语音备注和撤销回来的截图。去掉了 8 s 合并（COALESCE） | 已做；VM 实测：回车后 ~1 s 内岛上出现「已归入 api-server · AS-1 · 更改」，`C:\work\api-server\.blurt\items` 里已有 AS-1（`fixed/after-filed-*.png`） |
 | 4.2 | 说出来的备注：wav 存 shots/NNN.wav，`voice` + `said` 写进同一行；有项目时等字到了再归档 | 无语音 | 对齐 | 已对齐：wav 写 shots/NNN.wav，`voice` + `said` 一行写入；卡片 / 整理在字到了之后才开始 |
-| 4.3 | 丢弃：`{"n","deleted":true}`，文件进废纸篓，5 s 内可撤销 | 「跳过」= 照样留下 | 对齐 | 已对齐：写 `deleted` 行，灵动岛 Undo 5 s；撤销窗口（6 s）过了文件才进回收站（SHFileOperationW + FOF_ALLOWUNDO，可从回收站还原；Linux 用 `gio trash`）——和 Mac 卡片删除「撤销期间文件不动」同一做法。**2026-11-02**：丢弃不再等语音识别——先写 `deleted` 行、立刻出「截图已丢弃 · 撤销」并刷新卡片，说过的话在自己的线程里识别完再写进那一行（撤销还能带回来），回收站那步等它写完；`NoteMic::finish(keep=false)` 立刻返回，监听线程收到 Stop(false) 就不再识别剩下的段（打字盖掉灰字后保存也不再等）。VM 实测：两次 Esc 后 0.2 s 就有撤销行（之前 ~4 s）。项目仓里改成未归类的卡片重启后找不回：已修（`load_cards` 也扫项目仓的 -shots 批次里 project 为 null 的行；island.rs `session_of` 接受项目仓） |
+| 4.3 | 丢弃：`{"n","deleted":true}`，文件进废纸篓，5 s 内可撤销 | 「跳过」= 照样留下 | 对齐 | 已对齐：写 `deleted` 行，灵动岛 Undo 5 s；撤销窗口（6 s）过了文件才进回收站（SHFileOperationW + FOF_ALLOWUNDO，可从回收站还原；Linux 用 `gio trash`）——和 Mac 卡片删除「撤销期间文件不动」同一做法。**2026-11-02**：丢弃不再等语音识别——先写 `deleted` 行、立刻出「截图已丢弃 · 撤销」并刷新卡片，麦克风关闭，未提交的录音只在撤销期间保留；点撤销才识别并恢复，过期即释放；`NoteMic::finish(keep=false)` 立刻返回，监听线程收到 Stop(false) 就不再识别剩下的段（打字盖掉灰字后保存也不再等）。VM 实测：两次 Esc 后 0.2 s 就有撤销行（之前 ~4 s）。项目仓里改成未归类的卡片重启后找不回：已修（`load_cards` 也扫项目仓的 -shots 批次里 project 为 null 的行；island.rs `session_of` 接受项目仓） |
 
 ## 5. 区域选择器（Picker.swift，截图模式）
 

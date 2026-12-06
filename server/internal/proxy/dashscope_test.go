@@ -2,14 +2,11 @@ package proxy
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/binary"
-	"encoding/json"
 	"testing"
 )
 
-func makeTestWAV(seconds int) []byte {
-	sampleRate := uint32(16000)
+func makeTestWAVWithRate(seconds int, sampleRate uint32) []byte {
 	numChannels := uint16(1)
 	bitsPerSample := uint16(16)
 	byteRate := sampleRate * uint32(numChannels) * uint32(bitsPerSample/8)
@@ -32,31 +29,29 @@ func makeTestWAV(seconds int) []byte {
 	return buf.Bytes()
 }
 
-func TestParseWAVDurationAndExtractAudio(t *testing.T) {
+func makeTestWAV(seconds int) []byte {
+	return makeTestWAVWithRate(seconds, 16000)
+}
+
+func TestParseWAVDurationAndSampleRate(t *testing.T) {
 	wav := makeTestWAV(3)
 	if ms := ParseWAVDurationMS(wav); ms != 3000 {
 		t.Fatalf("expected 3000 ms, got %d", ms)
 	}
+	if sr := ParseWAVSampleRate(wav); sr != 16000 {
+		t.Fatalf("expected 16000 Hz, got %d", sr)
+	}
 
-	payload, _ := json.Marshal(map[string]any{
-		"model": "qwen3-asr-flash",
-		"messages": []map[string]any{
-			{
-				"role": "user",
-				"content": []map[string]any{
-					{
-						"type": "input_audio",
-						"input_audio": map[string]string{
-							"data": "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(wav),
-						},
-					},
-				},
-			},
-		},
-	})
-	extracted := ExtractAudioFromPayload(payload)
-	if !bytes.Equal(extracted, wav) {
-		t.Fatalf("extracted audio mismatch: got %d bytes, want %d", len(extracted), len(wav))
+	wav48 := makeTestWAVWithRate(2, 48000)
+	if ms := ParseWAVDurationMS(wav48); ms != 2000 {
+		t.Fatalf("expected 2000 ms, got %d", ms)
+	}
+	if sr := ParseWAVSampleRate(wav48); sr != 48000 {
+		t.Fatalf("expected 48000 Hz, got %d", sr)
+	}
+
+	if sr := ParseWAVSampleRate([]byte("not a wav")); sr != 16000 {
+		t.Fatalf("expected default 16000 Hz for non-WAV, got %d", sr)
 	}
 }
 

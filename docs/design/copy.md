@@ -7,17 +7,16 @@ English and Chinese are equals. Read this before writing or changing any of them
 
 ## The standard
 
-Write like macOS System Settings, the iPhone and Figma, not like an assistant explaining itself. Copy that reads as AI-written fails, however
-correct it is. The test: someone who has never used Yapper reads the line once, at normal speed, and knows what to do. If they have to stop, read
-it again or work out a word, it fails. (Founder, 2026-11-25: 「不要用奇怪的、没人听过的、不常用的、听到了会觉得一愣的需要思考的方式和口吻」.)
+Write like macOS System Settings, the iPhone and Figma, not like an assistant explaining itself. Aim for someone who has never used Yapper to read the line once, at normal speed, and know what to do. (Founder, 2026-11-25: 「不要用奇怪的、没人听过的、不常用的、听到了会觉得一愣的需要思考的方式和口吻」.)
 
 How Apple and Figma do it:
 
 - **Say what it does for the person, not how it works.** 「改用内置麦克风可避免丢失开头的话。」, not the Bluetooth delay, the fallback order and the
-  default device. The order of steps, file formats, what is cached, which engine runs first: leave them out, or put them in the guide.
+  default device. In a diagnostic view, keep the details people open it to check, including when a value is unknown.
 - **One idea per sentence, one or two sentences per place.** A line under a setting is one sentence. The text behind an ⓘ button is at most two
   sentences: about 60 Chinese characters, or 30 English words. More than that means the setting is too complicated or the options need better
-  names: fix the labels first, and cut the text.
+  names: fix the labels first, and cut the text. Keep consent and privacy notices complete, including cloud storage
+  disclosures. Instructions a user copies for an agent and samples meant to be read aloud can run longer.
 - **No text is the best text.** A row whose title says it all has no line and no ⓘ. Never repeat the title, the options or a nearby line.
 - **A choice explains itself.** Each option's name says what it does; the ⓘ is not a list of options.
 - **Use Apple's sentence shapes.** 若要…，请… · 打开后，… · 关闭后，… · 允许 App 访问… · 前往「系统设置 > …」 · 无法…。请… . In English: "To …, …" ·
@@ -32,7 +31,7 @@ How Apple and Figma do it:
 - **States** use the standard words: 已就绪, 使用中, 已连接, 未设置, 未经测试 (Ready, In Use, Connected, Not set, Not tested).
 - **Descriptions** are one short sentence of common words: 系统自带，无需下载。 完成后自动启用。
 - **Errors** say the problem, then the action: 无法直连。请在电脑上设置自建中转。
-- **Privacy & storage** state the plain fact of where data goes (never vague reassurance): 听写、截图、语音备注和录屏会保存到团队云存储。
+- **Privacy & storage** state the plain fact of where data goes (never vague reassurance): 听写、截图、语音备注和录屏会保存到团队云存储，团队管理员可以查看。
 
 **Terms:**
 
@@ -52,33 +51,37 @@ How Apple and Figma do it:
 - **Quality:** never state error counts or error rates. Say it as a level, or a positive word (识别更准), or not at all.
 - **Global first:** examples lead with globally known apps (Slack, Notion, Claude). Chinese apps can be among them.
 
+## Choosing the review scope
+
+Run `python3 tools/copy-check.py` with the base that covers the work under review. Read every line it prints in both languages.
+
+| Review | Base |
+|---|---|
+| One feature | For uncommitted work, pass `HEAD`. If the feature has commits, pass the commit before the first one. In a shared checkout, use the feature's files and changed keys to assemble the judge's list. |
+| Pull request | Pass the PR target (e.g. `origin/main` for `dev` → `main`). PR CI selects the target automatically. Cover the full PR diff. |
+| Release | Pass the last release tag and cover all copy changes since that release. |
+
+The script checks added lines in the selected catalogs and files for banned words, including new files Git has
+yet to track. It checks the Team Web Portal's English and Chinese catalogs and lists other changed portal files
+for inline copy review. Inspect any user-visible strings outside the checked paths in both languages.
+Use the diff to pair old and new wording. Reuse existing wording where it fits.
+
 ## The judge
 
-Whoever writes copy does not decide that it is good. A separate agent that did not write it reads it as a user would
-([.claude/agents/copy-judge.md](../../.claude/agents/copy-judge.md)), and the round repeats until it finds nothing serious:
+Before a PR that adds or rewords user-facing strings, and before a release, assign a [Copy Judge](../../.claude/agents/copy-judge.md)
+who did not write them. Builds, tests and other engineering checks can run alongside copy review.
 
-1. The writer changes the strings and gives the judge the list: every changed string, zh and en, with where it appears.
-2. The judge reports each problem as **serious** or **minor**, with the words that make a reader stop. It suggests a direction, and does not edit.
-3. The writer fixes every serious one, and the minor ones worth it. A finding the writer disagrees with is answered in writing with the reason,
-   for the next judge to see.
-4. A **new** judge, with no memory of the last round, reads the changed strings again. Stop when a judge finds no serious problem; if three
-   rounds don't get there, list what is left for the founder.
-
-Always: before a pull request that adds or rewords user-facing strings. Before a release, the judge reads everything that changed since the last
-release (`python3 tools/copy-check.py v<last release>`), and the founder reads the list of changes before it ships.
-
-## Before you send it
-
-1. Run `python3 tools/copy-check.py`. It prints every user-facing string your branch adds or changes, in each language (Mac `.strings` and
-   `.stringsdict`, the desktop & web locale JSONs, Android `strings.xml`, iOS `.xcstrings`), and fails on the banned words above.
-   `tests/test_ui_copy.py` runs the same banned-word check over every current string, so CI fails on them too.
-   If you also change strings in the Team Web Portal (`web/apps/admin/src/`), include those diffed strings in the judge's input as well.
-2. Read every line it prints, in both languages. Cut each one: shorter, more common words, no explaining.
-3. Where an older string already said it well, reuse it rather than writing a new one.
-   For a new one, see how macOS says it first (`python3 tools/apple-copy.py` when on macOS).
-4. Have the judge read it (above), and repeat until nothing serious is left.
-5. Before a release, run `python3 tools/copy-check.py v<last release>` and read the whole list once more: agents write most strings, and a
-   reader who sees them all together catches what each change alone didn't.
+1. **First round.** Give the judge the user's task, the behavior already agreed, and every added or changed string
+   in scope in both languages. Include where each appears and the relevant states or component. The judge applies the
+   serious and minor criteria in its instructions and reports findings to the writer.
+2. **Disposition.** Fix serious findings or record why the wording fits the agreed behavior or term. The writer
+   decides which minor suggestions to adopt. If there are zero serious findings, the review is complete.
+3. **Re-review.** Give a fresh independent judge the serious findings, the fixes or written objections, and the
+   affected strings in context, including any wording changed while addressing feedback. Recheck those findings and
+   the effects of the edits. A round with only minor suggestions ends the review. If serious findings remain after
+   three rounds in total, give the founder the disputed wording, user impact and writer's reasoning for a decision.
+4. **Founder review.** List every added or changed string, with old and new wording, for the founder before merge.
+   For a release, provide the changes since the previous release before shipping.
 
 ## Agreed terms
 
@@ -117,13 +120,17 @@ release (`python3 tools/copy-check.py v<last release>`), and the founder reads t
 | One dictation (the thing in History; "take" stays inside the Dictation Lab) | 听写 | dictation |
 | Brand slogan (untranslated in both languages) | You yap. We type. | You yap. We type. |
 | Team Cloud workspace & sign-in (team-cloud.md) | 团队空间 · 服务器地址 · 登录团队账号 · 在浏览器中登录 · 请在浏览器中完成登录 · 退出登录 | Team Workspace · Server Address · Sign In to Your Team · Continue in Browser · Finish in your browser… · Sign Out |
-| Team Cloud archival notice | 听写、截图、语音备注和录屏会保存到团队云存储。 | Dictations, snaps, voice notes and recordings are saved to your team’s cloud storage. |
+| Team Cloud archival notice | 听写、截图、语音备注和录屏会保存到团队云存储，团队管理员可以查看。 | Dictations, snaps, voice notes and recordings are saved to your team’s cloud storage, where your team admin can see them. |
 | Cloud storage & sync states | 云存储 · 云同步 · 立即同步 · 同步中… · 同步失败 · 重新同步 | Cloud Storage · Cloud Sync · Sync Now · Syncing… · Sync failed · Retry Sync |
 | Copy instruction blocked by cloud sync | 正在同步到云端，完成后可复制。 · 云端同步失败，请重新同步后再复制。 | Syncing to the cloud. You can copy once it finishes. · Cloud sync failed. Sync again before copying. |
-| Cloud item scopes & sharing | 全部 · 我的 · 共享给我 · 共享项目 · 共享 · 已共享 · 来自 %@ | All · Mine · Shared with Me · Shared Projects · Share · Shared · Shared by %@ |
+| Cloud item scopes & sharing | 全部 · 我的 · 共享给我 · 共享 · 已共享 · 来自 %@ | All · Mine · Shared with Me · Share · Shared · Shared by %@ |
+| Project visibility (owner's choice, GLOSSARY.md) and its confirmation; proposed in #7, pending the copy judge | 可见性 · 公开 · 邀请制 · 私有 · 要更改「%@」的可见性吗？ · 已有 %d 条内容将对更多人可见。 · 更改 · 还没有邀请成员。 | Visibility · Public · Invite Only · Private · Change who can see “%@”? · %d existing entries will be visible to more people. · Change · No one invited yet. |
+| Sidebar group of projects other members own that you can see (was 共享项目 · Shared Projects); proposed in #7, pending the copy judge | 其他成员的项目 | Teammates’ Projects |
 | Sharing permissions & read-only banner | 可查看 · 可编辑 · 共享给你 · 仅可查看 | Can View · Can Edit · Shared with you · View only |
+| Member’s hidden team words (Team Web Portal) | 我隐藏的团队词 · 恢复 | Hidden Team Words · Restore |
 | Account, quota & MCP settings | 账号 · 用量与额度 · MCP 访问 · 新建 MCP 令牌 · 服务地址 | Account · Usage & Quota · MCP Access · New MCP Token · Endpoint |
 | Recording split toggle & default | 拆成多条事项 · 拆分 · 默认拆成多条事项 | Split into multiple items · Split · Split into multiple items by default |
 | Full recording sync & private bar | 同步完整录屏 · 原录屏 · 仅自己可见 · 录屏时间轴 | Sync full recordings · Original recording · Only visible to you · Recording timeline |
+| Dictation history re-recognition & comparison dialog | 重新识别 · 正在获取录音… · 正在重新识别… · 当前内容 · 新结果 · 已改正 · 新结果与当前内容相同。 · 不替换 · 替换 · 识别详情 · 之前 · 本次 · 润色前原文 · 识别方式 · 整段 · 分 %d 段 | Transcribe Again · Downloading recording… · Transcribing… · Current Text · New Text · Corrected · Same as current text. · Keep Current · Replace · Details · Current · New · Before polish · Method · Whole recording · Split into %d parts |
 
 Add to this table whenever a new concept reaches the UI.

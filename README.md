@@ -41,7 +41,7 @@ Evolved from open-source Blurt into a **Team Cloud** edition, Yapper includes:
 |---|---|---|
 | **Team Server** | [`server/`](server/) | Go 1.24, Chi, PostgreSQL 17 (`pgx`), OIDC (PKCE), Alibaba Cloud OSS V4 presigning, Model Studio (DashScope) proxy, Streamable HTTP MCP |
 | **Web Portal** | [`web/apps/admin/`](web/apps/admin/) | React 19 + Vite (embedded into the `blurt-server` binary via `server/internal/webui`) |
-| **macOS Desktop App** | [`skills/blurt/recorder/macos/`](skills/blurt/recorder/macos/) | Native Swift (`dev.easyagentteam.yapper`, `~/.yapper/`, separate Keychain entries) |
+| **macOS Desktop App** | [`skills/blurt/recorder/macos/`](skills/blurt/recorder/macos/) | Native Swift (`dev.easyagentteam.yapper`, `~/.yapper/`) |
 | **Windows Desktop App** | [`apps/desktop/`](apps/desktop/) + [`web/apps/desktop/`](web/apps/desktop/) | Tauri 2 (Rust) + React 19 + shared [`@blurt/review`](web/packages/review/) UI |
 | **Shared Capture & Sync Scripts** | [`skills/blurt/scripts/`](skills/blurt/scripts/) | Python helper scripts bundled inside the desktop apps |
 
@@ -86,6 +86,8 @@ docker run -d --name yapper-server -p 8080:8080 \
 ```
 
 > Configure your OIDC provider's callback URL as `https://yapper.yourcompany.com/auth/callback`. For local development without OIDC, set `DEV_LOCAL_AUTH_ENABLED=true`.
+>
+> Desktop app updates are read from `<OSS_PREFIX>/releases` in the same bucket (`releases` when `OSS_PREFIX` is empty). Set `OSS_RELEASES_PREFIX` to use another prefix. See [docs/design/updates.md](docs/design/updates.md).
 
 ### 2. Local Server Development
 

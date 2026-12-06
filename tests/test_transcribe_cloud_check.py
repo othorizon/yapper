@@ -262,11 +262,14 @@ class TeamSpeechErrors(unittest.TestCase):
             backend = T.DashScope(type("A", (), {"model": None, "prompt": None, "language": None})())
         backend.retries = 1
         for status, body, expected in [
-            (401, {"ok": False, "code": "auth_expired"}, "auth"),
-            (401, {"error": {"code": "invalid_api_key"}}, "service"),
-            (403, {"ok": False, "code": "model_not_allowed"}, "service"),
-            (402, {"ok": False, "code": "quota_exceeded"}, "quota"),
-            (429, {}, "busy"),
+            (401, {"ok": False, "code": "auth_expired", "message": "expired"}, "auth"),
+            (401, {"ok": False, "code": "unauthorized", "message": "bad token"}, "auth"),
+            (403, {"ok": False, "code": "model_not_allowed", "message": "forbidden"}, "bad_response"),
+            (402, {"ok": False, "code": "quota_exceeded", "message": "quota"}, "quota"),
+            (429, {"ok": False, "code": "rate_limited", "message": "slow down"}, "rate_limited"),
+            (429, {}, "quota"),
+            (504, {"ok": False, "code": "timeout", "message": "upstream timeout"}, "timeout"),
+            (503, {"ok": False, "code": "upstream_error", "message": "unavailable"}, "network"),
         ]:
             with self.subTest(status=status, body=body):
                 error = T.urllib.error.HTTPError(backend.base, status, "failed", {}, io.BytesIO(json.dumps(body).encode()))

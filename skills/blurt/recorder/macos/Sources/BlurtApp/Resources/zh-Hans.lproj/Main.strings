@@ -501,7 +501,7 @@
 "main.dictation.heard" = "原文";
 "main.dictation.same" = "未改动";
 "main.dictation.copied" = "已复制";
-"main.dictation.corrected" = "改正后";
+"main.dictation.corrected" = "已改正";
 "main.dictation.correct" = "改正";
 "main.dictation.correct.tip" = "改正识别错误";
 "main.dictation.correct.hint" = "⌘↩ 保存 · Esc 取消";
@@ -531,6 +531,9 @@
 "main.dictation.info.language" = "语言";
 "main.dictation.info.terms" = "来自词库";
 "main.dictation.info.context" = "上下文";
+"main.dictation.info.project" = "项目";
+"main.dictation.info.not_in_report" = "未计入项目日报";
+"main.dictation.move.failed" = "无法移动听写。请稍后再试。";
 "main.dictation.info.context.yes" = "润色时参考了光标附近的文字";
 "main.dictation.info.model.other" = "其他模型";
 "main.dictation.none" = "没有选中听写";
@@ -785,7 +788,7 @@
 "main.error.oss_forbidden" = "没有写入该 Bucket 的权限。请检查权限策略。";
 "main.error.oss_network" = "无法连接云存储服务。请检查网络或 Endpoint。";
 "main.error.oss_upload_failed" = "无法上传文件到云存储。请稍后重试。";
-"main.error.oss_save_failed" = "无法保存云存储设置。请检查钥匙串和文件权限后重试。";
+"main.error.oss_save_failed" = "无法保存云存储设置。请重试。";
 "main.error.oss_read_failed" = "无法下载测试文件。请检查存储桶的读取权限。";
 "main.error.oss_cleanup_failed" = "部分文件无法移到废纸篓。请检查文件权限后重试。";
 "main.error.oss_trash_unsupported" = "此系统无法将文件移到废纸篓。";
@@ -793,33 +796,50 @@
 "main.error.oss_missing_files" = "部分文件在本机和云端都找不到。";
 "main.error.oss_paused" = "云存储设置已更改。请重试。";
 
-"main.sidebar.shared_projects" = "共享项目";
+"main.sidebar.shared_projects" = "其他成员的项目";
 "main.sidebar.new_project.tip" = "新建项目（⇧⌘N）";
 "main.empty.shared" = "还没有共享给你的事项";
 "main.empty.shared.detail" = "团队成员共享给你的事项会显示在这里。";
-"main.empty.shared_project.detail" = "此共享项目中的事项会显示在这里。";
+"main.empty.shared_project.detail" = "此项目中的事项会显示在这里。";
 "main.keys.new_project" = "新建项目";
 "main.new_project.title" = "新建项目";
-"main.new_project.subtitle" = "项目中的事项会同步到团队云存储，也可以共享给成员。";
+"main.new_project.subtitle" = "项目中的事项会同步到团队云存储。";
 "main.new_project.key_hint" = "可选 · 用在事项编号里";
 "main.new_project.key_placeholder" = "自动生成";
 "main.new_project.create" = "创建";
 "main.project.delete" = "删除项目…";
 "main.project.delete_confirm.title" = "删除项目「%@」？";
-"main.project.delete_confirm.message" = "项目中的事项会移到未归类，项目共享也会随之停止。此操作无法撤销。";
+"main.project.delete_confirm.message" = "项目中的听写和事项会移到未归类，项目日报、项目全景和项目笔记会被删除。此操作无法撤销。";
 "main.project.delete_confirm.action" = "删除项目";
 "main.project.deleted" = "已删除「%@」";
 
-/* 云端听写历史、录音播放与团队可见性 */
-"main.dictation.team_status.included" = "已纳入团队动态";
-"main.dictation.team_status.pending" = "待纳入团队动态";
-"main.dictation.team_status.excluded" = "未纳入团队动态";
+/* 云端听写历史与录音播放 */
 "main.dictation.from_cloud" = "来自其他设备";
-"main.dictation.team.remove" = "移出团队动态";
-"main.dictation.team.make_private" = "不纳入团队动态";
-"main.dictation.team.share" = "纳入团队动态";
-"main.dictation.team.exclude_app" = "不将「%@」的听写纳入团队动态";
 "main.dictation.audio.play" = "播放录音";
 "main.dictation.audio.stop" = "停止";
 "main.dictation.audio.loading" = "正在加载录音…";
 "main.dictation.retry_delete" = "重试";
+
+/* 重新识别听写 */
+"main.dictation.re_recognize" = "重新识别";
+"main.dictation.re_recognize.downloading" = "正在获取录音…";
+"main.dictation.re_recognize.running" = "正在重新识别…";
+"main.dictation.re_recognize.current" = "当前内容";
+"main.dictation.re_recognize.new" = "新结果";
+"main.dictation.re_recognize.same" = "新结果与当前内容相同。";
+"main.dictation.re_recognize.keep" = "不替换";
+"main.dictation.re_recognize.replace" = "替换";
+"main.dictation.re_recognize.done" = "完成";
+"main.dictation.re_recognize.close" = "关闭";
+"main.dictation.re_recognize.retry" = "重试";
+"main.dictation.re_recognize.details" = "识别详情";
+"main.dictation.re_recognize.details.original" = "之前";
+"main.dictation.re_recognize.details.new" = "本次";
+"main.dictation.re_recognize.details.raw" = "润色前原文";
+"main.dictation.re_recognize.details.mode" = "识别方式";
+"main.dictation.re_recognize.mode.whole" = "整段";
+"main.dictation.re_recognize.mode.parts" = "分 %d 段";
+"main.dictation.re_recognize.mode.unknown" = "—";
+"main.dictation.re_recognize.error.missing_audio" = "录音已不存在。";
+"main.dictation.re_recognize.error.no_speech" = "未检测到语音。";
+"main.dictation.re_recognize.error.generic" = "无法重新识别。请重试。";

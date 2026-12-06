@@ -151,6 +151,8 @@ final class DictationHistoryModel: ObservableObject {
     @Published var failedDeleteBatch: FailedDeleteBatch?
     @Published var playingID: String?
     @Published var audioLoadingID: String?
+    /// Entry currently open in the Re-recognize preview sheet (`ReRecognizeSheet`).
+    @Published var reRecognizeTarget: DictationEntry?
     private var pendingDeleteWork: [String: DispatchWorkItem] = [:]
     private var audioPlayer: AVAudioPlayer?
     private var audioDelegate: AudioPlayerFinishDelegate?
@@ -262,6 +264,25 @@ final class DictationHistoryModel: ObservableObject {
     static func partsLine(_ e: DictationEntry) -> String? {
         guard !e.fellBack, let p = e.fellBackParts else { return nil }
         return T("main.dictation.status.parts", p.n, p.of, reasonText(e.reason))
+    }
+
+    /// Move to Project: into a Team Cloud project I can add to, or Unassigned (nil). Only my own dictations are here.
+    func move(_ e: DictationEntry, to projectID: String?) {
+        guard e.projectID != projectID else { return }
+        Task { @MainActor in
+            do {
+                try await TeamMemoryStore.shared.moveDictation(takeID: e.id, projectID: projectID)
+                self.error = nil
+            } catch {
+                AppLogFile.error("dictation", "move \(e.id) failed: \(error.localizedDescription)")
+                self.error = T("main.dictation.move.failed")
+            }
+        }
+    }
+
+    /// The projects Move to Project lists: Team Cloud projects I can add to, in the sidebar's order.
+    static var moveTargets: [Project] {
+        ProjectStore.shared.ordered.filter { $0.isCloud && $0.canEdit }
     }
 
     /// ⌘Z — or the island's "Deleted · Undo" — puts them back. When signed in to Team Cloud, deletion is delayed
@@ -394,25 +415,6 @@ final class DictationHistoryModel: ObservableObject {
         failedDeleteBatch = nil
     }
 
-    func setTeamVisibility(_ e: DictationEntry, eligible: Bool) {
-        Task { [weak self] in
-            let ok = await TeamMemoryStore.shared.setTeamVisibility(takeID: e.id, eligible: eligible)
-            if ok {
-                self?.reload()
-            }
-        }
-    }
-
-    func excludeApp(_ e: DictationEntry) {
-        let appName = AppNames.display(name: e.app, bundle: e.bundle) ?? e.app ?? ""
-        let appID = e.bundle ?? appName
-        guard !appID.isEmpty else { return }
-        Task { [weak self] in
-            _ = await TeamMemoryStore.shared.excludeApp(id: appID, name: appName)
-            self?.reload()
-        }
-    }
-
     func hasPlayableAudio(_ e: DictationEntry) -> Bool {
         if let a = e.audio, FileManager.default.fileExists(atPath: DictationHistory.shared.resolve(a).path) {
             return true
@@ -478,15 +480,6 @@ final class DictationHistoryModel: ObservableObject {
                     self.error = error.localizedDescription
                 }
             }
-        }
-    }
-
-    static func teamStatusText(_ status: String?) -> String? {
-        switch status {
-        case "included": return T("main.dictation.team_status.included")
-        case "pending", "processing": return T("main.dictation.team_status.pending")
-        case "excluded", "filtered_non_work": return T("main.dictation.team_status.excluded")
-        default: return nil
         }
     }
 
@@ -829,7 +822,6 @@ final class DictationPage {
         DictationModels.shared.loadIfNeeded()          // the models' names in the detail
         if TeamMemoryStore.shared.isSignedIn {
             Task { @MainActor [weak self] in
-                await TeamMemoryStore.shared.refreshPrefs()
                 await TeamMemoryStore.shared.syncCloudHistory()
                 await TeamMemoryStore.shared.syncVocab()
                 self?.model.reload()
@@ -1031,6 +1023,9 @@ struct DictationPageList: View {
             case .words: DictationWordsList(w: words)
             case .history: DictationListView(m: m, search: search)
             }
+        }
+        .sheet(item: $m.reRecognizeTarget) { entry in
+            ReRecognizeSheet(m: m, entry: entry) { m.reRecognizeTarget = nil }
         }
     }
 }
@@ -1520,6 +1515,7 @@ struct DictationEntryMenu: View {
         Button(T("dictation.history.copy")) { m.copy(e.finalText, from: "detail-text") }.disabled(failed)
         if DictationHistoryModel.differs(e) { Button(T("dictation.history.copy_raw")) { m.copy(e.raw, from: "detail-raw") } }
         if !failed { Button(T("main.dictation.correct")) { m.select(e.id); m.beginEdit(e) } }
+        if !failed && m.hasPlayableAudio(e) { Button(T("main.dictation.re_recognize")) { m.select(e.id); m.reRecognizeTarget = e } }
         Divider()
         if withItem {
             if let it = e.item, let uid = e.itemUID {
@@ -1534,17 +1530,15 @@ struct DictationEntryMenu: View {
                 NSWorkspace.shared.activateFileViewerSelecting([DictationHistory.shared.resolve(a)])
             }
         }
-        if TeamMemoryStore.shared.isSignedIn {
-            Divider()
-            if e.teamMemoryStatus == "included" {
-                Button(T("main.dictation.team.remove")) { m.setTeamVisibility(e, eligible: false) }
-            } else if e.teamMemoryStatus == "pending" || e.teamMemoryStatus == "processing" || e.teamMemoryStatus == nil {
-                Button(T("main.dictation.team.make_private")) { m.setTeamVisibility(e, eligible: false) }
-            } else if (e.teamMemoryStatus == "excluded" || e.teamMemoryStatus == "filtered_non_work") && e.teamExcludeReason != "pre_feature" {
-                Button(T("main.dictation.team.share")) { m.setTeamVisibility(e, eligible: true) }
-            }
-            if let appLabel = AppNames.display(name: e.app, bundle: e.bundle) ?? e.app, !appLabel.isEmpty {
-                Button(T("main.dictation.team.exclude_app", appLabel)) { m.excludeApp(e) }
+        if !failed, TeamAuthStore.currentCredentials() != nil {
+            // Move to Project: Unassigned, then the projects I can add to; where it is now is ticked
+            Menu(T("main.menu.move_to")) {
+                Toggle(T("team.projects.inbox"), isOn: Binding(get: { e.projectID == nil }, set: { _ in m.move(e, to: nil) }))
+                let targets = DictationHistoryModel.moveTargets
+                if !targets.isEmpty { Divider() }
+                ForEach(targets) { p in
+                    Toggle(p.name, isOn: Binding(get: { e.projectID == p.id }, set: { _ in m.move(e, to: p.id) }))
+                }
             }
         }
         Button(T("main.dictation.settings")) { m.openSettings() }
@@ -2030,26 +2024,10 @@ struct DictationDetailView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 10)
                 }
-                if TeamMemoryStore.shared.isSignedIn, !editing,
-                   let statusText = DictationHistoryModel.teamStatusText(e.teamMemoryStatus) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            Text(statusText)
-                                .font(.system(size: 11, weight: .medium))
-                                .padding(.horizontal, 8).padding(.vertical, 2)
-                                .background(Capsule().fill(e.teamMemoryStatus == "included" ? Color.brandTint : Color.primary.opacity(0.06)))
-                                .foregroundStyle(e.teamMemoryStatus == "included" ? Color.brandInk : Color.secondary)
-                            if e.fromCloud {
-                                Text(T("main.dictation.from_cloud"))
-                                    .font(.system(size: 11)).foregroundStyle(.secondary)
-                            }
-                        }
-                        if let sum = e.teamSummary, !sum.isEmpty {
-                            Text(sum).font(.system(size: 12)).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .padding(.top, 12)
+                if TeamMemoryStore.shared.isSignedIn, !editing, e.fromCloud {
+                    Text(T("main.dictation.from_cloud"))
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .padding(.top, 12)
                 }
                 if !editing {
                     actions(e).padding(.top, 22)
@@ -2290,6 +2268,11 @@ struct DictationDetailView: View {
                 }
                 .disabled(m.audioLoadingID == e.id)
             }
+            if !failed && m.hasPlayableAudio(e) {
+                Button(T("main.dictation.re_recognize")) {
+                    m.reRecognizeTarget = e
+                }
+            }
             Menu {
                 DictationEntryMenu(m: m, e: e)
             } label: {
@@ -2370,11 +2353,20 @@ struct DictationDetailView: View {
                 if let l = e.language { row(T("main.dictation.info.language"), Loc.locale.localizedString(forIdentifier: l) ?? l) }
                 if let t = x?.terms, !t.isEmpty { row(T("main.dictation.info.terms"), t.joined(separator: T("main.dictation.correct.sep"))) }
                 if let c = x?.context { row(T("main.dictation.info.context"), c) }
+                if TeamAuthStore.currentCredentials() != nil { row(T("main.dictation.info.project"), Self.projectText(e)) }
             }
             .font(.system(size: 12))
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(T("main.dictation.details"))
+    }
+
+    /// Where the dictation went on the team: its project (or Unassigned), and when the work filter left it out of the
+    /// project, that it isn't in the daily report (docs/design/hindsight-memory.md §3.2).
+    static func projectText(_ e: DictationEntry) -> String {
+        guard e.projectID != nil else { return T("team.projects.inbox") }
+        let name = e.projectName ?? T("team.projects.inbox")
+        return e.projectMemoryStatus == "filtered_non_work" ? name + " · " + T("main.dictation.info.not_in_report") : name
     }
 
     /// How long the text took after the key went up (DictationSpeedText): the wait as the row's value, a step up from
@@ -2492,6 +2484,470 @@ private struct CorrectAction: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+// MARK: - re-recognize sheet
+
+@MainActor
+final class ReRecognizeModel: ObservableObject {
+    enum FailureKind: Equatable {
+        case missingAudio
+        case noSpeech
+        case generic
+    }
+
+    enum Phase {
+        case downloading
+        case running
+        case done(DictationReRecognizePreview)
+        case failed(FailureKind)
+    }
+
+    let entry: DictationEntry
+    @Published var phase: Phase = .running
+
+    private var started = false
+    private var closed = false
+    private var runToken = 0
+    private var downloadTask: Task<Void, Never>?
+    private var cancelPreview: (() -> Void)?
+    private var tempWavURL: URL?
+
+    init(entry: DictationEntry) {
+        self.entry = entry
+    }
+
+    deinit {
+        downloadTask?.cancel()
+        cancelPreview?()
+        if let url = tempWavURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    func startIfNeeded() {
+        guard !started else { return }
+        started = true
+        start()
+    }
+
+    func start() {
+        closed = false
+        runToken += 1
+        let tok = runToken
+        downloadTask?.cancel()
+        downloadTask = nil
+        cancelPreview?()
+        cancelPreview = nil
+
+        if let a = entry.audio {
+            let localURL = DictationHistory.shared.resolve(a)
+            if FileManager.default.fileExists(atPath: localURL.path) {
+                runPreview(wavURL: localURL, token: tok)
+                return
+            }
+        }
+
+        if let tmp = tempWavURL, FileManager.default.fileExists(atPath: tmp.path) {
+            runPreview(wavURL: tmp, token: tok)
+            return
+        }
+
+        guard entry.cloudHasAudio, TeamMemoryStore.shared.isSignedIn else {
+            phase = .failed(.missingAudio)
+            return
+        }
+
+        phase = .downloading
+        let takeID = entry.id
+        downloadTask = Task { [weak self] in
+            do {
+                let dlURL = try await TeamAPI.voiceAssetAudioURL(takeID: takeID)
+                try Task.checkCancellation()
+                let (data, resp) = try await URLSession.shared.data(from: dlURL)
+                try Task.checkCancellation()
+                if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    guard let self, !self.closed, self.runToken == tok else { return }
+                    self.downloadTask = nil
+                    self.phase = .failed(http.statusCode == 404 ? .missingAudio : .generic)
+                    return
+                }
+                let tmp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("yapper-rerecognize-\(takeID)-\(UUID().uuidString.prefix(6)).wav")
+                try data.write(to: tmp, options: .atomic)
+                guard let self, !self.closed, self.runToken == tok else {
+                    try? FileManager.default.removeItem(at: tmp)
+                    return
+                }
+                self.removeTempWav()
+                self.tempWavURL = tmp
+                self.downloadTask = nil
+                self.runPreview(wavURL: tmp, token: tok)
+            } catch is CancellationError {
+                return
+            } catch let apiErr as TeamAPIError {
+                guard let self, !self.closed, self.runToken == tok else { return }
+                self.downloadTask = nil
+                self.phase = .failed(apiErr.status == 404 ? .missingAudio : .generic)
+            } catch {
+                guard let self, !self.closed, self.runToken == tok else { return }
+                self.downloadTask = nil
+                self.phase = .failed(.generic)
+            }
+        }
+    }
+
+    private func runPreview(wavURL: URL, token: Int) {
+        phase = .running
+        cancelPreview = Dictation.shared.previewReRecognize(entry: entry, wavURL: wavURL) { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self, !self.closed, self.runToken == token else { return }
+                self.cancelPreview = nil
+                switch result {
+                case .success(let preview):
+                    self.phase = .done(preview)
+                case .failure(let err):
+                    if let reErr = err as? DictationReRecognizeError {
+                        switch reErr {
+                        case .missingAudio: self.phase = .failed(.missingAudio)
+                        case .noSpeech: self.phase = .failed(.noSpeech)
+                        case .failed: self.phase = .failed(.generic)
+                        }
+                    } else {
+                        self.phase = .failed(.generic)
+                    }
+                }
+            }
+        }
+    }
+
+    func cleanup() {
+        closed = true
+        runToken += 1
+        downloadTask?.cancel()
+        downloadTask = nil
+        cancelPreview?()
+        cancelPreview = nil
+        removeTempWav()
+    }
+
+    private func removeTempWav() {
+        if let url = tempWavURL {
+            try? FileManager.default.removeItem(at: url)
+            tempWavURL = nil
+        }
+    }
+}
+
+struct ReRecognizeSheet: View {
+    @ObservedObject var m: DictationHistoryModel
+    @StateObject private var rm: ReRecognizeModel
+    @ObservedObject private var models = DictationModels.shared
+    @State private var showDetails = false
+    var close: () -> Void
+
+    init(m: DictationHistoryModel, entry: DictationEntry, close: @escaping () -> Void) {
+        self.m = m
+        self._rm = StateObject(wrappedValue: ReRecognizeModel(entry: entry))
+        self.close = close
+    }
+
+    private var entry: DictationEntry { rm.entry }
+
+    private func isIdentical(_ preview: DictationReRecognizePreview) -> Bool {
+        preview.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            == entry.finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func cancelAndClose() {
+        rm.cleanup()
+        close()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(T("main.dictation.re_recognize"))
+                .font(.system(size: 17, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+
+            ViewThatFits(in: .vertical) {
+                contentBody
+                ScrollView {
+                    contentBody
+                }
+            }
+            .frame(maxHeight: 480)
+            .padding(.top, 14)
+
+            footer
+                .padding(.top, 18)
+        }
+        .padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 18)
+        .frame(width: 560)
+        .onAppear {
+            models.loadIfNeeded()
+            rm.startIfNeeded()
+        }
+        .onDisappear {
+            rm.cleanup()
+        }
+        .onExitCommand {
+            cancelAndClose()
+        }
+    }
+
+    private var contentBody: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            currentTextSection
+
+            switch rm.phase {
+            case .downloading:
+                progressRow(T("main.dictation.re_recognize.downloading"))
+            case .running:
+                progressRow(T("main.dictation.re_recognize.running"))
+            case .done(let preview):
+                if isIdentical(preview) {
+                    HStack(spacing: 6) {
+                        glyph(.check, 13).foregroundStyle(Color.brandOk)
+                        Text(T("main.dictation.re_recognize.same"))
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 2)
+                } else {
+                    newTextDiffSection(preview)
+                }
+                detailsSection(preview)
+            case .failed(let kind):
+                errorSection(kind)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var currentTextSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(T("main.dictation.re_recognize.current"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                if entry.corrected != nil {
+                    DictationChip(text: T("main.dictation.corrected"))
+                }
+            }
+            Text(entry.finalText)
+                .font(.system(size: 13.5)).lineSpacing(4)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.045)))
+        }
+    }
+
+    private func progressRow(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            BrandSpinnerView(size: 14, label: message)
+            Text(message)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func newTextDiffSection(_ preview: DictationReRecognizePreview) -> some View {
+        let runs = DictationChanges.runs(heard: entry.finalText, typed: preview.text)
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(T("main.dictation.re_recognize.new"))
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text(DictationChanges.attributed(runs))
+                .font(.system(size: 13.5)).lineSpacing(4)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.045)))
+        }
+    }
+
+    private func errorSection(_ kind: ReRecognizeModel.FailureKind) -> some View {
+        let message: String = {
+            switch kind {
+            case .missingAudio: return T("main.dictation.re_recognize.error.missing_audio")
+            case .noSpeech: return T("main.dictation.re_recognize.error.no_speech")
+            case .generic: return T("main.dictation.re_recognize.error.generic")
+            }
+        }()
+        return HStack(alignment: .center, spacing: 8) {
+            StatusDot(tone: .warn)
+            Text(message)
+                .font(.system(size: 13))
+                .foregroundStyle(Color.brandErr)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.045)))
+    }
+
+    private func detailsSection(_ preview: DictationReRecognizePreview) -> some View {
+        let previewRaw = preview.asrText.isEmpty ? preview.raw : preview.asrText
+        return DisclosureGroup(isExpanded: $showDetails) {
+            Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 8) {
+                GridRow {
+                    Text("")
+                        .frame(width: 96, alignment: .leading)
+                    Text(T("main.dictation.re_recognize.details.original"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(T("main.dictation.re_recognize.details.new"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                detailRow(
+                    T("main.dictation.re_recognize.details.raw"),
+                    original: entry.raw.isEmpty ? "—" : entry.raw,
+                    updated: previewRaw.isEmpty ? "—" : previewRaw
+                )
+                detailRow(
+                    T("main.dictation.re_recognize.details.mode"),
+                    original: chunkModeText(entry.recordedASRChunks),
+                    updated: chunkModeText(preview.asrChunks)
+                )
+                detailRow(
+                    T("main.dictation.info.asr"),
+                    original: entry.asrModel.map { asrDisplayName($0) } ?? "—",
+                    updated: preview.asrModel.map { asrDisplayName($0) } ?? "—"
+                )
+                detailRow(
+                    T("main.dictation.info.polish"),
+                    original: originalPolishText(entry),
+                    updated: previewPolishText(preview)
+                )
+            }
+            .font(.system(size: 12))
+            .padding(.top, 8)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.035)))
+        } label: {
+            Text(T("main.dictation.re_recognize.details"))
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func detailRow(_ label: String, original: String, updated: String) -> some View {
+        GridRow {
+            Text(label)
+                .foregroundStyle(.secondary)
+                .frame(width: 96, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(original)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(updated)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var footer: some View {
+        HStack(spacing: 10) {
+            Spacer()
+            switch rm.phase {
+            case .downloading, .running:
+                Button(T("main.dictation.correct.cancel")) {
+                    cancelAndClose()
+                }
+                .keyboardShortcut(.cancelAction)
+            case .done(let preview):
+                if isIdentical(preview) {
+                    Button(T("main.dictation.re_recognize.done")) {
+                        cancelAndClose()
+                    }
+                    .keyboardShortcut(.defaultAction)
+                } else {
+                    Button(T("main.dictation.re_recognize.keep")) {
+                        cancelAndClose()
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    Button(T("main.dictation.re_recognize.replace")) {
+                        Dictation.shared.applyReRecognize(entry: entry, preview: preview)
+                        m.reload()
+                        cancelAndClose()
+                    }
+                    .buttonStyle(.brand)
+                    .keyboardShortcut(.defaultAction)
+                }
+            case .failed:
+                Button(T("main.dictation.re_recognize.close")) {
+                    cancelAndClose()
+                }
+                .keyboardShortcut(.cancelAction)
+                Button(T("main.dictation.re_recognize.retry")) {
+                    rm.start()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .controlSize(.regular)
+    }
+
+    private func chunkModeText(_ chunks: Int?) -> String {
+        guard let c = chunks, c > 0 else { return T("main.dictation.re_recognize.mode.unknown") }
+        if c == 1 { return T("main.dictation.re_recognize.mode.whole") }
+        return T("main.dictation.re_recognize.mode.parts", Int32(c))
+    }
+
+    private func asrDisplayName(_ id: String) -> String {
+        TeamAuthStore.currentCredentials()?.availableModels.first { $0.id == id }?.name ?? models.asrName(id)
+    }
+
+    private func polishDisplayName(_ id: String) -> String {
+        if id.hasPrefix("team:") {
+            let model = String(id.dropFirst("team:".count))
+            return TeamAuthStore.currentCredentials()?.availableModels.first { $0.id == model }?.name ?? model
+        }
+        return models.polishName(id)
+    }
+
+    private func originalPolishText(_ e: DictationEntry) -> String {
+        switch DictationEntryReport.polish(e) {
+        case .model(let id):
+            return id.isEmpty ? T("dictation.history.badge.polished") : polishDisplayName(id)
+        case .fellBack(let id):
+            return id.map { polishDisplayName($0) + " · " + T("main.dictation.info.polish.not_used") }
+                ?? T("dictation.history.badge.fell_back")
+        case .short:
+            return T("main.dictation.info.polish.short")
+        case .off, .unpolished:
+            return T("main.dictation.info.polish.off")
+        }
+    }
+
+    private func previewPolishText(_ p: DictationReRecognizePreview) -> String {
+        if p.fellBack {
+            return p.polishModel.map { polishDisplayName($0) + " · " + T("main.dictation.info.polish.not_used") }
+                ?? T("dictation.history.badge.fell_back")
+        }
+        if let id = p.polishModel, !id.isEmpty {
+            return polishDisplayName(id)
+        }
+        if p.polished != nil {
+            return T("dictation.history.badge.polished")
+        }
+        if p.reason == "short" {
+            return T("main.dictation.info.polish.short")
+        }
+        return T("main.dictation.info.polish.off")
     }
 }
 

@@ -39,9 +39,10 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use super::apps;
+use super::cloud_chunker::{ChunkSpec, CloudChunker};
 use super::context::Context;
 use super::cue_eraser::{self, CueEraser};
 use super::flow::{
@@ -73,6 +74,13 @@ enum Slot {
     Window(usize),
     /// the whole recording: the safety path, Retry, Undo
     Whole,
+    /// Team Cloud streaming pre-upload chunk
+    CloudChunk(usize),
+}
+
+struct CloudChunkSlot {
+    hard_start: bool,
+    result: Option<Result<String, String>>,
 }
 
 enum Msg {
@@ -80,8 +88,8 @@ enum Msg {
     /// the dictation key as Blurt's own window saw it (`forward_key`)
     Forwarded(u32, bool),
     Frame(Vec<f32>),
-    /// a job came back from the speech server: (take, slot, text or error code, ms)
-    Heard(u64, Slot, Result<String, String>, u64),
+    /// a job came back from the speech server: (take, slot, text or error code, ms, chunked, chunks)
+    Heard(u64, Slot, Result<String, String>, u64, bool, usize),
     /// the field around the cursor, read at the take's start
     Context(u64, Option<Context>),
     /// the other dictation apps running now (Typeless, Wispr Flow)
@@ -256,6 +264,7 @@ struct Meta {
     style: Style,
     translate: bool,
     front: Option<Front>,
+    project: Option<String>,
 }
 
 struct Take {
@@ -264,6 +273,8 @@ struct Take {
     started: Instant,
     wall: chrono::DateTime<chrono::Local>,
     front: Option<Front>,
+    /// the server project it goes into: the current project when it started (None = Unassigned)
+    project: Option<String>,
     audio: Vec<f32>,
     seg: DictationSegmenter,
     /// sample ranges of the pieces sent so far, and where the next one starts (a hard cut overlaps)
@@ -291,12 +302,22 @@ struct Take {
     /// how often Shift / Ctrl switched it (what is remembered for its app once it is typed)
     style_toggles: u32,
     translate_toggles: u32,
-    /// the selected speech model is a cloud service: no pieces, the whole take at key-up (each pass is billed)
+    /// the selected speech model is a cloud service: no local pieces (Team Cloud pre-uploads 25s/45s chunks)
     cloud: bool,
+    /// Team Cloud streaming pre-upload chunker (25s soft / 45s hard)
+    cloud_chunker: Option<CloudChunker>,
+    /// Team Cloud pre-uploaded chunks, in index order
+    cloud_chunks: Vec<CloudChunkSlot>,
+    /// Abort handles for in-flight Team Cloud pre-upload HTTP tasks
+    cloud_aborts: Vec<tokio::task::AbortHandle>,
+    /// True when Team Cloud split this take across multiple chunks (live pre-upload or >50s offline split)
+    cloud_chunked: bool,
+    /// Number of ASR chunks used when `whole` ran (1 for single-shot, N for offline chunked)
+    whole_chunks: usize,
     /// the segmenter heard speech in it (a cloud take with none isn't sent)
     spoke: bool,
     /// Volcengine: the take's audio streams to the speech server while it is said (`stream_take`)
-    stream: Option<Sender<StreamMsg>>,
+    stream: Option<TakeStream>,
     /// the loudest frame (mic.rs level) and how many frames: "No sound from <mic>"
     peak: f32,
     frames: usize,
@@ -316,6 +337,7 @@ impl Take {
             style: self.style,
             translate: self.translate,
             front: self.front.clone(),
+            project: self.project.clone(),
         }
     }
 
@@ -323,7 +345,7 @@ impl Take {
         audio_dir().join(format!("{}.wav", self.id))
     }
 
-    /// Something is still out: a piece (not the covered last one), a window, the whole recording.
+    /// Something is still out: a piece (not the covered last one), a window, the whole recording, or a cloud chunk.
     fn waiting(&self) -> bool {
         let n = self.texts.len();
         let pieces = self
@@ -331,11 +353,47 @@ impl Take {
             .iter()
             .enumerate()
             .any(|(i, t)| t.is_none() && !(self.covered_last && i + 1 == n));
-        pieces || self.windows.iter().any(|(_, r)| r.is_none()) || self.whole == Some(None)
+        let cloud_pending = self.cloud_chunks.iter().any(|c| c.result.is_none());
+        pieces || self.windows.iter().any(|(_, r)| r.is_none()) || self.whole == Some(None) || cloud_pending
+    }
+
+    fn abort_cloud_chunks(&mut self) {
+        for handle in self.cloud_aborts.drain(..) {
+            handle.abort();
+        }
+    }
+
+    /// Tail ≤ 80 chars of the latest already-returned cloud chunk transcript (never blocks).
+    fn cloud_prior(&self) -> String {
+        self.cloud_chunks
+            .iter()
+            .rev()
+            .find_map(|c| match &c.result {
+                Some(Ok(s)) if !s.trim().is_empty() => Some(super::team_asr::tail_chars(s, 80)),
+                _ => None,
+            })
+            .unwrap_or_default()
     }
 
     /// The text heard so far for the live panel: the pieces' transcripts in order, up to the first not back.
     fn live(&self) -> String {
+        if !self.cloud_chunks.is_empty() {
+            let mut texts: Vec<String> = Vec::new();
+            let mut hards: Vec<bool> = Vec::new();
+            for c in &self.cloud_chunks {
+                match &c.result {
+                    Some(Ok(s)) => {
+                        texts.push(s.clone());
+                        hards.push(c.hard_start);
+                    }
+                    _ => break,
+                }
+            }
+            if let Some(chunker) = &self.cloud_chunker {
+                return chunker.stitch(&texts, &hards);
+            }
+            return stitch::join_all(&texts);
+        }
         let shown: Vec<String> = self.texts.iter().map_while(|x| x.clone()).collect();
         let pauses = self.seg.pauses();
         stitch::join_pieces(&shown, &pauses[..shown.len().min(pauses.len())])
@@ -357,6 +415,7 @@ impl Take {
             hint: self.context.as_ref().map(Context::hint).unwrap_or_default(),
             app: self.front.as_ref().map(display_name).unwrap_or_default(),
             app_bundle: self.front.as_ref().map(|f| f.exe.clone()).unwrap_or_default(),
+            project_id: self.project.clone(),
         }
     }
 }
@@ -366,6 +425,7 @@ struct Done {
     id: String,
     wall: chrono::DateTime<chrono::Local>,
     front: Option<Front>,
+    project: Option<String>,
     raw: String,
     send: bool,
     style: Style,
@@ -387,6 +447,10 @@ struct Done {
     translate_toggles: u32,
     /// the speech model looped on a piece of it (cut by the server): never sent on a double tap
     looped: bool,
+    /// multi-chunk Team Cloud take: full WAV needs direct OSS upload before finalize_voice_asset
+    chunked: bool,
+    /// number of ASR chunks used for this take (1 = whole recording, N = split into N parts)
+    asr_chunks: usize,
 }
 
 /// What became of a take the paste worker had.
@@ -975,11 +1039,11 @@ impl Engine {
                     self.apply(out);
                 }
                 Ok(Msg::Frame(f)) => self.frame(f),
-                Ok(Msg::Heard(n, slot, r, ms)) => self.heard(n, slot, r, ms),
+                Ok(Msg::Heard(n, slot, r, ms, chunked, chunks)) => self.heard(n, slot, r, ms, chunked, chunks),
                 Ok(Msg::Context(n, c)) => {
                     if let Some(t) = self.take.as_mut().filter(|t| t.n == n) {
                         if let Some(s) = &t.stream {
-                            let _ = s.send(StreamMsg::Header(c.as_ref().map(Context::asr_before).unwrap_or_default()));
+                            let _ = s.tx.send(StreamMsg::Header(c.as_ref().map(Context::asr_before).unwrap_or_default()));
                         }
                         t.context = c;
                     } else if let Some(t) = self.flight.iter_mut().find(|t| t.n == n) {
@@ -1123,6 +1187,10 @@ impl Engine {
                 if t.whole == Some(None) {
                     t.whole = Some(Some(Err("timeout".into())));
                 }
+                for c in t.cloud_chunks.iter_mut() {
+                    c.result.get_or_insert_with(|| Err("timeout".into()));
+                }
+                t.abort_cloud_chunks();
                 t.failed = Some("timeout".into());
                 t.covered_last = false;
                 drop_take(t.n);
@@ -1432,12 +1500,11 @@ impl Engine {
                 (super::flow::speech_models::selected_cloud(v), super::flow::speech_models::streams(v), v["selected"].as_str().map(String::from))
             })
         };
-        // Volcengine hears the take while it is said: the pre-roll goes now, the field's text when it is read
+        // Hold the pre-roll until the take qualifies, then stream from the beginning.
         let stream = streams.then(|| {
             let (tx, rx) = channel::<StreamMsg>();
-            if !audio.is_empty() {
-                let _ = tx.send(StreamMsg::Pcm(audio.clone()));
-            }
+            let mut stream = TakeStream { tx, sent: 0 };
+            stream.audio(&audio, seg.cloud_worth_sending(spoke));
             let raw_cfg = settings::read_config();
             let dict_cfg = cfg();
             let language = raw_cfg
@@ -1448,7 +1515,12 @@ impl Engine {
                 .to_string();
             stream_take(self.app.clone(), self.tx.clone(), n, rx, json!({"model_id": model, "language": language,
                 "vocab": true, "app": front.as_ref().map(display_name).unwrap_or_default(), "purpose": "dictation"}));
-            tx
+            stream
+        });
+        let cloud_chunker = (cloud && !streams && super::cloud::team_managed()).then(|| {
+            let mut cc = CloudChunker::new(SR as f64);
+            cc.feed(&audio);
+            cc
         });
         let name = front.as_ref().map(display_name).unwrap_or_default();
         self.remind_remembered(&stem, &name, base, translate);
@@ -1462,6 +1534,13 @@ impl Engine {
             started: Instant::now(),
             wall,
             front: front.clone(),
+            // the app in front when the take starts picks its project (project_rules.rs), even before the poll saw it
+            project: {
+                if let Some(f) = front.as_ref().filter(|f| f.pid != std::process::id()) {
+                    crate::project_rules::front_changed(&self.app, &super::apps::stem(&f.exe));
+                }
+                crate::project_rules::dictation_project_id(&crate::projects::Registry::load())
+            },
             audio,
             seg,
             pieces: vec![],
@@ -1483,6 +1562,11 @@ impl Engine {
             style_toggles: 0,
             translate_toggles: 0,
             cloud,
+            cloud_chunker,
+            cloud_chunks: vec![],
+            cloud_aborts: vec![],
+            cloud_chunked: false,
+            whole_chunks: 0,
             spoke,
             stream,
             peak: pre_peak,
@@ -1585,12 +1669,24 @@ impl Engine {
         if f.is_empty() {
             return;
         }
-        if let Some(s) = &t.stream {
-            let _ = s.send(StreamMsg::Pcm(f.to_vec()));
-        }
         t.audio.extend_from_slice(f);
         let cuts = t.seg.feed(f);
         t.spoke |= t.seg.piece_has_speech();
+        if let Some(s) = &mut t.stream {
+            s.audio(&t.audio, t.seg.cloud_worth_sending(t.spoke));
+        }
+        // Team Cloud streaming pre-upload: feed the 25s soft / 45s hard chunker and dispatch chunks concurrently
+        let cloud_specs = t
+            .cloud_chunker
+            .as_mut()
+            .map(|cc| cc.feed(f))
+            .unwrap_or_default();
+        if !cloud_specs.is_empty() && t.failed.is_none() {
+            let tx = self.tx.clone();
+            for spec in cloud_specs {
+                dispatch_cloud_chunk(t, spec, &tx);
+            }
+        }
         let mut jobs: Vec<(Slot, usize, usize, usize)> = vec![];
         // a cloud model hears the whole take at key-up: no pieces (the segmenter still tells speech from quiet)
         for c in cuts.into_iter().filter(|_| !t.cloud) {
@@ -1646,7 +1742,7 @@ impl Engine {
         let name = match slot {
             Slot::Piece(i) => format!("{}-{i}.wav", t.id),
             Slot::Window(k) => format!("{}-w{k}.wav", t.id),
-            Slot::Whole => unreachable!(),
+            Slot::Whole | Slot::CloudChunk(_) => unreachable!(),
         };
         let wav = dir.join(name);
         let samples = &t.audio[s.min(t.audio.len())..e.min(t.audio.len())];
@@ -1672,18 +1768,29 @@ impl Engine {
         t.duration = t.audio.len() as f64 / SR as f64;
         let (start, end) = (t.next_start, t.audio.len());
         let last_piece = end > start + SR / 5 && !t.cloud;
+        // Always write the full recording to disk (used for Retry, history playback, and multi-chunk OSS archival).
+        let n = t.n;
+        let _ = std::fs::create_dir_all(audio_dir());
+        let _ = mic::write_wav(&t.wav(), &t.audio);
+        let pre_uploaded = !t.cloud_chunks.is_empty();
         // a cloud model: the whole recording, once, at key-up (with the field's text before the cursor); never gate
         // on `t.spoke` alone (the segmenter can miss speech starting right after warmup, short words, or soft voices)
-        let total_frames = t.frames.max(t.audio.len() / mic::FRAME);
-        let worth_cloud = nothing_heard::cloud_worth_sending(t.audio.len(), SR, t.spoke, t.peak, total_frames);
-        let whole = t.cloud && worth_cloud;
+        let worth_cloud = t.seg.cloud_worth_sending(t.spoke);
+        let whole = t.cloud && worth_cloud && !pre_uploaded;
         let streamed = t.stream.is_some();
-        if whole || streamed {
+        if pre_uploaded {
+            if t.failed.is_none() {
+                if let Some(tail_spec) = t.cloud_chunker.as_ref().and_then(|cc| cc.finish(&t.audio)) {
+                    let tx = self.tx.clone();
+                    dispatch_cloud_chunk(&mut t, tail_spec, &tx);
+                }
+            }
+        } else if whole || streamed {
             t.whole = Some(None);
         }
         // the stream's end: its answer comes as the take's whole
         if let Some(s) = t.stream.take() {
-            let _ = s.send(if worth_cloud { StreamMsg::End } else { StreamMsg::Drop });
+            let _ = s.tx.send(if worth_cloud { StreamMsg::End } else { StreamMsg::Drop });
             if !worth_cloud {
                 t.whole = None;
             }
@@ -1709,9 +1816,6 @@ impl Engine {
         if last_piece && !t.covered_last {
             jobs.push((Slot::Piece(np - 1), start, end, np - 1));
         }
-        let n = t.n;
-        let _ = std::fs::create_dir_all(audio_dir());
-        let _ = mic::write_wav(&t.wav(), &t.audio);
         if whole && !streamed {
             let _ = self.asr.send(Job { n, slot: Slot::Whole, wav: t.wav(), prior: String::new(), before: t.before(), temp: false });
         }
@@ -1754,6 +1858,7 @@ impl Engine {
                     failed_history(&t, "cancelled");
                 }
             }
+            t.abort_cloud_chunks();
             drop_take(t.n);
             self.close_mic();
             self.listening_ended();
@@ -1807,7 +1912,8 @@ impl Engine {
                 self.cancelled.push((Instant::now(), m));
             }
         }
-        for t in std::mem::take(&mut self.flight) {
+        for mut t in std::mem::take(&mut self.flight) {
+            t.abort_cloud_chunks();
             drop_take(t.n);
             stopped.push(t.id.clone());
             self.cancelled.push((Instant::now(), t.meta()));
@@ -1865,7 +1971,7 @@ impl Engine {
         }
     }
 
-    fn heard(&mut self, n: u64, slot: Slot, r: Result<String, String>, ms: u64) {
+    fn heard(&mut self, n: u64, slot: Slot, r: Result<String, String>, ms: u64, chunked: bool, chunks: usize) {
         if dropped(n) {
             return;
         }
@@ -1921,12 +2027,38 @@ impl Engine {
                     }
                 }
             }
+            Slot::CloudChunk(idx) => {
+                if let Err(code) = &r {
+                    let code_clone = code.clone();
+                    if t.failed.is_none() {
+                        t.failed = Some(code_clone.clone());
+                    }
+                    if let Some(slot) = t.cloud_chunks.get_mut(idx) {
+                        slot.result = Some(r);
+                    }
+                    // Abort remaining in-flight chunks immediately so a failed take stops spending.
+                    t.abort_cloud_chunks();
+                    for c in t.cloud_chunks.iter_mut() {
+                        if c.result.is_none() {
+                            c.result = Some(Err(code_clone.clone()));
+                        }
+                    }
+                } else if let Some(slot) = t.cloud_chunks.get_mut(idx) {
+                    slot.result = Some(r);
+                }
+            }
             // the stream couldn't be opened (no server yet, a dropped connection): the whole recording, sent once
             Slot::Whole if r.as_ref().err().is_some_and(|c| c == "stream_failed") => {
                 let job = Job { n, slot: Slot::Whole, wav: t.wav(), prior: String::new(), before: t.before(), temp: false };
                 let _ = self.asr.send(job);
             }
-            Slot::Whole => t.whole = Some(Some(r)),
+            Slot::Whole => {
+                if chunked {
+                    t.cloud_chunked = true;
+                }
+                t.whole_chunks = chunks;
+                t.whole = Some(Some(r));
+            }
         }
         if listening {
             let live = t.live();
@@ -1942,8 +2074,11 @@ impl Engine {
             if t.waiting() {
                 break;
             }
-            // a piece failed: the whole recording once more (not for an answer a second run would only repeat)
-            if t.failed.is_some() && t.whole.is_none() && !AsrFailure::definite(t.failed.as_deref()) {
+            // a piece or pre-uploaded cloud chunk failed: try the whole recording once more (unless definite)
+            if t.failed.is_some()
+                && t.whole.is_none()
+                && !AsrFailure::definite(t.failed.as_deref())
+            {
                 t.whole = Some(None);
                 let job = Job {
                     n: t.n,
@@ -1957,18 +2092,54 @@ impl Engine {
                 break;
             }
             let t = self.flight.pop_front().unwrap();
-            let outcome: Result<String, String> = match &t.whole {
-                Some(Some(Ok(s))) => Ok(s.trim().to_string()),
-                Some(Some(Err(code))) => Err(code.clone()),
-                _ => match &t.failed {
-                    Some(code) if AsrFailure::definite(Some(code)) => Err(code.clone()),
-                    _ => {
-                        let wins: Vec<(Window, Option<String>)> =
-                            t.windows.iter().map(|(w, r)| (w.clone(), r.clone().flatten())).collect();
-                        Ok(rehear::typed(&t.texts, &wins, &t.pauses())
-                            .unwrap_or_else(|| t.texts.iter().flatten().cloned().collect::<Vec<_>>().join("")))
+            let outcome: Result<String, String> = if let Some(Some(r)) = t.whole.clone() {
+                r
+            } else if !t.cloud_chunks.is_empty() {
+                if let Some(code) = &t.failed {
+                    Err(code.clone())
+                } else {
+                    let mut texts = Vec::with_capacity(t.cloud_chunks.len());
+                    let mut hard_starts = Vec::with_capacity(t.cloud_chunks.len());
+                    let mut err: Option<String> = None;
+                    for c in &t.cloud_chunks {
+                        hard_starts.push(c.hard_start);
+                        match &c.result {
+                            Some(Ok(s)) => texts.push(s.clone()),
+                            Some(Err(code)) => {
+                                err = Some(code.clone());
+                                break;
+                            }
+                            None => {
+                                err = Some("error".into());
+                                break;
+                            }
+                        }
                     }
-                },
+                    match err {
+                        Some(code) => Err(code),
+                        None => {
+                            let stitched = match &t.cloud_chunker {
+                                Some(cc) => cc.stitch(&texts, &hard_starts),
+                                None => stitch::join_all(&texts),
+                            };
+                            Ok(stitched.trim().to_string())
+                        }
+                    }
+                }
+            } else {
+                match &t.whole {
+                    Some(Some(Ok(s))) => Ok(s.trim().to_string()),
+                    Some(Some(Err(code))) => Err(code.clone()),
+                    _ => match &t.failed {
+                        Some(code) if AsrFailure::definite(Some(code)) => Err(code.clone()),
+                        _ => {
+                            let wins: Vec<(Window, Option<String>)> =
+                                t.windows.iter().map(|(w, r)| (w.clone(), r.clone().flatten())).collect();
+                            Ok(rehear::typed(&t.texts, &wins, &t.pauses())
+                                .unwrap_or_else(|| t.texts.iter().flatten().cloned().collect::<Vec<_>>().join("")))
+                        }
+                    },
+                }
             };
             match outcome {
                 Err(code) => self.recognition_failed(&t, &code),
@@ -2012,11 +2183,19 @@ impl Engine {
                     while self.handed.len() > 8 {
                         self.handed.pop_front();
                     }
+                    let asr_chunks = if t.whole.as_ref().is_some_and(|w| w.is_some()) {
+                        t.whole_chunks.max(1)
+                    } else if !t.cloud_chunks.is_empty() {
+                        t.cloud_chunks.len()
+                    } else {
+                        t.texts.len().max(1)
+                    };
                     line().lock().unwrap().queued.push_back(t.id.clone());
                     let _ = self.paste.send(Done {
                         id: t.id.clone(),
                         wall: t.wall,
                         front: t.front.clone(),
+                        project: t.project.clone(),
                         raw,
                         send: t.send,
                         style: t.style,
@@ -2027,13 +2206,15 @@ impl Engine {
                         cancel_label: self.prefs.cancel_key.label(),
                         asr_ms: t.asr_ms,
                         stopped_at: t.stopped_at.unwrap_or_else(Instant::now),
-                        pieces: t.texts.len(),
+                        pieces: if !t.cloud_chunks.is_empty() { t.cloud_chunks.len() } else { t.texts.len() },
                         windows: t.windows.iter().filter(|(_, r)| matches!(r, Some(Some(_)))).count(),
                         wav: t.wav(),
                         context: t.context.clone(),
                         style_toggles: t.style_toggles,
                         translate_toggles: t.translate_toggles,
                         looped: LOOPED.lock().unwrap().as_mut().is_some_and(|l| l.remove(&t.n)),
+                        chunked: t.cloud_chunked,
+                        asr_chunks,
                     });
                 }
             }
@@ -2104,6 +2285,7 @@ impl Engine {
             started: Instant::now(),
             wall: m.wall,
             front: m.front.clone(),
+            project: m.project.clone(),
             audio: vec![],
             seg: DictationSegmenter::new(SR as f64),
             pieces: vec![],
@@ -2125,6 +2307,11 @@ impl Engine {
             style_toggles: 0,
             translate_toggles: 0,
             cloud: super::cloud::team_managed(),
+            cloud_chunker: None,
+            cloud_chunks: vec![],
+            cloud_aborts: vec![],
+            cloud_chunked: false,
+            whole_chunks: 0,
             spoke: true,
             stream: None,
             peak: 1.0,
@@ -2271,17 +2458,23 @@ impl Engine {
             }
             // "Learned “X” · Undo": the word goes again
             "dictation.forget" => {
-                for t in arg.split('\n') {
-                    let _ = super::commands::dictation_words_edit(self.app.clone(), "remove".into(), t.to_string(), None);
-                }
+                let app = self.app.clone();
+                let terms = arg.to_string();
+                tauri::async_runtime::spawn(async move {
+                    for t in terms.lines() {
+                        let _ = super::commands::dictation_words_edit(app.clone(), "remove".into(), t.to_string(), None, None).await;
+                    }
+                });
             }
-            // "New word from your edit: X · Add to Words"
             "dictation.accept" => {
-                let terms: Vec<String> = arg.split('\n').filter(|t| !t.is_empty()).map(String::from).collect();
-                for t in &terms {
-                    let _ = super::commands::dictation_words_edit(self.app.clone(), "accept".into(), t.clone(), None);
-                }
-                say_learned(&self.app, &terms);
+                let app = self.app.clone();
+                let terms: Vec<String> = arg.lines().map(String::from).collect();
+                tauri::async_runtime::spawn(async move {
+                    for term in &terms {
+                        if super::commands::dictation_words_edit(app.clone(), "accept".into(), term.clone(), None, None).await.is_err() { return; }
+                    }
+                    say_learned(&app, &terms);
+                });
             }
             "dictation.mic" => self.open_settings("dictation/mic"),
             "team.sign_in" => {
@@ -2580,6 +2773,50 @@ impl Engine {
     }
 }
 
+/// Slice `spec` from `t.audio`, encode WAV, and dispatch an async Team Cloud pre-upload chunk.
+fn dispatch_cloud_chunk(t: &mut Take, spec: ChunkSpec, tx: &Sender<Msg>) {
+    let start = spec.start.min(t.audio.len());
+    let end = spec.end.min(t.audio.len());
+    if end <= start {
+        return;
+    }
+    let wav_bytes = super::team_asr::encode_f32_wav(&t.audio[start..end]);
+    let field = t.before();
+    // Only chunk 0 sends field context_before; chunks 1..N must leave it empty.
+    let before = if spec.index == 0 { field.before } else { String::new() };
+    // Non-blocking: tail <= 80 chars of the latest already-returned chunk transcript.
+    let prior = if spec.index > 0 { t.cloud_prior() } else { String::new() };
+    let ctx = super::team_asr::Context {
+        before,
+        hint: field.hint,
+        app: field.app,
+        app_bundle: field.app_bundle,
+        prior,
+        take_id: Some(t.id.clone()),
+        project_id: field.project_id,
+    };
+    let language = super::team_asr::configured_language();
+    let idx = t.cloud_chunks.len();
+    t.cloud_chunks.push(CloudChunkSlot {
+        hard_start: spec.hard_start,
+        result: None,
+    });
+    t.cloud_chunked = true;
+    let n = t.n;
+    let tx = tx.clone();
+    let abort = super::team_asr::spawn_chunk(
+        wav_bytes,
+        language,
+        ctx,
+        "chunk",
+        "dictation",
+        move |res, ms| {
+            let _ = tx.send(Msg::Heard(n, Slot::CloudChunk(idx), res, ms, true, 1));
+        },
+    );
+    t.cloud_aborts.push(abort);
+}
+
 /// The field around the cursor in the app in front (never a password field), and the window's title.
 fn read_context(front: Option<&Front>) -> Option<Context> {
     let me = std::process::id();
@@ -2630,6 +2867,34 @@ pub(super) fn after_hard_cut(hard: &[bool], texts: &[Option<String>], i: usize, 
     }
 }
 
+struct TakeStream {
+    tx: Sender<StreamMsg>,
+    sent: usize,
+}
+
+impl TakeStream {
+    /// Send the buffered beginning once the gate opens, then only new samples.
+    fn audio(&mut self, audio: &[f32], ready: bool) {
+        if ready && self.sent < audio.len() {
+            let _ = self.tx.send(StreamMsg::Pcm(audio[self.sent..].to_vec()));
+            self.sent = audio.len();
+        }
+    }
+}
+
+#[test]
+fn stream_keeps_the_preroll_until_speech_then_sends_each_sample_once() {
+    let (tx, rx) = channel();
+    let mut stream = TakeStream { tx, sent: 0 };
+    stream.audio(&[0.0, 0.1], false);
+    assert!(rx.try_recv().is_err());
+    stream.audio(&[0.0, 0.1, 0.2], true);
+    stream.audio(&[0.0, 0.1, 0.2, 0.3], true);
+    assert!(matches!(rx.try_recv(), Ok(StreamMsg::Pcm(x)) if x == [0.0, 0.1, 0.2]));
+    assert!(matches!(rx.try_recv(), Ok(StreamMsg::Pcm(x)) if x == [0.3]));
+    assert!(rx.try_recv().is_err());
+}
+
 /// What a take's stream thread gets.
 enum StreamMsg {
     /// the field's text before the cursor: the stream's header goes now (or after 0.4 s without one)
@@ -2650,14 +2915,20 @@ fn stream_take(app: AppHandle, back: Sender<Msg>, n: u64, rx: Receiver<StreamMsg
         let t0 = Instant::now();
         // the header waits a moment for the field's text (read at the start, in parallel)
         let mut ended: Option<bool> = None;
-        loop {
-            let left = Duration::from_millis(400).saturating_sub(t0.elapsed());
-            match rx.recv_timeout(left) {
+        let mut got_header = false;
+        while pending.is_empty() || !got_header {
+            let event = if pending.is_empty() {
+                // No audio is put on the channel until the cleaned take qualifies.
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                rx.recv_timeout(Duration::from_millis(400).saturating_sub(t0.elapsed()))
+            };
+            match event {
                 Ok(StreamMsg::Header(b)) => {
                     if !b.is_empty() {
                         header["before"] = json!(b);
                     }
-                    break;
+                    got_header = true;
                 }
                 Ok(StreamMsg::Pcm(x)) => pending.extend(x),
                 Ok(StreamMsg::End) => {
@@ -2680,7 +2951,7 @@ fn stream_take(app: AppHandle, back: Sender<Msg>, n: u64, rx: Receiver<StreamMsg
                     _ => {}
                 }
             }
-            let _ = back.send(Msg::Heard(n, Slot::Whole, Err("stream_failed".into()), 0));
+            let _ = back.send(Msg::Heard(n, Slot::Whole, Err("stream_failed".into()), 0, false, 0));
             return;
         };
         let mut ok = st.send(&pending);
@@ -2698,7 +2969,7 @@ fn stream_take(app: AppHandle, back: Sender<Msg>, n: u64, rx: Receiver<StreamMsg
             }
         }
         if !ok {
-            let _ = back.send(Msg::Heard(n, Slot::Whole, Err("stream_failed".into()), 0));
+            let _ = back.send(Msg::Heard(n, Slot::Whole, Err("stream_failed".into()), 0, false, 0));
             return;
         }
         let t_up = Instant::now();
@@ -2710,7 +2981,7 @@ fn stream_take(app: AppHandle, back: Sender<Msg>, n: u64, rx: Receiver<StreamMsg
             None if dropped(n) => Err("cancelled".into()),
             None => Err("timeout".into()),
         };
-        let _ = back.send(Msg::Heard(n, Slot::Whole, r, t_up.elapsed().as_millis() as u64));
+        let _ = back.send(Msg::Heard(n, Slot::Whole, r, t_up.elapsed().as_millis() as u64, false, 1));
     });
 }
 
@@ -2724,6 +2995,7 @@ pub(super) struct AsrCtx {
     pub(super) hint: String,
     pub(super) app: String,
     pub(super) app_bundle: String,
+    pub(super) project_id: Option<String>,
 }
 
 /// Takes one of whose pieces came back from a cut repetition loop (`looped`), and the take the speech worker hears now.
@@ -2760,12 +3032,15 @@ fn asr_worker(app: AppHandle, back: Sender<Msg>) -> Sender<Job> {
             let runner = app.state::<AppState>().runner();
             let give_up = move || dropped(n);
             LOOPED_NOW.with(|c| c.set(Some(n)));
-            let r = recognise_with(&runner, &j.wav, &j.prior, Some("dictation"), &j.before, Some(&give_up));
+            let (r, chunked, chunks) = match recognise_with_meta(&runner, &j.wav, &j.prior, Some("dictation"), &j.before, Some(&give_up), None) {
+                Ok(tr) => (Ok(tr.text), tr.chunked, tr.chunks),
+                Err(e) => (Err(e), false, 0),
+            };
             LOOPED_NOW.with(|c| c.set(None));
             if j.temp {
                 let _ = std::fs::remove_file(&j.wav);
             }
-            if back.send(Msg::Heard(n, j.slot, r, t0.elapsed().as_millis() as u64)).is_err() {
+            if back.send(Msg::Heard(n, j.slot, r, t0.elapsed().as_millis() as u64, chunked, chunks)).is_err() {
                 break;
             }
         }
@@ -2789,6 +3064,28 @@ pub(super) fn recognise(
     recognise_with(runner, wav, prior, purpose, &AsrCtx::default(), None)
 }
 
+/// Output of `recognise_preview` (Dictation History "Transcribe Again").
+pub(super) struct PreviewRecognition {
+    pub(super) text: String,
+    pub(super) chunks: usize,
+    pub(super) model: Option<String>,
+}
+
+/// Preview-only speech recognition (`stage="preview"`): never archives on Team Server.
+pub(super) fn recognise_preview(
+    runner: &crate::scripts::Runner,
+    wav: &std::path::Path,
+    field: &AsrCtx,
+    give_up: Option<&dyn Fn() -> bool>,
+) -> Result<PreviewRecognition, String> {
+    let tr = recognise_with_meta(runner, wav, "", Some("dictation"), field, give_up, Some("preview"))?;
+    Ok(PreviewRecognition {
+        text: tr.text,
+        chunks: tr.chunks,
+        model: tr.model,
+    })
+}
+
 /// `recognise` with the field's text before the cursor (`before`: a model with `field_context_chars` hears it; the
 /// server neither logs it nor answers it back) and a way to give up while the answer is out (Esc).
 pub(super) fn recognise_with(
@@ -2799,9 +3096,20 @@ pub(super) fn recognise_with(
     field: &AsrCtx,
     give_up: Option<&dyn Fn() -> bool>,
 ) -> Result<String, String> {
-    // Team Cloud mode: call the Team Server ASR proxy directly in Rust (no uv / Python / local model loading).
+    recognise_with_meta(runner, wav, prior, purpose, field, give_up, None).map(|r| r.text)
+}
+
+fn recognise_with_meta(
+    runner: &crate::scripts::Runner,
+    wav: &std::path::Path,
+    prior: &str,
+    purpose: Option<&str>,
+    field: &AsrCtx,
+    give_up: Option<&dyn Fn() -> bool>,
+    stage_override: Option<&str>,
+) -> Result<super::team_asr::TranscribeResult, String> {
+    // Team Cloud mode: call the Team Server unified ASR endpoint directly in Rust (no uv / Python / local model loading).
     if super::cloud::team_managed() {
-        let (eligible, reason) = super::memory_prefs::evaluate_dictation(&field.app_bundle, &field.app);
         let ctx = super::team_asr::Context {
             before: field.before.clone(),
             hint: field.hint.clone(),
@@ -2809,10 +3117,12 @@ pub(super) fn recognise_with(
             app_bundle: field.app_bundle.clone(),
             prior: prior.to_string(),
             take_id: None,
-            team_eligible: Some(eligible),
-            team_exclude_reason: reason.map(String::from),
+            project_id: field.project_id.clone(),
         };
-        return super::team_asr::transcribe(wav, purpose, &ctx, give_up);
+        if stage_override == Some("preview") {
+            return super::team_asr::transcribe_preview_with_meta(wav, purpose, &ctx, give_up);
+        }
+        return super::team_asr::transcribe_with_meta(wav, purpose, &ctx, give_up);
     }
     let cloud_selected = super::commands::MODELS
         .lock()
@@ -2849,6 +3159,9 @@ pub(super) fn recognise_with(
     if let Some(p) = purpose {
         req["purpose"] = json!(p);
     }
+    if let Some(st) = stage_override {
+        req["stage"] = json!(st);
+    }
     for (k, v) in [("before", &field.before), ("hint", &field.hint), ("app", &field.app)] {
         if !v.is_empty() {
             req[k] = json!(v);
@@ -2865,7 +3178,24 @@ pub(super) fn recognise_with(
                     LOOPED.lock().unwrap().get_or_insert_with(HashSet::new).insert(n);
                 }
             }
-            Ok(v["text"].as_str().unwrap_or("").trim().to_string())
+            let text = v["text"].as_str().unwrap_or("").trim().to_string();
+            let chunks = v["chunks"]
+                .as_u64()
+                .map(|n| n as usize)
+                .unwrap_or_else(|| if text.is_empty() { 0 } else { 1 });
+            let chunked = v["chunked"].as_bool().unwrap_or(chunks > 1);
+            let model = v["model"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .or_else(current_asr_model);
+            Ok(super::team_asr::TranscribeResult {
+                text,
+                chunked,
+                chunks,
+                model,
+            })
         }
         Some(v) => Err(v["code"].as_str().unwrap_or("error").to_string()),
         None if give_up.is_some_and(|g| g()) => Err("cancelled".into()),
@@ -2983,7 +3313,7 @@ fn deliver(app: &AppHandle, d: Done) -> Delivered {
     let now = ins::front();
     let exe = now.as_ref().map(|f| f.exe.clone()).or_else(|| d.front.as_ref().map(|f| f.exe.clone()));
     let skip = || line().lock().unwrap().skip_polish;
-    let p = polish_full_with(&runner, &d.raw, exe.as_deref(), d.context.as_ref(), d.style, d.translate, Some(&skip), Some(&d.id), Some("dictation"), None);
+    let p = polish_full_with(&runner, &d.raw, exe.as_deref(), d.context.as_ref(), d.style, d.translate, Some(&skip), Some(&d.id), Some("dictation"), None, d.project.as_deref());
     line().lock().unwrap().polishing = false;
     let mut text = p.text.clone();
     let polish_ms = t_polish.elapsed().as_millis() as u64;
@@ -3200,28 +3530,62 @@ fn deliver(app: &AppHandle, d: Done) -> Delivered {
     let into = now.as_ref().or(d.front.as_ref());
     let total_ms = d.stopped_at.elapsed().as_millis() as u64;
     history(&d, &p, &text, into, result, total_ms, polish_ms, &fitted);
-    if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+    let team_signed_in = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
+    if team_signed_in {
         let app_bundle = into.map(|f| f.exe.clone()).unwrap_or_default();
         let app_name = into.and_then(ins::app_name).unwrap_or_else(|| apps::stem(&app_bundle));
-        let (eligible, reason) = super::memory_prefs::evaluate_dictation(&app_bundle, &app_name);
-        let finalize_payload = json!({
+        let asr_model = crate::team_auth::current_credentials()
+            .map(|(_, _, defaults, _)| super::cloud::team_model_for("asr", &defaults))
+            .unwrap_or_else(|| "qwen3-asr-flash".to_string());
+        let mut finalize_payload = json!({
             "take_id": d.id,
             "source_type": "dictation",
             "raw_text": d.raw,
             "polished_text": text,
             "duration_ms": (d.duration * 1000.0).round() as i64,
+            "asr_model": asr_model,
             "app_name": app_name,
             "app_bundle": app_bundle,
-            "team_eligible": eligible,
-            "exclude_reason": reason.unwrap_or(""),
+            "project_id": d.project,
             "timestamp": d.wall.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         });
-        tauri::async_runtime::spawn(async move {
-            let _ = crate::team_cloud::finalize_voice_asset(finalize_payload).await;
-        });
+        if d.chunked {
+            // Multi-chunk takes archive the full WAV directly to OSS before finalizing,
+            // and only clean up the local WAV once the upload attempt completes.
+            let wav_path = d.wav.clone();
+            let keep_audio = d.keep_audio;
+            let take_id = d.id.clone();
+            tauri::async_runtime::spawn(async move {
+                match crate::team_cloud::upload_file_direct(&wav_path, "asr_audio").await {
+                    Ok(up) => {
+                        finalize_payload["audio_file_id"] = json!(up.file_id);
+                    }
+                    Err(e) => {
+                        crate::app_log::error(
+                            "team-asr",
+                            &format!("full-wav archival upload failed for {take_id}: {e}"),
+                        );
+                    }
+                }
+                if let Err(e) = crate::team_cloud::finalize_voice_asset(finalize_payload).await {
+                    crate::app_log::error(
+                        "team-asr",
+                        &format!("finalize_voice_asset failed for {take_id}: {e}"),
+                    );
+                }
+                if !keep_audio {
+                    let _ = std::fs::remove_file(&wav_path);
+                }
+            });
+        } else {
+            tauri::async_runtime::spawn(async move {
+                let _ = crate::team_cloud::finalize_voice_asset(finalize_payload).await;
+            });
+        }
     }
-    // record.dictation.keep_audio off: the recording goes once the text is in (a failed take keeps its own for Retry)
-    if !d.keep_audio {
+    // record.dictation.keep_audio off: the recording goes once the text is in (a failed take keeps its own for Retry;
+    // multi-chunk Team Cloud takes delete it at the end of the OSS archival upload task above).
+    if !d.keep_audio && !(team_signed_in && d.chunked) {
         let _ = std::fs::remove_file(&d.wav);
     }
     super::history::changed(app);
@@ -3332,6 +3696,8 @@ fn style_name(s: Style) -> &'static str {
 #[derive(Clone, Debug)]
 struct LastPaste {
     id: String,
+    /// the take's server project (Done::project)
+    project: Option<String>,
     /// the app it went into (an executable's stem) and its name for a line
     app: String,
     name: String,
@@ -3385,6 +3751,7 @@ fn set_last_paste(app: &AppHandle, d: &Done, p: &Polished, typed: &str, pid: u32
     let exe_name = exe.clone().unwrap_or_default();
     let mut lp = LastPaste {
         id: d.id.clone(),
+        project: d.project.clone(),
         app: apps::stem(&exe_name),
         name: ins::front().filter(|f| f.pid == pid).map(|f| display_name(&f)).unwrap_or_else(|| exe_name.trim_end_matches(".exe").trim_end_matches(".EXE").to_string()),
         at: Instant::now(),
@@ -3419,7 +3786,7 @@ fn list_chip(app: &AppHandle, id: String, src: String, exe: Option<String>) {
     let app = app.clone();
     std::thread::spawn(move || {
         let runner = app.state::<AppState>().runner();
-        let r = polish_full_with(&runner, &src, exe.as_deref(), None, Style::Structured, false, None, Some(&id), Some("dictation"), Some("window"));
+        let r = polish_full_with(&runner, &src, exe.as_deref(), None, Style::Structured, false, None, Some(&id), Some("dictation"), Some("window"), None);
         if r.fell_back || r.polished.is_none() || stitch::list_lines(&r.text) < 2 {
             return;
         }
@@ -3478,7 +3845,7 @@ fn reformat(app: AppHandle, to: Option<Style>, undo: bool) {
         let runner = app.state::<AppState>().runner();
         // the versions not made yet: polish (Light), the structuring pass (Structured), off the dictation's path
         if lp.light.is_none() && !lp.raw.is_empty() {
-            let r = polish_full_with(&runner, &lp.raw, lp.exe.as_deref(), None, Style::Light, false, None, Some(&lp.id), Some("dictation"), None);
+            let r = polish_full_with(&runner, &lp.raw, lp.exe.as_deref(), None, Style::Light, false, None, Some(&lp.id), Some("dictation"), None, lp.project.as_deref());
             if !r.fell_back && r.polished.is_some() {
                 lp.light = Some(r.text);
             }
@@ -3486,7 +3853,7 @@ fn reformat(app: AppHandle, to: Option<Style>, undo: bool) {
         if lp.structured.is_none() && !lp.structured_tried {
             lp.structured_tried = true;
             let src = lp.light.clone().unwrap_or_else(|| lp.raw.clone());
-            let r = polish_full_with(&runner, &src, lp.exe.as_deref(), None, Style::Structured, false, None, Some(&lp.id), Some("dictation"), None);
+            let r = polish_full_with(&runner, &src, lp.exe.as_deref(), None, Style::Structured, false, None, Some(&lp.id), Some("dictation"), None, lp.project.as_deref());
             if !r.fell_back && r.polished.is_some() {
                 lp.structured = Some(r.text);
             }
@@ -3523,7 +3890,7 @@ fn reformat(app: AppHandle, to: Option<Style>, undo: bool) {
             Replace::Edited(edited) => {
                 let mut out = edited.clone();
                 if style != Style::Verbatim {
-                    let r = polish_full_with(&runner, &edited, lp.exe.as_deref(), None, style, false, None, Some(&lp.id), Some("dictation"), None);
+                    let r = polish_full_with(&runner, &edited, lp.exe.as_deref(), None, style, false, None, Some(&lp.id), Some("dictation"), None, lp.project.as_deref());
                     if !r.fell_back && r.polished.is_some() {
                         out = r.text;
                     }
@@ -3646,7 +4013,18 @@ fn start_watch(app: &AppHandle, pid: u32, typed: &str, location: usize) {
         }
         let runner = app.state::<AppState>().runner();
         let args: Vec<String> = ["learn", "--raw", &typed, "--corrected", &edited, "--suggest"].iter().map(|s| s.to_string()).collect();
-        let Ok(v) = runner.run("dictation_vocab.py", &args, None, Duration::from_secs(30)) else { return };
+        let mut args = args;
+        let cloud_words = if super::cloud::team_managed() {
+            let Ok(doc) = tauri::async_runtime::block_on(super::commands::word_document()) else { return };
+            args.push("--document-stdin".into());
+            Some(doc)
+        } else { None };
+        let stdin = cloud_words.as_ref().map(Value::to_string);
+        let Ok(v) = runner.run("dictation_vocab.py", &args, stdin.as_deref().map(str::as_bytes), Duration::from_secs(30)) else { return };
+        if let Some(before) = cloud_words {
+            if tauri::async_runtime::block_on(super::commands::commit_word_changes(&before, &v["document"])).is_err() { return; }
+            let _ = app.emit("dictation://words-changed", json!({}));
+        }
         let mut suggested: Vec<String> = Vec::new();
         for fx in v["fixes"].as_array().cloned().unwrap_or_default() {
             let Some(term) = fx["fixed"].as_str() else { continue };
@@ -3698,6 +4076,7 @@ pub(super) struct Polished {
 }
 
 fn vocab() -> Value {
+    if super::cloud::team_managed() { return json!([]); }
     // only active terms are used (a suggestion, a removed or rejected term isn't; dictation_vocab.py reads it the same)
     let p = paths::blurt_home().join("dictation").join("vocabulary.json");
     let v: Value = std::fs::read_to_string(p)
@@ -3716,9 +4095,56 @@ pub(super) fn polish_text_with(
     translate: bool,
     take_id: Option<&str>,
     source_type: Option<&str>,
+    project_id: Option<&str>,
 ) -> Polished {
     let style = if structured { Style::Structured } else { Style::Light };
-    polish_full_with(runner, raw, app.as_deref(), None, style, translate, None, take_id, source_type, None)
+    polish_full_with(runner, raw, app.as_deref(), None, style, translate, None, take_id, source_type, None, project_id)
+}
+
+/// Preview-only polish (`stage="preview"`): never archives on Team Server, and respects the original entry's polish mode.
+pub(super) fn polish_preview(
+    runner: &crate::scripts::Runner,
+    raw: &str,
+    app: Option<&str>,
+    style_str: Option<&str>,
+    was_polish_off: bool,
+    take_id: Option<&str>,
+    give_up: Option<&dyn Fn() -> bool>,
+) -> Polished {
+    if was_polish_off || style_str == Some("verbatim") {
+        return Polished {
+            text: raw.to_string(),
+            polished: None,
+            model: None,
+            fell_back: false,
+            reason: None,
+            ms: 0,
+            variant: apps::polish_variant(app),
+            context_used: false,
+            list: false,
+            translated: false,
+            cloud_error: None,
+            translate_error: None,
+        };
+    }
+    let style = if style_str == Some("structured") {
+        Style::Structured
+    } else {
+        Style::Light
+    };
+    polish_full_with(
+        runner,
+        raw,
+        app,
+        None,
+        style,
+        false,
+        give_up,
+        take_id,
+        Some("dictation"),
+        Some("preview"),
+        None,
+    )
 }
 
 fn call_with_team_refresh(
@@ -3754,6 +4180,7 @@ fn polish_full_with(
     take_id: Option<&str>,
     source_type: Option<&str>,
     stage_override: Option<&str>,
+    project_id: Option<&str>,
 ) -> Polished {
     let variant = apps::polish_variant(app);
     let plain = Polished {
@@ -3802,9 +4229,7 @@ fn polish_full_with(
             ..plain
         };
     }
-    if server::ensure(runner, server::POLISH, "polish.py", &[]).is_err()
-        || !server::wait_ready(server::POLISH, Duration::from_secs(20))
-    {
+    if !server::start_polish(runner).is_ok_and(|start| start.ready(Duration::from_secs(20))) {
         return Polished {
             fell_back: true,
             reason: Some("unavailable".into()),
@@ -3837,8 +4262,7 @@ fn polish_full_with(
                 let mut c = super::cloud::payload_with_meta("polish", take_id, source_type, Some(stage))?;
                 let app_bundle = app.unwrap_or("");
                 let app_name = app.map(apps::stem).unwrap_or_default();
-                let (eligible, reason) = super::memory_prefs::evaluate_dictation(app_bundle, &app_name);
-                super::cloud::attach_privacy_meta(&mut c, &app_name, app_bundle, eligible, reason);
+                super::cloud::attach_app_meta(&mut c, &app_name, app_bundle, project_id);
                 let mut req = if structure {
                     json!({"cmd": "structure", "text": raw, "timeout": budget * 2.0, "vocab": vocab(), "context": ctx, "cloud": c, "local_fallback": false})
                 } else {
@@ -3912,8 +4336,8 @@ fn polish_full_with(
     }
     if translate && !skipped() {
         let make_tcloud = || {
-            super::cloud::payload_with_meta("translate", take_id, source_type, Some("final"))
-                .or_else(|| super::cloud::payload_with_meta("polish", take_id, source_type, Some("final")))
+            super::cloud::payload_with_meta("translate", take_id, source_type, Some(final_stage))
+                .or_else(|| super::cloud::payload_with_meta("polish", take_id, source_type, Some(final_stage)))
         };
         // the setting ("auto", "en" …; an older build's "zh-Hans" or "X|Y": its first part), and the direction from what
         // was said (screen_text::direction, the same rules as Alt+Shift+T's and the Mac's): Auto = your language → the
@@ -3971,6 +4395,7 @@ fn history(d: &Done, p: &Polished, text: &str, app: Option<&Front>, insert: &str
         "model": p.model, "fell_back": p.fell_back, "reason": p.reason, "insert": insert,
         "audio": if d.keep_audio { json!(format!("audio/{}", d.wav.file_name().and_then(|n| n.to_str()).unwrap_or(""))) } else { Value::Null },
         "asr_model": model, "asr_ms": d.asr_ms, "polish_ms": polish_ms, "total_ms": total_ms, "segments": d.pieces,
+        "asr_chunks": d.asr_chunks,
         "windows": d.windows, "style": d.style.as_str(), "send": d.send,
         "variant": p.variant, "context_used": p.context_used,
         "fitted": if fitted.is_empty() { Value::Null } else { json!(fitted) },
