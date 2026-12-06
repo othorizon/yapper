@@ -287,12 +287,14 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
    - **每 30 分钟**一轮：先消费 `project_report_events`；再只为**上次生成后有新听写、新事项或刚处理过事件**的已开启项目更新今日日报（`status = 'updating'`）；
    - **次日 02:00**（团队时区，`DAILY_REPORT_FINALIZE_HOUR` 可调）：先消费事件，再定稿昨日日报（`finalized`）并写入 `daily_report:{date}`；**当天没有任何内容的项目不生成日报**；
    - 查询（`GET /api/v1/reports/daily`、MCP）只读数据库已有的日报，不触发生成。
-   - **一轮的入口**：所有定时任务按"一轮"执行，入口是 `scheduler.Scheduler.Tick(ctx, now)`（`server/internal/scheduler`），`now` 由调用方给出。生产环境每 30 分钟用真实时间调一次（`MEMORY_WORKER_ENABLED` 打开时）；测试直接传要模拟的时间（白天某一轮、次日 02:00、满 7 天），不真实等待。定稿是否到点按 `now` 在团队时区的小时判断，同一天只定稿一次（进程内记录）。事件消费、全景每日刷新和每晚团队热词重算都加进这一轮，顺序按上面的规则；个人热词的纠错挖掘与时间点无关，仍是 `vocab` 自己每 15 分钟一次。
+   - **一轮的入口**：所有定时任务按"一轮"执行，入口是 `scheduler.Scheduler.Tick(ctx, now)`（`server/internal/scheduler`），`now` 由调用方给出。生产环境每 30 分钟用真实时间调一次（`MEMORY_WORKER_ENABLED` 打开时）；测试直接传要模拟的时间（白天某一轮、次日 02:00、满 7 天），不真实等待。定稿是否到点按 `now` 在团队时区的小时判断；"已定稿"直接读日报行的 `status`，所以重启后也不会重复定稿（同一日期已 `finalized` 且内容时间没变就跳过；仍是 `updating` 但内容没变的，直接改成 `finalized` 并写入项目记忆库，不再调模型）。事件消费、全景每日刷新和每晚团队热词重算都加进这一轮，顺序按上面的规则；个人热词的纠错挖掘与时间点无关，仍是 `vocab` 自己每 15 分钟一次。
+   - **"有没有变化"怎么判断**：`source_watermark` 是生成时该项目当天所有听写（含还在过滤、被过滤掉、已删除的）与事项的最晚变更时间；本轮算出的值与日报行里的相同就跳过，不调模型。当天没有可写的记录时删除已有的日报行与 `daily_report:{date}` 文档。
 5. **手动刷新**：
    - 成员入口：只有项目 owner 能刷新（立即消费该项目事件、重算目标日期并级联下游）；
    - 管理后台：管理员可刷新任何已开启的项目；
    - 其他有读权限的成员只能查看。
-6. **输出**：单项目日报返回主视图（`summary`、`highlights`、`content_md`）与明细（`sections`、成员活跃统计）。指定 `project_id` 时校验 `CanRead()` 与开关，可查单日或多日（≤ 31 天）；不指定时返回调用者有权访问且已开启日报的所有项目，按项目分组。
+6. **输出**：单项目日报返回主视图（`summary`、`highlights`、`content_md`）与明细（`sections`、成员活跃统计）。接口与 MCP 返回同一结构：`{start_date, end_date, timezone, projects: [{project_id, project_name, permission, days: [...]}]}`，`days` 按日期倒序；每天是 `{report_date, status, summary, highlights[{kind, text, evidence_reason, source_refs, author_ids, author_names, time}], content_md, sections{records, members}, source_watermark, generated_at}`。按成员筛选时只留该成员的记录和其参与的条目，没有记录的日期不返回。指定的项目没开日报返回 `409 daily_report_off`。
+7. **开关在哪里**：项目 owner 在 Web 项目设置、Windows/Linux 与 Mac 的项目「共享」面板里打开或关闭「项目日报」（`PATCH /api/v1/projects/{id}` 的 `daily_report_enabled`）；本地项目列表随项目同步带上这个开关。指定 `project_id` 时校验 `CanRead()` 与开关，可查单日或多日（≤ 31 天）；不指定时返回调用者有权访问且已开启日报的所有项目，按项目分组。
 
 ### 6.2 项目全景（`project_{pid}` / `overview`）
 
@@ -527,7 +529,7 @@ CREATE TABLE IF NOT EXISTS mental_model_states (
 
 - 听写已按当前项目归类（#8），可以在两端的听写历史里移动（#10，§3.3）。按 App 切换当前项目的规则由 #16 补上，在那之前当前项目只在浮窗、灵动岛、菜单栏里手动切换。
 - 事项已按 §3.2 第 4 条进入项目库与 `shared_items`（#9），`recall_memory` 已是 `mine` | `project` | `all`。删除项目时把事项重同步到 `shared_items`、清掉项目库由 #15 补上；在那之前，被删项目里事项的 `item_*` 文档留在已不可检索的项目库里（检索只查可访问的项目）。
-- `get_team_daily_report` 暂留，只读 PostgreSQL，不再读写任何团队记忆库；团队日报行仍会生成，但不再含听写内容。#11 改为项目日报时一并删除。
+- 团队日报与 `get_team_daily_report` 已由 #11 删除，换成项目日报（§6.1）；下一轮按内容时间更新今日日报、定稿昨日日报。
 - 删除听写时保留 `project_id` 与 `project_memory_status`，`project_summary` / `project_doc_id` 清空，并记一条 `delete` 事件；项目库里的文档在下一轮由事件消费者撤回（#10），个人库里的文档仍在删除时立即撤回。
-- 事件消费者（#10）只更新记忆库并返回受影响的日期；重算这些日期的项目日报、级联下游由 #11 接上，标记全景全量重建由 #14 接上。
+- 事件消费者（#10）目前只更新记忆库并返回受影响的日期；把这些受影响日期接上项目日报重算与级联下游（§6.1），以及标记全景全量重建（#14），在后续票补齐。
 - 三个 PR 依次合入 `dev`：① 服务端 + MCP → ② Web → ③ macOS 与 Windows/Linux 客户端；每个阶段用 `dev-build.yml` 出测试包。三个都合入后，`dev` → `main` 统一发 **1.5.0**。

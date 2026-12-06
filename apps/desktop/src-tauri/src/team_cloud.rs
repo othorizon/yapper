@@ -166,6 +166,17 @@ pub async fn set_project_visibility(id: &str, visibility: &str, confirm: bool) -
     visibility_change_from(status, &out)
 }
 
+/// Turns a project's daily report on or off (owner only); returns the updated project.
+pub async fn set_project_daily_report(id: &str, enabled: bool) -> Result<Value, ApiError> {
+    let out = request(
+        reqwest::Method::PATCH,
+        &format!("/api/v1/projects/{id}"),
+        Some(json!({ "daily_report_enabled": enabled })),
+    )
+    .await?;
+    Ok(out["project"].clone())
+}
+
 pub async fn delete_project(id: &str) -> Result<(), ApiError> {
     let _ = request(reqwest::Method::DELETE, &format!("/api/v1/projects/{id}"), None).await?;
     Ok(())

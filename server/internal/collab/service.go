@@ -63,9 +63,11 @@ type Project struct {
 	Description string    `json:"description"`
 	Visibility  string    `json:"visibility"` // "public" | "invite_only" | "private"
 	Permission  string    `json:"permission"` // "owner" | "write" | "read"
-	OpenItems   int       `json:"open_items"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	// DailyReportEnabled is the owner's switch for the project daily report.
+	DailyReportEnabled bool      `json:"daily_report_enabled"`
+	OpenItems          int       `json:"open_items"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 // AttachmentRef links an OSS file_id (screenshot, frame, voice memo, attachment) to an item.
@@ -197,9 +199,9 @@ func (s *Service) CreateProject(ctx context.Context, userID uuid.UUID, in Create
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO projects (id, owner_id, key, name, description, visibility)
 		VALUES ($1, $2, $3, $4, $5, $6)
-		RETURNING id, owner_id, key, name, description, visibility, created_at, updated_at
+		RETURNING id, owner_id, key, name, description, visibility, daily_report_enabled, created_at, updated_at
 	`, id, userID, key, name, strings.TrimSpace(in.Description), visibility).Scan(
-		&p.ID, &p.OwnerID, &p.Key, &p.Name, &p.Description, &p.Visibility, &p.CreatedAt, &p.UpdatedAt,
+		&p.ID, &p.OwnerID, &p.Key, &p.Name, &p.Description, &p.Visibility, &p.DailyReportEnabled, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -212,9 +214,9 @@ func (s *Service) CreateProject(ctx context.Context, userID uuid.UUID, in Create
 // and invite-only projects they were invited to.
 func (s *Service) ListProjects(ctx context.Context, userID uuid.UUID) ([]Project, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, owner_id, owner_name, key, name, description, visibility, perm, open_items, created_at, updated_at
+		SELECT id, owner_id, owner_name, key, name, description, visibility, daily_report_enabled, perm, open_items, created_at, updated_at
 		FROM (
-		  SELECT p.id, p.owner_id, u.display_name AS owner_name, p.key, p.name, p.description, p.visibility,
+		  SELECT p.id, p.owner_id, u.display_name AS owner_name, p.key, p.name, p.description, p.visibility, p.daily_report_enabled,
 		         `+projectPermissionSQL("p", "$1")+` AS perm,
 		         (SELECT count(*) FROM items i WHERE i.project_id = p.id AND i.deleted_at IS NULL AND i.state NOT IN ('done','wontfix','discarded')) AS open_items,
 		         p.created_at, p.updated_at
@@ -234,7 +236,7 @@ func (s *Service) ListProjects(ctx context.Context, userID uuid.UUID) ([]Project
 		var p Project
 		if err := rows.Scan(
 			&p.ID, &p.OwnerID, &p.OwnerName, &p.Key, &p.Name, &p.Description, &p.Visibility,
-			&p.Permission, &p.OpenItems, &p.CreatedAt, &p.UpdatedAt,
+			&p.DailyReportEnabled, &p.Permission, &p.OpenItems, &p.CreatedAt, &p.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -259,10 +261,12 @@ type UpdateProjectInput struct {
 	Name        *string `json:"name,omitempty"`
 	Description *string `json:"description,omitempty"`
 	Visibility  *string `json:"visibility,omitempty"` // "public" | "invite_only" | "private"
-	Confirm     bool    `json:"confirm,omitempty"`
+	// DailyReportEnabled turns the project daily report on or off.
+	DailyReportEnabled *bool `json:"daily_report_enabled,omitempty"`
+	Confirm            bool  `json:"confirm,omitempty"`
 }
 
-// UpdateProject updates a project's name, description or visibility (owner only).
+// UpdateProject updates a project's name, description, visibility or daily report switch (owner only).
 func (s *Service) UpdateProject(ctx context.Context, userID uuid.UUID, projectID string, in UpdateProjectInput) (*Project, error) {
 	acc, err := s.ResolveProjectAccess(ctx, userID, projectID)
 	if err != nil {
@@ -306,11 +310,12 @@ func (s *Service) UpdateProject(ctx context.Context, userID uuid.UUID, projectID
 		SET name = COALESCE($2, name),
 		    description = COALESCE($3, description),
 		    visibility = COALESCE($4, visibility),
+		    daily_report_enabled = COALESCE($5, daily_report_enabled),
 		    updated_at = now()
 		WHERE id = $1 AND deleted_at IS NULL
-		RETURNING id, owner_id, key, name, description, visibility, created_at, updated_at
-	`, projectID, in.Name, in.Description, in.Visibility).Scan(
-		&p.ID, &p.OwnerID, &p.Key, &p.Name, &p.Description, &p.Visibility, &p.CreatedAt, &p.UpdatedAt,
+		RETURNING id, owner_id, key, name, description, visibility, daily_report_enabled, created_at, updated_at
+	`, projectID, in.Name, in.Description, in.Visibility, in.DailyReportEnabled).Scan(
+		&p.ID, &p.OwnerID, &p.Key, &p.Name, &p.Description, &p.Visibility, &p.DailyReportEnabled, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err

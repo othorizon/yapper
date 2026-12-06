@@ -37,9 +37,8 @@ type Scheduler struct {
 	teamVocab         TeamVocab
 	lastTeamVocabDate string
 
-	// mu serializes rounds and guards lastFinalizedDate.
-	mu                sync.Mutex
-	lastFinalizedDate string
+	// mu serializes rounds.
+	mu sync.Mutex
 
 	startOnce sync.Once
 	stopOnce  sync.Once
@@ -68,9 +67,10 @@ func (s *Scheduler) SetTeamVocab(v TeamVocab) {
 
 // Tick runs one round as if the current time were now:
 //  1. consume pending move / delete / change events (see consumeProjectEvents);
-//  2. refresh today's daily reports (not finalized);
+//  2. update today's project daily reports (only projects with something new);
 //  3. once now is at or past the finalize hour in the team timezone, finalize
-//     yesterday's reports, once per date;
+//     yesterday's reports. Whether a report is already final is read from the
+//     reports themselves, so a date is finalized once even across restarts;
 //  4. at the same point, the nightly team vocabulary pass, once per date.
 //
 // A failing step is logged and returned; later steps still run.
@@ -83,19 +83,15 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
 		errs = append(errs, err)
 	}
 	today := s.reports.DateOf(now)
-	if err := s.reports.GenerateDailyReport(ctx, today, false); err != nil {
-		s.logger.Warn("intraday daily report refresh failed", "date", today, "err", err)
-		errs = append(errs, fmt.Errorf("refresh %s: %w", today, err))
+	if err := s.reports.UpdateReports(ctx, today); err != nil {
+		s.logger.Warn("intraday daily report update failed", "date", today, "err", err)
+		errs = append(errs, fmt.Errorf("update %s: %w", today, err))
 	}
 	if s.reports.PastFinalizeHour(now) {
 		yesterday := s.reports.DateOf(now.AddDate(0, 0, -1))
-		if s.lastFinalizedDate != yesterday {
-			if err := s.reports.GenerateDailyReport(ctx, yesterday, true); err != nil {
-				s.logger.Warn("finalize yesterday report failed", "date", yesterday, "err", err)
-				errs = append(errs, fmt.Errorf("finalize %s: %w", yesterday, err))
-			} else {
-				s.lastFinalizedDate = yesterday
-			}
+		if err := s.reports.FinalizeReports(ctx, yesterday); err != nil {
+			s.logger.Warn("finalize yesterday's daily reports failed", "date", yesterday, "err", err)
+			errs = append(errs, fmt.Errorf("finalize %s: %w", yesterday, err))
 		}
 	}
 	if err := s.recomputeTeamVocab(ctx, now); err != nil {

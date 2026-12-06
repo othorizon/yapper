@@ -1719,6 +1719,7 @@ pub fn run() {
             team_sync::team_sync_create_project,
             team_sync::team_sync_update_project,
             team_sync::team_sync_set_project_visibility,
+            team_sync::team_sync_set_project_daily_report,
             team_sync::team_sync_delete_project,
             team_sync::team_presign_file,
             team_cloud::team_members_list,

@@ -80,6 +80,8 @@ export interface ProjectRow {
   description: string;
   visibility: ProjectVisibility;
   permission: 'owner' | 'write' | 'read';
+  /** The owner's switch for the project daily report. */
+  daily_report_enabled: boolean;
   open_items: number;
 }
 
@@ -208,34 +210,61 @@ export interface UsageLedgerQuery {
   to?: string;
 }
 
-export interface ReportEntry {
+/** One line of progress. A linked thread joins records the records themselves tie together. */
+export interface ProgressEntry {
+  kind: 'standalone' | 'linked_thread';
   text: string;
-  author_id?: string;
-  author_name?: string;
-  project_id?: string;
-  project_name?: string;
-  source_ref?: string;
-  timestamp?: string;
+  evidence_reason?: string;
+  source_refs: string[];
+  author_ids: string[];
+  author_names: string[];
+  time?: string;
 }
 
-export interface ReportSections {
-  completed: ReportEntry[];
-  in_progress: ReportEntry[];
-  decisions: ReportEntry[];
-  risks: ReportEntry[];
-  activity: ReportEntry[];
+/** One dictation (its filtered work content) or item the report was built from. */
+export interface DetailRecord {
+  ref: string;
+  type: 'voice' | 'item';
+  time: string;
+  at: string;
+  author_id: string;
+  author_name: string;
+  text: string;
+  app_name?: string;
+  item_code?: string;
+  state?: string;
+}
+
+export interface MemberActivity {
+  author_id: string;
+  author_name: string;
+  records: number;
+}
+
+export interface DayReport {
+  report_date: string;
+  status: 'updating' | 'finalized';
+  summary: string;
+  highlights: ProgressEntry[];
+  content_md: string;
+  sections: { records: DetailRecord[]; members: MemberActivity[] };
+  generated_at: string;
+}
+
+export interface ProjectReports {
+  project_id: string;
+  project_name: string;
+  permission: 'owner' | 'write' | 'read';
+  days: DayReport[];
 }
 
 export interface DailyReportData {
   start_date: string;
   end_date: string;
   timezone: string;
-  status: string;
   project_id?: string;
   member?: string;
-  content_md: string;
-  sections: ReportSections;
-  generated_at: string;
+  projects: ProjectReports[];
 }
 
 export interface TeamVocabRow {
@@ -323,7 +352,13 @@ export const api = {
   /** Owner only. Widening the visibility throws until resent with confirm: true (see confirmRequiredCount). */
   updateProject: (
     id: string,
-    patch: { name?: string; description?: string; visibility?: ProjectVisibility; confirm?: boolean },
+    patch: {
+      name?: string;
+      description?: string;
+      visibility?: ProjectVisibility;
+      daily_report_enabled?: boolean;
+      confirm?: boolean;
+    },
   ) =>
     request<{ project: ProjectRow }>(`/api/v1/projects/${id}`, {
       method: 'PATCH',
