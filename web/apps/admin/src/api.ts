@@ -219,6 +219,10 @@ export interface ProgressEntry {
   author_ids: string[];
   author_names: string[];
   time?: string;
+  /** What earlier reports say this progress continues; `text` is today's progress only. */
+  history_context?: string;
+  /** Earlier report dates (YYYY-MM-DD, ascending) the history comes from. */
+  referenced_report_dates?: string[];
 }
 
 /** One dictation (its filtered work content) or item the report was built from. */
@@ -248,6 +252,8 @@ export interface DayReport {
   highlights: ProgressEntry[];
   content_md: string;
   sections: { records: DetailRecord[]; members: MemberActivity[] };
+  /** Earlier report dates this report cites, ascending. */
+  referenced_dates: string[];
   generated_at: string;
 }
 

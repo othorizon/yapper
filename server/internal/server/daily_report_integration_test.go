@@ -25,17 +25,54 @@ type reportEnv struct {
 
 	mu          sync.Mutex
 	reportCalls map[string]int // project name -> report prompts received
+	dateOrder   []string       // report dates of the prompts received, in order
 	// answer, when set, replaces the default report answer; it gets the refs
 	// of the prompt's records in order.
 	answer func(refs []string) string
+	// cite, when set, lets the default answer cite earlier reports: given the
+	// report's date and the earlier reports the prompt offered, it returns the
+	// dates to cite and the history context, put on the first entry.
+	cite func(date string, offered []offeredReport) (dates []string, history string)
+}
+
+// offeredReport is an earlier report as the report prompt offers it.
+type offeredReport struct {
+	Date string
+	Text string // its lines in the prompt
 }
 
 var (
 	reportProjectLine = regexp.MustCompile(`(?m)^项目：(.+)$`)
-	reportRecordLine  = regexp.MustCompile(`(?m)^\[(\S+)\] (.+)$`)
+	reportDateLine    = regexp.MustCompile(`(?m)^日期：(\S+)$`)
+	reportRecordLine  = regexp.MustCompile(`(?m)^\[((?:voice|item):\S+)\] (.+)$`)
+	offeredHeader     = regexp.MustCompile(`^\[report:(\d{4}-\d{2}-\d{2})\] ?(.*)$`)
 )
 
-func newReportEnv(t *testing.T) *reportEnv {
+// parseOffered reads the earlier reports a report prompt offers: a
+// "[report:<date>] ..." line followed by indented lines.
+func parseOffered(prompt string) []offeredReport {
+	var out []offeredReport
+	cur := -1
+	for _, line := range strings.Split(prompt, "\n") {
+		if m := offeredHeader.FindStringSubmatch(line); m != nil {
+			out = append(out, offeredReport{Date: m[1], Text: m[2]})
+			cur = len(out) - 1
+			continue
+		}
+		if cur >= 0 && strings.HasPrefix(line, "  ") {
+			out[cur].Text += "\n" + strings.TrimSpace(line)
+			continue
+		}
+		cur = -1
+	}
+	return out
+}
+
+func newReportEnv(t *testing.T) *reportEnv { return newReportEnvWith(t, true) }
+
+// newReportEnvWith builds the report env, with or without Hindsight configured
+// (the mock still runs, so tests can check it received nothing).
+func newReportEnvWith(t *testing.T, withHindsight bool) *reportEnv {
 	t.Helper()
 	dbURL := testDatabaseURL(t)
 	ctx := context.Background()
@@ -111,6 +148,9 @@ func newReportEnv(t *testing.T) *reportEnv {
 		AssetWorkers:            1,
 		OrganizeWorkers:         1,
 	}
+	if !withHindsight {
+		cfg.HindsightBaseURL = ""
+	}
 	app := server.NewApp(cfg, pool, newMemOSS(), nil)
 	t.Cleanup(app.Close)
 	ts := httptest.NewServer(app.Router)
@@ -126,8 +166,14 @@ func (e *reportEnv) fakeReport(prompt string) string {
 	if m := reportProjectLine.FindStringSubmatch(prompt); m != nil {
 		project = strings.TrimSpace(m[1])
 	}
+	date := ""
+	if m := reportDateLine.FindStringSubmatch(prompt); m != nil {
+		date = m[1]
+	}
 	e.mu.Lock()
 	e.reportCalls[project]++
+	e.dateOrder = append(e.dateOrder, date)
+	cite := e.cite
 	e.mu.Unlock()
 	if e.answer != nil {
 		refs := []string{}
@@ -140,13 +186,21 @@ func (e *reportEnv) fakeReport(prompt string) string {
 		return answer(refs)
 	}
 	type entry struct {
-		Kind       string   `json:"kind"`
-		Text       string   `json:"text"`
-		SourceRefs []string `json:"source_refs"`
+		Kind           string   `json:"kind"`
+		Text           string   `json:"text"`
+		SourceRefs     []string `json:"source_refs"`
+		HistoryContext string   `json:"history_context,omitempty"`
+		ReportDates    []string `json:"referenced_report_dates,omitempty"`
 	}
 	entries := []entry{}
 	for _, m := range reportRecordLine.FindAllStringSubmatch(prompt, -1) {
 		entries = append(entries, entry{Kind: "standalone", Text: "进展：" + m[2], SourceRefs: []string{m[1]}})
+	}
+	if cite != nil && len(entries) > 0 {
+		if dates, history := cite(date, parseOffered(prompt)); len(dates) > 0 {
+			entries[0].HistoryContext = history
+			entries[0].ReportDates = dates
+		}
 	}
 	b, _ := json.Marshal(map[string]any{"summary": project + " 今天有进展", "highlights": entries})
 	return string(b)

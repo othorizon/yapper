@@ -50,8 +50,14 @@ type pendingEvent struct {
 //
 // Takes moving in reach the new project through the episode filter and items
 // through their own sync, so move_in and change events only mark dates.
-// A project whose bank could not be updated keeps its events for the next round.
-func (s *Service) ProcessPendingEvents(ctx context.Context, projectID string) ([]ProjectEventResult, error) {
+//
+// Then, when the project's daily report is on, the reports of the touched dates
+// are regenerated at now (final ones included) and the change cascades to the
+// later reports citing them (regenerateAndCascade).
+//
+// A project whose bank or reports could not be updated keeps its events for the
+// next round.
+func (s *Service) ProcessPendingEvents(ctx context.Context, projectID string, now time.Time) ([]ProjectEventResult, error) {
 	eventsMu.Lock()
 	defer eventsMu.Unlock()
 
@@ -104,6 +110,11 @@ func (s *Service) ProcessPendingEvents(ctx context.Context, projectID string) ([
 			}
 			res.RebuildOverview = res.RebuildOverview || ev.rebuild
 		}
+		if err := s.regenerateEventDates(ctx, pid, res.Dates, now); err != nil {
+			s.logger.Warn("regenerate reports after project events failed; retrying next round", "project_id", pid, "err", err)
+			errs = append(errs, fmt.Errorf("project %s: reports: %w", pid, err))
+			continue
+		}
 		if _, err := s.pool.Exec(ctx, `
 			UPDATE project_report_events SET status = 'processed', processed_at = now()
 			WHERE id = ANY($1)
@@ -114,6 +125,16 @@ func (s *Service) ProcessPendingEvents(ctx context.Context, projectID string) ([
 		results = append(results, res)
 	}
 	return results, errors.Join(errs...)
+}
+
+// regenerateEventDates regenerates projectID's reports for the dates its events
+// touched and cascades, when its daily report is on.
+func (s *Service) regenerateEventDates(ctx context.Context, projectID string, dates []string, now time.Time) error {
+	p, err := s.reportProjectFor(ctx, projectID)
+	if err != nil || p == nil {
+		return err
+	}
+	return s.regenerateAndCascade(ctx, *p, dates, now)
 }
 
 // applyProjectEvents reconciles one project's bank with its events (deduplicated).

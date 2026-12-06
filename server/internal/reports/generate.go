@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -35,12 +36,13 @@ var itemStateLabels = map[string]string{
 	"discarded":   "已丢弃",
 }
 
-// UpdateReports is a round's intraday step: it writes dateStr's report for every
-// project whose daily report is on and that has something new since its last
-// report. Unchanged projects are skipped without calling the model.
-func (s *Service) UpdateReports(ctx context.Context, dateStr string) error {
+// UpdateReports is a round's intraday step at now: it writes dateStr's report for
+// every project whose daily report is on and that has something new since its
+// last report. Unchanged projects are skipped without calling the model. A
+// report whose content changed is followed by the later reports citing it.
+func (s *Service) UpdateReports(ctx context.Context, dateStr string, now time.Time) error {
 	return s.forEnabledProjects(ctx, func(p reportProject) error {
-		return s.generate(ctx, p, dateStr, false, false)
+		return s.generateAndCascade(ctx, p, dateStr, false, false, now)
 	})
 }
 
@@ -48,18 +50,21 @@ func (s *Service) UpdateReports(ctx context.Context, dateStr string) error {
 // every enabled project with content that day gets a finalized report, written to
 // its project memory. A report that is already final and unchanged is left
 // alone, so repeated rounds finalize a date once; an open report whose content
-// did not change is finalized as it is, without calling the model again.
-func (s *Service) FinalizeReports(ctx context.Context, dateStr string) error {
+// did not change is finalized as it is, without calling the model again. A
+// report whose content changed is followed by the later reports citing it.
+func (s *Service) FinalizeReports(ctx context.Context, dateStr string, now time.Time) error {
 	return s.forEnabledProjects(ctx, func(p reportProject) error {
-		return s.generate(ctx, p, dateStr, true, false)
+		return s.generateAndCascade(ctx, p, dateStr, true, false, now)
 	})
 }
 
 // RefreshReports is a member's manual refresh of dateStr (default today) at now.
 // With projectID the caller must own it and its daily report must be on; without,
 // it refreshes every project the caller owns whose daily report is on, and
-// returns ErrNotOwner when there is none. It regenerates even when nothing
-// changed. It returns the ids of the projects it refreshed.
+// returns ErrNotOwner when there is none. It first consumes the projects'
+// pending events (regenerating the dates they touched and the reports citing
+// them), then regenerates dateStr even when nothing changed, followed by the
+// later reports citing it. It returns the ids of the projects it refreshed.
 func (s *Service) RefreshReports(ctx context.Context, userID uuid.UUID, projectID, dateStr string, now time.Time) ([]string, error) {
 	dateStr = strings.TrimSpace(dateStr)
 	if dateStr == "" {
@@ -103,7 +108,17 @@ func (s *Service) RefreshReports(ctx context.Context, userID uuid.UUID, projectI
 	ids := make([]string, 0, len(targets))
 	var errs []error
 	for _, p := range targets {
-		if err := s.generate(ctx, p, dateStr, final, true); err != nil {
+		consumed, err := s.ProcessPendingEvents(ctx, p.ID, now)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("project %s: %w", p.ID, err))
+			continue
+		}
+		if slices.ContainsFunc(consumed, func(r ProjectEventResult) bool { return slices.Contains(r.Dates, dateStr) }) {
+			// The events already regenerated dateStr and cascaded from it.
+			ids = append(ids, p.ID)
+			continue
+		}
+		if err := s.generateAndCascade(ctx, p, dateStr, final, true, now); err != nil {
 			errs = append(errs, fmt.Errorf("project %s: %w", p.ID, err))
 			continue
 		}
@@ -173,45 +188,52 @@ func (s *Service) loadStored(ctx context.Context, projectID, dateStr string) (*s
 	return &r, nil
 }
 
-// generate brings p's report for dateStr up to date. A day without content has
-// no report (an existing one is removed). Unless force, an unchanged report is
-// left alone (or, when final, finalized as it is). final marks the report
-// finalized and writes it to the project's memory.
-func (s *Service) generate(ctx context.Context, p reportProject, dateStr string, final, force bool) error {
+// generate brings p's report for dateStr up to date and reports whether its
+// content changed (created, rewritten differently or removed), which is what
+// makes the reports citing it follow. A day without content has no report (an
+// existing one is removed). Unless force, an unchanged report is left alone
+// (or, when final, finalized as it is). final marks the report finalized and
+// writes it to the project's memory; a report already final stays final.
+func (s *Service) generate(ctx context.Context, p reportProject, dateStr string, final, force bool) (bool, error) {
 	startUTC, endUTC, err := s.dayBounds(dateStr)
 	if err != nil {
-		return err
+		return false, err
 	}
 	stored, err := s.loadStored(ctx, p.ID, dateStr)
 	if err != nil {
-		return err
+		return false, err
 	}
 	records, watermark, err := s.collect(ctx, p.ID, startUTC, endUTC)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(records) == 0 {
 		if stored != nil {
-			return s.removeReport(ctx, p.ID, dateStr, stored.HindsightDoc)
+			return true, s.removeReport(ctx, p.ID, dateStr, stored.HindsightDoc)
 		}
-		return nil
+		return false, nil
 	}
 
 	unchanged := stored != nil && sameTime(stored.Watermark, watermark)
 	if unchanged && !force {
 		if !final || stored.Status == "finalized" {
-			return nil
+			return false, nil
 		}
 		if _, err := s.pool.Exec(ctx, `
 			UPDATE daily_reports SET status = 'finalized', updated_at = now()
 			WHERE project_id = $1 AND report_date = $2::date
 		`, p.ID, dateStr); err != nil {
-			return err
+			return false, err
 		}
-		return s.writeMemory(ctx, p.ID, dateStr, endUTC, stored.ContentMD)
+		return false, s.writeMemory(ctx, p.ID, dateStr, endUTC, stored.ContentMD)
 	}
 
-	summary, highlights := s.organize(ctx, p, dateStr, records)
+	offered, err := s.citableReports(ctx, p.ID, dateStr, startUTC, records)
+	if err != nil {
+		return false, err
+	}
+	summary, highlights := s.organize(ctx, p, dateStr, records, offered)
+	cited := citedDates(highlights)
 	contentMD := renderMarkdown(p.Name, dateStr, summary, highlights, records)
 	details := ReportDetails{Records: records, Members: memberActivity(records)}
 	refs := make([]string, 0, len(records))
@@ -225,11 +247,18 @@ func (s *Service) generate(ctx context.Context, p reportProject, dateStr string,
 	hlBytes, _ := json.Marshal(highlights)
 	secBytes, _ := json.Marshal(details)
 	refBytes, _ := json.Marshal(refs)
+	citedBytes, _ := json.Marshal(cited)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	var gotStatus string
-	err = s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO daily_reports (id, project_id, report_date, status, summary_text, highlights_json,
-		                           content_md, sections_json, source_refs, source_watermark, generated_at, updated_at)
-		VALUES ($1, $2, $3::date, $4, $5, $6, $7, $8, $9, $10, now(), now())
+		                           content_md, sections_json, source_refs, referenced_dates, source_watermark,
+		                           generated_at, updated_at)
+		VALUES ($1, $2, $3::date, $4, $5, $6, $7, $8, $9, $10, $11, now(), now())
 		ON CONFLICT (project_id, report_date) DO UPDATE SET
 			status = CASE WHEN daily_reports.status = 'finalized' THEN 'finalized' ELSE EXCLUDED.status END,
 			summary_text = EXCLUDED.summary_text,
@@ -237,18 +266,26 @@ func (s *Service) generate(ctx context.Context, p reportProject, dateStr string,
 			content_md = EXCLUDED.content_md,
 			sections_json = EXCLUDED.sections_json,
 			source_refs = EXCLUDED.source_refs,
+			referenced_dates = EXCLUDED.referenced_dates,
 			source_watermark = EXCLUDED.source_watermark,
 			generated_at = now(),
 			updated_at = now()
 		RETURNING status
-	`, httpx.NewULID(), p.ID, dateStr, status, summary, hlBytes, contentMD, secBytes, refBytes, watermark).Scan(&gotStatus)
+	`, httpx.NewULID(), p.ID, dateStr, status, summary, hlBytes, contentMD, secBytes, refBytes, citedBytes, watermark).Scan(&gotStatus)
 	if err != nil {
-		return err
+		return false, err
 	}
+	if err := saveReferences(ctx, tx, p.ID, dateStr, cited); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	changed := stored == nil || stored.ContentMD != contentMD
 	if gotStatus == "finalized" {
-		return s.writeMemory(ctx, p.ID, dateStr, endUTC, contentMD)
+		return changed, s.writeMemory(ctx, p.ID, dateStr, endUTC, contentMD)
 	}
-	return nil
+	return changed, nil
 }
 
 func sameTime(a *time.Time, b time.Time) bool {
@@ -279,9 +316,16 @@ func (s *Service) writeMemory(ctx context.Context, projectID, dateStr string, en
 	return err
 }
 
-// removeReport deletes a report whose day no longer has content, and its memory doc.
+// removeReport deletes a report whose day no longer has content, the dates it
+// cited, and its memory doc. Rows of later reports citing it stay, so those
+// reports are found and regenerated without the citation.
 func (s *Service) removeReport(ctx context.Context, projectID, dateStr, hindsightDoc string) error {
-	if _, err := s.pool.Exec(ctx, `DELETE FROM daily_reports WHERE project_id = $1 AND report_date = $2::date`, projectID, dateStr); err != nil {
+	if _, err := s.pool.Exec(ctx, `
+		WITH refs AS (
+			DELETE FROM daily_report_references WHERE project_id = $1 AND report_date = $2::date
+		)
+		DELETE FROM daily_reports WHERE project_id = $1 AND report_date = $2::date
+	`, projectID, dateStr); err != nil {
 		return err
 	}
 	if hindsightDoc != "" && s.memory != nil && s.memory.Enabled() {
@@ -454,14 +498,17 @@ const reportSystemPrompt = `你整理一个项目某一天的工作记录，写�
 4. 当天全是零散动态时，一份简短的动态列表就是完整日报，不要强行归纳。
 5. 保留 [item_code]、工单号、PR / 模块名与成员姓名。用记录本身的语言书写。
 6. source_refs 只能用记录行开头给出的 ref，每条至少一个。
+7. 记录前面可能列出同一项目以前的日报，每份以 [report:日期] 开头。只有当天的记录明确延续以前的工作（同一个 [item_code]、工单或 PR，或明确提到之前的进展）时，才在那一条的 history_context 里用一两句话写历史背景，并在 referenced_report_dates 里列出实际用到的日期（YYYY-MM-DD）。text 只写当天的进展，不重复历史。没有明确延续就不写 history_context，也不列日期。
 
 只输出 JSON：
-{"summary": "一两句话概括当天的进展", "highlights": [{"kind": "standalone" | "linked_thread", "text": "...", "evidence_reason": "...", "source_refs": ["..."]}]}`
+{"summary": "一两句话概括当天的进展", "highlights": [{"kind": "standalone" | "linked_thread", "text": "...", "evidence_reason": "...", "source_refs": ["..."], "history_context": "...", "referenced_report_dates": ["YYYY-MM-DD"]}]}`
 
 // organize asks the model to turn the day's records into a summary and progress
-// entries, and checks what it returns against the records. Without a model, or
-// when its answer is unusable, every record becomes one standalone entry.
-func (s *Service) organize(ctx context.Context, p reportProject, dateStr string, records []DetailRecord) (string, []ProgressEntry) {
+// entries, offering the earlier reports it may cite, and checks what it returns
+// against the records and the offered reports: an entry keeps history only when
+// it cites at least one offered report. Without a model, or when its answer is
+// unusable, every record becomes one standalone entry citing nothing.
+func (s *Service) organize(ctx context.Context, p reportProject, dateStr string, records []DetailRecord, offered []citableReport) (string, []ProgressEntry) {
 	byRef := map[string]DetailRecord{}
 	for _, r := range records {
 		byRef[r.Ref] = r
@@ -478,7 +525,9 @@ func (s *Service) organize(ctx context.Context, p reportProject, dateStr string,
 	}
 
 	var user strings.Builder
-	fmt.Fprintf(&user, "项目：%s\n日期：%s\n记录：\n", p.Name, dateStr)
+	fmt.Fprintf(&user, "项目：%s\n日期：%s\n", p.Name, dateStr)
+	writeOffered(&user, offered)
+	user.WriteString("记录：\n")
 	for _, r := range records {
 		kind := "事项"
 		if r.Type == "voice" {
@@ -507,6 +556,8 @@ func (s *Service) organize(ctx context.Context, p reportProject, dateStr string,
 			Text           string   `json:"text"`
 			EvidenceReason string   `json:"evidence_reason"`
 			SourceRefs     []string `json:"source_refs"`
+			HistoryContext string   `json:"history_context"`
+			ReportDates    []string `json:"referenced_report_dates"`
 		} `json:"highlights"`
 	}
 	if err := json.Unmarshal([]byte(stripJSONFence(raw)), &parsed); err != nil {
@@ -532,7 +583,9 @@ func (s *Service) organize(ctx context.Context, p reportProject, dateStr string,
 		if h.Kind == "linked_thread" && len(refs) >= 2 && strings.TrimSpace(h.EvidenceReason) != "" {
 			kind, evidence = "linked_thread", strings.TrimSpace(h.EvidenceReason)
 		}
-		out = append(out, newEntry(kind, text, evidence, refs, byRef))
+		e := newEntry(kind, text, evidence, refs, byRef)
+		e.HistoryContext, e.ReferencedDates = checkHistory(h.HistoryContext, h.ReportDates, dateStr, offered)
+		out = append(out, e)
 	}
 	if len(out) == 0 {
 		return fallback()
@@ -566,6 +619,15 @@ func renderMarkdown(projectName, dateStr, summary string, highlights []ProgressE
 	fmt.Fprintf(&sb, "## %s · %s\n\n", projectName, dateStr)
 	if summary != "" {
 		sb.WriteString(summary + "\n\n")
+	}
+	if cited := citedDates(highlights); len(cited) > 0 {
+		sb.WriteString("### 历史背景\n")
+		for _, h := range highlights {
+			if h.HistoryContext != "" {
+				fmt.Fprintf(&sb, "- %s（引用 %s）\n", oneLine(h.HistoryContext), strings.Join(h.ReferencedDates, "、"))
+			}
+		}
+		sb.WriteString("\n")
 	}
 	if len(highlights) > 0 {
 		sb.WriteString("### 今日进展\n")

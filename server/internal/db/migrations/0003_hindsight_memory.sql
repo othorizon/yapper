@@ -95,7 +95,8 @@ CREATE INDEX IF NOT EXISTS idx_vocab_term_sources_project ON vocab_term_sources 
 --    daily_report_enabled. source_watermark is the latest change time among the
 --    day's sources when the report was generated; a round skips the project while
 --    it is unchanged. summary_text / highlights_json are the main view,
---    sections_json the details (records + member activity).
+--    sections_json the details (records + member activity), referenced_dates the
+--    earlier reports it cites (ascending).
 CREATE TABLE IF NOT EXISTS daily_reports (
     id               TEXT PRIMARY KEY,
     project_id       TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -113,6 +114,22 @@ CREATE TABLE IF NOT EXISTS daily_reports (
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (project_id, report_date)
 );
+
+-- 5b. Which earlier reports a report cites (#12). A report only cites earlier
+--     dates, so the graph has no cycles; when a report changes, the reports
+--     citing it are found through idx_daily_report_refs_target and regenerated
+--     in date order. Rows of a removed report are dropped with it; rows citing
+--     a removed date stay until the citing report is regenerated.
+CREATE TABLE IF NOT EXISTS daily_report_references (
+    project_id             TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    report_date            DATE NOT NULL,
+    referenced_report_date DATE NOT NULL,
+    created_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (project_id, report_date, referenced_report_date),
+    CHECK (referenced_report_date < report_date)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_report_refs_target
+    ON daily_report_references (project_id, referenced_report_date);
 
 -- 6. Move / delete / change events (#10). Requests only record them; the scheduler
 --    consumes them per project in affected_date order and clears the project's bank.

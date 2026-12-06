@@ -44,6 +44,11 @@ type ProgressEntry struct {
 	AuthorIDs      []string `json:"author_ids"`
 	AuthorNames    []string `json:"author_names"`
 	Time           string   `json:"time,omitempty"` // HH:MM of the first record, team timezone
+	// HistoryContext is what earlier reports say this progress continues; Text
+	// is only today's progress. ReferencedDates are the earlier reports it
+	// draws on (ascending); both are empty when the entry cites nothing.
+	HistoryContext  string   `json:"history_context,omitempty"`
+	ReferencedDates []string `json:"referenced_report_dates,omitempty"`
 }
 
 // DetailRecord is one dictation or item the report was built from, in time order.
@@ -81,6 +86,7 @@ type DayReport struct {
 	Highlights      []ProgressEntry `json:"highlights"`
 	ContentMD       string          `json:"content_md"`
 	Sections        ReportDetails   `json:"sections"`
+	ReferencedDates []string        `json:"referenced_dates"` // earlier reports it cites, ascending
 	SourceWatermark *time.Time      `json:"source_watermark,omitempty"`
 	GeneratedAt     time.Time       `json:"generated_at"`
 }
@@ -318,7 +324,7 @@ func (s *Service) QueryReport(ctx context.Context, userID uuid.UUID, p QueryPara
 func (s *Service) loadDays(ctx context.Context, projectIDs []string, startDate, endDate string) (map[string][]DayReport, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT project_id, to_char(report_date, 'YYYY-MM-DD'), status, summary_text, highlights_json,
-		       content_md, sections_json, source_watermark, generated_at
+		       content_md, sections_json, referenced_dates, source_watermark, generated_at
 		FROM daily_reports
 		WHERE project_id = ANY($1) AND report_date >= $2::date AND report_date <= $3::date
 		ORDER BY report_date DESC
@@ -333,12 +339,14 @@ func (s *Service) loadDays(ctx context.Context, projectIDs []string, startDate, 
 			pid             string
 			d               DayReport
 			hlBytes, secBuf []byte
+			refBuf          []byte
 		)
-		if err := rows.Scan(&pid, &d.ReportDate, &d.Status, &d.Summary, &hlBytes, &d.ContentMD, &secBuf, &d.SourceWatermark, &d.GeneratedAt); err != nil {
+		if err := rows.Scan(&pid, &d.ReportDate, &d.Status, &d.Summary, &hlBytes, &d.ContentMD, &secBuf, &refBuf, &d.SourceWatermark, &d.GeneratedAt); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(hlBytes, &d.Highlights)
 		_ = json.Unmarshal(secBuf, &d.Sections)
+		_ = json.Unmarshal(refBuf, &d.ReferencedDates)
 		normalizeDay(&d)
 		out[pid] = append(out[pid], d)
 	}
@@ -354,6 +362,9 @@ func normalizeDay(d *DayReport) {
 	}
 	if d.Sections.Members == nil {
 		d.Sections.Members = []MemberActivity{}
+	}
+	if d.ReferencedDates == nil {
+		d.ReferencedDates = []string{}
 	}
 }
 
@@ -387,6 +398,7 @@ func filterDaysByMember(days []DayReport, memberID, projectName string) []DayRep
 			}
 		}
 		d.Highlights = highlights
+		d.ReferencedDates = citedDates(highlights)
 		d.Sections = ReportDetails{Records: records, Members: members}
 		d.ContentMD = renderMarkdown(projectName, d.ReportDate, d.Summary, highlights, records)
 		out = append(out, d)

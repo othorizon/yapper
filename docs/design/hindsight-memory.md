@@ -171,7 +171,8 @@ flowchart LR
      - 听写 `move_out` / `delete`：按留下的听写重建旧项目库里的 `ep_proj_*`，没有留下的就删掉；被移动听写所在的个人 episode 重新写入，`project:<pid>` 标签跟着听写走。移入的听写由项目轨的过滤写进新项目库（`pending` → `included`），不在消费时写；
      - 事项：只要它已不是该项目里未删除、未丢弃的事项，就从该项目库删掉 `item_*`；仍在项目里的由事项同步保持最新；
      - 笔记 `delete`：从项目库删掉对应文档。
-     - 一个项目的记忆库更新失败时，它的事件保持 `pending`，下一轮重试；成功后标 `processed`。每个项目返回受影响的日期（升序）和是否需要全景全量重建，重算日报、级联下游和标记全景由日报（#11）与全景（#14）接上。
+     - 记忆库更新后，项目开着日报时重算受影响日期的日报并级联下游（#12，见下面两条与 §6.1）。
+     - 一个项目的记忆库更新或日报重算失败时，它的事件保持 `pending`，下一轮重试（记忆库操作可重复执行）；成功后标 `processed`。每个项目返回受影响的日期（升序）和是否需要全景全量重建，标记全景由全景（#14）接上。
    - 清理或重算 `project_{pid}` 中的对应文档（`ep_proj_*`、`item_*`、`note_*`），并为目标项目写入新文档；
    - `requires_overview_rebuild = true` 时，在 `mental_model_states` 标记 `needs_full_rebuild = true` 并合并 `dirty_dates`，**不立即刷新全景**；
    - 重算受影响日期的项目日报（含已定稿日期：仍有内容就保持 `finalized` 并重新写入 `daily_report:{date}`；没有内容就删除该文档与日报行）；
@@ -289,6 +290,13 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
    - 历史背景写进条目的 `history_context`，与 `today_progress` 分开；
    - 模型输出实际引用的日期 `referenced_report_dates`，服务端校验（`< D`、该项目真实存在的日报）后写入 `daily_reports.referenced_dates` 与 `daily_report_references`（`CHECK (referenced_report_date < report_date)` 保证无环）；
    - 某天 `D1` 的日报变化或被清空时，反查引用 `D1` 的下游日期，按日期升序重算；下游内容也变化时继续向后传播，直到不再变化。
+   - 实现（#12，`server/internal/reports/cite.go`）：
+     - 候选：该项目 `D` 之前最近 5 份日报，加上 60 天内正文里出现当天记录同一工单号（`PROJ-12` 这类）的最多 3 份；当天记录有工单号且 Hindsight 可用时，再对 `project_{pid}` 做一次 `recall`（标签 `source:daily_report`，时间窗截止当天 00:00），从结果的 `report_date` 元数据补最多 2 份。recall 失败只记日志，不影响生成。候选以 `[report:YYYY-MM-DD] 摘要` 加缩进的条目（含它自己的历史背景）写进提示词。
+     - 引用写在条目上：`history_context` 与 `referenced_report_dates`；`text` 只写当天进展。服务端只认**提供过的候选**里早于 `D` 的日期（候选本身就是该项目真实存在的日报），一个有效日期都没有的条目丢掉历史背景。日报的 `referenced_dates` 是各条目引用日期的并集（升序），与 `daily_report_references` 在同一事务里替换。
+     - "内容变了"按 `content_md` 比较（新建、删除也算）；只改状态（`updating` → `finalized`）不算。`content_md` 里有「历史背景」一节与引用日期，所以上游内容变了，引用它的日报重算后一般也会变。
+     - 删除日报时删掉它自己的引用行；**引用它的下游行保留**，这样下游能被反查到，重算时该日期已不是候选，引用随之消失。
+     - 级联在 `regenerateAndCascade` 里：每次取最小的待算日期，强制重算（不看 `source_watermark`，会调模型），定稿日期保持 `finalized` 并重写 `daily_report:{date}`，到了定稿时刻的未定稿日期按定稿写；内容变了才把引用它的日期加入待算。引用只指向更早的日期，所以一定会结束。晚于今天的日期忽略。
+     - 不只事件会触发级联：一轮里今日更新、02:00 定稿、owner 手动刷新，只要某天的内容变了，同样沿引用往后算（例如 02:00 定稿昨天时补进了深夜的新记录，今天已引用昨天的日报会跟着重算）。
 4. **调度**：
    - **每 30 分钟**一轮：先消费 `project_report_events`；再只为**上次生成后有新听写、新事项或刚处理过事件**的已开启项目更新今日日报（`status = 'updating'`）；
    - **次日 02:00**（团队时区，`DAILY_REPORT_FINALIZE_HOUR` 可调）：先消费事件，再定稿昨日日报（`finalized`）并写入 `daily_report:{date}`；**当天没有任何内容的项目不生成日报**；
@@ -296,10 +304,10 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
    - **一轮的入口**：所有定时任务按"一轮"执行，入口是 `scheduler.Scheduler.Tick(ctx, now)`（`server/internal/scheduler`），`now` 由调用方给出。生产环境每 30 分钟用真实时间调一次（`MEMORY_WORKER_ENABLED` 打开时）；测试直接传要模拟的时间（白天某一轮、次日 02:00、满 7 天），不真实等待。定稿是否到点按 `now` 在团队时区的小时判断；"已定稿"直接读日报行的 `status`，所以重启后也不会重复定稿（同一日期已 `finalized` 且内容时间没变就跳过；仍是 `updating` 但内容没变的，直接改成 `finalized` 并写入项目记忆库，不再调模型）。事件消费、全景每日刷新和每晚团队热词重算都加进这一轮，顺序按上面的规则；个人热词的纠错挖掘与时间点无关，仍是 `vocab` 自己每 15 分钟一次。
    - **"有没有变化"怎么判断**：`source_watermark` 是生成时该项目当天所有听写（含还在过滤、被过滤掉、已删除的）与事项的最晚变更时间；本轮算出的值与日报行里的相同就跳过，不调模型。当天没有可写的记录时删除已有的日报行与 `daily_report:{date}` 文档。
 5. **手动刷新**：
-   - 成员入口：只有项目 owner 能刷新（立即消费该项目事件、重算目标日期并级联下游）；
+   - 成员入口：只有项目 owner 能刷新（立即消费该项目事件、重算目标日期并级联下游；事件已经重算过目标日期时不再重复调模型）；
    - 管理后台：管理员可刷新任何已开启的项目；
    - 其他有读权限的成员只能查看。
-6. **输出**：单项目日报返回主视图（`summary`、`highlights`、`content_md`）与明细（`sections`、成员活跃统计）。接口与 MCP 返回同一结构：`{start_date, end_date, timezone, projects: [{project_id, project_name, permission, days: [...]}]}`，`days` 按日期倒序；每天是 `{report_date, status, summary, highlights[{kind, text, evidence_reason, source_refs, author_ids, author_names, time}], content_md, sections{records, members}, source_watermark, generated_at}`。按成员筛选时只留该成员的记录和其参与的条目，没有记录的日期不返回。指定的项目没开日报返回 `409 daily_report_off`。
+6. **输出**：单项目日报返回主视图（`summary`、`highlights`、`content_md`）与明细（`sections`、成员活跃统计）。接口与 MCP 返回同一结构：`{start_date, end_date, timezone, projects: [{project_id, project_name, permission, days: [...]}]}`，`days` 按日期倒序；每天是 `{report_date, status, summary, highlights[{kind, text, evidence_reason, source_refs, author_ids, author_names, time, history_context, referenced_report_dates}], content_md, sections{records, members}, referenced_dates, source_watermark, generated_at}`（`history_context`、`referenced_report_dates` 只在条目引用了以前的日报时出现）。按成员筛选时只留该成员的记录和其参与的条目，没有记录的日期不返回。指定的项目没开日报返回 `409 daily_report_off`。
 7. **开关在哪里**：项目 owner 在 Web 项目设置、Windows/Linux 与 Mac 的项目「共享」面板里打开或关闭「项目日报」（`PATCH /api/v1/projects/{id}` 的 `daily_report_enabled`）；本地项目列表随项目同步带上这个开关。指定 `project_id` 时校验 `CanRead()` 与开关，可查单日或多日（≤ 31 天）；不指定时返回调用者有权访问且已开启日报的所有项目，按项目分组。
 
 ### 6.2 项目全景（`project_{pid}` / `overview`）
@@ -537,5 +545,5 @@ CREATE TABLE IF NOT EXISTS mental_model_states (
 - 事项已按 §3.2 第 4 条进入项目库与 `shared_items`（#9），`recall_memory` 已是 `mine` | `project` | `all`。删除项目时把事项重同步到 `shared_items`、清掉项目库由 #15 补上；在那之前，被删项目里事项的 `item_*` 文档留在已不可检索的项目库里（检索只查可访问的项目）。
 - 团队日报与 `get_team_daily_report` 已由 #11 删除，换成项目日报（§6.1）；下一轮按内容时间更新今日日报、定稿昨日日报。
 - 删除听写时保留 `project_id` 与 `project_memory_status`，`project_summary` / `project_doc_id` 清空，并记一条 `delete` 事件；项目库里的文档在下一轮由事件消费者撤回（#10），个人库里的文档仍在删除时立即撤回。
-- 事件消费者（#10）目前只更新记忆库并返回受影响的日期；把这些受影响日期接上项目日报重算与级联下游（§6.1），以及标记全景全量重建（#14），在后续票补齐。
+- 事件消费者（#10）更新记忆库，并重算受影响日期的日报、按引用级联下游（#12，§6.1）；它返回的"需要全景全量重建"标记由全景（#14）接上。
 - 三个 PR 依次合入 `dev`：① 服务端 + MCP → ② Web → ③ macOS 与 Windows/Linux 客户端；每个阶段用 `dev-build.yml` 出测试包。三个都合入后，`dev` → `main` 统一发 **1.5.0**。

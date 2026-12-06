@@ -248,7 +248,7 @@ func TestProjectNotesDeleteAndSchedulerCleanup(t *testing.T) {
 	}
 
 	// ProcessPendingEvents reports RebuildOverview=true (for #14) and removes doc1 from project bank.
-	evRes, err := e.app.Reports.ProcessPendingEvents(context.Background(), inv)
+	evRes, err := e.app.Reports.ProcessPendingEvents(context.Background(), inv, time.Now())
 	if err != nil {
 		t.Fatalf("ProcessPendingEvents: %v", err)
 	}
