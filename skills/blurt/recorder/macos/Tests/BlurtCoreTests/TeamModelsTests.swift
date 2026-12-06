@@ -50,6 +50,18 @@ final class TeamModelsTests: XCTestCase {
         }
     }
 
+    func testProjectCarriesTheDailyReportSwitch() throws {
+        let on = Data(#"{"id":"p1","owner_id":"u1","key":"CHK","name":"Checkout","description":"","visibility":"private","permission":"owner","open_items":0,"daily_report_enabled":true}"#.utf8)
+        XCTAssertTrue(try JSONDecoder().decode(TeamProject.self, from: on).dailyReportEnabled)
+
+        // Off when the server leaves it out.
+        let old = Data(#"{"id":"p2","owner_id":"u1","key":"MOB","name":"Mobile","description":"","visibility":"public","permission":"read","open_items":3}"#.utf8)
+        let p = try JSONDecoder().decode(TeamProject.self, from: old)
+        XCTAssertFalse(p.dailyReportEnabled)
+        XCTAssertNil(p.ownerName)
+        XCTAssertEqual(p.openItems, 3)
+    }
+
     func testDecodeTeamBootstrap() throws {
         let json = """
         {

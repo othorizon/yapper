@@ -136,6 +136,12 @@ public enum TeamAPI {
         return try TeamVisibilityChange.parse(status: status, body: data)
     }
 
+    /// Owner only. Turns the project daily report on or off.
+    public static func setProjectDailyReport(projectID: String, enabled: Bool) async throws -> TeamProject {
+        let data = try await request(method: "PATCH", path: "/api/v1/projects/\(projectID)", body: ["daily_report_enabled": enabled])
+        return try JSONDecoder().decode(ProjectResp.self, from: data).project
+    }
+
     public static func deleteProject(projectID: String) async throws {
         _ = try await request(method: "DELETE", path: "/api/v1/projects/\(projectID)")
     }
