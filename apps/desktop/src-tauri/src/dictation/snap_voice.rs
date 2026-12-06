@@ -163,7 +163,8 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
     let runner = app.state::<AppState>().runner();
     let team_cloud = super::cloud::team_managed();
     // the note's words go into the current project as it is when the note starts (None = Unassigned)
-    let server_project = crate::projects::Registry::load().dictation_project_id();
+    crate::project_rules::sync_front(app);
+    let server_project = crate::project_rules::dictation_project_id(&crate::projects::Registry::load());
     // its words come from the warm server (local/BYOK mode only; Team Cloud calls the proxy directly)
     if !team_cloud {
         let runner = runner.clone();

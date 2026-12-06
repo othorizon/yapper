@@ -150,3 +150,21 @@ CREATE TABLE IF NOT EXISTS project_report_events (
 CREATE INDEX IF NOT EXISTS idx_project_report_events_pending
     ON project_report_events (project_id, affected_date ASC)
     WHERE status = 'pending';
+
+-- 7. Project notes (#13): curated conclusions written by agents via MCP save_memory_note(scope=project).
+--    Soft-deleted notes record a delete event so the next scheduler round removes hindsight_doc_id from project_{pid}.
+CREATE TABLE IF NOT EXISTS memory_notes (
+    id               TEXT PRIMARY KEY,
+    project_id       TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    author_id        UUID REFERENCES users(id) ON DELETE SET NULL,
+    title            TEXT NOT NULL DEFAULT '',
+    content          TEXT NOT NULL,
+    hindsight_doc_id TEXT NOT NULL UNIQUE,
+    deleted_at       TIMESTAMPTZ,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_notes_project_active
+    ON memory_notes (project_id, updated_at DESC)
+    WHERE deleted_at IS NULL;

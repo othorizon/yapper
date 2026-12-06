@@ -459,12 +459,13 @@ final class Island: NSObject, IslandHosting {
     private func capabilitiesChanged() {
         let off = Capability.off
         if off.contains(.recording) {
-            if drawer == .switcher { closeSwitcher() }
+            if drawer == .switcher, off.contains(.dictation) { closeSwitcher() }
             reviewCount = 0
             reviewLoaded = false
             newsCount = 0
             newsUntil = 0
         }
+        if off.contains(.recording) && off.contains(.dictation), drawer == .switcher { closeSwitcher() }
         if !IslandHome.drop(off: off).hang, external != nil { endExternal() }
         // (a card being dragged over the drawer: without projects there is nothing left in it to drop on)
         if drawer == .drop, external == nil, !IslandHome.drop(off: off).projects { drawer = nil }
@@ -1309,7 +1310,7 @@ final class Island: NSObject, IslandHosting {
     var dropCount: Int { hanging.dragging.map { hanging.withSelection($0.shot).count } ?? cardCount }
 
     func showSwitcher() {
-        guard Capability.projectsShown else { return }       // projects are Recording & Items': no switcher without it
+        guard Capability.currentProjectShown else { return }
         ensurePanel(on: screenWithPointer())
         pick = nil
         drawer = .switcher

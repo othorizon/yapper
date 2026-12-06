@@ -719,7 +719,9 @@ final class TeamSyncStore: ObservableObject {
             ])
         }
         projectsByID = byID
+        let before = await MainActor.run { ProjectStore.shared.currentID }
         try await ProjectStore.shared.syncCloud(payload, prune: true)
+        await MainActor.run { ProjectRouting.shared.afterSync(before: before) }
     }
 
     private func pullItemsInternal() async throws {

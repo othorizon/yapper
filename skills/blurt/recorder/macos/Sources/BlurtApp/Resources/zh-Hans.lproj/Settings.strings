@@ -790,3 +790,5 @@
 "settings.storage.cloud.archive_video" = "同步完整录屏";
 "settings.storage.cloud.archive_video.detail" = "关闭后，仅同步事项的截图和视频片段。";
 "settings.kw.storage.cloud_archive_video" = "同步, 完整录屏, 原录屏, 视频, 云存储";
+"settings.kw.dictation.remember_last_project" = "项目, 当前项目, 上次, 应用, App";
+"settings.kw.dictation.app_projects" = "项目, 当前项目, 指定, 应用, App, 未归类";

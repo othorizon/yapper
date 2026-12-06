@@ -76,7 +76,9 @@ final class CapabilitiesTests: XCTestCase {
         XCTAssertEqual(off, [.snap, .voice, .cards, .text, .translateText])
         XCTAssertTrue(Capability.disabledHotkeys(off: [], recording: false).isEmpty)
         XCTAssertTrue(Capability.disabledHotkeys(off: [.phone], recording: false).isEmpty)
-        XCTAssertEqual(Capability.disabledHotkeys(off: [.recording], recording: false), [.toggleRecord, .pause, .pen, .finish, .project])
+        // Dictation still uses the current project, so ⌥O stays until both Recording and Dictation are off
+        XCTAssertEqual(Capability.disabledHotkeys(off: [.recording], recording: false), [.toggleRecord, .pause, .pen, .finish])
+        XCTAssertEqual(Capability.disabledHotkeys(off: [.recording, .dictation], recording: false), [.toggleRecord, .pause, .pen, .finish, .project, .reformat])
     }
 
     func testSnapMarksAMomentWhileRecordingEvenWithCardsOff() {

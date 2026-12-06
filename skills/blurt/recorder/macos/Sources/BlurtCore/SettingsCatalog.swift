@@ -243,6 +243,7 @@ public enum SettingsCatalog {
         // Dictation: how dictating works (untitled: named like the page), then what comes out — the style, the words,
         // the history, the models. Permissions are a notice at the top only while one is missing.
         sec("dictation.main", "dictation.settings.section", "Dictation"),
+        sec("dictation.projects", "dictation.projects.section", "Dictation"),
         sec("dictation.text", "dictation.text.section", "Dictation"),
         sec("dictation.translation", "dictation.translate.section", "Dictation"),
         sec("dictation.data", "dictation.data.section", "Dictation"),
@@ -364,6 +365,8 @@ public enum SettingsCatalog {
             row("dictation.only_my_voice", "dictation.main", D("dictation.only_my_voice"), detail: D("dictation.only_my_voice.detail")),
             row("dictation.sounds", "dictation.main", D("dictation.sounds")),
             row("dictation.stop_sound", "dictation.main", D("dictation.stop_sound")),
+            row("dictation.remember_last_project", "dictation.projects", D("dictation.projects.remember_last"), detail: D("dictation.projects.remember_last.detail")),
+            row("dictation.app_projects", "dictation.projects", D("dictation.projects.by_app"), detail: D("dictation.projects.by_app.detail")),
             row("dictation.default_style", "dictation.text", D("dictation.style.default")),
             row("dictation.by_app", "dictation.text", D("dictation.style.by_app"), detail: D("dictation.style.by_app.detail")),
         ]

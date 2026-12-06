@@ -274,6 +274,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         writeAppInfo()
         Updater.shared.start()
         ProjectStore.shared.watch()
+        ProjectRouting.shared.start()
         JobStore.shared.start()
         JobNotifier.shared.start()
         AgentSetupServer.start()        // setup.py's control socket (docs/design/agent-setup.md)
@@ -651,8 +652,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             toast(T("team.login.sign_in_required"))
             return
         }
+        ProjectRouting.shared.syncFront()
         MissingFolder.warnIfCurrentMissing(recording: true)     // its folder is gone: this one goes to Unassigned
-        let target = ProjectStore.shared.captureTarget
+        let target = ProjectRouting.shared.captureTarget
         let dir = newSessionDir(in: target)
         do {
             try App.beginPendingRecording(in: dir)
@@ -1160,14 +1162,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
 
-        // the current project (K2): where new captures go — the user's pick (recently used first), or none. The row
-        // is the project itself (its folder, or Unassigned's tray) under a small "Project" heading; Unassigned leads
-        // its submenu, then the projects, then the two ways to more.
-        // (the projects are where items are filed: with Recording off there are none, and no section here)
+        // the current project (K2): where new captures and dictations go — the user's pick (recently used first), or
+        // none. Shown while Recording & Items or Dictation is on (docs/design/hindsight-memory.md §4.3).
         let store = ProjectStore.shared
-        let current = store.current
+        let current = store.current.flatMap { $0.canEdit ? $0 : nil }
         let pItem: NSMenuItem
-        if recording {
+        if recording || Capability.dictation.isOn {
         if #available(macOS 14.0, *) {
             menu.addItem(NSMenuItem.sectionHeader(title: T("app.menu.project_header")))
             pItem = NSMenuItem(title: current?.name ?? T("project.inbox"), action: nil, keyEquivalent: "")
@@ -1178,13 +1178,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Unassigned's dashed ring, a missing folder's question mark
         pItem.image = IslandGlyph.place(current, size: 16)
         let pMenu = NSMenu()
-        let none = add(T("project.inbox"), #selector(mUseProject(_:)), to: pMenu, obj: nil, on: store.currentID == nil)
+        let none = add(T("project.inbox"), #selector(mUseProject(_:)), to: pMenu, obj: nil, on: current == nil)
         none.toolTip = T("app.menu.project.none_tip")
         none.image = IslandGlyph.place(nil, size: 16)    // Unassigned, as the island and the sidebar (the tray is the Inbox)
         let writableProjects = store.projects.filter(\.canEdit)
         if !writableProjects.isEmpty { pMenu.addItem(.separator()) }
         for p in writableProjects.prefix(12) {
-            let i = add(ProjectLook.menuTitle(p.name), #selector(mUseProject(_:)), to: pMenu, obj: p.id, on: store.currentID == p.id)
+            let i = add(ProjectLook.menuTitle(p.name), #selector(mUseProject(_:)), to: pMenu, obj: p.id, on: current?.id == p.id)
             i.image = IslandGlyph.place(p, size: 16)
             i.toolTip = ProjectLook.menuTip(p)
         }
