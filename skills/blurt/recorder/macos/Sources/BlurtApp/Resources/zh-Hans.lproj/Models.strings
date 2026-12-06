@@ -34,7 +34,7 @@
 
 "models.sheet.add_title" = "添加云端模型";
 "models.sheet.paste_title" = "添加 API Key";
-"models.sheet.note" = "API Key 保存在钥匙串中。";
+"models.sheet.note" = "API Key 保存在本机。";
 "models.sheet.service" = "服务";
 "models.sheet.region" = "地区";
 "models.sheet.name" = "名称";
@@ -44,7 +44,7 @@
 "models.sheet.key.placeholder" = "粘贴 API Key";
 "models.sheet.key.stored" = "已保存。粘贴新 Key 可替换。";
 "models.sheet.key.get" = "获取 Key";
-"models.sheet.note.pair" = "App ID 和 Access Token 保存在钥匙串中。";
+"models.sheet.note.pair" = "App ID 和 Access Token 保存在本机。";
 "models.sheet.app_id" = "App ID";
 "models.sheet.app_id.placeholder" = "粘贴 App ID";
 "models.sheet.token" = "Access Token";
@@ -56,7 +56,7 @@
 "models.cancel" = "取消";
 "models.remove.button" = "移除";
 "models.remove.title" = "移除 %@？";
-"models.remove.message" = "Key 会从钥匙串中删除。使用它的功能会改用其他已连接的服务或本机模型。";
+"models.remove.message" = "Key 会从本机删除。使用它的功能会改用其他已连接的服务或本机模型。";
 "models.remove.confirm" = "移除";
 
 "models.check.ok" = "连接成功 · %@ 毫秒";
@@ -111,7 +111,7 @@
 /* 通过 Agent 设置（docs/design/agent-setup.md）：用户自己的编程 Agent 通过 scripts/setup.py 和 App 的本地控制接口设置模型。
    AgentSetupViews.swift、App/AgentSetupServer.swift。 */
 "models.agent.button" = "通过 Agent 设置…";
-"models.agent.note" = "Agent 首次更改设置时需要你允许。它能看到自己添加的 API Key，这些 Key 保存在钥匙串中。";
+"models.agent.note" = "Agent 首次更改设置时需要你允许。它能看到自己添加的 API Key，这些 Key 保存在本机。";
 "models.agent.sheet.title" = "通过 Agent 设置模型";
 "models.agent.prompt" = "设置模型（Yapper）\n\n帮我设置 Yapper 的语音和 AI 模型，参照 %1$@，命令用 `uv run %2$@ …` 运行。改动之前先问我里面列出的问题，帮我找到或创建各服务的 API Key，不要把任何 Key 写回对话里。Yapper 第一次收到改动时会请我允许。";
 "models.agent.sheet.copied" = "已复制";
@@ -119,7 +119,7 @@
 "models.agent.sheet.detail" = "复制指令，粘贴到本机上的 Claude Code、Codex 或其他 Agent 中，即可设置模型。";
 "models.agent.ask.title" = "允许 %@ 设置模型？";
 "models.agent.ask.unknown" = "允许本机上的 App 设置模型？";
-"models.agent.ask.detail" = "30 分钟内可连接服务、选择模型和运行测试。API Key 保存在钥匙串中。";
+"models.agent.ask.detail" = "30 分钟内可连接服务、选择模型和运行测试。API Key 保存在本机。";
 "models.agent.ask.allow" = "允许";
 "models.agent.ask.deny" = "不允许";
 "models.agent.active" = "正在通过 %@ 设置";
@@ -148,7 +148,7 @@
 "models.speech.ask.later" = "暂不";
 "models.sheet.use_for" = "用于";
 "models.check.job_failed" = "%1$@：%2$@";
-"models.sheet.note.other" = "此服务未经测试，连接时会检查是否可用。API Key 保存在钥匙串中。";
+"models.sheet.note.other" = "此服务未经测试，连接时会检查是否可用。API Key 保存在本机。";
 "models.services.none.title" = "还没有云端服务";
 "models.services.none.detail" = "用你自己的 API Key 润色和翻译。";
 "models.services.more.title" = "其他服务";

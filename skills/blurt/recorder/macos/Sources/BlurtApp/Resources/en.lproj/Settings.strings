@@ -712,7 +712,7 @@
 "settings.storage.cloud.minutes_unit" = "min";
 "settings.storage.cloud.sheet.title" = "Set Up Cloud Storage";
 "settings.storage.cloud.sheet.edit_title" = "Cloud Storage Settings";
-"settings.storage.cloud.sheet.note" = "Your AccessKey is stored only in this Mac’s Keychain.";
+"settings.storage.cloud.sheet.note" = "Your AccessKey is stored only on this Mac.";
 "settings.storage.cloud.provider" = "Provider";
 "settings.storage.cloud.provider.aliyun" = "Alibaba Cloud OSS";
 "settings.storage.cloud.provider.s3" = "Other (S3-Compatible)";
@@ -742,7 +742,7 @@
 "settings.storage.cloud.save" = "Save";
 "settings.storage.cloud.remove" = "Remove";
 "settings.storage.cloud.remove.title" = "Remove cloud storage?";
-"settings.storage.cloud.remove.message" = "Syncing will stop and the AccessKey will be removed from Keychain. Files already in the cloud stay there.";
+"settings.storage.cloud.remove.message" = "Syncing will stop and the AccessKey will be removed from this Mac. Files already in the cloud stay there.";
 "settings.storage.cloud.remove.confirm" = "Remove";
 "settings.storage.cloud.err.endpoint" = "Invalid endpoint. Enter a full http or https address.";
 "settings.storage.cloud.err.bucket" = "Invalid bucket name. Check it and try again.";

@@ -1,0 +1,6 @@
+# The designated requirement every published Yapper.app must have. macOS keys microphone, screen recording and
+# accessibility grants to it, so an update signed any other way wipes them for every user. release.yml and
+# dev-build.yml compare `codesign -d -r-` of the built app with the line below (whitespace and case ignored) and
+# refuse to publish on a mismatch. Change it only on purpose, when moving to a new signing identity
+# (docs/release/workflow.md). Current identity: CN=Yapper Local Code Signing (persistent local identity, SHA-1 below).
+identifier "dev.easyagentteam.yapper" and certificate leaf = H"48B0A5D506EC02A4CECF3575F8223123C3F3D2E1"

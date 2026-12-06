@@ -47,6 +47,10 @@ func (m *memOSS) PresignGet(key string, ttl time.Duration) (string, error) {
 	return "https://mock-oss.local/get/" + key, nil
 }
 
+func (m *memOSS) PresignGetWithParams(key string, ttl time.Duration, params map[string]string) (string, error) {
+	return "https://mock-oss.local/get/" + key, nil
+}
+
 func (m *memOSS) InitMultipart(ctx context.Context, key, contentType string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -77,7 +81,7 @@ func (m *memOSS) GetObject(ctx context.Context, key string) ([]byte, string, err
 	defer m.mu.Unlock()
 	d, ok := m.objects[key]
 	if !ok {
-		return nil, "", fmt.Errorf("not found: %s", key)
+		return nil, "", fmt.Errorf("%s: %w", key, storage.ErrObjectNotFound)
 	}
 	return d, "image/png", nil
 }

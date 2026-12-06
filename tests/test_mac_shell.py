@@ -5,6 +5,7 @@ KeyCombo, Config; no GUI, no screen or mic).
   uv run --with pytest pytest tests/test_mac_shell.py -q
   BLURT_E2E=1 uv run --with pytest pytest tests/test_mac_shell.py -q        # + build (≈1 min) and selftest
 """
+import base64
 import json
 import os
 import plistlib
@@ -31,14 +32,23 @@ class Layout(unittest.TestCase):
 
     def test_info_plist_contract(self):
         p = plistlib.loads((MAC / "Info.plist").read_bytes())
-        self.assertEqual(p["CFBundleIdentifier"], "dev.blurt.recorder")      # never changes: keeps TCC grants
-        self.assertEqual(p["CFBundleExecutable"], "blurt-recorder")
+        self.assertEqual(p["CFBundleIdentifier"], "dev.easyagentteam.yapper")      # never changes: keeps TCC grants
+        self.assertEqual(p["CFBundleExecutable"], "yapper-recorder")
         schemes = {s for t in p["CFBundleURLTypes"] for s in t["CFBundleURLSchemes"]}
-        self.assertEqual(schemes, {"blurt", "blurt-app"})
-        self.assertEqual(p["NSServices"][0]["NSMessage"], "addToBlurt")
-        self.assertTrue(p["SUFeedURL"].startswith("https://"))
-        self.assertIn("SUPublicEDKey", p)
+        self.assertEqual(schemes, {"yapper", "yapper-app"})
+        self.assertEqual(p["NSServices"][0]["NSMessage"], "addToYapper")
         self.assertTrue(p["CFBundleVersion"])
+
+    def test_info_plist_updates(self):
+        # docs/design/updates.md: the feed comes from the signed-in team server (Updater.swift feedURLString(for:)),
+        # never a static SUFeedURL; the committed public key is the real one (its private half is a CI secret)
+        p = plistlib.loads((MAC / "Info.plist").read_bytes())
+        self.assertNotIn("SUFeedURL", p)
+        self.assertEqual(p["SUPublicEDKey"], "MkwzFzihU5BGDmm5ZdWIlrBLgo+hKDAmLGhbLs8Hm4s=")
+        self.assertEqual(len(base64.b64decode(p["SUPublicEDKey"])), 32)
+        self.assertIs(p["SUEnableAutomaticChecks"], True)
+        self.assertEqual(p["SUScheduledCheckInterval"], 86400)
+        self.assertEqual(p["YapperUpdateChannel"], "stable")
         # a source build says its version once in About ("Version 1.0.4", not "1.0.4 (0.5.0)"); the release script
         # stamps the real build number (the commit count) into the bundle it ships
         self.assertEqual(p["CFBundleVersion"], p["CFBundleShortVersionString"])

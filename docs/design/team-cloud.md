@@ -11,7 +11,7 @@ Architecture and contracts for **Yapper** (the pure cloud-managed team edition: 
 - **URL Schemes**: `yapper://`, `yapper-app://`
 - **Spotlight Domain**: `dev.easyagentteam.yapper.items`
 - **Local Runtime & Data Directories**: `~/.yapper/`, `~/Yapper/`, `~/Downloads/Yapper/`, `~/Library/Caches/dev.easyagentteam.yapper/hotkeys`
-- **Keychain Services**: `Yapper Team Auth`, `Yapper Cloud Polish`, `Yapper Cloud Speech`, `Yapper Cloud Storage`, `Yapper iPhone Remote`, `Yapper Remote Viewer`
+- **Secrets (macOS)**: owner-only files in `~/Library/Application Support/dev.easyagentteam.yapper/secrets/` (0700 folder, 0600 files), one per former Keychain item, named after its service and account: `Yapper Team Auth`, `Yapper Cloud Polish`, `Yapper Cloud Speech`, `Yapper Cloud Storage`, `Yapper iPhone Remote`, `Yapper Remote Viewer`. Each item moves out of the login Keychain on its first read (desktop-app.md §3, Secrets; updates.md). Windows keeps Credential Manager; iOS keeps its Keychain.
 - **Coexistence**: `Yapper.app` coexists cleanly alongside open-source `Blurt.app` (`dev.blurt.recorder`, `~/.blurt/`) and `Blurt Dev.app` (`dev.blurt.recorder.dev`, `~/.blurt-dev/`) with zero config, Keychain, Spotlight, or data collision.
 
 ## 1. Goals & Product Boundaries
@@ -32,7 +32,7 @@ EAT Portal uses Casdoor with a single registered `redirectUri` (`https://<domain
 3. **Callback (`GET /auth/callback`)**: Server verifies `state`, exchanges code with `client_secret` + upstream PKCE verifier, validates ID Token signature, `iss`, `aud`, `exp`, and `nonce`, and upserts the local user by **`(oidc_issuer, oidc_sub)`**.
    - Web sessions receive an HttpOnly SameSite=Lax session cookie.
    - Desktop logins receive a 60-second single-use `desktop_code` bound to `desktop_challenge`, redirected to `http://127.0.0.1:<port>/callback?code=...&state=...`.
-4. **Desktop Exchange (`POST /api/v1/auth/desktop/exchange`)**: Client presents `{code, code_verifier}` and receives a 15-minute JWT `access_token` plus a 30-day rotating `refresh_token` stored in the OS Keychain / Credential Manager.
+4. **Desktop Exchange (`POST /api/v1/auth/desktop/exchange`)**: Client presents `{code, code_verifier}` and receives a 15-minute JWT `access_token` plus a 30-day rotating `refresh_token`, stored in an owner-only file on macOS (`Yapper Team Auth`, see Secrets above) and in Credential Manager on Windows.
 5. **Dev / Emergency Login**: `POST /api/v1/auth/dev-login` returns `404` unless `DEV_LOCAL_AUTH_ENABLED=true`.
 6. **Admin Assignment**: Users matching `INITIAL_ADMIN_EMAILS` or `INITIAL_ADMIN_SUBS` are promoted to `admin` on sign-in; admins can promote/demote other members in the Admin Portal.
 

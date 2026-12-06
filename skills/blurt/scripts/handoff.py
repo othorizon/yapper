@@ -17,9 +17,11 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import uuid
@@ -475,18 +477,59 @@ def _referenced_files(items: list[dict]) -> list[Path]:
     return list(paths)
 
 
+def _secret_file_name(service: str, account: str) -> str:
+    """Same name as the Mac app's SecretFile.fileName: [A-Za-z0-9-] kept, every other byte as _XX."""
+    def part(text: str) -> str:
+        return "".join(chr(b) if (chr(b).isascii() and (chr(b).isalnum() or chr(b) == "-")) else f"_{b:02X}"
+                       for b in text.encode("utf-8"))
+    name = f"{part(service)}.{part(account)}"
+    if len(name.encode("utf-8")) > 200:
+        digest = hashlib.sha256(f"{service}\x00{account}".encode("utf-8")).hexdigest()
+        return f"h-{digest}"
+    return name
+
+
+def _read_secret_file(service: str, account: str) -> str:
+    """Read one of the Mac app's owner-only secret files; refuse symlinks, non-regular files and loose permissions."""
+    secrets_dir = Path.home() / "Library/Application Support/dev.easyagentteam.yapper/secrets"
+    dir_flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_CLOEXEC", 0))
+    file_flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                  | getattr(os, "O_CLOEXEC", 0))
+    dfd = -1
+    fd = -1
+    try:
+        dfd = os.open(secrets_dir, dir_flags)
+        dst = os.fstat(dfd)
+        if not stat.S_ISDIR(dst.st_mode) or dst.st_uid != os.getuid() or dst.st_mode & 0o077:
+            return ""
+        fd = os.open(_secret_file_name(service, account), file_flags, dir_fd=dfd)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+            return ""
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            return fh.read().decode("utf-8").rstrip("\n")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        if dfd >= 0:
+            os.close(dfd)
+
+
 def _read_keychain_pair(slot: str) -> dict:
-    """Read only for a user-requested external handoff. Secrets stay in this process."""
+    """Read only for a user-requested external handoff. Secrets stay in this process.
+    The Mac app keeps them in owner-only files (SecretFile, service "Yapper Cloud Storage")."""
     def read(account):
-        result = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", "Blurt Cloud Storage",
-                                 "-a", account, "-w"], capture_output=True, text=True, timeout=30)
-        return result.stdout.rstrip("\n") if result.returncode == 0 else ""
+        return _read_secret_file("Yapper Cloud Storage", account)
     try:
         if slot:
-            pair = json.loads(read(slot))
+            pair = json.loads(read(slot) or "null")
             return pair if isinstance(pair, dict) else {}
         return {name: read(name) for name in ("access_key_id", "access_key_secret")}
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except ValueError:
         return {}
 
 

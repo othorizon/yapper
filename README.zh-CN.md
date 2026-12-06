@@ -41,7 +41,7 @@ Yapper 把你的语音、截图和录屏整理成事项并同步到团队空间�
 |---|---|---|
 | **团队服务端** | [`server/`](server/) | Go 1.24、Chi、PostgreSQL 17（`pgx`）、OIDC（PKCE）、阿里云 OSS V4 预签名、阿里云百炼（DashScope）代理、Streamable HTTP MCP |
 | **Web 门户** | [`web/apps/admin/`](web/apps/admin/) | React 19 + Vite（构建后内嵌到 `blurt-server` 可执行文件中） |
-| **macOS 桌面端** | [`skills/blurt/recorder/macos/`](skills/blurt/recorder/macos/) | 原生 Swift（Bundle ID `dev.easyagentteam.yapper`，使用独立的 `~/.yapper/` 目录与 Keychain 项） |
+| **macOS 桌面端** | [`skills/blurt/recorder/macos/`](skills/blurt/recorder/macos/) | 原生 Swift（Bundle ID `dev.easyagentteam.yapper`，使用独立的 `~/.yapper/` 目录） |
 | **Windows 桌面端** | [`apps/desktop/`](apps/desktop/) + [`web/apps/desktop/`](web/apps/desktop/) | Tauri 2（Rust）+ React 19 + 共享的 [`@blurt/review`](web/packages/review/) 事项界面 |
 | **共享采集与同步脚本** | [`skills/blurt/scripts/`](skills/blurt/scripts/) | 打包进桌面端的 Python 辅助脚本 |
 
@@ -86,6 +86,8 @@ docker run -d --name yapper-server -p 8080:8080 \
 ```
 
 > 在你的 OIDC 服务中将回调地址配置为 `https://yapper.yourcompany.com/auth/callback`。本地开发无需 OIDC 时，可设置 `DEV_LOCAL_AUTH_ENABLED=true`。
+>
+> 桌面端更新从同一个 bucket 的 `<OSS_PREFIX>/releases` 读取（`OSS_PREFIX` 为空时是 `releases`）。要换前缀，设置 `OSS_RELEASES_PREFIX`。详见 [docs/design/updates.md](docs/design/updates.md)。
 
 ### 2. 本地开发启动服务端
 

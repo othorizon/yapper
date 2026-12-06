@@ -144,7 +144,7 @@
 /* Cloud */
 "speech.cloud.title" = "云端识别";
 "speech.cloud.off" = "已在「隐私」里关闭";
-"speech.cloud.sheet.note" = "使用你的 API Key 在云端识别。Key 保存在钥匙串中，录音会上传到该服务。";
+"speech.cloud.sheet.note" = "使用你的 API Key 在云端识别。Key 保存在本机，录音会上传到该服务。";
 "speech.cloud.speed" = "音频速度";
 "speech.cloud.speed.1" = "原速（推荐）";
 "speech.cloud.speed.15" = "1.5 倍速";

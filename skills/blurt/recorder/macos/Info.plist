@@ -103,6 +103,12 @@
 		</dict>
 	</array>
 	<key>SUEnableAutomaticChecks</key>
-	<false/>
+	<true/>
+	<key>SUPublicEDKey</key>
+	<string>MkwzFzihU5BGDmm5ZdWIlrBLgo+hKDAmLGhbLs8Hm4s=</string>
+	<key>SUScheduledCheckInterval</key>
+	<integer>86400</integer>
+	<key>YapperUpdateChannel</key>
+	<string>stable</string>
 </dict>
 </plist>

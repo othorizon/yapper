@@ -1,8 +1,8 @@
 // The computers this Mac can drive (docs/design/remote-desktop-viewer.md): who they are, their keys, which are on this network now, which
 // have a window open, and adding one. The list window (ComputersView), Settings → 手机和电脑 and the windows (ViewerWindow) all read it.
 //
-//  • paired computers: BLURT_HOME/remote/computers.json; each one's key in the login Keychain ("Blurt Remote Viewer", by this Mac's device
-//    id there). Test builds keep keys in a file in their own BLURT_HOME, never the Keychain.
+//  • paired computers: BLURT_HOME/remote/computers.json; each one's key in an owner-only file (SecretFile, "Yapper Remote Viewer", by this Mac's device
+//    id there). Test builds keep keys in a file in their own BLURT_HOME, never the secret files.
 //  • nearby: DNS-SD `_blurt-remote._tcp` while the list or the Add Computer sheet shows, never otherwise. This Mac's own host isn't listed.
 //  • adding: a computer found nearby (the host asks its owner, both show six digits) or a pasted `blurtremote://pair?…` link.
 import AppKit
@@ -512,31 +512,19 @@ enum ViewerKeys {
         }
     }
 
-    private static func query(_ account: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
-    }
-
+    // owner-only files (SecretFile; moved there from the login Keychain)
     static func store(_ key: Data, _ account: String) {
         if ViewerStore.testing { testKeys[account] = key; return }
-        SecItemDelete(query(account) as CFDictionary)
-        var q = query(account)
-        q[kSecValueData as String] = key
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        q[kSecAttrLabel as String] = service
-        SecItemAdd(q as CFDictionary, nil)
+        SecretFile.shared.write(key, service: service, account: account)
     }
 
     static func read(_ account: String) -> Data? {
         if ViewerStore.testing { return testKeys[account] }
-        var q = query(account)
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var out: AnyObject?
-        return SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess ? out as? Data : nil
+        return SecretFile.shared.read(service: service, account: account)
     }
 
     static func remove(_ account: String) {
         if ViewerStore.testing { testKeys[account] = nil; return }
-        SecItemDelete(query(account) as CFDictionary)
+        SecretFile.shared.delete(service: service, account: account)
     }
 }

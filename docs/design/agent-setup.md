@@ -41,7 +41,7 @@ address holds (103 bytes; deep test folders), both sides use `/tmp/blurt-<uid>/<
     time; requests waiting behind it get its answer.
 - **Keys.** A key is read only from a `connect` request (`key`, or `app_id` + `access_token` for Volcengine Speech; a
   key on any other request is refused). It is checked (`CloudKeyCheck`, `VolcengineSpeech.problem`), sent to the test
-  script on stdin, stored by `CloudStore.connect` in the login Keychain, and dropped. It is never logged (the request
+  script on stdin, stored by `CloudStore.connect` in an owner-only file (`SecretFile`; the login Keychain before 2026-12-06), and dropped. It is never logged (the request
   log has the op, the pid, the job and the preset), written to a file or sent back; an error never quotes it.
   `setup.py` takes it only on stdin (a terminal asks without echo), refuses it as an argument without repeating the
   argument, and never prints it.

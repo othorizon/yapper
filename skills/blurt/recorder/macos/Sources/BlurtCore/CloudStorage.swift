@@ -1,6 +1,6 @@
 // Cloud object storage settings model (Settings → Storage → Cloud Storage; shared with skills/blurt/scripts/oss_sync.py
 // via ~/.blurt/config.json under `storage.oss`). Credentials (AccessKey ID and AccessKey Secret) live only in the
-// login Keychain (BlurtApp OSSStore), never in config.json.
+// owner-only secret files (BlurtApp OSSStore, SecretFile), never in config.json.
 import Foundation
 
 public enum CloudStoragePreset: String, CaseIterable, Equatable, Sendable {

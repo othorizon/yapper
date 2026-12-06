@@ -111,7 +111,8 @@ def prepare(destination, manifest):
     info = plistlib.loads(plist.read_bytes())
     info.update(CFBundleName="Blurt Dev", CFBundleDisplayName="Blurt Dev")
     info["CFBundleURLTypes"][0]["CFBundleURLSchemes"] = ["blurt-dev", "blurt-dev-app"]
-    for key in ("CFBundleDocumentTypes", "NSServices", "SUEnableAutomaticChecks", "SUFeedURL", "SUPublicEDKey"):
+    for key in ("CFBundleDocumentTypes", "NSServices", "SUEnableAutomaticChecks", "SUFeedURL", "SUPublicEDKey",
+                "SUScheduledCheckInterval", "YapperUpdateChannel"):
         info.pop(key, None)
     plist.write_bytes(plistlib.dumps(info))
     # Both kinds of child process can inherit the release environment from a terminal or login shell.

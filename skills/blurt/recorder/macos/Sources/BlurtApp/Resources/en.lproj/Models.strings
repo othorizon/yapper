@@ -34,7 +34,7 @@
 
 "models.sheet.add_title" = "Add a Cloud Model";
 "models.sheet.paste_title" = "Add an API Key";
-"models.sheet.note" = "Your API key is stored in Keychain.";
+"models.sheet.note" = "Your API key is stored on this Mac.";
 "models.sheet.service" = "Service";
 "models.sheet.region" = "Region";
 "models.sheet.name" = "Name";
@@ -44,7 +44,7 @@
 "models.sheet.key.placeholder" = "Paste an API key";
 "models.sheet.key.stored" = "Saved. Paste a new key to replace it.";
 "models.sheet.key.get" = "Get a key";
-"models.sheet.note.pair" = "Your App ID and Access Token are stored in Keychain.";
+"models.sheet.note.pair" = "Your App ID and Access Token are stored on this Mac.";
 "models.sheet.app_id" = "App ID";
 "models.sheet.app_id.placeholder" = "Paste the App ID";
 "models.sheet.token" = "Access Token";
@@ -56,7 +56,7 @@
 "models.cancel" = "Cancel";
 "models.remove.button" = "Remove";
 "models.remove.title" = "Remove %@?";
-"models.remove.message" = "Its key is removed from Keychain. Features using it switch to another connected service or to the model on your Mac.";
+"models.remove.message" = "Its key is removed from this Mac. Features using it switch to another connected service or to the model on your Mac.";
 "models.remove.confirm" = "Remove";
 
 "models.check.ok" = "Connected · %@ ms";
@@ -111,7 +111,7 @@
 /* Set Up with Agent (docs/design/agent-setup.md): the user's own coding agent sets up the models through scripts/setup.py
    and the app's control socket. AgentSetupViews.swift, App/AgentSetupServer.swift. */
 "models.agent.button" = "Set Up with Agent…";
-"models.agent.note" = "The agent’s first change needs your approval. It sees the API keys it adds, which are stored in Keychain.";
+"models.agent.note" = "The agent’s first change needs your approval. It sees the API keys it adds, which are stored on this Mac.";
 "models.agent.sheet.title" = "Set Up Models with an Agent";
 "models.agent.prompt" = "Set Up Models (Yapper)\n\nSet up Yapper’s speech and AI models for me, following %1$@; run its commands as `uv run %2$@ …`. Ask me its questions before you change anything, help me find or create each service’s API key, and never write a key back into this chat. Yapper asks me to allow the first change.";
 "models.agent.sheet.copied" = "Copied";
@@ -119,7 +119,7 @@
 "models.agent.sheet.detail" = "Copy the instruction and paste it into Claude Code, Codex or another agent on this Mac to set up models.";
 "models.agent.ask.title" = "Allow %@ to set up models?";
 "models.agent.ask.unknown" = "Allow an app on your Mac to set up models?";
-"models.agent.ask.detail" = "For 30 minutes, it can connect services, choose models and run tests. API keys are stored in Keychain.";
+"models.agent.ask.detail" = "For 30 minutes, it can connect services, choose models and run tests. API keys are stored on this Mac.";
 "models.agent.ask.allow" = "Allow";
 "models.agent.ask.deny" = "Don’t Allow";
 "models.agent.active" = "Setting up with %@";
@@ -148,7 +148,7 @@
 "models.speech.ask.later" = "Not Now";
 "models.sheet.use_for" = "Use for";
 "models.check.job_failed" = "%1$@: %2$@";
-"models.sheet.note.other" = "This service isn’t tested, so it’s checked when you connect. API keys are stored in Keychain.";
+"models.sheet.note.other" = "This service isn’t tested, so it’s checked when you connect. API keys are stored on this Mac.";
 "models.services.none.title" = "No cloud services yet";
 "models.services.none.detail" = "Polish and translate with your own API key.";
 "models.services.more.title" = "Another service";

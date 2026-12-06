@@ -1289,6 +1289,7 @@
   "st.win.about.updates.checking": "Checking…",
   "st.win.about.updates.failed": "Couldn’t check for updates.",
   "st.win.about.updates.latest": "You’re up to date",
+  "st.win.about.updates.signed_out": "Sign in to your team to check for updates",
   "st.win.capture.action.pen.help": "Drag to draw on the recording. Hold Shift for a box or Alt for an ellipse; press Esc to stop drawing.",
   "st.win.cloud.get_key": "Get a Key…",
   "st.win.cloud.key": "API key",

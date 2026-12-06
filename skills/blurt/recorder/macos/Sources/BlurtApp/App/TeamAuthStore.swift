@@ -2,7 +2,6 @@ import Foundation
 import AppKit
 import Combine
 import Darwin
-import Security
 import BlurtCore
 
 private final class TeamCredBox: @unchecked Sendable {
@@ -48,7 +47,7 @@ private enum TeamAuthError: LocalizedError {
     }
 }
 
-/// Manages Blurt Cloud Team Edition authentication (EAT Portal OIDC PKCE loopback relay + Keychain refresh tokens).
+/// Manages Blurt Cloud Team Edition authentication (EAT Portal OIDC PKCE loopback relay + the refresh token in an owner-only file, SecretFile).
 @MainActor
 public final class TeamAuthStore: ObservableObject {
     public static let shared = TeamAuthStore()
@@ -159,7 +158,7 @@ public final class TeamAuthStore: ObservableObject {
         return clean
     }
 
-    /// Restores an existing session from Keychain refresh token on launch.
+    /// Restores an existing session from the saved refresh token on launch.
     public func restoreSessionIfPossible() async {
         guard !serverURL.isEmpty, let rt = Key.readRefreshToken() else { return }
         restoring = true
@@ -620,46 +619,29 @@ public final class TeamAuthStore: ObservableObject {
         }
     }
 
-    // MARK: Keychain
+    // MARK: the refresh token (an owner-only file, SecretFile; moved there from the login Keychain)
 
     enum Key {
-        private static let service = "Yapper Team Auth"
-        private static let account = "refresh_token"
+        static let service = "Yapper Team Auth"
+        static let account = "refresh_token"
         private static var testBuild: Bool { ProcessInfo.processInfo.environment["BLURT_TEST_COMMANDS"] == "1" }
         private static var testToken: String?
 
-        private static var query: [String: Any] {
-            [kSecClass as String: kSecClassGenericPassword,
-             kSecAttrService as String: service,
-             kSecAttrAccount as String: account]
-        }
-
         static func readRefreshToken() -> String? {
             if testBuild { return testToken }
-            var q = query
-            q[kSecReturnData as String] = true
-            q[kSecMatchLimit as String] = kSecMatchLimitOne
-            var out: AnyObject?
-            guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
-                  let data = out as? Data,
-                  let s = String(data: data, encoding: .utf8), !s.isEmpty else { return nil }
-            return s
+            return SecretFile.shared.readString(service: service, account: account)
         }
 
         @discardableResult
         static func writeRefreshToken(_ token: String) -> Bool {
             if testBuild { testToken = token; return true }
-            let update = SecItemUpdate(query as CFDictionary, [kSecValueData as String: Data(token.utf8)] as CFDictionary)
-            if update == errSecSuccess { return true }
-            var q = query
-            q[kSecValueData as String] = Data(token.utf8)
-            q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+            return SecretFile.shared.writeString(token, service: service, account: account)
         }
 
+        /// Sign-out: the file, and a Keychain item a Deny left behind.
         static func deleteRefreshToken() {
             if testBuild { testToken = nil; return }
-            _ = SecItemDelete(query as CFDictionary)
+            SecretFile.shared.delete(service: service, account: account)
         }
     }
 }

@@ -2,6 +2,9 @@ use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=YAPPER_BUILD_NUMBER");
+    println!("cargo:rerun-if-env-changed=YAPPER_UPDATE_CHANNEL");
+    println!("cargo:rerun-if-env-changed=YAPPER_DEFAULT_SERVER_URL");
     // `dict`: dictation, voice notes and the note's mic are built (Windows and Linux; the Mac app is Swift)
     println!("cargo::rustc-check-cfg=cfg(dict)");
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
