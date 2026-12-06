@@ -3,13 +3,14 @@
 //!
 //!   remember_last_project_per_app   bool — Use the app's last project
 //!   app_project_bindings            {app: project id | "unassigned"} — Default project by app
+//!   default_project                optional project id or "unassigned", used when neither app rule applies
 //!   app_last_projects               {app: project id | "unassigned"} — written on every manual switch while on
 //!
 //! An app is its executable's lower-case stem (`apps::stem`: "WeChat.exe" → "wechat"). The current project itself is
 //! the one projects.json already keeps (projects.py `use`), so it survives a restart as before.
 //!
-//! When another app comes to the front: its default project, else (setting on) its last project, else the current
-//! project stays. A manual switch (the island, the tray, the main window) only changes the current project — never the
+//! When another app comes to the front: its default project, else (setting on) its last project, else the default project
+//! if configured. A manual switch (the island, the tray, the main window) only changes the current project — never the
 //! app's default — and, with the setting on, is saved as the app's last project. A project that was deleted or that
 //! this member can no longer write to gives Unassigned, and the island says so. tests/current-project-rules/vectors.json
 //! holds the cases both apps must agree on.
@@ -26,6 +27,7 @@ pub const UNASSIGNED: &str = "unassigned";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rules {
+    pub default_project: Option<String>,
     pub remember_last: bool,
     pub bindings: BTreeMap<String, String>,
     pub last: BTreeMap<String, String>,
@@ -55,6 +57,8 @@ impl Rules {
         let d = cfg.pointer("/record/dictation");
         Rules {
             remember_last: d.and_then(|d| d.get("remember_last_project_per_app")).and_then(Value::as_bool).unwrap_or(false),
+            default_project: d.and_then(|d| d.get("default_project")).and_then(Value::as_str)
+                .filter(|s| !s.is_empty()).map(str::to_owned),
             bindings: table(d.and_then(|d| d.get("app_project_bindings"))),
             last: table(d.and_then(|d| d.get("app_last_projects"))),
         }
@@ -66,7 +70,9 @@ impl Rules {
 
     /// `app` came to the front (another app was in front before): what the current project becomes, or None — it stays.
     pub fn on_front(&self, app: &str, usable: impl Fn(&str) -> bool) -> Option<Switch> {
-        let target = self.bindings.get(app).or_else(|| if self.remember_last { self.last.get(app) } else { None })?;
+        let target = self.bindings.get(app)
+            .or_else(|| if self.remember_last { self.last.get(app) } else { None })
+            .or(self.default_project.as_ref())?;
         Some(resolve(target, usable))
     }
 
@@ -536,7 +542,7 @@ mod tests {
             let name = c["name"].as_str().unwrap();
             let st = &c["start"];
             let cfg = json!({"record": {"dictation": {"remember_last_project_per_app": st["remember_last"],
-                "app_project_bindings": st["bindings"], "app_last_projects": st["last"]}}});
+                "default_project": st["default_project"], "app_project_bindings": st["bindings"], "app_last_projects": st["last"]}}});
             let mut sim = Sim {
                 rules: Rules::from_config(&cfg),
                 current: st["current"].as_str().map(String::from),

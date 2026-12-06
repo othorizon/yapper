@@ -149,6 +149,14 @@ export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalK
   // to are those this member can write to, Unassigned first
   const bindings: Record<string, string> = d.app_project_bindings && typeof d.app_project_bindings === 'object' ? d.app_project_bindings : {};
   const [writable, setWritable] = useState<ProjectRow[]>([]);
+  const defaultProject = typeof d.default_project === 'string' ? d.default_project : '';
+  const projectChoices = (current: string, allowKeep = false): [string, string][] => {
+    const choices: [string, string][] = [['unassigned', S('project.inbox')]];
+    if (allowKeep) choices.unshift(['', S('dictation.projects.keep_current')]);
+    for (const p of writable) choices.push([p.id, p.name]);
+    if (!choices.some(([id]) => id === current)) choices.push([current, S('dictation.projects.unavailable')]);
+    return choices;
+  };
   const [recentApps, setRecentApps] = useState<RecentDictationApp[]>([]);
   const [addingApp, setAddingApp] = useState(false);
   const bind = (app: string, project: string | null) => {
@@ -271,22 +279,21 @@ export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalK
 
       {/* which project dictations, voice notes and recordings go into, by the app in front (hindsight-memory.md §4) */}
       <Group id="dictation.projects">
+        <Row id="dictation.default_project">
+          <Popup label={S('dictation.projects.default')} value={defaultProject} choices={projectChoices(defaultProject, true)}
+            dividers={[2]} onChange={(v) => set({ default_project: v || undefined })} />
+        </Row>
         <Toggle id="dictation.remember_last_project" on={d.remember_last_project_per_app === true}
           set={(v) => set({ remember_last_project_per_app: v ? true : undefined })} />
         <Row id="dictation.app_projects">
           <button onClick={() => setAddingApp((x) => !x)} aria-expanded={addingApp}>{S('dictation.projects.add_app')}</button>
         </Row>
-        {Object.entries(bindings).map(([app, project]) => {
-          const known = project === 'unassigned' || writable.some((p) => p.id === project);
-          const choices: [string, string][] = [['unassigned', S('project.inbox')], ...writable.map((p) => [p.id, p.name] as [string, string]),
-            ...(known ? [] : [[project, S('dictation.projects.unavailable')] as [string, string]])];
-          return (
-            <Line key={app} icon="screen" title={appName(app)}>
-              <Popup label={appName(app)} value={project} dividers={[1]} choices={choices} onChange={(v) => bind(app, v)} />
-              <button className="st-small" onClick={() => bind(app, null)}>{S('dictation.projects.remove_app')}</button>
-            </Line>
-          );
-        })}
+        {Object.entries(bindings).map(([app, project]) => (
+          <Line key={app} icon="screen" title={appName(app)}>
+            <Popup label={appName(app)} value={project} dividers={[1]} choices={projectChoices(project)} onChange={(v) => bind(app, v)} />
+            <button className="st-small" onClick={() => bind(app, null)}>{S('dictation.projects.remove_app')}</button>
+          </Line>
+        ))}
         {addingApp && (
           <div className="st-inset">
             {recentApps.filter((a) => !bindings[appKey(a.id)]).slice(0, 8).map((a) => (

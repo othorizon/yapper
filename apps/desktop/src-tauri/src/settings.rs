@@ -65,6 +65,13 @@ pub fn merged(mut cfg: Value, patch: &Value) -> Value {
                 for (k2, v2) in nv {
                     if v2.is_null() {
                         cur.remove(k2);
+                    } else if k == "record" && k2 == "dictation" && v2.is_object() {
+                        // Settings sends the whole dictation pane. Project picks can arrive after it opened.
+                        let mut dictation = v2.clone();
+                        if let Some(last) = cur.get(k2).and_then(|d| d.get("app_last_projects")) {
+                            dictation["app_last_projects"] = last.clone();
+                        }
+                        cur.insert(k2.clone(), dictation);
                     } else {
                         cur.insert(k2.clone(), v2.clone());
                     }
@@ -159,6 +166,15 @@ mod tests {
         let cfg = json!({"record": {"agents": ["claude"], "hotkeys": {"snap": "off"}}, "asr": {"backend": "x"}});
         let out = merged(cfg, &json!({"record": {"agents": ["codex"], "workspace": null}, "asr": null, "new": 1}));
         assert_eq!(out, json!({"record": {"agents": ["codex"], "hotkeys": {"snap": "off"}}, "new": 1}));
+    }
+
+    #[test]
+    fn changing_or_clearing_the_default_keeps_newer_manual_picks() {
+        let cfg = json!({"record": {"dictation": {"app_last_projects": {"notes": "A"}}}});
+        let saved = merged(cfg, &json!({"record": {"dictation": {"default_project": "B"}}}));
+        assert_eq!(saved["record"]["dictation"], json!({"default_project": "B", "app_last_projects": {"notes": "A"}}));
+        let cleared = merged(saved, &json!({"record": {"dictation": {"app_last_projects": {"notes": "OLD"}}}}));
+        assert_eq!(cleared["record"]["dictation"], json!({"app_last_projects": {"notes": "A"}}));
     }
 
     #[test]

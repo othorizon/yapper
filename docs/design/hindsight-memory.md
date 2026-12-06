@@ -203,6 +203,7 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
   "record": {
     "dictation": {
       "remember_last_project_per_app": false,
+      "default_project": "01J...PROJECT_ID",
       "app_project_bindings": {
         "com.tencent.xinWeChat": "unassigned",
         "com.todesktop.cursor": "01J...PROJECT_ID"
@@ -227,7 +228,10 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
 
 1. 这个 App 有**应用指定项目**（`app_project_bindings[app]`）→ 用它（含指定为「未归类」）；
 2. 开了「使用该 App 上次选择的项目」，且 `app_last_projects[app]` 有记录 → 用它；
-3. 以上都没有 → **当前项目保持不变**。
+3. 配置了「默认项目」（`default_project`）→ 用它（也可选「未归类」）；
+4. 以上都没有 → **沿用当前项目**。
+
+「默认项目」初始为「沿用当前项目」。选回这一项会清除默认项目。与按 App 指定项目一样，设置在下次切换 App 时生效；自动切换不会写入该 App 的上次选择。
 
 启动时仅记录当前前台 App，不触发规则，以保留上次退出前的当前项目。
 
@@ -240,13 +244,13 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
 
 **适用范围**：听写、语音备注、录屏、截图都用同一个当前项目，以**开始录制那一刻**的前台 App 为准。
 
-> 代价：没有应用指定项目的 App（例如微信）会沿用上一个 App 的项目。要防止，就把它指定为「未归类」；浮窗上始终显示当前项目。
+> 代价：没有应用指定项目、可用的上次选择规则或默认项目时，App 会沿用上一个 App 的项目。要防止，就把它指定为「未归类」；浮窗上始终显示当前项目。
 
 ### 4.3 界面入口
 
 - **浮窗 / 灵动岛**：显示当前项目（或「未归类」），点击展开列表切换（只列出有写权限的项目 +「未归类」）；只要「录屏与事项」或「听写」任一开启即显示；
 - **菜单栏 / 系统托盘**：查看和切换当前项目（同上，只列有写权限的项目 +「未归类」）；
-- **设置 → 听写**：「使用该 App 上次选择的项目」开关；「按应用指定项目」列表（从近期或已安装的应用添加，可选任意可写项目或「未归类」）；
+- **设置 → 听写**：「默认项目」菜单（沿用当前项目、未归类或任意可写项目）；「使用该 App 上次选择的项目」开关；「按应用指定项目」列表（从近期或已安装的应用添加，可选任意可写项目或「未归类」）；
 - **听写历史**：每条显示所属项目（或「未归类」），支持「移动到项目…」；`filtered_non_work` 显示「未计入项目日报」；
 - **请求**：ASR / 润色代理请求带 `X-Blurt-Project-Id`（未归类不传；`X-Yapper-Project-Id` 同义）；`POST /api/v1/assets/voice/finalize` 带 `project_id`。语音备注同样带上（取开始录音时的项目）。服务端校验写权限，无权或项目不存在时按「未归类」保存，不阻塞上屏：代理请求的归档与校验都在后台队列里做。
 - **同一条听写的多个请求**（ASR 分片、润色、finalize 到达顺序不定）：带了可写项目的请求把它放进该项目，但只在项目轨还没开始处理之前（`project_memory_status` 为 `unassigned` / `pending`）；没带项目的请求（如之后只改文字的 finalize）不会把它移出项目。被说话人移动过的听写（`project_moved_at` 不为空）不再被这些请求改动，见 §3.3。
@@ -536,6 +540,7 @@ CREATE TABLE IF NOT EXISTS mental_model_states (
 | 扩大可见范围的确认 | 已有 %d 条内容将对更多人可见。 | %d existing entries will be visible to more people. |
 | 项目功能开关 | 项目日报 · 项目全景 | Daily Report · Project Overview |
 | 不属于任何项目 | 未归类 | Unassigned |
+| 设置：默认项目 | 默认项目 · 沿用当前项目 | Default Project · Keep Current Project |
 | 设置：记住上次项目 | 使用该 App 上次选择的项目 | Use last project for each app |
 | 设置：按应用指定 | 按应用指定项目 · 添加应用… · 移除 | Default Project by App · Add App… · Remove |
 | 浮窗 / 历史：切换与移动 | 切换项目 · 移动到项目… | Switch Project · Move to Project… |

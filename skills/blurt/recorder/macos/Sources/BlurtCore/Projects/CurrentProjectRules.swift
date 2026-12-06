@@ -3,11 +3,12 @@
 //
 //   remember_last_project_per_app   Bool — Use the app's last project
 //   app_project_bindings            [bundle id: project id | "unassigned"] — Default project by app
+//   default_project                Optional project id or "unassigned", used when neither app rule applies
 //   app_last_projects               [bundle id: project id | "unassigned"] — written on every manual switch while on
 //
 // The current project itself stays ProjectStore's (projects.json, projects.py use), so it survives a restart as before.
-// When another app comes to the front: its default project, else (setting on) its last project, else the current
-// project stays. A manual switch only changes the current project — never the app's default — and, with the setting
+// When another app comes to the front: its default project, else (setting on) its last project, else the default project
+// if configured. A manual switch only changes the current project — never the app's default — and, with the setting
 // on, is saved as the app's last project. A project that was deleted or that this member can no longer write to gives
 // Unassigned, and the island says so. tests/current-project-rules/vectors.json holds the cases both apps must agree on
 // (CurrentProjectRulesTests).
@@ -17,11 +18,13 @@ public struct CurrentProjectRules: Equatable {
     /// The target that means Unassigned in the two tables.
     public static let unassigned = "unassigned"
 
+    public var defaultProject: String?
     public var rememberLast: Bool
     public var bindings: [String: String]
     public var last: [String: String]
 
-    public init(rememberLast: Bool = false, bindings: [String: String] = [:], last: [String: String] = [:]) {
+    public init(rememberLast: Bool = false, bindings: [String: String] = [:], last: [String: String] = [:], defaultProject: String? = nil) {
+        self.defaultProject = defaultProject.flatMap { $0.isEmpty ? nil : $0 }
         self.rememberLast = rememberLast; self.bindings = bindings; self.last = last
     }
 
@@ -32,7 +35,8 @@ public struct CurrentProjectRules: Equatable {
             (v as? [String: Any] ?? [:]).compactMapValues { ($0 as? String).flatMap { $0.isEmpty ? nil : $0 } }
         }
         self.init(rememberLast: d["remember_last_project_per_app"] as? Bool ?? false,
-                  bindings: table(d["app_project_bindings"]), last: table(d["app_last_projects"]))
+                  bindings: table(d["app_project_bindings"]), last: table(d["app_last_projects"]),
+                  defaultProject: d["default_project"] as? String)
     }
 
     public static func load(from config: Config = .shared) -> CurrentProjectRules {
@@ -49,7 +53,7 @@ public struct CurrentProjectRules: Equatable {
 
     /// `app` came to the front (another app was in front before): what the current project becomes, or nil — it stays.
     public func onFront(_ app: String, usable: (String) -> Bool) -> Switch? {
-        guard let target = bindings[app] ?? (rememberLast ? last[app] : nil) else { return nil }
+        guard let target = bindings[app] ?? (rememberLast ? last[app] : nil) ?? defaultProject else { return nil }
         return Self.resolve(target, usable: usable)
     }
 
