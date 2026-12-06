@@ -264,9 +264,6 @@ final class DictationHistoryModel: ObservableObject {
         return T("main.dictation.status.parts", p.n, p.of, reasonText(e.reason))
     }
 
-    /// ⌘Z — or the island's "Deleted · Undo" — puts them back. When signed in to Team Cloud, deletion is delayed
-    /// for 5 seconds while local files stay intact; Undo or quitting the app cancels the delete with zero cloud calls.
-    /// After 5 seconds, the server delete runs first and local files are only removed after confirmation.
     /// Move to Project: into a Team Cloud project I can add to, or Unassigned (nil). Only my own dictations are here.
     func move(_ e: DictationEntry, to projectID: String?) {
         guard e.projectID != projectID else { return }
@@ -275,7 +272,8 @@ final class DictationHistoryModel: ObservableObject {
                 try await TeamMemoryStore.shared.moveDictation(takeID: e.id, projectID: projectID)
                 self.error = nil
             } catch {
-                self.error = T("main.dictation.move.failed") + " — " + error.localizedDescription
+                AppLogFile.error("dictation", "move \(e.id) failed: \(error.localizedDescription)")
+                self.error = T("main.dictation.move.failed")
             }
         }
     }
@@ -285,6 +283,9 @@ final class DictationHistoryModel: ObservableObject {
         ProjectStore.shared.ordered.filter { $0.isCloud && $0.canEdit }
     }
 
+    /// ⌘Z — or the island's "Deleted · Undo" — puts them back. When signed in to Team Cloud, deletion is delayed
+    /// for 5 seconds while local files stay intact; Undo or quitting the app cancels the delete with zero cloud calls.
+    /// After 5 seconds, the server delete runs first and local files are only removed after confirmation.
     func delete(_ es: [DictationEntry], undo: UndoManager? = nil) {
         guard !es.isEmpty else { return }
         let undo = DictationHistoryWindow.shared.undoManager ?? undo     // the main window's: what ⌘Z in its Edit menu reaches

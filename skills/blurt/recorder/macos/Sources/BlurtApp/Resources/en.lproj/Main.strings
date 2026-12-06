@@ -532,7 +532,7 @@
 "main.dictation.info.context" = "Context";
 "main.dictation.info.project" = "Project";
 "main.dictation.info.not_in_report" = "Not in daily report";
-"main.dictation.move.failed" = "Couldn’t move the dictation";
+"main.dictation.move.failed" = "Couldn’t move the dictation. Try again later.";
 "main.dictation.info.context.yes" = "The text near the cursor was used";
 "main.dictation.info.model.other" = "Another model";
 "main.dictation.none" = "No dictation selected";

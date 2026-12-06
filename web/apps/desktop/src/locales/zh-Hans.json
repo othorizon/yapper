@@ -788,7 +788,7 @@
   "dictation_page.info.context.value": "润色时参考了光标附近的文字",
   "dictation_page.info.project": "项目",
   "dictation_page.move": "移到项目…",
-  "dictation_page.move.failed": "无法移动听写",
+  "dictation_page.move.failed": "无法移动听写。请稍后再试。",
   "dictation_page.info.not_in_report": "未计入项目日报",
   "dictation_page.multi.keys": "Ctrl+C 全部复制    Del 删除",
   "dictation_page.clear.body": "将删除全部 {n} 条听写（含录音）。此操作无法撤销。",

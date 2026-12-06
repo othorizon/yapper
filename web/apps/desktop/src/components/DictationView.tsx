@@ -591,7 +591,8 @@ export function DictationView({ project, projects = [], onShowItem, onSettings, 
       await api.dictationMove(id, projectId);
       reload();
     } catch (err) {
-      onToast(`${t('dictation_page.move.failed')} — ${String(err)}`);
+      console.warn('move dictation failed', err);
+      onToast(t('dictation_page.move.failed'));
     }
   };
 

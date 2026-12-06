@@ -533,7 +533,7 @@
 "main.dictation.info.context" = "上下文";
 "main.dictation.info.project" = "项目";
 "main.dictation.info.not_in_report" = "未计入项目日报";
-"main.dictation.move.failed" = "无法移动听写";
+"main.dictation.move.failed" = "无法移动听写。请稍后再试。";
 "main.dictation.info.context.yes" = "润色时参考了光标附近的文字";
 "main.dictation.info.model.other" = "其他模型";
 "main.dictation.none" = "没有选中听写";

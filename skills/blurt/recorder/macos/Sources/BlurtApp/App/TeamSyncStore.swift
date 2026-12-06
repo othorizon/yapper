@@ -26,6 +26,8 @@ final class TeamSyncStore: ObservableObject {
         var remoteAttachments: [TeamAttachment]
         var updatedAt: String
         var dirty: Bool
+        /// the item's project on the server as last synced (nil: Unassigned, or an older ledger)
+        var projectID: String? = nil
     }
 
     private struct PersistedLedger: Codable {
@@ -135,6 +137,14 @@ final class TeamSyncStore: ObservableObject {
         if permission(for: uid) == .owner { return true }
         guard projectID != "inbox" else { return false }
         return projectsByID[projectID]?.permission == .owner || ProjectStore.shared.project(id: projectID)?.isOwner == true
+    }
+
+    /// Whether a push may send the item's project (a move): I own the item, or the project it is in on the server.
+    private func maySendProject(_ rec: ItemRecord?) -> Bool {
+        guard let rec else { return false }
+        if rec.permission == .owner { return true }
+        guard let pid = rec.projectID else { return false }
+        return projectsByID[pid]?.permission == .owner || ProjectStore.shared.project(id: pid)?.isOwner == true
     }
 
     func canManageShares(item uid: String) -> Bool {
@@ -352,7 +362,7 @@ final class TeamSyncStore: ObservableObject {
 
             let syncedItem: TeamItem
             if let ver = existing?.cloudVersion {
-                let patchProjectID = existing?.permission == .owner ? (projectID ?? "inbox") : nil
+                let patchProjectID = maySendProject(existing) ? (projectID ?? "inbox") : nil
                 do {
                     syncedItem = try await TeamAPI.updateItem(
                         itemID: uid,
@@ -432,7 +442,8 @@ final class TeamSyncStore: ObservableObject {
                 itemCode: syncedItem.itemCode,
                 remoteAttachments: syncedItem.attachments ?? [],
                 updatedAt: syncedItem.updatedAt ?? "",
-                dirty: stillPending
+                dirty: stillPending,
+                projectID: syncedItem.projectID
             )
             saveLedger()
             notifyChanged()
@@ -770,7 +781,8 @@ final class TeamSyncStore: ObservableObject {
                 itemCode: it.itemCode,
                 remoteAttachments: it.attachments ?? [],
                 updatedAt: it.updatedAt ?? "",
-                dirty: false
+                dirty: false,
+                projectID: it.projectID
             )
         }
 
