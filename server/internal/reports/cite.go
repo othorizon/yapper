@@ -268,15 +268,17 @@ func saveReferences(ctx context.Context, tx pgx.Tx, projectID, dateStr string, c
 // generateAndCascade generates p's report for dateStr and, when its content
 // changed, regenerates the later reports citing it (regenerateAndCascade).
 func (s *Service) generateAndCascade(ctx context.Context, p reportProject, dateStr string, final, force bool, now time.Time) error {
-	changed, err := s.generate(ctx, p, dateStr, final, force)
-	if err != nil || !changed {
-		return err
+	changed, genErr := s.generate(ctx, p, dateStr, final, force)
+	if !changed {
+		return genErr
 	}
+	// A report saved with new content cascades even if writing it to memory
+	// failed: a retry would find its content unchanged and stop there.
 	down, err := s.citingDates(ctx, p.ID, dateStr)
 	if err != nil {
-		return err
+		return errors.Join(genErr, err)
 	}
-	return s.regenerateAndCascade(ctx, p, down, now)
+	return errors.Join(genErr, s.regenerateAndCascade(ctx, p, down, now))
 }
 
 // regenerateAndCascade regenerates p's reports for dates (even when their own
@@ -306,7 +308,6 @@ func (s *Service) regenerateAndCascade(ctx context.Context, p reportProject, dat
 		changed, err := s.generate(ctx, p, d, s.closedAt(d, now), true)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("regenerate %s: %w", d, err))
-			continue
 		}
 		if !changed {
 			continue
