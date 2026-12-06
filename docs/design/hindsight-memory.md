@@ -177,11 +177,15 @@ flowchart LR
    - `requires_overview_rebuild = true` 时，在 `mental_model_states` 标记 `needs_full_rebuild = true` 并合并 `dirty_dates`，**不立即刷新全景**；
    - 重算受影响日期的项目日报（含已定稿日期：仍有内容就保持 `finalized` 并重新写入 `daily_report:{date}`；没有内容就删除该文档与日报行）；
    - 按 `daily_report_references` 级联重算引用了这些日期的下游日报（§6.1）。
-3. **删除项目（软删除）**：`projects.deleted_at` 不触发外键级联，服务端显式处理：
-   1. 项目内未删除的听写回到未归类：`project_id = NULL`、`project_memory_status = 'unassigned'`、清空 `project_summary` / `project_doc_id`；个人记录、原文、录音与个人记忆不动；
-   2. 项目内未删除的事项回到未归类（`version + 1`），保留附件与 `item_shares`；有定向分享的事项重新同步到 `shared_items`；
-   3. 软删除项目笔记；删除该项目的 `daily_reports`、`daily_report_references`、`project_report_events`、`mental_model_states`、`project_shares`；关闭两个开关；
-   4. 事务提交后清空 `overview` 并删除 `project_{pid}` 库（不支持删库时逐文档删除）。
+3. **删除项目（软删除，仅 owner）**：`projects.deleted_at` 不触发外键级联，服务端显式处理。成员侧的 `DELETE /api/v1/projects/{id}` 只认 owner（受邀写者、公开项目的写者和管理员都是 403，已删除的项目 404）；管理后台不提供删除项目。
+   1. 项目内未删除的听写回到未归类：`project_id = NULL`、`project_memory_status = 'unassigned'`、清空 `project_summary` / `project_doc_id`，并更新 `updated_at`，让客户端的增量同步拿到新归属；个人记录、原文、录音与个人记忆不动。已删除的听写（墓碑）保持原样；
+   2. 项目内未删除的事项回到未归类（`version + 1`），保留附件与 `item_shares`；
+   3. 软删除项目笔记；删除该项目的 `daily_reports`、`daily_report_references`、`project_report_events`、`mental_model_states`、`project_shares` 与 `vocab_term_sources`（团队热词按来源重算，见 §5）；关闭两个开关；
+   以上在同一个事务里完成（先 `SELECT … FOR UPDATE` 锁住项目行，重复删除返回 404）。
+   4. 事务提交后：移出的事项逐条走事项同步（§3.2 第 4 条）：个人库里的标签改成 `project:unassigned`，有定向分享的进入 `shared_items`，受邀人仍能检索到；再把项目入队清理：清空 `overview`（`POST …/mental-models/overview/clear`），再 `DELETE /v1/default/banks/project_{pid}`（不存在的库也算成功）。Sidecar 不支持删库时（405、501，或不是"库不存在"的 404），改为 `GET /v1/default/banks/project_{pid}/documents` 分页列出文档并逐个删除。
+   5. 清理完成后写 `projects.memory_purged_at`。删除时 Hindsight 连不上，或清理失败，删除请求照常成功，由每一轮定时任务（`scheduler.Tick` 最后一步，`memory.PurgeDeletedProjects`）重试 `deleted_at IS NOT NULL AND memory_purged_at IS NULL` 的项目。从未配置 Hindsight 时不清理，也不写这个时间。
+   6. 已知限制：删除时 Hindsight 连不上，事项同步与其他事项改动一样不会重试，`shared_items` 要等事项下次变更才补上（检索在 Hindsight 降级时走 PostgreSQL，不受影响）。
+   7. 客户端：两端删除后立即同步项目列表，`projects.py sync-cloud` 清掉已不存在的当前项目，按「未归类」处理并在浮窗提示（§4.2 失效处理）；其他成员在下次同步时同样处理。Web 门户里选中的项目不在列表里时，事项页回到「未归类」，日报页回到全部项目。
 4. **删除的撤销窗口**：沿用现有"客户端先隐藏 + 撤销窗口（退出 App 视为放弃撤销）→ 到期发云端幂等 `DELETE` / `batch-delete`"；`retention_days` 本地清理只清本机磁盘。
 
 ---
@@ -398,7 +402,8 @@ CREATE TABLE IF NOT EXISTS projects (
     overview_enabled     BOOLEAN NOT NULL DEFAULT false,
     created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
-    deleted_at           TIMESTAMPTZ
+    deleted_at           TIMESTAMPTZ,
+    memory_purged_at     TIMESTAMPTZ  -- 删除后项目记忆库已清理（§3.3 删除项目）
 );
 
 -- 0003: 删除 user_memory_prefs 表
@@ -548,7 +553,7 @@ CREATE TABLE IF NOT EXISTS mental_model_states (
 #6 已删除 `user_memory_prefs`、团队记忆库 `team_workspace`、`X-*-Team-Eligible` / `X-*-Team-Exclude-Reason` 请求头和各端的团队动态开关、App 黑名单与「纳入团队动态 / 设为仅自己可见」。在后续票合入前，以下是有意保留的过渡状态，不是终态：
 
 - 听写已按当前项目归类（#8），可以在两端的听写历史里移动（#10，§3.3），按 App 切换当前项目的规则也已由 #16 补上（§4）。
-- 事项已按 §3.2 第 4 条进入项目库与 `shared_items`（#9），`recall_memory` 已是 `mine` | `project` | `all`。删除项目时把事项重同步到 `shared_items`、清掉项目库由 #15 补上；在那之前，被删项目里事项的 `item_*` 文档留在已不可检索的项目库里（检索只查可访问的项目）。
+- 事项已按 §3.2 第 4 条进入项目库与 `shared_items`（#9），`recall_memory` 已是 `mine` | `project` | `all`。删除项目时把事项重同步到 `shared_items`、清掉项目库已由 #15 补上（§3.3 删除项目）。
 - 团队日报与 `get_team_daily_report` 已由 #11 删除，换成项目日报（§6.1）；下一轮按内容时间更新今日日报、定稿昨日日报。
 - 删除听写时保留 `project_id` 与 `project_memory_status`，`project_summary` / `project_doc_id` 清空，并记一条 `delete` 事件；项目库里的文档在下一轮由事件消费者撤回（#10），个人库里的文档仍在删除时立即撤回。
 - 事件消费者（#10）更新记忆库、重算受影响日期的日报并按引用级联下游（#12，§6.1），同时在同一事务里为全景写上 `needs_full_rebuild` 与 `dirty_dates`；全景每日刷新、手动刷新、Web 卡片与 MCP `get_project_overview` 已由 #14 接上（§6.2）。

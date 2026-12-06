@@ -120,6 +120,10 @@ type ProjectChangeHook func(projectID string)
 // its mental model can be created in the project's memory bank.
 type OverviewEnabledHook func(ctx context.Context, projectID, projectName string)
 
+// ProjectDeletedHook is called after a project's deletion commits, to purge its
+// memory bank.
+type ProjectDeletedHook func(projectID string)
+
 // Service manages cloud projects, items, and two-level ACL sharing.
 type Service struct {
 	pool              *pgxpool.Pool
@@ -130,12 +134,18 @@ type Service struct {
 	onItemChange      ItemChangeHook
 	onProjectChange   ProjectChangeHook
 	onOverviewEnabled OverviewEnabledHook
+	onProjectDeleted  ProjectDeletedHook
 	events            *projectevents.Recorder
 }
 
 // SetOverviewEnabledHook registers the hook called when overview_enabled turns on.
 func (s *Service) SetOverviewEnabledHook(fn OverviewEnabledHook) {
 	s.onOverviewEnabled = fn
+}
+
+// SetProjectDeletedHook registers the hook called after a project is deleted.
+func (s *Service) SetProjectDeletedHook(fn ProjectDeletedHook) {
+	s.onProjectDeleted = fn
 }
 
 // SetEventRecorder registers the recorder for item change, move and delete events.
@@ -371,7 +381,19 @@ func countProjectContent(ctx context.Context, q pgx.Tx, projectID string) (int, 
 	return n, err
 }
 
-// DeleteProject soft-deletes a project (owner only), moving its items to Unassigned (project_id = NULL) and ending project shares.
+// DeleteProject soft-deletes a project (owner only). In one transaction:
+//   - its dictations go back to their speakers' Unassigned, with the project memory
+//     fields reset; text, audio and personal memory stay;
+//   - its items go back to their owners' Unassigned (version + 1), keeping
+//     attachments and direct shares;
+//   - its notes are soft-deleted; its daily reports, report citations, events,
+//     overview state, invitations and team vocabulary sources are deleted (soft
+//     deletion doesn't fire the ON DELETE CASCADEs);
+//   - both switches are turned off and the project is marked deleted.
+//
+// After commit, the moved items are re-synced (directly shared ones land in
+// shared_items) and the project's memory bank is purged (overview cleared, bank
+// deleted); a purge that fails is retried by the scheduler.
 func (s *Service) DeleteProject(ctx context.Context, userID uuid.UUID, projectID string) error {
 	acc, err := s.ResolveProjectAccess(ctx, userID, projectID)
 	if err != nil {
@@ -386,16 +408,71 @@ func (s *Service) DeleteProject(ctx context.Context, userID uuid.UUID, projectID
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if _, err := tx.Exec(ctx, `UPDATE items SET project_id = NULL, version = version + 1, updated_at = now() WHERE project_id = $1 AND deleted_at IS NULL`, projectID); err != nil {
+	// Lock the row so two deletes (or a delete and an edit) don't interleave.
+	var live bool
+	if err := tx.QueryRow(ctx, `SELECT deleted_at IS NULL FROM projects WHERE id = $1 FOR UPDATE`, projectID).Scan(&live); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
 		return err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM project_shares WHERE project_id = $1`, projectID); err != nil {
+	if !live {
+		return ErrNotFound
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE voice_assets
+		SET project_id = NULL, project_memory_status = 'unassigned', project_summary = '', project_doc_id = '', updated_at = now()
+		WHERE project_id = $1 AND deleted_at IS NULL
+	`, projectID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE projects SET visibility = 'private', deleted_at = now(), updated_at = now() WHERE id = $1`, projectID); err != nil {
+	rows, err := tx.Query(ctx, `
+		UPDATE items SET project_id = NULL, version = version + 1, updated_at = now()
+		WHERE project_id = $1 AND deleted_at IS NULL
+		RETURNING id
+	`, projectID)
+	if err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	var movedItems []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		movedItems = append(movedItems, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`UPDATE memory_notes SET deleted_at = now(), updated_at = now() WHERE project_id = $1 AND deleted_at IS NULL`,
+		`DELETE FROM daily_report_references WHERE project_id = $1`,
+		`DELETE FROM daily_reports WHERE project_id = $1`,
+		`DELETE FROM project_report_events WHERE project_id = $1`,
+		`DELETE FROM mental_model_states WHERE project_id = $1`,
+		`DELETE FROM project_shares WHERE project_id = $1`,
+		`DELETE FROM vocab_term_sources WHERE project_id = $1`,
+		`UPDATE projects SET daily_report_enabled = false, overview_enabled = false, deleted_at = now(), updated_at = now() WHERE id = $1`,
+	} {
+		if _, err := tx.Exec(ctx, q, projectID); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+
+	for _, id := range movedItems {
+		s.notifyItem(id, false)
+	}
+	if s.onProjectDeleted != nil {
+		s.onProjectDeleted(projectID)
+	}
+	return nil
 }
 
 // UpsertProjectShare invites a member to a project as a viewer (read) or editor (write), owner only.

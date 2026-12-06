@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -18,6 +19,10 @@ var ErrMentalModelNotFound = errors.New("hindsight mental model not found")
 
 // ErrUnavailable wraps transport and server errors talking to the Hindsight Sidecar.
 var ErrUnavailable = errors.New("hindsight unavailable")
+
+// ErrBankDeleteUnsupported means the Sidecar has no bank deletion endpoint; the
+// caller deletes the bank's documents one by one instead.
+var ErrBankDeleteUnsupported = errors.New("hindsight bank deletion unsupported")
 
 // DocumentItem represents one document retained into a Hindsight memory bank.
 type DocumentItem struct {
@@ -110,6 +115,8 @@ type Client interface {
 	GetMentalModel(ctx context.Context, bankID, modelID string) (*MentalModel, error)
 	RefreshMentalModel(ctx context.Context, bankID, modelID, mode string) (*MentalModel, error)
 	ClearMentalModel(ctx context.Context, bankID, modelID string) error
+	DeleteBank(ctx context.Context, bankID string) error
+	ListDocumentIDs(ctx context.Context, bankID string, limit, offset int) (ids []string, total int, err error)
 }
 
 // HTTPClient talks to a Hindsight Sidecar container over internal HTTP.
@@ -543,4 +550,77 @@ func (c *HTTPClient) ClearMentalModel(ctx context.Context, bankID, modelID strin
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
 	return fmt.Errorf("%w: hindsight clear mental model HTTP %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(body)))
+}
+
+// DeleteBank deletes bankID with its documents, facts and mental models. A bank
+// that doesn't exist counts as deleted; a Sidecar without the endpoint (405, 501,
+// or a 404 that isn't about the bank) gives ErrBankDeleteUnsupported.
+func (c *HTTPClient) DeleteBank(ctx context.Context, bankID string) error {
+	if !c.Enabled() || strings.TrimSpace(bankID) == "" {
+		return nil
+	}
+	endpoint := fmt.Sprintf("%s/v1/default/banks/%s", c.baseURL, url.PathEscape(bankID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
+	switch {
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		return nil
+	case isMissingBank(resp.StatusCode, body, bankID):
+		return nil
+	case resp.StatusCode == http.StatusNotFound, resp.StatusCode == http.StatusMethodNotAllowed, resp.StatusCode == http.StatusNotImplemented:
+		return fmt.Errorf("%w: HTTP %d: %s", ErrBankDeleteUnsupported, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return fmt.Errorf("%w: hindsight delete bank HTTP %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(body)))
+}
+
+// ListDocumentIDs returns one page of bankID's document ids and the bank's total
+// document count. A bank that doesn't exist has none.
+func (c *HTTPClient) ListDocumentIDs(ctx context.Context, bankID string, limit, offset int) ([]string, int, error) {
+	if !c.Enabled() {
+		return nil, 0, nil
+	}
+	q := url.Values{}
+	q.Set("limit", strconv.Itoa(limit))
+	q.Set("offset", strconv.Itoa(offset))
+	endpoint := fmt.Sprintf("%s/v1/default/banks/%s/documents?%s", c.baseURL, url.PathEscape(bankID), q.Encode())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if isMissingBank(resp.StatusCode, body, bankID) {
+		return nil, 0, nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, 0, fmt.Errorf("%w: hindsight list documents HTTP %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var out struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+		Total int `json:"total"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, 0, fmt.Errorf("%w: decode documents: %v", ErrUnavailable, err)
+	}
+	ids := make([]string, 0, len(out.Items))
+	for _, it := range out.Items {
+		if it.ID != "" {
+			ids = append(ids, it.ID)
+		}
+	}
+	return ids, out.Total, nil
 }

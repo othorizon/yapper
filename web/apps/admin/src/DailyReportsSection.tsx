@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { liveSelection } from './projectSelection';
 import {
   api,
   type DailyReportData,
@@ -217,6 +218,12 @@ export function DailyReportsSection({ projects, members }: { projects: ProjectRo
   const shownOverviews = overviewEnabled.filter((p) => !projectId || p.id === projectId);
 
   async function loadAll() {
+    // The filtered project was deleted or turned both switches off: show all projects.
+    const live = liveSelection(projectId, selectableProjects, '');
+    if (live !== projectId) {
+      setProjectId(live);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
