@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DictationEntry } from './api';
 import { appName, byDay, CANCELLED_REASON, changes, exception, failedNotCancelled, marked, matches, onHome, preview, stats, units, wouldPrune } from './dictation';
+import { deriveOriginalChunks } from './components/ReRecognizeModal';
 import EN from './locales/en.json';
 import ZH from './locales/zh-Hans.json';
 import { checkCatalogs } from '@blurt/i18n';
@@ -93,5 +94,15 @@ describe('wouldPrune', () => {
     // Don't keep: a take waiting for Retry still gets a day
     const retry = e({ id: 'r', t: ago(0.5), text: '', reason: 'asr_failed:timeout', audio_path: '/x.wav' });
     expect(wouldPrune([retry], 0, now)).toBe(0);
+  });
+});
+
+describe('deriveOriginalChunks', () => {
+  it('prefers asr_chunks, falls back to pieces array length, else null', () => {
+    expect(deriveOriginalChunks(e({ asr_chunks: 3 }))).toBe(3);
+    expect(deriveOriginalChunks(e({ asr_chunks: 1 }))).toBe(1);
+    expect(deriveOriginalChunks(e({ asr_chunks: 0, pieces: ['a', 'b'] }))).toBe(2);
+    expect(deriveOriginalChunks(e({ pieces: ['a', 'b', 'c'] }))).toBe(3);
+    expect(deriveOriginalChunks(e({}))).toBeNull();
   });
 });

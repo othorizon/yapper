@@ -501,7 +501,7 @@
 "main.dictation.heard" = "原文";
 "main.dictation.same" = "未改动";
 "main.dictation.copied" = "已复制";
-"main.dictation.corrected" = "改正后";
+"main.dictation.corrected" = "已改正";
 "main.dictation.correct" = "改正";
 "main.dictation.correct.tip" = "改正识别错误";
 "main.dictation.correct.hint" = "⌘↩ 保存 · Esc 取消";
@@ -819,3 +819,27 @@
 "main.dictation.audio.stop" = "停止";
 "main.dictation.audio.loading" = "正在加载录音…";
 "main.dictation.retry_delete" = "重试";
+
+/* 重新识别听写 */
+"main.dictation.re_recognize" = "重新识别";
+"main.dictation.re_recognize.downloading" = "正在获取录音…";
+"main.dictation.re_recognize.running" = "正在重新识别…";
+"main.dictation.re_recognize.current" = "当前内容";
+"main.dictation.re_recognize.new" = "新结果";
+"main.dictation.re_recognize.same" = "新结果与当前内容相同。";
+"main.dictation.re_recognize.keep" = "不替换";
+"main.dictation.re_recognize.replace" = "替换";
+"main.dictation.re_recognize.done" = "完成";
+"main.dictation.re_recognize.close" = "关闭";
+"main.dictation.re_recognize.retry" = "重试";
+"main.dictation.re_recognize.details" = "识别详情";
+"main.dictation.re_recognize.details.original" = "之前";
+"main.dictation.re_recognize.details.new" = "本次";
+"main.dictation.re_recognize.details.raw" = "润色前原文";
+"main.dictation.re_recognize.details.mode" = "识别方式";
+"main.dictation.re_recognize.mode.whole" = "整段";
+"main.dictation.re_recognize.mode.parts" = "分 %d 段";
+"main.dictation.re_recognize.mode.unknown" = "—";
+"main.dictation.re_recognize.error.missing_audio" = "录音已不存在。";
+"main.dictation.re_recognize.error.no_speech" = "未检测到语音。";
+"main.dictation.re_recognize.error.generic" = "无法重新识别。请重试。";

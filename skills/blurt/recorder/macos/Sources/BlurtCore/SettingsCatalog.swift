@@ -365,6 +365,7 @@ public enum SettingsCatalog {
             row("dictation.only_my_voice", "dictation.main", D("dictation.only_my_voice"), detail: D("dictation.only_my_voice.detail")),
             row("dictation.sounds", "dictation.main", D("dictation.sounds")),
             row("dictation.stop_sound", "dictation.main", D("dictation.stop_sound")),
+            row("dictation.default_project", "dictation.projects", D("dictation.projects.default"), detail: D("dictation.projects.default.detail")),
             row("dictation.remember_last_project", "dictation.projects", D("dictation.projects.remember_last"), detail: D("dictation.projects.remember_last.detail")),
             row("dictation.app_projects", "dictation.projects", D("dictation.projects.by_app"), detail: D("dictation.projects.by_app.detail")),
             row("dictation.default_style", "dictation.text", D("dictation.style.default")),

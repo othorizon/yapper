@@ -2,6 +2,32 @@
   "_doc": "How the current project follows the app in front (docs/design/hindsight-memory.md §4.2). Both apps read this file: the macOS app in BlurtCoreTests (CurrentProjectRulesTests) and the Windows/Linux app in its Rust tests (project_rules.rs). Each case starts from `start` and plays `steps` in order; after each step `current` (null = Unassigned) and `notice` (the overlay says the project couldn't be used; false when left out) must match, and `last`, when given, is the whole saved app → last-project table. Steps: front (another app came to the front), launch (the app in front when Yapper starts: noted, no rule runs), pick (a manual switch: a project id or \"unassigned\"), delete (the project is gone from this computer's list), read_only (this member can no longer write to it), remember_last (the setting turned on or off), bind (Settings: {app: project id | \"unassigned\" | null to remove}). `projects`: the projects on this computer and this member's permission in each (owner, write, read). App names are opaque: each app uses its own key (a bundle id on the Mac, the executable's lower-case stem on Windows and Linux).",
   "cases": [
     {
+      "name": "an app binding, then an enabled last choice, then the default project",
+      "start": {"current": "B", "default_project": "C", "remember_last": true, "bindings": {"cursor": "A", "chat": "unassigned"}, "last": {"cursor": "B", "notes": "B", "mail": "unassigned"}, "projects": {"A": "write", "B": "write", "C": "write"}},
+      "steps": [
+        {"launch": "terminal", "current": "B"},
+        {"front": "cursor", "current": "A"},
+        {"front": "mail", "current": null},
+        {"front": "terminal", "current": "C", "last": {"cursor": "B", "notes": "B", "mail": "unassigned"}},
+        {"pick": "A", "current": "A"},
+        {"front": "notes", "current": "B"},
+        {"front": "terminal", "current": "A"},
+        {"remember_last": false, "current": "A"},
+        {"front": "notes", "current": "C"},
+        {"front": "chat", "current": null}
+      ]
+    },
+    {
+      "name": "Unassigned as the default clears the previous app's project",
+      "start": {"current": "A", "default_project": "unassigned", "projects": {"A": "write"}},
+      "steps": [{"front": "notes", "current": null, "last": {}}]
+    },
+    {
+      "name": "an unavailable default resolves to Unassigned with a notice",
+      "start": {"current": "A", "default_project": "B", "projects": {"A": "write", "B": "read"}},
+      "steps": [{"front": "notes", "current": null, "notice": true}]
+    },
+    {
       "name": "the ticket's walk: Cursor picks A, an app with no rule keeps it, WeChat set to Unassigned, back to Cursor",
       "start": {"current": null, "remember_last": true, "bindings": {"wechat": "unassigned"}, "last": {}, "projects": {"A": "write", "B": "owner"}},
       "steps": [

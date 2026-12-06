@@ -627,6 +627,7 @@ extension Dictation {
                 entry.reason = nil
             }
             entry.style = styleRecord
+            entry.asrChunks = r.asrChunks
             entry.fellBackParts = r.fellBackParts
             entry.translate = r.translation
             entry.asrTags = r.tags.compactMap(DictationLanguageTag.init(json:))
@@ -947,4 +948,230 @@ extension Dictation {
         }
         observers.append(o)
     }
+
+    // MARK: re-recognize (preview & apply)
+
+    /// Re-recognizes an existing dictation's recording in preview mode (`stage = "preview"` on both ASR and polish /
+    /// structure so Team Server skips archival). Never writes to `DictationHistory`, never touches the clipboard,
+    /// never pastes, and never calls `finalizeVoiceAsset`. Returns a cancellation closure.
+    func previewReRecognize(
+        entry: DictationEntry,
+        wavURL: URL,
+        completion: @escaping (Result<DictationReRecognizePreview, Error>) -> Void
+    ) -> (() -> Void) {
+        guard FileManager.default.fileExists(atPath: wavURL.path) else {
+            DispatchQueue.main.async { completion(.failure(DictationReRecognizeError.missingAudio)) }
+            return {}
+        }
+        var opt = DictationStream.Options()
+        opt.language = Config.shared["asr.language"] as? String ?? "auto"
+        opt.streaming = false
+        opt.rehear = false
+        opt.polishTimeout = Dictation.polishTimeout
+        opt.structureTimeout = Dictation.structureTimeout
+        opt.loadBudget = Dictation.loadBudget
+        opt.vocab = DictationVocabulary.shared.payload()
+        opt.appName = entry.app
+        opt.appBundle = entry.bundle
+        opt.projectID = entry.projectID
+        opt.stage = "preview"
+        opt.cloud = DictationCloud.payload(
+            takeID: entry.id,
+            sourceType: "dictation",
+            stage: "preview",
+            appName: entry.app,
+            appBundle: entry.bundle,
+            projectID: entry.projectID
+        )
+        let wasStructured = entry.style?.style == DictationStyle.structured.rawValue || entry.style?.rendered == true
+        let wasVerbatim = !wasStructured && (
+            entry.style?.style == DictationStyle.verbatim.rawValue
+                || (entry.polished == nil && !entry.fellBack && entry.reason != "short")
+        )
+        let canPolish = Dictation.polishOn && (opt.cloud != nil || polishModel != nil)
+        opt.polish = !wasVerbatim && canPolish
+        opt.variant = DictationAppCategory.polishVariant(bundle: entry.bundle)
+        if opt.polish { warmPolish() }
+        let runStructure = wasStructured && opt.polish
+
+        let stream = DictationStream(id: entry.id, dir: DictationHistory.shared.audioDir, wholeWav: wavURL, options: opt)
+        if let ctx = DictationContext.fromHistory(
+            context: entry.context,
+            app: AppNames.display(name: entry.app, bundle: entry.bundle) ?? entry.app
+        ) {
+            stream.setContext(ctx)
+        }
+
+        let cancelLock = NSLock()
+        var cancelled = false
+        let cancel: () -> Void = {
+            cancelLock.lock()
+            cancelled = true
+            cancelLock.unlock()
+            stream.cancel()
+        }
+
+        emit(["event": "dictation_re_recognize", "action": "preview_start", "id": entry.id,
+              "polish": opt.polish, "structure": runStructure])
+
+        stream.previewWhole(structure: runStructure) { r in
+            cancelLock.lock()
+            let isCancelled = cancelled
+            cancelLock.unlock()
+            guard !isCancelled else { return }
+
+            if let err = r.asrError {
+                emit(["event": "dictation_re_recognize", "action": "preview_failed", "id": entry.id, "code": err.code])
+                completion(.failure(DictationReRecognizeError.failed(err.code)))
+                return
+            }
+            if r.empty {
+                emit(["event": "dictation_re_recognize", "action": "preview_empty", "id": entry.id])
+                completion(.failure(DictationReRecognizeError.noSpeech))
+                return
+            }
+
+            let category = entry.style.flatMap { DictationAppCategory(rawValue: $0.category) }
+                ?? DictationAppCategory.of(bundle: entry.bundle)
+            let style: DictationStyle = wasStructured ? .structured : (wasVerbatim ? .verbatim : .light)
+            var text = r.text
+            var polished = r.polished
+            var polishModel = r.model
+            var fellBack = r.fellBack
+            var reason = r.reason
+            var isList = false
+            if runStructure, let s = r.structured, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let picked = style.pick(light: r.text, structured: s)
+                text = picked.text
+                isList = picked.list
+                if let sm = r.structureModel {
+                    polished = s
+                    polishModel = sm
+                    fellBack = false
+                    reason = nil
+                }
+            }
+            text = DictationStyleVariant.apply(text, category: category, structured: isList).text
+            var terms = r.terms
+            if r.biased {
+                for t in DictationVocabulary.shared.active().map(\.term) where text.contains(t) && !terms.contains(t) {
+                    terms.append(t)
+                }
+            }
+
+            let preview = DictationReRecognizePreview(
+                raw: r.raw,
+                asrText: r.asrText,
+                polished: polished,
+                text: text,
+                asrModel: r.asrModel,
+                polishModel: polishModel,
+                fellBack: fellBack,
+                reason: reason,
+                asrChunks: r.asrChunks,
+                timing: r.timing.filter { DictationEntry.timingKeys.contains($0.key) },
+                terms: terms,
+                repaired: r.repaired,
+                structured: r.structured,
+                structureModel: r.structureModel
+            )
+            emit(["event": "dictation_re_recognize", "action": "preview_done", "id": entry.id,
+                  "asr_model": preview.asrModel ?? NSNull(), "polish_model": preview.polishModel ?? NSNull(),
+                  "asr_chunks": preview.asrChunks ?? NSNull()])
+            completion(.success(preview))
+        }
+        return cancel
+    }
+
+    /// Commits a previewed re-recognition result to local `DictationHistory` (and Team Cloud when signed in).
+    func applyReRecognize(entry: DictationEntry, preview: DictationReRecognizePreview) {
+        let rawText = preview.asrText.isEmpty ? preview.raw : preview.asrText
+        var updated = entry
+        updated.raw = rawText
+        updated.polished = preview.polished
+        updated.text = preview.text
+        updated.asrModel = preview.asrModel
+        updated.model = preview.polishModel
+        updated.fellBack = preview.fellBack
+        updated.reason = preview.reason
+        updated.fellBackParts = nil
+        updated.typedFirst = nil
+        updated.timing = preview.timing.isEmpty ? nil : preview.timing.filter { DictationEntry.timingKeys.contains($0.key) }
+        updated.asrChunks = preview.asrChunks
+        updated.termsApplied = preview.terms
+        updated.repaired = preview.repaired.isEmpty ? nil : preview.repaired
+        updated.corrected = nil
+        updated.pieces = nil
+        updated.windows = nil
+
+        let existsLocally = !entry.fromCloud || DictationHistory.shared.load().contains(where: { $0.id == entry.id })
+        if existsLocally {
+            DictationHistory.shared.replace(updated)
+        }
+
+        let teamSignedIn = TeamAuthStore.currentCredentials() != nil
+        if teamSignedIn {
+            let takeID = entry.id
+            let polishedText = preview.text
+            let asrModel = preview.asrModel
+            let polishModel = preview.polishModel
+            let updateCloudCache = {
+                MainActor.assumeIsolated {
+                    TeamMemoryStore.shared.applyReRecognized(
+                        takeID: takeID,
+                        rawText: rawText,
+                        polishedText: polishedText,
+                        asrModel: asrModel,
+                        polishModel: polishModel
+                    )
+                }
+            }
+            if Thread.isMainThread {
+                updateCloudCache()
+            } else {
+                DispatchQueue.main.async { updateCloudCache() }
+            }
+            var payload: [String: Any] = [
+                "take_id": takeID,
+                "source_type": "dictation",
+                "raw_text": rawText,
+                "polished_text": polishedText,
+                "clear_corrected": true,
+            ]
+            if let m = asrModel, !m.isEmpty { payload["asr_model"] = m }
+            if let m = polishModel, !m.isEmpty { payload["polish_model"] = m }
+            let finalizePayload = payload
+            Task.detached(priority: .utility) {
+                _ = try? await TeamAPI.finalizeVoiceAsset(payload: finalizePayload)
+            }
+        }
+        DictationHistoryWindow.shared.reloadIfOpen()
+        emit(["event": "dictation_re_recognize", "action": "apply", "id": entry.id,
+              "asr_model": preview.asrModel ?? NSNull(), "polish_model": preview.polishModel ?? NSNull(),
+              "asr_chunks": preview.asrChunks ?? NSNull()])
+    }
+}
+
+/// Preview result produced by `Dictation.shared.previewReRecognize` before the user confirms replacement.
+struct DictationReRecognizePreview {
+    var raw: String
+    var asrText: String
+    var polished: String?
+    var text: String
+    var asrModel: String?
+    var polishModel: String?
+    var fellBack: Bool
+    var reason: String?
+    var asrChunks: Int?
+    var timing: [String: Int]
+    var terms: [String]
+    var repaired: [String]
+    var structured: String?
+    var structureModel: String?
+}
+
+enum DictationReRecognizeError: Error, Equatable {
+    case missingAudio
+    case noSpeech
+    case failed(String)
 }

@@ -824,6 +824,9 @@
 
 /* Current project rules */
 "dictation.projects.section" = "Projects";
+"dictation.projects.default" = "Default Project";
+"dictation.projects.default.detail" = "Use when neither app setting selects a project.";
+"dictation.projects.keep_current" = "Keep Current Project";
 "dictation.projects.remember_last" = "Use Each App’s Last Project";
 "dictation.projects.remember_last.detail" = "When you switch to an app, use the project you last chose in it.";
 "dictation.projects.by_app" = "Default Project by App";

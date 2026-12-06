@@ -57,6 +57,7 @@ final class CurrentProjectRulesTests: XCTestCase {
             let name = c["name"] as? String ?? ""
             let st = c["start"] as? [String: Any] ?? [:]
             var sim = Sim(rules: CurrentProjectRules(dictation: ["remember_last_project_per_app": st["remember_last"] as Any,
+                                                                 "default_project": st["default_project"] as Any,
                                                                  "app_project_bindings": st["bindings"] as Any,
                                                                  "app_last_projects": st["last"] as Any]),
                           current: st["current"] as? String, front: nil,

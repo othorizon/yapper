@@ -24,6 +24,7 @@ import { FeedbackSheet, MANUAL_FEEDBACK_AVAILABLE } from './FeedbackSheet';
 import { EmptyState } from './EmptyState';
 import { Menu, MenuItem } from './DictMenu';
 import { DictationWords } from './DictationWords';
+import { ReRecognizeModal } from './ReRecognizeModal';
 
 type Mode = 'polished' | 'raw' | 'compare';
 type Undo = { msg: string; run: () => Promise<void> };
@@ -194,6 +195,7 @@ export function DictationView({ project, projects = [], onShowItem, onSettings, 
   const [confirmClear, setConfirmClear] = useState(false);
   // a shorter period (or Don't keep) that would delete saved dictations asks first (the Mac's chooseRetention)
   const [askKeep, setAskKeep] = useState<{ days: number; n: number } | null>(null);
+  const [reRecEntry, setReRecEntry] = useState<DictationEntry | null>(null);
   const [error, setError] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -568,7 +570,10 @@ export function DictationView({ project, projects = [], onShowItem, onSettings, 
         {D.differs(e) && <MenuItem label={t('dictation_page.copy_raw')} onClick={() => copy(e.raw, 'detail-raw')} />}
         <div className="dict-sep" />
         {!failed && <MenuItem label={t('dictation_page.correct')} keys="E" onClick={() => { setSel(new Set([e.id])); beginEdit(e); }} />}
-        {data?.can_retry && e.audio_path && <MenuItem label={t('dictation_page.retry')} disabled={retrying.has(e.id)} onClick={() => retry(e)} />}
+        {failed && data?.can_retry && e.audio_path && <MenuItem label={t('dictation_page.retry')} disabled={retrying.has(e.id)} onClick={() => retry(e)} />}
+        {!failed && (e.audio_path || e.cloud_has_audio) && (
+          <MenuItem label={t('dictation_page.rerecognize')} onClick={() => setReRecEntry(e)} />
+        )}
         {withItem &&
           (e.item && e.item_uid ? (
             <MenuItem label={t('dictation_page.show_item', { id: e.item })} onClick={() => onShowItem(e.item_uid!)} />
@@ -976,9 +981,14 @@ export function DictationView({ project, projects = [], onShowItem, onSettings, 
             {!failed && (
               <>
                 {(e.audio_path || e.cloud_has_audio) && (
-                  <button className="icon-btn dict-ghost" title={t('dictation_page.play_audio')} aria-label={t('dictation_page.play_audio')} onClick={() => void playAudio(e)}>
-                    <Icon name="play" size={15} />
-                  </button>
+                  <>
+                    <button className="icon-btn dict-ghost" title={t('dictation_page.play_audio')} aria-label={t('dictation_page.play_audio')} onClick={() => void playAudio(e)}>
+                      <Icon name="play" size={15} />
+                    </button>
+                    <button className="icon-btn dict-ghost" title={t('dictation_page.rerecognize')} aria-label={t('dictation_page.rerecognize')} data-testid="dictation-rerecognize-btn" onClick={() => setReRecEntry(e)}>
+                      <Icon name="refresh" size={15} />
+                    </button>
+                  </>
                 )}
                 <button className="icon-btn dict-ghost" title={t('dictation_page.correct.tip')} aria-label={t('dictation_page.correct')} onClick={() => beginEdit(e)}>
                   <Icon name="pencil" size={15} />
@@ -1078,6 +1088,14 @@ export function DictationView({ project, projects = [], onShowItem, onSettings, 
             </div>
           </div>
         </div>
+      )}
+      {reRecEntry && (
+        <ReRecognizeModal
+          entry={reRecEntry}
+          modelName={modelName}
+          onApplied={reload}
+          onClose={() => setReRecEntry(null)}
+        />
       )}
     </div>
   );

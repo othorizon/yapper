@@ -2,7 +2,7 @@
 // CurrentProjectRules; docs/design/hindsight-memory.md §4.2). The Windows/Linux app's project_rules.rs does the same.
 //
 // When another ordinary app comes to the front (not Yapper itself, and not a background agent): its default project,
-// else (with "Use Each App's Last Project" on) its last project, else the current project stays. A manual switch from
+// else (with "Use Each App's Last Project" on) its last project, else the configured default project. A manual switch from
 // the island, menu bar, main window or Settings never changes an app's default, and — with the setting on — is saved
 // as the app's last project. A deleted or read-only project resolves to Unassigned with a note on the island.
 import AppKit

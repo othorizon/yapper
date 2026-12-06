@@ -76,42 +76,47 @@ final class DictationVocabularyTests: XCTestCase {
         v.add("Kubernetes")
         _ = v.learn(heard: "clod", fixed: "Claude", explicit: true)
         let g = DictationVocabulary.groups(v.load())
-        XCTAssertEqual(Set(g.own.map(\.term)), ["Kubernetes"])            // "Claude" is a built-in already
+        XCTAssertEqual(Set(g.own.map(\.term)), ["Kubernetes", "Claude"])
         XCTAssertEqual(g.projects.map(\.term), ["Atlas Web", "AW"])
-        XCTAssertEqual(g.builtIn.count, DictationVocabulary.builtIn.count)
+        XCTAssertTrue(g.builtIn.isEmpty)
     }
 
     func testSeedOnceAndRemovedStaysRemoved() {
         let added = v.seed(projects: [(name: "Bug Agent", key: "BA"), (name: "X", key: "X"),
                                       (name: "e2e test project with a long name", key: "e2e-test-project-long")])
-        let builtIn = DictationVocabulary.builtIn
-        XCTAssertEqual(added, ["Bug Agent", "BA"] + builtIn)        // 1-letter and > 3-word project names skipped
-        XCTAssertEqual(v.userWords().map(\.term), ["Bug Agent", "BA"])
-        XCTAssertTrue(v.userWords().allSatisfy { $0.source == .project })
-        XCTAssertEqual(v.builtInWords().map(\.term), builtIn)
-        // built-in words are their own source ("default"), removable like the rest, and carry no sounds-likes
-        XCTAssertTrue(v.load().allSatisfy { $0.soundsLike.isEmpty })
-        XCTAssertTrue(String(data: try! Data(contentsOf: v.url), encoding: .utf8)!.contains("\"source\" : \"default\""))
-        v.remove("Typeless")
-        XCTAssertEqual(v.load().first { $0.term == "Typeless" }?.state, .removed)
-        XCTAssertFalse(v.payload().contains { $0["term"] as? String == "Typeless" })
-        XCTAssertFalse(v.builtInWords().map(\.term).contains("Typeless"))
-        v.remove("Codex")
-        XCTAssertEqual(v.load().first { $0.term == "Codex" }?.state, .removed)
-        XCTAssertEqual(v.seed(projects: [(name: "Bug Agent", key: "BA")]), [])   // nothing comes back
-        XCTAssertFalse(v.active().map(\.term).contains("Codex"))
-        XCTAssertTrue(v.add("Codex"))                                     // unless the user adds it by hand
-        XCTAssertEqual(v.load().first { $0.term == "Codex" }?.source, .manual)
+        XCTAssertEqual(added, ["Bug Agent", "BA"])
+        XCTAssertTrue(v.builtInWords().isEmpty)
+        v.remove("BA")
+        XCTAssertEqual(v.seed(projects: [(name: "Bug Agent", key: "BA")]), [])
+        XCTAssertEqual(v.load().first { $0.term == "BA" }?.state, .removed)
     }
 
-    func testTheSeedIsAShortListOfProductNames() {
-        let d = DictationVocabulary.builtIn
-        for t in ["Claude Code", "Codex", "Cursor", "Typeless", "MCP", "GitHub", "OpenAI", "Anthropic", "DeepSeek", "Qwen"] {
-            XCTAssertTrue(d.contains(t), t)
-        }
-        XCTAssertEqual(Set(d).count, d.count)                               // no duplicates
-        XCTAssertLessThanOrEqual(d.count, 20)
-        XCTAssertTrue(DictationVocabulary.retiredSeed.isDisjoint(with: d))
+    func testRetireSchemaTwoDefaultsBeforeSeedingAndImporting() throws {
+        let rows = [
+            VocabTerm(term: "tmux", source: .builtIn, hits: 5),
+            VocabTerm(term: "Codex", source: .builtIn),
+            VocabTerm(term: "Cursor", soundsLike: ["cur sir"], source: .builtIn),
+            VocabTerm(term: "OpenAI", source: .builtIn, state: .removed),
+            VocabTerm(term: "GitHub", source: .manual),
+        ]
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["schema": 2, "terms": rows.map(\.json)]).write(to: v.url)
+        v.useCloud(account: "alice", onEdit: { XCTFail("local cleanup must not enqueue cloud edits") })
+        XCTAssertEqual(v.seed(projects: []), [])
+        let cleaned = try Data(contentsOf: v.url)
+        let disk = try XCTUnwrap(JSONSerialization.jsonObject(with: cleaned) as? [String: Any])
+        let saved = try XCTUnwrap(disk["terms"] as? [[String: Any]])
+        XCTAssertEqual(saved.compactMap { $0["term"] as? String }, ["Cursor", "OpenAI", "GitHub"])
+        let legacy = try v.legacyPayload()
+        XCTAssertEqual(try Data(contentsOf: v.url), cleaned)
+        v.useCloud(account: nil, onEdit: {})
+        XCTAssertEqual(legacy.compactMap { $0["term"] as? String }, ["Cursor", "OpenAI", "GitHub"])
+        XCTAssertEqual(v.seed(projects: [(name: "Codex", key: "CX")]), ["Codex", "CX"])
+        XCTAssertTrue(v.builtInWords().isEmpty)
+        XCTAssertEqual(v.load().first { $0.term == "Cursor" }?.source, .learned)
+        XCTAssertEqual(v.load().first { $0.term == "OpenAI" }?.state, .removed)
+        XCTAssertEqual(v.load().first { $0.term == "GitHub" }?.source, .manual)
+        XCTAssertEqual(v.load().first { $0.term == "Codex" }?.source, .project)
     }
 
     /// An install seeded by schema 1 (the long seed with people's names and shipped sounds-likes) is migrated once:
@@ -139,7 +144,7 @@ final class DictationVocabularyTests: XCTestCase {
         v.seed(projects: [(name: "Bug Agent", key: "BA")])
         let all = v.load()
         let names = all.map(\.term)
-        for gone in ["Musk", "Sam Altman", "Sora", "e2e test project with a long name", "Midjourney"] {
+        for gone in ["Musk", "Sam Altman", "Nvidia", "e2e test project with a long name"] {
             XCTAssertFalse(names.contains(gone), gone)
         }
         for kept in ["Grok", "Bug Agent", "Asopic", "BA"] { XCTAssertTrue(names.contains(kept), kept) }
@@ -148,16 +153,16 @@ final class DictationVocabularyTests: XCTestCase {
         XCTAssertEqual(mistral?.source, .learned)
         XCTAssertEqual(mistral?.state, .active)
         XCTAssertEqual(mistral?.soundsLike, ["mistrial"])
-        XCTAssertEqual(all.first { $0.term == "Nvidia" }?.hits, 2)
-        XCTAssertEqual(all.first { $0.term == "Nvidia" }?.source, .learned)
+        XCTAssertEqual(all.first { $0.term == "Sora" }?.state, .removed)
+        XCTAssertEqual(all.first { $0.term == "Midjourney" }?.state, .removed)
         XCTAssertEqual(all.first { $0.term == "OpenClaw" }?.soundsLike, ["open clore"])
         XCTAssertEqual(all.first { $0.term == "a long project name the user dictates" }?.source, .learned)
         let cc = all.first { $0.term == "Claude Code" }
         XCTAssertEqual(cc?.soundsLike, ["clod code"])                       // only what the user's fixes taught
-        XCTAssertEqual(cc?.source, .builtIn)
+        XCTAssertEqual(cc?.source, .learned)
         XCTAssertEqual(cc?.hits, 4)
-        XCTAssertEqual(all.first { $0.term == "Codex" }?.soundsLike, [])
-        XCTAssertEqual(all.first { $0.term == "Typeless" }?.soundsLike, [])
+        XCTAssertNil(all.first { $0.term == "Codex" })
+        XCTAssertNil(all.first { $0.term == "Typeless" })
         let o = try JSONSerialization.jsonObject(with: Data(contentsOf: v.url)) as? [String: Any]
         XCTAssertEqual(o?["schema"] as? Int, 2)
         // once: a sounds-like learned after the migration stays

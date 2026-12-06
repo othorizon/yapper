@@ -586,6 +586,58 @@ func TestUnifiedASRTranscribeAndArchival(t *testing.T) {
 
 		// Must overwrite (3000, not 5000; "重试后的最终识别结果", not "第一次识别结果 重试后的最终识别结果")
 		waitRaw("重试后的最终识别结果", 3000)
+
+		// Apply a manual correction, then run stage=preview: must NOT touch voice_assets!
+		if finResp, finBody := doJSON("POST", "/api/v1/assets/voice/finalize", bobJWT, map[string]any{
+			"take_id":        retryTakeID,
+			"corrected_text": "用户手动改正后的文本",
+		}); finResp.StatusCode != 200 {
+			t.Fatalf("finalize correction failed: %d %v", finResp.StatusCode, finBody)
+		}
+
+		upstreamHandler = func(r *http.Request, raw []byte, req map[string]any) (int, map[string]any) {
+			return 200, map[string]any{
+				"choices": []map[string]any{{"message": map[string]any{"content": "仅预览不应落库"}}},
+				"usage":   map[string]any{"seconds": 2.0},
+			}
+		}
+		respPreview, outPreview := postASRTranscribe(t, ts.URL, bobJWT, makeWAVForTest(2, 16000), map[string]string{
+			"model":       "qwen3-asr-flash",
+			"stage":       "preview",
+			"take_id":     retryTakeID,
+			"source_type": "dictation",
+		})
+		if respPreview.StatusCode != 200 || outPreview["text"] != "仅预览不应落库" {
+			t.Fatalf("preview transcribe failed: %d %v", respPreview.StatusCode, outPreview)
+		}
+		time.Sleep(150 * time.Millisecond)
+		var rawAfterPreview string
+		var corrAfterPreview *string
+		if err := pool.QueryRow(ctx, `SELECT raw_text, corrected_text FROM voice_assets WHERE take_id = $1`, retryTakeID).Scan(&rawAfterPreview, &corrAfterPreview); err != nil {
+			t.Fatalf("query after preview: %v", err)
+		}
+		if rawAfterPreview != "重试后的最终识别结果" || corrAfterPreview == nil || *corrAfterPreview != "用户手动改正后的文本" {
+			t.Fatalf("preview mutated voice_assets: raw=%q corrected=%v", rawAfterPreview, corrAfterPreview)
+		}
+
+		// Now finalize replacement with clear_corrected=true: overwrites raw/polished and clears corrected_text to NULL.
+		if finResp, finBody := doJSON("POST", "/api/v1/assets/voice/finalize", bobJWT, map[string]any{
+			"take_id":         retryTakeID,
+			"source_type":     "dictation",
+			"raw_text":        "重新识别原文",
+			"polished_text":   "重新识别润色后",
+			"clear_corrected": true,
+		}); finResp.StatusCode != 200 {
+			t.Fatalf("finalize replace failed: %d %v", finResp.StatusCode, finBody)
+		}
+		var rawAfterReplace, polAfterReplace string
+		var corrAfterReplace *string
+		if err := pool.QueryRow(ctx, `SELECT raw_text, polished_text, corrected_text FROM voice_assets WHERE take_id = $1`, retryTakeID).Scan(&rawAfterReplace, &polAfterReplace, &corrAfterReplace); err != nil {
+			t.Fatalf("query after replace: %v", err)
+		}
+		if rawAfterReplace != "重新识别原文" || polAfterReplace != "重新识别润色后" || corrAfterReplace != nil {
+			t.Fatalf("replace finalize mismatch: raw=%q pol=%q corrected=%v", rawAfterReplace, polAfterReplace, corrAfterReplace)
+		}
 	})
 
 	// -----------------------------------------------------------------

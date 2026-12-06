@@ -51,6 +51,7 @@ final class DictationSettings: ObservableObject {
     @Published var learnOn = Dictation.learnOn
     /// the Words summary: the user's own words, suggestions waiting
     @Published var wordCounts = (mine: 0, suggested: 0)
+    @Published var defaultProject = CurrentProjectRules.load().defaultProject
     @Published var rememberLastProject = CurrentProjectRules.load().rememberLast
     @Published var appProjectBindings: [String: String] = CurrentProjectRules.load().bindings
     @Published var writableProjects: [Project] = ProjectStore.shared.projects.filter(\.canEdit)
@@ -96,6 +97,7 @@ final class DictationSettings: ObservableObject {
                   suggested: all.filter { $0.state == .suggested }.count)
         if wc != wordCounts { wordCounts = wc }
         let pr = CurrentProjectRules.load()
+        if pr.defaultProject != defaultProject { defaultProject = pr.defaultProject }
         if pr.rememberLast != rememberLastProject { rememberLastProject = pr.rememberLast }
         if pr.bindings != appProjectBindings { appProjectBindings = pr.bindings }
         let wp = ProjectStore.shared.projects.filter(\.canEdit)
@@ -210,6 +212,10 @@ final class DictationSettings: ObservableObject {
     }
     func setSuggestLists(_ v: Bool) { suggestLists = v; save("suggest_lists", v ? nil : false) }
     func setLearnStyles(_ v: Bool) { learnStyles = v; save("learn_styles", v ? nil : false) }
+    func setDefaultProject(_ value: String) {
+        defaultProject = value.isEmpty ? nil : value
+        save("default_project", defaultProject)
+    }
     func setRememberLastProject(_ v: Bool) {
         rememberLastProject = v
         save("remember_last_project_per_app", v ? true : nil)
@@ -804,7 +810,22 @@ struct DictationPane: View {
         return out
     }
 
+    private func projectChoices(current: String, allowKeep: Bool = false) -> [(String, String)] {
+        var choices = [(CurrentProjectRules.unassigned, T("project.inbox"))]
+        if allowKeep { choices.insert(("", T("dictation.projects.keep_current")), at: 0) }
+        choices += m.writableProjects.map { ($0.id, $0.name) }
+        if !choices.contains(where: { $0.0 == current }) {
+            choices.append((current, T("dictation.projects.unavailable")))
+        }
+        return choices
+    }
+
     @ViewBuilder var projectRows: some View {
+        SettingRow("dictation.default_project") {
+            let current = m.defaultProject ?? ""
+            ChoicePopup(label: T("dictation.projects.default"), choices: projectChoices(current: current, allowKeep: true),
+                        selection: Binding(get: { current }, set: m.setDefaultProject), dividers: [2])
+        }
         SettingToggle("dictation.remember_last_project",
                       isOn: Binding(get: { m.rememberLastProject }, set: { m.setRememberLastProject($0) }))
         SettingRow("dictation.app_projects") {
@@ -815,17 +836,13 @@ struct DictationPane: View {
         }
         ForEach(m.appProjectBindings.keys.sorted(), id: \.self) { app in
             let current = m.appProjectBindings[app] ?? CurrentProjectRules.unassigned
-            let known = current == CurrentProjectRules.unassigned || m.writableProjects.contains { $0.id == current }
-            let choices: [(String, String)] = [(CurrentProjectRules.unassigned, T("project.inbox"))]
-                + m.writableProjects.map { ($0.id, $0.name) }
-                + (known ? [] : [(current, T("dictation.projects.unavailable"))])
             SettingsLine(padding: 8) {
                 HStack(spacing: 8) {
                     Text(m.appName(app)).font(.system(size: SettingsMetrics.titleSize))
                         .lineLimit(1).truncationMode(.tail)
                     Spacer()
                     ChoicePopup(label: m.appName(app),
-                                choices: choices,
+                                choices: projectChoices(current: current),
                                 selection: Binding(get: { current }, set: { m.setAppProjectBinding(app, to: $0) }),
                                 dividers: [1])
                     Button(T("dictation.projects.remove_app")) { m.setAppProjectBinding(app, to: nil) }

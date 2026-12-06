@@ -194,6 +194,34 @@ struct DictationContext {
     /// for the history, only with keep_audio (the Lab, feedback reports)
     var debugText: String { "\(title) — \(before)|\(selection.isEmpty ? "" : "[\(selection)]")\(after)" }
 
+    /// Reconstructs a `DictationContext` from a history entry's saved `context` (`debugText`) and `app` name.
+    static func fromHistory(context raw: String?, app: String?) -> DictationContext? {
+        var c = DictationContext()
+        c.app = app ?? ""
+        if let raw, !raw.isEmpty {
+            let body: String
+            if let sep = raw.range(of: " — ") {
+                c.title = String(raw[..<sep.lowerBound])
+                body = String(raw[sep.upperBound...])
+            } else {
+                body = raw
+            }
+            if let bar = body.firstIndex(of: "|") {
+                c.before = String(body[..<bar])
+                let tail = String(body[body.index(after: bar)...])
+                if tail.hasPrefix("["), let close = tail.firstIndex(of: "]") {
+                    c.selection = String(tail[tail.index(after: tail.startIndex)..<close])
+                    c.after = String(tail[tail.index(after: close)...])
+                } else {
+                    c.after = tail
+                }
+            } else {
+                c.before = body
+            }
+        }
+        return c.isEmpty ? nil : c
+    }
+
     static func capture() -> DictationContext? {
         var field = DictationField.focused()
         // an Electron app asked for its tree a moment ago (the key-down): the first time, it can take a few hundred ms

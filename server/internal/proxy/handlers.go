@@ -170,7 +170,7 @@ func (s *Service) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 
 	_ = s.RecordUsage(r.Context(), u.UserID, model, jobType, takeID, usage)
 
-	if s.assets != nil && takeID != "" && stage != "window" && !isVision && responseText != "" {
+	if s.assets != nil && takeID != "" && stage != "window" && stage != "preview" && !isVision && responseText != "" {
 		s.assets.EnqueuePolish(assets.PolishArchiveEvent{
 			UserID:       u.UserID,
 			TakeID:       takeID,

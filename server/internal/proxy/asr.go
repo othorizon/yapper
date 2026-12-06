@@ -240,7 +240,7 @@ func (s *Service) handleASRTranscribe(w http.ResponseWriter, r *http.Request) {
 
 	_ = s.RecordUsage(r.Context(), u.UserID, model, "asr", takeID, usage)
 
-	if s.assets != nil && stage != "chunk" && stage != "window" {
+	if s.assets != nil && stage != "chunk" && stage != "window" && stage != "preview" {
 		s.assets.EnqueueASR(assets.ASRArchiveEvent{
 			UserID:     u.UserID,
 			TakeID:     takeID,

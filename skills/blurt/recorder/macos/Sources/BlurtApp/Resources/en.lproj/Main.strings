@@ -818,3 +818,27 @@
 "main.dictation.audio.stop" = "Stop";
 "main.dictation.audio.loading" = "Loading recording…";
 "main.dictation.retry_delete" = "Try Again";
+
+/* Re-recognize dictation */
+"main.dictation.re_recognize" = "Transcribe Again";
+"main.dictation.re_recognize.downloading" = "Downloading recording…";
+"main.dictation.re_recognize.running" = "Transcribing…";
+"main.dictation.re_recognize.current" = "Current Text";
+"main.dictation.re_recognize.new" = "New Text";
+"main.dictation.re_recognize.same" = "Same as current text.";
+"main.dictation.re_recognize.keep" = "Keep Current";
+"main.dictation.re_recognize.replace" = "Replace";
+"main.dictation.re_recognize.done" = "Done";
+"main.dictation.re_recognize.close" = "Close";
+"main.dictation.re_recognize.retry" = "Try Again";
+"main.dictation.re_recognize.details" = "Details";
+"main.dictation.re_recognize.details.original" = "Current";
+"main.dictation.re_recognize.details.new" = "New";
+"main.dictation.re_recognize.details.raw" = "Before polish";
+"main.dictation.re_recognize.details.mode" = "Method";
+"main.dictation.re_recognize.mode.whole" = "Whole recording";
+"main.dictation.re_recognize.mode.parts" = "Split into %d parts";
+"main.dictation.re_recognize.mode.unknown" = "—";
+"main.dictation.re_recognize.error.missing_audio" = "The recording is no longer available.";
+"main.dictation.re_recognize.error.no_speech" = "No speech detected.";
+"main.dictation.re_recognize.error.generic" = "Couldn’t transcribe. Try again.";

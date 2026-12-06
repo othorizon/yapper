@@ -422,17 +422,7 @@ class BiasedNote(unittest.TestCase):
 
 
 # ------------------------------------------------------------------ names inside Chinese speech (v0.8 names work)
-SWIFT_VOCAB = ROOT / "skills/blurt/recorder/macos/Sources/BlurtCore/DictationVocabulary.swift"
 FALSE_CORRECTIONS = ROOT / "tests/fixtures/dictation_false_corrections.jsonl"
-
-
-def seeded_vocabulary() -> list[dict]:
-    """What a new user's vocabulary.json holds: the app's built-in words (DictationVocabulary.builtIn, read from the
-    Swift source, so the two can't drift apart). No sounds-likes."""
-    import re
-    src = SWIFT_VOCAB.read_text(encoding="utf-8")
-    block = re.search(r"static let builtIn: \[String\] = \[(.*?)\]", src, re.S).group(1)
-    return V.normalize(re.findall(r'"([^"]+)"', block))
 
 
 class CodeSwitch(unittest.TestCase):
@@ -555,9 +545,8 @@ class FalseCorrections(unittest.TestCase):
         self.assertGreaterEqual(len(rows), 45)
         return [r["text"] for r in rows]
 
-    def test_no_false_corrections_with_the_seeded_vocabulary(self):
-        terms = seeded_vocabulary()
-        self.assertGreaterEqual(len(terms), 15)
+    def test_no_false_corrections_with_user_product_names(self):
+        terms = V.normalize(["Claude Code", "Claude", "Codex", "Cursor", "GitHub", "tmux", "Kimi", "Qwen", "OpenAI"])
         self.assertTrue(all(not t["sounds_like"] for t in terms))
         rows = self.rows()
         self.assertEqual(heard(rows, terms), rows)

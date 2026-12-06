@@ -939,6 +939,45 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, any> = {})
       dictations = dictations.map((d) => (d.id === args.id ? { ...d, raw: text.toLowerCase(), text, polished: text, reason: null, insert: 'copied', model: 'deepseek-v4-flash' } : d));
       return r({ ok: true, entry: dictations.find((d) => d.id === args.id) });
     }
+    case 'dictation_rerecognize_preview': {
+      await new Promise((ok) => setTimeout(ok, 900));
+      const entry = dictations.find((d) => d.id === args.id);
+      const text = entry ? `${entry.text}` : L('Updated transcription.', '新的识别结果。');
+      return r({
+        ok: true,
+        raw: entry?.raw ?? text,
+        polished: entry?.polished ?? text,
+        text,
+        asr_model: entry?.asr_model ?? 'qwen3-asr-flash',
+        model: entry?.model ?? 'deepseek-v4-flash',
+        fell_back: false,
+        reason: null,
+        asr_ms: 620,
+        polish_ms: 280,
+        asr_chunks: 1,
+      });
+    }
+    case 'dictation_rerecognize_cancel':
+      return r({ ok: true });
+    case 'dictation_rerecognize_apply': {
+      const res = args.result ?? {};
+      dictations = dictations.map((d) =>
+        d.id !== args.id
+          ? d
+          : (({ corrected: _, ...rest }) => ({
+              ...rest,
+              raw: res.raw ?? d.raw,
+              polished: res.polished ?? null,
+              text: res.text ?? res.raw ?? d.text,
+              asr_model: res.asr_model ?? d.asr_model,
+              model: res.model ?? null,
+              fell_back: Boolean(res.fell_back),
+              reason: res.reason ?? null,
+              asr_chunks: res.asr_chunks ?? d.asr_chunks,
+            }))(d),
+      );
+      return r({ ok: true, entry: dictations.find((d) => d.id === args.id) });
+    }
     case 'clipboard_write':
       await navigator.clipboard?.writeText(args.text).catch(() => {});
       return r(undefined);

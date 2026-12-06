@@ -661,6 +661,22 @@ the completed prior transcript tail (≤ 80 chars) instead. Because `stage=chunk
 server, chunked takes upload the full local WAV once via presigned `asr_audio` direct upload and pass `audio_file_id` to
 `POST /api/v1/assets/voice/finalize` (deferring local WAV cleanup until the upload finishes).
 
+**History re-recognition with preview & chunk comparison (2026-12-06).** Both macOS (`ReRecognizeSheet` in
+`DictationPage.swift`) and Windows/Linux (`ReRecognizeModal.tsx` + `history.rs`) offer **Transcribe Again** (重新识别)
+on any non-failed dictation with kept local audio or a Team Cloud archived recording (downloaded to a temporary WAV and
+deleted on dismiss). Failed takes keep their existing one-click Retry flow. Re-recognition runs the full pipeline
+(ASR + polish/structure matching the original entry's style/verbatim mode, using current vocabulary, language, and
+models) on the whole recording — bypassing the 25 s live pre-upload chunker (Team Cloud sends a single request up to
+50 s and splits only above 50 s, reporting the exact `chunks` count). To keep preview runs from mutating local or cloud
+state before confirmation, preview ASR and polish/structure requests send `stage=preview` (which skips archival in
+`server/internal/proxy/asr.go`, `server/internal/proxy/handlers.go`, and `transcribe.py`'s `archive_team_multichunk`),
+write nothing to `history.jsonl`, and leave the clipboard untouched. The dialog compares Current Text vs New Text with
+inline diff highlights and a collapsed-by-default Details grid (unpolished transcript, `Method` whole vs split count vs
+`—` for older entries, speech model, polish). Only clicking **Replace** updates `history.jsonl` (clearing stale
+`corrected` while preserving item links) and calls `POST /api/v1/assets/voice/finalize` with `clear_corrected: true`
+(retaining the existing server `project_id`). Live takes now persist `asr_chunks` so future comparisons show the
+original chunk count alongside the re-run.
+
 ### Cloud recognition streamed while you talk: Volcengine Seed-ASR 2.0 (2026-10-31)
 
 The afternoon of the eval (dictation-eval-2026-10-31.md §2.1, §5, §6.3 B′) found one cloud recogniser with a
@@ -1832,7 +1848,7 @@ The local test harness and standalone tools use `$BLURT_HOME/dictation/vocabular
 `scripts/dictation_vocab.py`:
 
 ```json
-{"schema": 2, "terms": [{"term": "Claude Code", "sounds_like": ["clod code"], "source": "default",
+{"schema": 2, "terms": [{"term": "Claude Code", "sounds_like": ["clod code"], "source": "learned",
                          "state": "active", "added": "2026-10-23T13:00:00+08:00", "hits": 3, "seen": 0}]}
 ```
 
@@ -1846,18 +1862,9 @@ The local test harness and standalone tools use `$BLURT_HOME/dictation/vocabular
   relevant when it is heard (`ranked` / `relevant` list it first, so the models hear about it); the seed has none.
 - The Words tab shows the user's own words (added, learned) as **你的词**, the projects' names and keys under their
   own heading **来自你的项目** with where they come from (v0.9 dogfood: "Atlas Web, AW, BA" under "Your words" left the
-  user wondering whether to delete them), and the built-in ones folded; the filter shows from 20 of the first two.
-- The seed, once per launch and when the Words tab or Settings → Dictation opens, adds what's missing: each project's
-  name and key (`project`; 2–40 characters, at most three words) and, as `default`, a short list of the products this
-  app's users dictate about (`DictationVocabulary.builtIn`, 19): Claude Code, Claude, Codex, Cursor, Typeless, MCP,
-  GitHub, worktree, tmux, OpenAI, Anthropic, ChatGPT, DeepSeek, Qwen, Gemini, Kimi, Ollama, blurt, 口喷鸡. No people's
-  names. The Words tab shows the built-in ones on one folded line; each is removable like any word.
-- **Schema 1 → 2** (`DictationVocabulary.migrate`, once, in `seed`): the longer v0.8 seed (people's names among it:
-  Sam Altman, Dario, Musk; and Grok, xAI, Llama, Midjourney, Sora …) goes where the user never touched it (still
-  `default`, never used, no sounds-like of the user's own); Claude Code, Codex, blurt and 口喷鸡 (`project` then)
-  become `default`; the sounds-likes the old seed shipped ("cloud code", "codec", "type less" …) are dropped, the
-  learned ones stay. A retired seed or a too-long project name the user did touch (used, or taught a sounds-like by a
-  correction) stays as the user's own word (`learned`, active), with its hints and hits.
+  user wondering whether to delete them). The filter shows from 20 words.
+- The local seed adds missing project names and keys (2–40 characters, at most three words). Team ASR and new local files start with zero built-in product names.
+- At launch and before importing a legacy Mac file, the app removes active product defaults from the file, including on Macs that already imported it. It keeps user-taught sounds-likes as learned words and preserves hidden entries. For schema 1 it first discards shipped sounds-likes and recognizes product defaults tagged as projects. Cloud edits continue to go through the member API.
 - Every dictation request carries the active words. What happens to them:
   1. **ASR biasing** where the model takes it: Qwen3-ASR (MLX) gets an English sentence as its `context` ("Notes
      about Claude Code, Codex, … and Whisper."), Whisper a comma list as `initial_prompt`, Qwen3-ASR (onnx)

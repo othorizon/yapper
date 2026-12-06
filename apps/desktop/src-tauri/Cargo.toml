@@ -1,6 +1,6 @@
 [package]
 name = "blurt-desktop"
-version = "1.2.2"
+version = "1.2.3"
 description = "Yapper — You yap. We type."
 authors = ["EasyAgentTeam"]
 license = "Apache-2.0"

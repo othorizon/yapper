@@ -193,6 +193,7 @@ export const ENTRIES: Entry[] = (() => {
     row('dictation.only_my_voice', 'dictation.main', 'dictation.only_my_voice', { detail: 'dictation.only_my_voice.detail' }),
     row('dictation.sounds', 'dictation.main', 'dictation.sounds'),
     row('dictation.stop_sound', 'dictation.main', 'dictation.stop_sound'),
+    row('dictation.default_project', 'dictation.projects', 'dictation.projects.default', { detail: 'dictation.projects.default.detail' }),
     row('dictation.remember_last_project', 'dictation.projects', 'dictation.projects.remember_last', { detail: 'dictation.projects.remember_last.detail' }),
     row('dictation.app_projects', 'dictation.projects', 'dictation.projects.by_app', { detail: 'dictation.projects.by_app.detail' }),
     row('dictation.default_style', 'dictation.text', 'dictation.style.default'),
