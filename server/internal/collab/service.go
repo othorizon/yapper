@@ -272,6 +272,38 @@ func (s *Service) ListProjects(ctx context.Context, userID uuid.UUID) ([]Project
 	return out, rows.Err()
 }
 
+// ListAllProjects returns every non-deleted project regardless of visibility for
+// the admin console (/api/v1/admin/projects). Member routes must never call this.
+func (s *Service) ListAllProjects(ctx context.Context) ([]Project, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.id, p.owner_id, COALESCE(NULLIF(u.display_name, ''), u.email, '') AS owner_name,
+		       p.key, p.name, p.description, p.visibility, p.daily_report_enabled, p.overview_enabled,
+		       (SELECT count(*) FROM items i WHERE i.project_id = p.id AND i.deleted_at IS NULL AND i.state NOT IN ('done','wontfix','discarded')) AS open_items,
+		       p.created_at, p.updated_at
+		FROM projects p
+		JOIN users u ON u.id = p.owner_id
+		WHERE p.deleted_at IS NULL
+		ORDER BY p.updated_at DESC, p.created_at DESC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Project, 0)
+	for rows.Next() {
+		var p Project
+		if err := rows.Scan(
+			&p.ID, &p.OwnerID, &p.OwnerName, &p.Key, &p.Name, &p.Description, &p.Visibility,
+			&p.DailyReportEnabled, &p.OverviewEnabled, &p.OpenItems, &p.CreatedAt, &p.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		p.Permission = "admin"
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // ConfirmRequiredError is returned when a change would let more people see a
 // project's existing content and the caller has not confirmed it yet.
 type ConfirmRequiredError struct {

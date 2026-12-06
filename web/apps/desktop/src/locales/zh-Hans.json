@@ -1198,7 +1198,7 @@
   "team.login.email_placeholder": "工作邮箱",
   "team.login.name_placeholder": "姓名（可选）",
   "team.login.submit": "登录",
-  "team.archival.notice": "听写、截图、语音备注和录屏会保存到团队云存储。",
+  "team.archival.notice": "听写、截图、语音备注和录屏会保存到团队云存储，团队管理员可以查看。",
   "team.tab.items": "项目与事项",
   "team.tab.account": "账号",
   "team.storage.sync_now": "立即同步",

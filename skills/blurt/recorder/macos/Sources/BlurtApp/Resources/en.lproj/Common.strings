@@ -112,7 +112,7 @@
 "team.login.subtitle" = "Use your team’s models, cloud storage and shared items.";
 "team.login.oidc_button" = "Continue in Browser";
 "team.login.waiting" = "Finish in your browser…";
-"team.archival.notice" = "Dictations, snaps, voice notes and recordings are saved to your team’s cloud storage.";
+"team.archival.notice" = "Dictations, snaps, voice notes and recordings are saved to your team’s cloud storage, where your team admin can see them.";
 "team.storage.sync_now" = "Sync Now";
 "team.projects.title" = "Projects";
 "team.projects.all" = "All Projects";

@@ -11,7 +11,7 @@ import {
   type TeamMember,
 } from './api';
 
-function todayLocalISO(): string {
+export function todayLocalISO(): string {
   const d = new Date();
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -30,7 +30,7 @@ const REFRESH_MODE_TEXT: Record<string, string> = {
   clear: '已清空',
 };
 
-function degradedOverviewMessage(reason?: string): string {
+export function degradedOverviewMessage(reason?: string): string {
   if (reason === 'unreachable') {
     return '无法连接记忆引擎，暂时无法获取项目全景。';
   }
@@ -44,19 +44,22 @@ function formatOverviewTime(iso?: string): string {
   return d.toLocaleString();
 }
 
-function ProjectOverviewCard({
+export function ProjectOverviewCard({
   item,
+  canRefresh,
   refreshing,
   busy,
   onRefresh,
 }: {
   item: ProjectOverviewRow;
+  canRefresh?: boolean;
   refreshing: boolean;
   busy: boolean;
   onRefresh: (projectId: string) => void;
 }) {
   const modeLabel = item.last_refresh_mode ? REFRESH_MODE_TEXT[item.last_refresh_mode] || item.last_refresh_mode : '尚未生成';
   const updatedText = formatOverviewTime(item.last_refreshed_at);
+  const allowRefresh = canRefresh ?? item.permission === 'owner';
 
   return (
     <div className="card report-project overview-card">
@@ -67,7 +70,7 @@ function ProjectOverviewCard({
           <span className="badge">{modeLabel}</span>
           {updatedText && <span className="muted small">更新于 {updatedText}</span>}
         </div>
-        {item.permission === 'owner' && (
+        {allowRefresh && (
           <button
             type="button"
             className="btn-secondary small"
@@ -156,24 +159,27 @@ function DayBlock({ day, showMarkdown }: { day: DayReport; showMarkdown: boolean
   );
 }
 
-function ProjectGroup({
+export function ProjectGroup({
   group,
   showMarkdown,
+  canRefresh,
   refreshing,
   busy,
   onRefresh,
 }: {
   group: ProjectReports;
   showMarkdown: boolean;
+  canRefresh?: boolean;
   refreshing: boolean;
   busy: boolean;
   onRefresh: (projectId: string) => void;
 }) {
+  const allowRefresh = canRefresh ?? group.permission === 'owner';
   return (
     <div className="card report-project">
       <div className="section-head">
         <h3>{group.project_name}</h3>
-        {group.permission === 'owner' && (
+        {allowRefresh && (
           <button
             type="button"
             className="btn-secondary small"

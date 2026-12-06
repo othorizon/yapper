@@ -141,6 +141,8 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 			userSvc.RegisterAdminRoutes(ar)
 			assetPipe.RegisterAdminRoutes(ar)
 			vocabSvc.RegisterAdminRoutes(ar)
+			collabSvc.RegisterAdminRoutes(ar)
+			reportSvc.RegisterAdminRoutes(ar)
 		})
 	})
 

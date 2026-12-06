@@ -1349,7 +1349,7 @@
   "st.win.n.videos_other": "{n} 个视频",
   "st.win.privacy.lead": "所有内容都存储在本机。连接云端服务后，所用的录音、文字或截图会发送给该服务。",
   "st.win.privacy.lead_short": "所有内容都存储在本机。连接云端服务后，所用的录音、文字或截图会发送给该服务。",
-  "st.win.privacy.lead_team": "听写、截图、语音备注和录屏会保存到团队云存储。语音、文字和截图使用团队云端模型。",
+  "st.win.privacy.lead_team": "听写、截图、语音备注和录屏会保存到团队云存储，团队管理员可以查看。语音、文字和截图使用团队云端模型。",
   "st.win.privacy.mic.detail": "用于录屏讲解、语音备注和听写。",
   "st.win.privacy.mic.none": "未找到麦克风。",
   "st.win.privacy.mic.off": "已在 Windows 设置中关闭。",

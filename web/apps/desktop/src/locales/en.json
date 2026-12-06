@@ -1224,7 +1224,7 @@
   "team.login.email_placeholder": "Work email",
   "team.login.name_placeholder": "Name (optional)",
   "team.login.submit": "Sign In",
-  "team.archival.notice": "Dictations, snaps, voice notes and recordings are saved to your team’s cloud storage.",
+  "team.archival.notice": "Dictations, snaps, voice notes and recordings are saved to your team’s cloud storage, where your team admin can see them.",
   "team.tab.items": "Projects & Items",
   "team.tab.account": "Account",
   "team.storage.sync_now": "Sync Now",

@@ -248,16 +248,31 @@ func (s *Service) dateRange(p QueryParams) (string, string, error) {
 // project the caller can read whose daily report is on, grouped by project. It
 // only reads stored reports and never generates one.
 func (s *Service) QueryReport(ctx context.Context, userID uuid.UUID, p QueryParams) (*QueryResponse, error) {
+	projects, err := s.collab.ListProjects(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return s.queryReportForProjects(ctx, userID, projects, p, collab.ErrForbidden)
+}
+
+// QueryReportAdmin returns stored daily reports across all projects regardless
+// of visibility for the admin console (GET /api/v1/admin/reports/daily).
+// Strictly read-only: never generates a report.
+func (s *Service) QueryReportAdmin(ctx context.Context, userID uuid.UUID, p QueryParams) (*QueryResponse, error) {
+	projects, err := s.collab.ListAllProjects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.queryReportForProjects(ctx, userID, projects, p, collab.ErrNotFound)
+}
+
+func (s *Service) queryReportForProjects(ctx context.Context, userID uuid.UUID, projects []collab.Project, p QueryParams, missingErr error) (*QueryResponse, error) {
 	startDate, endDate, err := s.dateRange(p)
 	if err != nil {
 		return nil, err
 	}
 	projectID := strings.TrimSpace(p.ProjectID)
 
-	projects, err := s.collab.ListProjects(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
 	var targets []collab.Project
 	for _, pr := range projects {
 		if projectID != "" && pr.ID != projectID {
@@ -271,7 +286,7 @@ func (s *Service) QueryReport(ctx context.Context, userID uuid.UUID, p QueryPara
 		}
 	}
 	if projectID != "" && len(targets) == 0 {
-		return nil, collab.ErrForbidden
+		return nil, missingErr
 	}
 
 	var memberFilterID string

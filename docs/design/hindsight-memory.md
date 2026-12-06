@@ -370,17 +370,18 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
 
 ### 7.2 管理后台接口（`/api/v1/admin/*`，`role = 'admin'`）
 
-- `GET /api/v1/admin/assets/voice`：所有成员的听写（含原文、录音下载），按成员、项目、来源、状态筛选与服务端分页；
+- `GET /api/v1/admin/assets/voice`：所有成员的听写（含原文），按成员、项目（`project_id`，含 `project_id=unassigned` 筛未归类）、来源、状态筛选与服务端分页；
+- `GET /api/v1/admin/assets/voice/{take_id}/audio-url`：为任意成员未删除的听写生成短期 OSS 录音下载链接（成员侧 `/api/v1/assets/voice/{take_id}/audio-url` 仍只限本人）；
 - `GET /api/v1/admin/usage/ledger`：用量流水；
-- `GET /api/v1/admin/projects`、`GET /api/v1/admin/reports/daily`、`GET /api/v1/admin/reports/overview`、`GET /api/v1/admin/projects/{id}/notes`：所有项目的数据，不受可见性限制；
-- `POST /api/v1/admin/reports/daily/refresh`、`POST /api/v1/admin/reports/overview/refresh`：刷新任何已开启的项目（不传 `project_id` 时刷新全部）。
+- `GET /api/v1/admin/projects`、`GET /api/v1/admin/reports/daily`、`GET /api/v1/admin/reports/overview`、`GET /api/v1/admin/projects/{id}/notes`（只读，`can_delete: false`）：所有项目的数据，不受可见性限制；
+- `POST /api/v1/admin/reports/daily/refresh`、`POST /api/v1/admin/reports/overview/refresh`：刷新任何已开启的项目（不传 `project_id` 时刷新全部已开启项目；若无已开启项目返回空列表 `200`）。
 
 ### 7.3 Web 界面（`web/apps/admin`）
 
 1. **项目设置**：选择可见性（公开 / 邀请制 / 私有）、两个开关；只有邀请制显示成员管理；扩大可见范围时弹出确认。
 2. **项目日报与全景页（成员页面）**：项目选择器（默认「全部已开启项目」）；只有当前用户是该项目 owner 时显示「刷新日报」「刷新全景」；全景卡片显示内容、更新时间与刷新方式；日报主视图区分「历史背景」与「今日进展」并标出引用的日期，底部折叠「详细记录」，支持日期范围、成员筛选与 Markdown 原文。
 3. **项目笔记**：项目页只读列表，作者或 owner 显示删除。
-4. **管理后台页面**：所有项目的日报、全景与笔记，任何项目都可刷新；语音资产与用量流水保留双表分页与筛选（新增按项目筛选）。
+4. **管理后台页面**（侧栏「管理后台」分区）：「全部项目」页展示所有项目（含私有与邀请制）的列表、项目笔记（只读）、项目全景与项目日报，支持单个项目与全部已开启项目手动刷新；「用量与语音记录」保留双表分页与筛选，新增按项目筛选（含「未归类」）、项目名列与录音下载按钮。
 
 ---
 
@@ -557,4 +558,5 @@ CREATE TABLE IF NOT EXISTS mental_model_states (
 - 团队日报与 `get_team_daily_report` 已由 #11 删除，换成项目日报（§6.1）；下一轮按内容时间更新今日日报、定稿昨日日报。
 - 删除听写时保留 `project_id` 与 `project_memory_status`，`project_summary` / `project_doc_id` 清空，并记一条 `delete` 事件；项目库里的文档在下一轮由事件消费者撤回（#10），个人库里的文档仍在删除时立即撤回。
 - 事件消费者（#10）更新记忆库、重算受影响日期的日报并按引用级联下游（#12，§6.1），同时在同一事务里为全景写上 `needs_full_rebuild` 与 `dirty_dates`；全景每日刷新、手动刷新、Web 卡片与 MCP `get_project_overview` 已由 #14 接上（§6.2）。
+- 管理后台接口与界面（所有项目、日报、全景、笔记、按项目筛选语音资产与录音下载，及任意/全部已开启项目的刷新）以及两端存档提示的「团队管理员可以查看」已由 #18 接上（§1.4、§7.2、§7.3）；成员接口与 MCP 全程无管理员旁路。
 - 三个 PR 依次合入 `dev`：① 服务端 + MCP → ② Web → ③ macOS 与 Windows/Linux 客户端；每个阶段用 `dev-build.yml` 出测试包。三个都合入后，`dev` → `main` 统一发 **1.5.0**。

@@ -112,7 +112,7 @@
 "team.login.subtitle" = "使用团队模型、云存储和共享事项。";
 "team.login.oidc_button" = "在浏览器中登录";
 "team.login.waiting" = "请在浏览器中完成登录";
-"team.archival.notice" = "听写、截图、语音备注和录屏会保存到团队云存储。";
+"team.archival.notice" = "听写、截图、语音备注和录屏会保存到团队云存储，团队管理员可以查看。";
 "team.storage.sync_now" = "立即同步";
 "team.projects.title" = "项目";
 "team.projects.all" = "全部项目";

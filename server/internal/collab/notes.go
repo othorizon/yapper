@@ -68,6 +68,48 @@ func (s *Service) ListProjectNotes(ctx context.Context, userID uuid.UUID, projec
 	return out, rows.Err()
 }
 
+// ListProjectNotesAdmin returns active notes in projectID regardless of project
+// visibility for the admin console (GET /api/v1/admin/projects/{id}/notes).
+// Admin notes view is read-only (CanDelete is always false).
+func (s *Service) ListProjectNotesAdmin(ctx context.Context, projectID string) ([]ProjectNote, error) {
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL)
+	`, projectID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, ErrNotFound
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT n.id, n.project_id, n.author_id,
+		       COALESCE(NULLIF(u.display_name, ''), u.email, '') AS author_name,
+		       n.title, n.content, n.hindsight_doc_id, n.created_at, n.updated_at
+		FROM memory_notes n
+		LEFT JOIN users u ON u.id = n.author_id
+		WHERE n.project_id = $1 AND n.deleted_at IS NULL
+		ORDER BY n.updated_at DESC, n.id DESC
+	`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ProjectNote, 0)
+	for rows.Next() {
+		var n ProjectNote
+		if err := rows.Scan(
+			&n.ID, &n.ProjectID, &n.AuthorID, &n.AuthorName,
+			&n.Title, &n.Content, &n.HindsightDocID, &n.CreatedAt, &n.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		n.CanDelete = false
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
 // DeleteProjectNote soft-deletes a project note and records a note delete event
 // in the same transaction so the next scheduler round removes it from the project
 // bank and flags the project overview for a full rebuild. Only the note's author
@@ -150,4 +192,13 @@ func (s *Service) handleDeleteProjectNote(w http.ResponseWriter, r *http.Request
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Service) handleAdminListProjectNotes(w http.ResponseWriter, r *http.Request) {
+	notes, err := s.ListProjectNotesAdmin(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeCollabErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "notes": notes})
 }

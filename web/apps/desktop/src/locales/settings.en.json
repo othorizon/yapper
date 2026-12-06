@@ -1349,7 +1349,7 @@
   "st.win.n.videos_other": "{n} videos",
   "st.win.privacy.lead": "Everything is stored on this PC. If you connect a cloud service, the recordings, text or screenshots it needs are sent to it.",
   "st.win.privacy.lead_short": "Everything is stored on this PC. If you connect a cloud service, the recordings, text or screenshots it needs are sent to it.",
-  "st.win.privacy.lead_team": "Dictations, snaps, voice notes and recordings are saved to your team’s cloud storage. Speech, text and screenshots use your team’s cloud models.",
+  "st.win.privacy.lead_team": "Dictations, snaps, voice notes and recordings are saved to your team’s cloud storage, where your team admin can see them. Speech, text and screenshots use your team’s cloud models.",
   "st.win.privacy.mic.detail": "Used for narration, voice notes and dictation.",
   "st.win.privacy.mic.none": "No microphone found.",
   "st.win.privacy.mic.off": "Turned off in Windows Settings.",

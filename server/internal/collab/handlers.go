@@ -38,6 +38,22 @@ func (s *Service) RegisterRoutes(r chi.Router) {
 	r.Post("/api/v1/handoff", s.handleCreateHandoff)
 }
 
+// RegisterAdminRoutes mounts admin-console project and note read endpoints
+// (caller must wrap with auth.RequireAdmin).
+func (s *Service) RegisterAdminRoutes(r chi.Router) {
+	r.Get("/api/v1/admin/projects", s.handleAdminListProjects)
+	r.Get("/api/v1/admin/projects/{id}/notes", s.handleAdminListProjectNotes)
+}
+
+func (s *Service) handleAdminListProjects(w http.ResponseWriter, r *http.Request) {
+	list, err := s.ListAllProjects(r.Context())
+	if err != nil {
+		writeCollabErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "projects": list})
+}
+
 func (s *Service) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.FromContext(r.Context())
 	list, err := s.ListProjects(r.Context(), u.UserID)
