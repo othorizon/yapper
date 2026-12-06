@@ -208,6 +208,9 @@ jobs:
           cp crates/blurt-remote/target/debug/blurt-remote-service.exe apps/desktop/src-tauri/binaries/
           (cd apps/desktop && pnpm tauri build --debug --no-bundle)
 
+      - name: Verify polish startup and environment recovery on Windows
+        run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --test polish_start
+
       - name: Start mock services, blurt-server, and run Windows Desktop E2E
         run: |
           "$RUNNER_TEMP/ci-mock-services.exe" \

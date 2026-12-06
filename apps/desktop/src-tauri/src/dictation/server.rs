@@ -368,14 +368,8 @@ static SPAWNING: Mutex<()> = Mutex::new(());
 /// server writes its run file once it listens (`wait_ready`).
 pub fn ensure(runner: &Runner, name: &str, script: &str, args: &[&str]) -> Result<(), String> {
     let _g = SPAWNING.lock().unwrap();
-    if running(name) {
-        if health(name, Duration::from_millis(500)) != Health::Stuck {
-            return Ok(());
-        }
-        if let Some(pid) = record(name).and_then(|r| r.pid) {
-            eprintln!("blurt: {name} stuck (no answer, no CPU): restarting");
-            end(name, pid);
-        }
+    if reusable(name) {
+        return Ok(());
     }
     let mut a: Vec<String> = vec!["serve".into()];
     a.extend(args.iter().map(|s| s.to_string()));
@@ -391,25 +385,39 @@ pub fn ensure(runner: &Runner, name: &str, script: &str, args: &[&str]) -> Resul
     c.env("BLURT_NO_DOWNLOAD", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null());
-    let log = paths::blurt_home().join("logs");
-    let _ = std::fs::create_dir_all(&log);
-    match std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log.join(format!("{name}.log")))
-    {
-        Ok(f) => {
-            c.stderr(f);
-        }
-        Err(_) => {
-            c.stderr(Stdio::null());
-        }
-    }
+    c.stderr(server_log(name).map(Stdio::from).unwrap_or_else(|_| Stdio::null()));
     c.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+fn reusable(name: &str) -> bool {
+    if !running(name) {
+        return false;
+    }
+    if health(name, Duration::from_millis(500)) != Health::Stuck {
+        return true;
+    }
+    if let Some(pid) = record(name).and_then(|r| r.pid) {
+        eprintln!("blurt: {name} stuck (no answer, no CPU): restarting");
+        end(name, pid);
+    }
+    false
+}
+
+fn server_log(name: &str) -> std::io::Result<std::fs::File> {
+    let log = paths::blurt_home().join("logs");
+    std::fs::create_dir_all(&log)?;
+    std::fs::OpenOptions::new().create(true).append(true).open(log.join(format!("{name}.log")))
+}
+
+mod polish_start;
+pub use polish_start::start_polish;
+
 /// Wait until the server answers a ping (a model loading answers too: `serve` replies while it loads).
 pub fn wait_ready(name: &str, timeout: Duration) -> bool {
+    wait_until_ready(name, timeout, || false)
+}
+
+fn wait_until_ready(name: &str, timeout: Duration, exited: impl Fn() -> bool) -> bool {
     let t0 = Instant::now();
     while t0.elapsed() < timeout {
         if call(
@@ -421,6 +429,11 @@ pub fn wait_ready(name: &str, timeout: Duration) -> bool {
         .is_some_and(|v| v["ok"] == json!(true))
         {
             return true;
+        }
+        // A second uv process can exit successfully because another helper already
+        // serves this socket. The ping above wins in that case.
+        if exited() {
+            return false;
         }
         std::thread::sleep(Duration::from_millis(150));
     }
