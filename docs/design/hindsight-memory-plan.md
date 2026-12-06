@@ -42,7 +42,7 @@
 ### 1.6 日报与全景（`internal/reports`，新增 `overview.go`）
 - `RecordProjectEvent`、`ProcessPendingEvents(ctx, projectID?)`：按项目、按日期升序合并消费，更新记忆文档、标记全景、重算日报并级联下游。
 - `GenerateProjectDailyReport`：时间线 + 克制归并 + 历史日报候选；校验 `referenced_report_dates` 后写 `daily_report_references`；定稿时写或删 `daily_report:{date}`。
-- `regenerateAndCascade`：按日期升序，只在上游内容变化时继续向下游传播。
+- `regenerateAndCascade`：按日期升序，只在上游内容变化时继续向下游传播。实现（#12）在 `reports/cite.go`：候选、引用校验、`daily_report_references` 与级联；`ProcessPendingEvents(ctx, projectID, now)` 在标 `processed` 前重算受影响日期，`UpdateReports` / `FinalizeReports` 也带 `now`，内容变了同样级联。
 - 调度：每 30 分钟只处理有新内容或事件的项目（比较 `source_watermark`）；02:00 定稿时没有内容的项目不出日报；全景每日刷新：没变化整个跳过 → 四类内容全空则 clear → `needs_full_rebuild` 或满 7 天则 full → 否则 delta。
 - 一轮的入口在 `internal/scheduler`：`Tick(ctx, now)` 按给定时间跑一轮，生产循环每 30 分钟用真实时间调它；后续的事件消费、全景每日刷新、每晚团队热词重算都加进 `Tick`，测试用它模拟时间点。
 - 查询只读；刷新接口：成员入口仅项目 owner（不传 `project_id` 时刷新自己 owner 且已开启的项目）。

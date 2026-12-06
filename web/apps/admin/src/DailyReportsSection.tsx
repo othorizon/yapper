@@ -26,6 +26,23 @@ function DayBlock({ day, showMarkdown }: { day: DayReport; showMarkdown: boolean
       ) : (
         <>
           {day.summary && <p className="report-summary">{day.summary}</p>}
+          {day.highlights.some((h) => h.history_context) && (
+            <div className="report-section-block">
+              <h4>历史背景</h4>
+              <ul className="report-list">
+                {day.highlights
+                  .filter((h) => h.history_context)
+                  .map((h, idx) => (
+                    <li key={`history-${h.source_refs.join(',')}-${idx}`}>
+                      <span>{h.history_context}</span>
+                      {h.referenced_report_dates && h.referenced_report_dates.length > 0 && (
+                        <span className="muted small">（引用 {h.referenced_report_dates.join('、')}）</span>
+                      )}
+                    </li>
+                  ))}
+              </ul>
+            </div>
+          )}
           <div className="report-section-block">
             <h4>今日进展</h4>
             <ul className="report-list">
