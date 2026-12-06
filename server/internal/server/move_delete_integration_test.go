@@ -1,19 +1,10 @@
 package server_test
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
 )
-
-// tick runs one scheduler round at now.
-func (e *dictEnv) tick(now time.Time) {
-	e.t.Helper()
-	if err := e.app.Scheduler.Tick(context.Background(), now); err != nil {
-		e.t.Fatalf("Tick: %v", err)
-	}
-}
 
 // moveDictation PATCHes a take's project; projectID nil moves it to Unassigned.
 func (e *dictEnv) moveDictation(who visMember, takeID string, projectID any) (int, map[string]any) {

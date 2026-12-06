@@ -36,6 +36,8 @@
 
 ### 1.5 热词（`internal/vocab`）
 - 团队热词只从 `public` 项目提取，写 `vocab_term_sources`；每晚按当前公开项目重算，来源全部不公开的词从团队词表移除。
+- 个人热词：归到项目的听写从项目轨过滤调用得到候选词；未归类的听写在个人轨写入后另做一次只提热词的调用（`memory.extractPersonalVocab`）。钩子 `CandidateVocabHook(ctx, uid, projectID, terms)`：`projectID` 只在词出现在被保留的片段里时给出，否则为空（只进个人热词）。
+- 每晚重算是 `scheduler.Tick` 里单独的一步（`Scheduler.SetTeamVocab` 注入 `vocab.Service.RecomputeTeamVocab`）。
 
 ### 1.6 日报与全景（`internal/reports`，新增 `overview.go`）
 - `RecordProjectEvent`、`ProcessPendingEvents(ctx, projectID?)`：按项目、按日期升序合并消费，更新记忆文档、标记全景、重算日报并级联下游。
