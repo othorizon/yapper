@@ -78,6 +78,17 @@ CREATE TABLE IF NOT EXISTS user_vocab_overrides (
     PRIMARY KEY (user_id, term_key)
 );
 
+-- 4b. Team vocabulary sources (#17): the public projects each team term was learned from.
+-- The nightly round drops a learned team term once none of its source projects is public.
+CREATE TABLE IF NOT EXISTS vocab_term_sources (
+    term_key   TEXT NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    hits       INT NOT NULL DEFAULT 1,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (term_key, project_id)
+);
+CREATE INDEX IF NOT EXISTS idx_vocab_term_sources_project ON vocab_term_sources (project_id);
+
 -- 5. Project daily reports: one row per (project, date), only for projects with
 --    daily_report_enabled. source_watermark is the latest change time among the
 --    day's sources when the report was generated; a round skips the project while

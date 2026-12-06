@@ -44,8 +44,12 @@ type VocabCandidate struct {
 	SoundsLike []string `json:"sounds_like,omitempty"`
 }
 
-// CandidateVocabHook receives candidate domain terms extracted from episodes.
-type CandidateVocabHook func(ctx context.Context, userID uuid.UUID, teamEligible bool, terms []VocabCandidate)
+// CandidateVocabHook receives candidate domain terms extracted from a member's
+// dictations. projectID is the project whose kept work content the terms came
+// from, or "" when they came from anything else (unassigned dictations, snippets
+// the work filter left out); only the former may feed team vocabulary, and only
+// when that project is public.
+type CandidateVocabHook func(ctx context.Context, userID uuid.UUID, projectID string, terms []VocabCandidate)
 
 // Options configures background windowing & worker startup for the memory service.
 type Options struct {
@@ -461,7 +465,59 @@ func (s *Service) processPersonalEpisode(ctx context.Context, userID uuid.UUID, 
 		    updated_at = now()
 		WHERE take_id = ANY($1) AND user_id = $2 AND deleted_at IS NULL
 	`, ids, userID, docID)
+
+	// Personal vocabulary learns from all of a member's dictations. Takes filed in a
+	// project get their terms from the project filter; unassigned takes get a
+	// vocabulary-only pass here, once, after the episode is indexed.
+	unassigned := make([]pendingAssetRow, 0, len(personalRows))
+	for _, r := range personalRows {
+		if r.ProjectID == nil || *r.ProjectID == "" {
+			unassigned = append(unassigned, r)
+		}
+	}
+	if len(unassigned) > 0 {
+		terms, err := s.extractPersonalVocab(ctx, unassigned)
+		if err != nil && !errors.Is(err, proxy.ErrProviderNotConfigured) {
+			s.logger.Warn("personal vocab extraction failed", "user_id", userID, "err", err)
+		}
+		s.dispatchVocab(ctx, userID, "", terms)
+	}
 	return nil
+}
+
+// extractPersonalVocab asks the model for domain terms only (no work filtering),
+// for dictations that feed nothing but the speaker's own vocabulary.
+func (s *Service) extractPersonalVocab(ctx context.Context, rows []pendingAssetRow) ([]VocabCandidate, error) {
+	if s.proxy == nil {
+		return nil, proxy.ErrProviderNotConfigured
+	}
+	var sb strings.Builder
+	for _, r := range rows {
+		fmt.Fprintf(&sb, "- take_id=%s | text=%s\n", r.TakeID, r.effectiveText())
+	}
+	messages := []map[string]string{
+		{
+			"role": "system",
+			"content": `You build one person's speech-recognition vocabulary in Yapper from their dictations.
+Return strict JSON: {"vocab":[{"term":"ProperNoun","sounds_like":["misheard"]}]}
+Rules:
+1. Extract only domain-specific proper nouns, technical names, product, service or project names, or acronyms (2-30 chars, max 3 English words, no generic everyday words).
+2. sounds_like lists how speech recognition may have misheard the term, if the text suggests it; otherwise leave it empty.
+3. Return an empty list when there is nothing worth adding. Return ONLY valid JSON.`,
+		},
+		{"role": "user", "content": "Dictations:\n" + sb.String()},
+	}
+	raw, _, err := s.proxy.SystemChatCompletion(ctx, "", "vocab", messages, 600, true)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Vocab []VocabCandidate `json:"vocab"`
+	}
+	if err := json.Unmarshal([]byte(stripJSONFence(raw)), &out); err != nil {
+		return nil, nil
+	}
+	return out.Vocab, nil
 }
 
 // processProjectEpisode filters one (member, project) episode and writes the kept
@@ -494,16 +550,6 @@ func (s *Service) processProjectEpisode(ctx context.Context, userID uuid.UUID, a
 		return err
 	}
 
-	if len(extracted.Vocab) > 0 {
-		s.mu.RLock()
-		vh := s.vocabHook
-		s.mu.RUnlock()
-		if vh != nil {
-			hasWork := len(extracted.WorkItems) > 0
-			vh(ctx, userID, hasWork, extracted.Vocab)
-		}
-	}
-
 	summaryByTake := make(map[string]string, len(extracted.WorkItems))
 	var lines []string
 	for _, wi := range extracted.WorkItems {
@@ -532,6 +578,18 @@ func (s *Service) processProjectEpisode(ctx context.Context, userID uuid.UUID, a
 			WHERE take_id = ANY($1) AND user_id = $2 AND deleted_at IS NULL
 		`, filteredTakes, userID)
 	}
+
+	// Every term goes to the member's personal vocabulary; only terms said in a
+	// snippet the filter kept are attributed to the project (team candidates).
+	keptText := make([]string, 0, len(includedTakes))
+	for _, r := range candidates {
+		if _, ok := summaryByTake[r.TakeID]; ok {
+			keptText = append(keptText, r.effectiveText())
+		}
+	}
+	fromWork, fromRest := splitVocabByText(extracted.Vocab, strings.Join(keptText, "\n"))
+	s.dispatchVocab(ctx, userID, projectID, fromWork)
+	s.dispatchVocab(ctx, userID, "", fromRest)
 	if len(includedTakes) == 0 {
 		return nil
 	}
@@ -571,6 +629,33 @@ func (s *Service) processProjectEpisode(ctx context.Context, userID uuid.UUID, a
 		`, takeID, userID, summaryByTake[takeID], docID)
 	}
 	return nil
+}
+
+// dispatchVocab hands candidate terms to the vocab hook, if one is attached.
+func (s *Service) dispatchVocab(ctx context.Context, userID uuid.UUID, projectID string, terms []VocabCandidate) {
+	if len(terms) == 0 {
+		return
+	}
+	s.mu.RLock()
+	vh := s.vocabHook
+	s.mu.RUnlock()
+	if vh != nil {
+		vh(ctx, userID, projectID, terms)
+	}
+}
+
+// splitVocabByText separates the terms that occur in text (case-insensitive) from the rest.
+func splitVocabByText(terms []VocabCandidate, text string) (in, out []VocabCandidate) {
+	lower := strings.ToLower(text)
+	for _, t := range terms {
+		term := strings.ToLower(strings.TrimSpace(t.Term))
+		if term != "" && strings.Contains(lower, term) {
+			in = append(in, t)
+		} else {
+			out = append(out, t)
+		}
+	}
+	return in, out
 }
 
 type workSignalResult struct {

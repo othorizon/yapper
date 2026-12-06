@@ -79,6 +79,7 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 		sched.Start()
 	}
 	vocabSvc := vocab.NewService(pool, cfg.MemoryWorkerEnabled, logger)
+	sched.SetTeamVocab(vocabSvc) // nightly team vocabulary pass (#17)
 
 	memSvc.SetVocabHook(vocabSvc.IngestCandidates)
 	assetPipe.SetRetractHook(memSvc.RetractOrReindexDoc)

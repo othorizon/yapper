@@ -23,10 +23,19 @@ const Interval = 30 * time.Minute
 // roundTimeout bounds one production round.
 const roundTimeout = 3 * time.Minute
 
+// TeamVocab is the nightly team vocabulary pass (vocab.Service).
+type TeamVocab interface {
+	RecomputeTeamVocab(ctx context.Context) (int64, error)
+}
+
 // Scheduler runs timed jobs one round at a time.
 type Scheduler struct {
 	reports *reports.Service
 	logger  *slog.Logger
+
+	// teamVocab, when set, runs once a night (see recomputeTeamVocab).
+	teamVocab         TeamVocab
+	lastTeamVocabDate string
 
 	// mu serializes rounds.
 	mu sync.Mutex
@@ -49,11 +58,19 @@ func New(reportSvc *reports.Service, logger *slog.Logger) *Scheduler {
 	}
 }
 
+// SetTeamVocab attaches the nightly team vocabulary pass.
+func (s *Scheduler) SetTeamVocab(v TeamVocab) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.teamVocab = v
+}
+
 // Tick runs one round as if the current time were now:
 //  1. update today's project daily reports (only projects with something new);
 //  2. once now is at or past the finalize hour in the team timezone, finalize
 //     yesterday's reports. Whether a report is already final is read from the
-//     reports themselves, so a date is finalized once even across restarts.
+//     reports themselves, so a date is finalized once even across restarts;
+//  3. at the same point, the nightly team vocabulary pass, once per date.
 //
 // A failing step is logged and returned; later steps still run.
 func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
@@ -73,7 +90,33 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
 			errs = append(errs, fmt.Errorf("finalize %s: %w", yesterday, err))
 		}
 	}
+	if err := s.recomputeTeamVocab(ctx, now); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
+}
+
+// recomputeTeamVocab is the nightly team vocabulary step: once now is at or past
+// the finalize hour in the team timezone, drop learned team terms whose source
+// projects are no longer public, once per date. Callers hold s.mu.
+func (s *Scheduler) recomputeTeamVocab(ctx context.Context, now time.Time) error {
+	if s.teamVocab == nil || !s.reports.PastFinalizeHour(now) {
+		return nil
+	}
+	today := s.reports.DateOf(now)
+	if s.lastTeamVocabDate == today {
+		return nil
+	}
+	removed, err := s.teamVocab.RecomputeTeamVocab(ctx)
+	if err != nil {
+		s.logger.Warn("nightly team vocab recompute failed", "date", today, "err", err)
+		return fmt.Errorf("team vocab %s: %w", today, err)
+	}
+	s.lastTeamVocabDate = today
+	if removed > 0 {
+		s.logger.Info("nightly team vocab recompute", "date", today, "removed", removed)
+	}
+	return nil
 }
 
 // Start runs a round on the wall clock every Interval until Stop. The first
