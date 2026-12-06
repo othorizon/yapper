@@ -19,7 +19,7 @@
 - `AddProjectShare` / `RemoveProjectShare` 不再改 `visibility`。
 - `CreateProject` / `UpdateProject`：`visibility` 与两个开关（仅 owner）；扩大可见范围时返回 `409 confirm_required` + 受影响条数，带 `confirm: true` 才执行。
 - `UpdateItem` 改 `project_id`：要求事项 owner 或原项目 owner，且对目标项目有写权限。
-- `DeleteProject`：按设计 §3.3 第 3 条，听写与事项回到未归类，软删笔记，清日报/引用/事件/全景状态/邀请，提交后 `PurgeProjectBank` 并把有定向分享的事项重同步到 `shared_items`。
+- `DeleteProject`：按设计 §3.3 第 3 条，听写与事项回到未归类，软删笔记，清日报/引用/事件/全景状态/邀请，提交后把移出的事项逐条同步（有定向分享的进 `shared_items`），并经 `SetProjectDeletedHook` 入队 `memory.PurgeProject`。
 - 事项新建、修改、移动、删除写 `project_report_events`（`ProjectEventHook`）。
 
 ### 1.3 听写（`internal/assets`、`internal/proxy`）
@@ -30,8 +30,8 @@
 - `GET /api/v1/assets/voice` 返回 `project_id`、`project_name`、`project_memory_status`、`project_summary`。
 
 ### 1.4 记忆（`internal/memory`）
-- `client.go`：Mental Model 的 create / get / refresh(mode) / clear；`DeleteBank`（404 视为成功，不支持时逐文档删）。
-- `service.go`：删 `TeamBankID`；`ProjectBankID(pid)`、`SharedItemsBankID`；项目轨按 `(user_id, project_id)` 聚合、轻度过滤写 `project_{pid}`；`SyncItem` 跟随项目，不在公开项目里且有定向分享的进 `shared_items`；`SaveMemoryNote(scope="project")` 同时写 `memory_notes` 与项目库；`RecallMemory` 的 `scope` 只认 `mine/project/all`；`PurgeProjectBank`。
+- `client.go`：Mental Model 的 create / get / refresh(mode) / clear；`DeleteBank`（库不存在视为成功，不支持时返回 `ErrBankDeleteUnsupported`）、`ListDocumentIDs`（分页列文档，供逐文档删）。
+- `service.go`：删 `TeamBankID`；`ProjectBankID(pid)`、`SharedItemsBankID`；项目轨按 `(user_id, project_id)` 聚合、轻度过滤写 `project_{pid}`；`SyncItem` 跟随项目，不在公开项目里且有定向分享的进 `shared_items`；`SaveMemoryNote(scope="project")` 同时写 `memory_notes` 与项目库；`RecallMemory` 的 `scope` 只认 `mine/project/all`；`PurgeProject`（清空全景、删库或逐文档删、写 `projects.memory_purged_at`）与 `PurgeDeletedProjects`（每轮定时任务重试）。
 - 删 `MigrateLegacyProjectNotes` 这类迁移代码（不需要）。
 
 ### 1.5 热词（`internal/vocab`）
