@@ -153,8 +153,9 @@ CI (GitHub Actions secrets):
   runs succeed without the private key; CI turns it on via `--config '{"bundle":{"createUpdaterArtifacts":true}}'` when the key is set.
 - The `RELEASES_OSS_*` values above.
 
-`release.yml` always publishes to `stable` after building both platforms. `dev-build.yml` publishes to `dev` only with the input
-`publish_updates=true`, and builds those apps with `YapperUpdateChannel=dev`.
+`release.yml` publishes to `stable` on `v*` tags or `publish_release=true` after building both platforms (warning and skipping OSS publish if
+signing or OSS secrets are missing). `dev-build.yml` always builds apps on channel `dev` so dev builds never offer themselves `stable` updates,
+and publishes to `dev` only when `publish_updates=true` (failing if required secrets are missing).
 
 ## Clients
 

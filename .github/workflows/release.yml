@@ -1,11 +1,12 @@
 name: Release
 
 # Builds and publishes generic (no hardcoded server URL) Yapper releases:
-#   - macOS:   Universal DMG + SHA-256 via scripts/macos-release/build.sh
+#   - macOS:   Universal DMG + SHA-256 (+ optional Sparkle .sparkle-sig) via scripts/macos-release/build.sh
 #              Supports Option 1 persistent local signing (YAPPER_LOCAL_SIGNING_P12 / YAPPER_LOCAL_SIGNING_PASS)
 #              or Option 2 Apple Developer ID + notarization (YAPPER_APPLE_CERT_P12 / YAPPER_SIGN_IDENTITY / notary secrets).
-#   - Windows: NSIS (.exe) + MSI (.msi) + SHA-256 via Tauri
+#   - Windows: NSIS (.exe) + MSI (.msi) + SHA-256 (+ optional Tauri .exe.sig) via Tauri
 #   - Server:  Docker image pushed to ghcr.io/<owner>/yapper-server
+#   - Updates: Stable-channel archives & manifests published to OSS via server/cmd/releases-publish
 on:
   push:
     tags:
@@ -27,13 +28,47 @@ permissions:
   packages: write
 
 jobs:
+  meta:
+    name: Resolve release metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      build_num: ${{ steps.meta.outputs.build_num }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            skills/blurt/recorder/macos/Info.plist
+          sparse-checkout-cone-mode: false
+
+      - name: Resolve version and shared build number
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          VERSION="${INPUT_VERSION#v}"
+          if [ -z "$VERSION" ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          fi
+          if [ -z "$VERSION" ]; then
+            VERSION=$(python3 -c "import plistlib; print(plistlib.load(open('skills/blurt/recorder/macos/Info.plist', 'rb'))['CFBundleShortVersionString'])")
+          fi
+          BUILD_NUM=$(date -u +%Y%m%d%H%M)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build_num=$BUILD_NUM" >> "$GITHUB_OUTPUT"
+          echo "Resolved Yapper release version=$VERSION build=$BUILD_NUM channel=stable"
+
   macos:
     name: macOS (Universal DMG)
+    needs: [meta]
     runs-on: macos-15
     timeout-minutes: 45
     outputs:
-      version: ${{ steps.meta.outputs.version }}
+      version: ${{ needs.meta.outputs.version }}
+      build_num: ${{ needs.meta.outputs.build_num }}
       sign_mode: ${{ steps.meta.outputs.sign_mode }}
+      sparkle_signed: ${{ steps.sparkle-key.outputs.signed }}
     env:
       HAS_DEVID: ${{ secrets.YAPPER_APPLE_CERT_P12 != '' && secrets.YAPPER_SIGN_IDENTITY != '' }}
       HAS_LOCAL_SIGN: ${{ secrets.YAPPER_LOCAL_SIGNING_P12 != '' && secrets.YAPPER_LOCAL_SIGNING_PASS != '' }}
@@ -42,27 +77,20 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Resolve release metadata
+      - name: Resolve macOS signing mode
         id: meta
+        env:
+          YAPPER_VERSION: ${{ needs.meta.outputs.version }}
+          YAPPER_BUILD_NUMBER: ${{ needs.meta.outputs.build_num }}
         run: |
-          VERSION="${{ inputs.version }}"
-          if [ -z "$VERSION" ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            VERSION="${GITHUB_REF#refs/tags/v}"
-          fi
-          if [ -z "$VERSION" ]; then
-            VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" skills/blurt/recorder/macos/Info.plist)
-          fi
-          BUILD_NUM=$(date -u +%Y%m%d%H%M)
           SIGN_MODE="ephemeral"
           if [ "$HAS_DEVID" = "true" ]; then
             SIGN_MODE="developer-id"
           elif [ "$HAS_LOCAL_SIGN" = "true" ]; then
             SIGN_MODE="local"
           fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "build_num=$BUILD_NUM" >> "$GITHUB_OUTPUT"
           echo "sign_mode=$SIGN_MODE" >> "$GITHUB_OUTPUT"
-          echo "Building Yapper macOS $VERSION ($BUILD_NUM) with sign_mode=$SIGN_MODE"
+          echo "Building Yapper macOS $YAPPER_VERSION ($YAPPER_BUILD_NUMBER, channel=stable) with sign_mode=$SIGN_MODE"
 
       - name: Import Apple Developer ID certificate (Option 2)
         if: env.HAS_DEVID == 'true'
@@ -105,10 +133,29 @@ jobs:
           printf '%s' "$YAPPER_LOCAL_SIGNING_PASS" > "$RUNNER_TEMP/restore/yapper-local-signing.pass"
           echo "YAPPER_SIGN_RESTORE_DIR=$RUNNER_TEMP/restore" >> "$GITHUB_ENV"
 
+      - name: Prepare Sparkle update signing key
+        id: sparkle-key
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          set +x
+          if [ -n "$SPARKLE_ED_PRIVATE_KEY" ]; then
+            umask 077
+            KEY_FILE="$RUNNER_TEMP/sparkle-ed-key"
+            printf '%s' "$SPARKLE_ED_PRIVATE_KEY" > "$KEY_FILE"
+            chmod 600 "$KEY_FILE"
+            echo "SPARKLE_ED_KEY_FILE=$KEY_FILE" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::SPARKLE_ED_PRIVATE_KEY is not configured; macOS DMG will be built without a .sparkle-sig sidecar and updates cannot be published."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build and sign Yapper.app + DMG
         env:
-          YAPPER_VERSION: ${{ steps.meta.outputs.version }}
-          YAPPER_BUILD_NUMBER: ${{ steps.meta.outputs.build_num }}
+          YAPPER_VERSION: ${{ needs.meta.outputs.version }}
+          YAPPER_BUILD_NUMBER: ${{ needs.meta.outputs.build_num }}
+          YAPPER_UPDATE_CHANNEL: stable
           YAPPER_SIGN_MODE: ${{ steps.meta.outputs.sign_mode == 'developer-id' && 'developer-id' || 'local' }}
           YAPPER_SIGN_IDENTITY: ${{ secrets.YAPPER_SIGN_IDENTITY }}
           YAPPER_TEAM_ID: ${{ secrets.YAPPER_TEAM_ID }}
@@ -117,23 +164,40 @@ jobs:
           scripts/macos-release/build.sh \
             --version "$YAPPER_VERSION" \
             --build "$YAPPER_BUILD_NUMBER" \
+            --channel "$YAPPER_UPDATE_CHANNEL" \
             --arch universal \
             --out "$PWD/dist/macos"
+          if [ -n "${SPARKLE_ED_KEY_FILE:-}" ]; then
+            shopt -s nullglob
+            sigs=(dist/macos/*.sparkle-sig)
+            if [ "${#sigs[@]}" -eq 0 ]; then
+              echo "::error::SPARKLE_ED_KEY_FILE was set but build.sh did not produce a .sparkle-sig sidecar."
+              exit 1
+            fi
+          fi
           ls -lh dist/macos/
+
+      - name: Clean up Sparkle update signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/sparkle-ed-key"
 
       - uses: actions/upload-artifact@v4
         with:
           name: Yapper-macOS
           path: |
             dist/macos/*.dmg
+            dist/macos/*.sparkle-sig
             dist/macos/*.sha256
           if-no-files-found: error
           retention-days: 30
 
   windows:
     name: Windows (NSIS + MSI)
+    needs: [meta]
     runs-on: windows-latest
     timeout-minutes: 50
+    outputs:
+      tauri_signed: ${{ steps.tauri-build.outputs.signed }}
     env:
       CARGO_TERM_COLOR: always
     defaults:
@@ -141,22 +205,13 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Resolve release metadata
-        id: meta
-        run: |
-          VERSION="${{ inputs.version }}"
-          if [ -z "$VERSION" ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            VERSION="${GITHUB_REF#refs/tags/v}"
-          fi
-          if [ -z "$VERSION" ]; then
-            VERSION=$(python3 -c "import plistlib; print(plistlib.load(open('skills/blurt/recorder/macos/Info.plist','rb'))['CFBundleShortVersionString'])")
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Building Yapper Windows $VERSION"
       - name: Stamp Windows version
+        env:
+          YAPPER_VERSION: ${{ needs.meta.outputs.version }}
+          YAPPER_BUILD_NUMBER: ${{ needs.meta.outputs.build_num }}
         run: |
-          VERSION="${{ steps.meta.outputs.version }}"
-          python3 - "$VERSION" <<'PY'
+          echo "Building Yapper Windows $YAPPER_VERSION ($YAPPER_BUILD_NUMBER, channel=stable)"
+          python3 - "$YAPPER_VERSION" <<'PY'
           import json, re, sys
           ver = sys.argv[1].lstrip("v")
           conf_p = "apps/desktop/src-tauri/tauri.conf.json"
@@ -200,16 +255,42 @@ jobs:
           cp target/release/blurt-remote-service.exe ../../apps/desktop/src-tauri/binaries/
 
       - name: Build Windows installers (NSIS + MSI)
+        id: tauri-build
         working-directory: apps/desktop
         env:
           YAPPER_DEFAULT_SERVER_URL: ${{ vars.YAPPER_DEFAULT_SERVER_URL }}
           VITE_YAPPER_SERVER_URL: ${{ vars.YAPPER_DEFAULT_SERVER_URL }}
-        run: pnpm tauri build --bundles nsis,msi
+          YAPPER_BUILD_NUMBER: ${{ needs.meta.outputs.build_num }}
+          YAPPER_UPDATE_CHANNEL: stable
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set +x
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            UPDATER_CFG="$RUNNER_TEMP/tauri-updater.conf.json"
+            if command -v cygpath >/dev/null 2>&1; then
+              UPDATER_CFG="$(cygpath -m "$UPDATER_CFG")"
+            fi
+            printf '{"bundle":{"createUpdaterArtifacts":true}}\n' > "$UPDATER_CFG"
+            pnpm tauri build --bundles nsis,msi --config "$UPDATER_CFG"
+            rm -f "$UPDATER_CFG"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not configured; Windows NSIS installer will be built without a .sig sidecar and updates cannot be published."
+            pnpm tauri build --bundles nsis,msi
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Collect installers and SHA-256 checksums
+        env:
+          TAURI_SIGNED: ${{ steps.tauri-build.outputs.signed }}
         run: |
           mkdir -p dist/windows
           cp apps/desktop/src-tauri/target/release/bundle/nsis/*.exe dist/windows/
+          if [ "$TAURI_SIGNED" = "true" ]; then
+            cp apps/desktop/src-tauri/target/release/bundle/nsis/*.exe.sig dist/windows/
+          fi
           cp apps/desktop/src-tauri/target/release/bundle/msi/*.msi dist/windows/
           (cd dist/windows && for f in *.exe *.msi; do sha256sum "$f" > "$f.sha256"; done)
           ls -lh dist/windows/
@@ -219,6 +300,7 @@ jobs:
           name: Yapper-Windows
           path: |
             dist/windows/*.exe
+            dist/windows/*.exe.sig
             dist/windows/*.msi
             dist/windows/*.sha256
           if-no-files-found: error
@@ -265,7 +347,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [macos, windows, docker]
+    needs: [meta, macos, windows, docker]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -280,10 +362,121 @@ jobs:
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', needs.macos.outputs.version) }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', needs.meta.outputs.version) }}
           generate_release_notes: true
           files: |
             release-assets/*.dmg
             release-assets/*.exe
             release-assets/*.msi
             release-assets/*.sha256
+
+  publish-updates:
+    name: Publish Updates (OSS)
+    needs: [meta, macos, windows]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check update publishing secrets
+        id: prereq
+        env:
+          RELEASES_OSS_REGION: ${{ secrets.RELEASES_OSS_REGION }}
+          RELEASES_OSS_ENDPOINT: ${{ secrets.RELEASES_OSS_ENDPOINT }}
+          RELEASES_OSS_BUCKET: ${{ secrets.RELEASES_OSS_BUCKET }}
+          RELEASES_OSS_ACCESS_KEY_ID: ${{ secrets.RELEASES_OSS_ACCESS_KEY_ID }}
+          RELEASES_OSS_ACCESS_KEY_SECRET: ${{ secrets.RELEASES_OSS_ACCESS_KEY_SECRET }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          MACOS_SIGNED: ${{ needs.macos.outputs.sparkle_signed }}
+          WINDOWS_SIGNED: ${{ needs.windows.outputs.tauri_signed }}
+        run: |
+          set +x
+          MISSING=()
+          for var in \
+            RELEASES_OSS_REGION \
+            RELEASES_OSS_ENDPOINT \
+            RELEASES_OSS_BUCKET \
+            RELEASES_OSS_ACCESS_KEY_ID \
+            RELEASES_OSS_ACCESS_KEY_SECRET \
+            SPARKLE_ED_PRIVATE_KEY \
+            TAURI_SIGNING_PRIVATE_KEY; do
+            if [ -z "${!var}" ]; then
+              MISSING+=("$var")
+            fi
+          done
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "::warning::Skipping OSS update publish because required secrets are not configured: ${MISSING[*]}"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$MACOS_SIGNED" != "true" ] || [ "$WINDOWS_SIGNED" != "true" ]; then
+            echo "::warning::Skipping OSS update publish because platform artifacts were built without update signatures (macos=$MACOS_SIGNED, windows=$WINDOWS_SIGNED)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        if: steps.prereq.outputs.ready == 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        if: steps.prereq.outputs.ready == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Download release artifacts
+        if: steps.prereq.outputs.ready == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: Yapper-*
+          path: ${{ runner.temp }}/release-artifacts
+          merge-multiple: true
+
+      - name: Extract optional release notes from annotated tag
+        if: steps.prereq.outputs.ready == 'true'
+        run: |
+          rm -f "$RUNNER_TEMP/release-notes.txt"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+            if [ "$(git cat-file -t "refs/tags/$TAG_NAME" 2>/dev/null || true)" = "tag" ]; then
+              python3 - "$TAG_NAME" "$RUNNER_TEMP/release-notes.txt" <<'PY'
+          import subprocess, sys
+          tag, out = sys.argv[1], sys.argv[2]
+          subj = subprocess.check_output(["git", "for-each-ref", "--format=%(contents:subject)", f"refs/tags/{tag}"], text=True).strip()
+          body = subprocess.check_output(["git", "for-each-ref", "--format=%(contents:body)", f"refs/tags/{tag}"], text=True).strip()
+          text = "\n\n".join(part for part in (subj, body) if part)
+          if text:
+              open(out, "w", encoding="utf-8").write(text + "\n")
+          PY
+            fi
+          fi
+          ls -lh "$RUNNER_TEMP/release-artifacts"
+
+      - name: Publish stable updates to OSS
+        if: steps.prereq.outputs.ready == 'true'
+        working-directory: server
+        env:
+          YAPPER_VERSION: ${{ needs.meta.outputs.version }}
+          YAPPER_BUILD_NUMBER: ${{ needs.meta.outputs.build_num }}
+          YAPPER_COMMIT: ${{ github.sha }}
+          RELEASES_OSS_REGION: ${{ secrets.RELEASES_OSS_REGION }}
+          RELEASES_OSS_ENDPOINT: ${{ secrets.RELEASES_OSS_ENDPOINT }}
+          RELEASES_OSS_BUCKET: ${{ secrets.RELEASES_OSS_BUCKET }}
+          RELEASES_OSS_ACCESS_KEY_ID: ${{ secrets.RELEASES_OSS_ACCESS_KEY_ID }}
+          RELEASES_OSS_ACCESS_KEY_SECRET: ${{ secrets.RELEASES_OSS_ACCESS_KEY_SECRET }}
+          RELEASES_OSS_PREFIX: ${{ secrets.RELEASES_OSS_PREFIX }}
+        run: |
+          NOTES_ARGS=()
+          if [ -s "$RUNNER_TEMP/release-notes.txt" ]; then
+            NOTES_ARGS=(--notes-file "$RUNNER_TEMP/release-notes.txt")
+          fi
+          go run ./cmd/releases-publish \
+            --channel stable \
+            --version "$YAPPER_VERSION" \
+            --build "$YAPPER_BUILD_NUMBER" \
+            --commit "$YAPPER_COMMIT" \
+            "${NOTES_ARGS[@]}" \
+            "$RUNNER_TEMP/release-artifacts"
