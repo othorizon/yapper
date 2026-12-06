@@ -944,8 +944,9 @@ Sources/BlurtApp/       (executable "blurt-recorder"; bundle id dev.blurt.record
 - `MainWindowHosting`：`show()`、`reveal(uid:)`、`reveal(session:)`。
 - `SettingsHosting`：`show(pane: String?)`。
 - Info.plist 是文件 `recorder/macos/Info.plist`，由 WP4 维护，`record.py build` 拷进包里；已带 `CFBundleURLTypes`（`blurt`、`blurt-app`）、
-  `NSServices`（"Add to Blurt"，`NSMessage` = `addToBlurt`）、`SUFeedURL`、`SUPublicEDKey`（仓库里为空，由 `release-mac.sh` 写入；
-  为空时应用不启动 Sparkle）。WP6 只写这些声明背后的实现代码。
+  `NSServices`（"Add to Blurt"，`NSMessage` = `addToBlurt`）、`SUPublicEDKey`（正式的 Sparkle 公钥，已提交；无效时应用不启动
+  Sparkle）、`SUEnableAutomaticChecks`、`SUScheduledCheckInterval`、`YapperUpdateChannel`。没有 `SUFeedURL`：更新源来自已登录的团队
+  服务器（[updates.md](updates.md)）。WP6 只写这些声明背后的实现代码。
 - 测试钩子（`BLURT_TEST_*` 环境变量）只在测试构建（`BLURT_TEST_HOOKS=1 record.py build`，加 `-DBLURT_TEST_HOOKS`）和 debug 构建里有效；其他构建在启动时把它们清掉（`main.swift`），
   免得别的程序带着它们启动 Blurt，跳过需要用户确认的步骤，或借用 Blurt 的录屏、麦克风、辅助功能权限（2026-11-08 安全审查）。
 - 构建：`record.py build` = `swift build -c release --product blurt-recorder`（scratch 在 `$BLURT_HOME/build/swiftpm`），
@@ -953,7 +954,8 @@ Sources/BlurtApp/       (executable "blurt-recorder"; bundle id dev.blurt.record
 - Sparkle（2.10.0，校验和固定）只进发布构建：`BLURT_SPARKLE=1` 时链接，`record.py build` 把 `Sparkle.framework` 放进
   `Contents/Frameworks` 并删掉非沙盒应用用不到的头文件和 XPC 服务。skill 用户本地构建不带 Sparkle、不需要联网，由 skill 自己更新；
   本地构建也不会覆盖或另装一份已安装的发布版（带 Sparkle 的那个自己更新）。体积：通用 + Sparkle 5.49 MB，本地 arm64 1.7 MB。
-- 发布脚本在仓库根目录 `scripts/release-mac.sh`（不在 `skills/blurt/scripts/`，不随 skill 分发）：签名（Developer ID + hardened
+- 现在的发布构建用 `scripts/macos-release/build.sh`（自签名或 Developer ID、Sparkle、`.sparkle-sig`，见 [updates.md](updates.md)）。
+  旧的发布脚本在仓库根目录 `scripts/release-mac.sh`（不在 `skills/blurt/scripts/`，不随 skill 分发）：签名（Developer ID + hardened
   runtime）、DMG、公证和 staple、Sparkle zip 和 `appcast.xml`；钥匙串里没有 Developer ID 证书时自动 dry run（ad-hoc 签名、一次性 EdDSA 密钥）。
 - 外部 URL：
   - `blurt://item/<uid>`
