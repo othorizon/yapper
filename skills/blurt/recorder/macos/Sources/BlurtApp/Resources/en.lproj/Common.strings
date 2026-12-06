@@ -149,9 +149,9 @@
 "team.visibility.public" = "Public";
 "team.visibility.public.detail" = "Everyone on your team can view and edit.";
 "team.visibility.invite_only" = "Invite Only";
-"team.visibility.invite_only.detail" = "Only people you invite can view or edit.";
+"team.visibility.invite_only.detail" = "You choose which members can view or edit. Team admins can view the project in the admin console.";
 "team.visibility.private" = "Private";
-"team.visibility.private.detail" = "Only you can see it.";
+"team.visibility.private.detail" = "Only you can open this project in the workspace. Team admins can view it in the admin console.";
 "team.visibility.confirm.title" = "Change who can see “%@”?";
 "team.visibility.confirm.change" = "Change";
 "team.daily_report.title" = "Daily Report";
