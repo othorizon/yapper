@@ -520,6 +520,6 @@ CREATE TABLE IF NOT EXISTS mental_model_states (
 
 - 听写已按当前项目归类（#8），但还不能移动：旧的 `PATCH /api/v1/assets/voice/{take_id}`（改团队可见性）已删除，带 `project_id` 的移动接口由 #10 提供。按 App 切换当前项目的规则由 #16 补上，在那之前当前项目只在浮窗、灵动岛、菜单栏里手动切换。
 - 事项已按 §3.2 第 4 条进入项目库与 `shared_items`（#9），`recall_memory` 已是 `mine` | `project` | `all`。删除项目时把事项重同步到 `shared_items`、清掉项目库由 #15 补上；在那之前，被删项目里事项的 `item_*` 文档留在已不可检索的项目库里（检索只查可访问的项目）。
-- `get_team_daily_report` 暂留，只读 PostgreSQL，不再读写任何团队记忆库；团队日报行仍会生成，但不再含听写内容。#11 改为项目日报时一并删除。
+- 团队日报与 `get_team_daily_report` 已由 #11 删除，换成项目日报（§6.1）。移动、删除听写或事项后重算受影响日期的日报由 #10 的事件消费补上；在那之前，下一轮只在内容时间变化时更新今日日报。
 - 删除听写时保留 `project_id` 与 `project_memory_status`，供 #10 的删除事件判断它是否曾进入项目；`project_summary` / `project_doc_id` 清空，项目库里的文档同时撤回。
 - 三个 PR 依次合入 `dev`：① 服务端 + MCP → ② Web → ③ macOS 与 Windows/Linux 客户端；每个阶段用 `dev-build.yml` 出测试包。三个都合入后，`dev` → `main` 统一发 **1.5.0**。
