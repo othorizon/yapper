@@ -514,100 +514,6 @@ select {
 }
 
 /* Client Downloads */
-.login-stack {
-  width: 100%;
-  max-width: 390px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.login-stack .login-card {
-  max-width: none;
-}
-
-.login-download-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 16px 20px;
-}
-
-.login-download-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 10px;
-  gap: 8px;
-}
-
-.login-download-head span {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.login-download-head small {
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.login-download-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.login-download-msg {
-  margin: 0;
-  font-size: 13px;
-}
-
-.login-download-fallback-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.login-download-links {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  margin-top: 2px;
-}
-
-.login-download-links a {
-  color: var(--accent);
-  text-decoration: none;
-}
-
-.login-download-links a:hover {
-  text-decoration: underline;
-}
-
-.login-release-notes {
-  border-top: 1px solid var(--border);
-  padding-top: 8px;
-  margin-top: 2px;
-}
-
-.login-release-notes summary {
-  cursor: pointer;
-  font-size: 12px;
-  color: var(--muted);
-  user-select: none;
-}
-
-.login-release-notes summary:hover {
-  color: var(--text);
-}
-
-.login-release-notes .release-notes-body {
-  margin-top: 8px;
-  max-height: 200px;
-  overflow-y: auto;
-}
-
 .sidebar nav button.nav-item-row {
   display: flex;
   align-items: center;
@@ -721,17 +627,28 @@ select {
   white-space: nowrap;
 }
 
+.dl-platform-version {
+  font-size: 12px;
+}
+
 .dl-file-meta {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
   background: #fafafa;
   border: 1px solid #f0f0f2;
   border-radius: 7px;
   padding: 7px 10px;
   font-size: 12px;
   color: var(--muted);
+}
+
+.dl-file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
 }
 
 .dl-file-name {
@@ -748,6 +665,36 @@ select {
   flex-shrink: 0;
 }
 
+.dl-checksum-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #ececee;
+  min-width: 0;
+}
+
+.dl-checksum-label {
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.dl-checksum-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  color: #52525b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.dl-checksum-copy {
+  flex-shrink: 0;
+  padding: 2px 6px;
+}
+
 .dl-actions {
   display: flex;
   align-items: center;
@@ -757,8 +704,7 @@ select {
 }
 
 .dl-actions .btn-primary,
-.dl-actions .btn-secondary,
-.login-download-body .btn-secondary {
+.dl-actions .btn-secondary {
   gap: 6px;
 }
 
@@ -844,6 +790,12 @@ select {
 .dl-notes-head h3 {
   margin: 0;
   font-size: 15px;
+}
+
+.dl-notes-split {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .release-notes-body {

@@ -17,7 +17,8 @@ import {
 import { AdminAssetsSection } from './AdminAssetsSection';
 import { AdminProjectsSection } from './AdminProjectsSection';
 import { AdminVocabSection } from './AdminVocabSection';
-import { ClientDownloadsSection, LoginDownloadCard, useLatestClientRelease } from './ClientDownloads';
+import { ClientDownloadsSection, useLatestClientRelease } from './ClientDownloads';
+import { formatVersionLabel } from './releases';
 import { DailyReportsSection } from './DailyReportsSection';
 import { ProjectNotesCard } from './ProjectNotesCard';
 import { liveSelection } from './projectSelection';
@@ -47,7 +48,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [tab, setTab] = useState<Tab>('overview');
-  const clientRelease = useLatestClientRelease();
+  const clientRelease = useLatestClientRelease(Boolean(boot));
 
   // Dev login form
   const [devEmail, setDevEmail] = useState('');
@@ -190,58 +191,55 @@ export default function App() {
 
   if (!boot) {
     return (
-      <div className="center-shell login-shell">
-        <div className="login-stack">
-          <div className="login-card">
-            <div className="login-brand">
-              <img className="brand-logo" src="/yapper-logo.png" alt="Yapper" width={48} height={48} />
-              <div>
-                <h1>Yapper</h1>
-                <p className="slogan">You yap. We type.</p>
-              </div>
+      <div className="center-shell">
+        <div className="login-card">
+          <div className="login-brand">
+            <img className="brand-logo" src="/yapper-logo.png" alt="Yapper" width={48} height={48} />
+            <div>
+              <h1>Yapper</h1>
+              <p className="slogan">You yap. We type.</p>
             </div>
-            <p className="muted">登录团队账号以管理待办、额度与 MCP 凭证。</p>
-            {error && <div className="alert-error">{error}</div>}
-            {providers?.oidc_enabled && (
-              <a className="btn-primary full" href="/auth/login?return_to=/">
-                使用 EAT 账号登录
-              </a>
-            )}
-            {providers?.dev_local_auth && (
-              <form
-                className="dev-form"
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setError('');
-                  try {
-                    await api.devLogin(devEmail, devName);
-                    await loadSession();
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : String(err));
-                  }
-                }}
-              >
-                <div className="divider">开发登录</div>
-                <input
-                  type="email"
-                  required
-                  placeholder="邮箱"
-                  value={devEmail}
-                  onChange={(e) => setDevEmail(e.target.value)}
-                />
-                <input
-                  type="text"
-                  placeholder="姓名（可选）"
-                  value={devName}
-                  onChange={(e) => setDevName(e.target.value)}
-                />
-                <button className="btn-secondary full" type="submit">
-                  登录
-                </button>
-              </form>
-            )}
           </div>
-          <LoginDownloadCard state={clientRelease} />
+          <p className="muted">登录团队账号以管理待办、额度与 MCP 凭证。</p>
+          {error && <div className="alert-error">{error}</div>}
+          {providers?.oidc_enabled && (
+            <a className="btn-primary full" href="/auth/login?return_to=/">
+              使用 EAT 账号登录
+            </a>
+          )}
+          {providers?.dev_local_auth && (
+            <form
+              className="dev-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setError('');
+                try {
+                  await api.devLogin(devEmail, devName);
+                  await loadSession();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                }
+              }}
+            >
+              <div className="divider">开发登录</div>
+              <input
+                type="email"
+                required
+                placeholder="邮箱"
+                value={devEmail}
+                onChange={(e) => setDevEmail(e.target.value)}
+              />
+              <input
+                type="text"
+                placeholder="姓名（可选）"
+                value={devName}
+                onChange={(e) => setDevName(e.target.value)}
+              />
+              <button className="btn-secondary full" type="submit">
+                登录
+              </button>
+            </form>
+          )}
         </div>
       </div>
     );
@@ -277,7 +275,9 @@ export default function App() {
             onClick={() => setTab('downloads')}
           >
             <span>客户端下载</span>
-            {clientRelease.release && <span className="nav-version-badge">{clientRelease.release.tagName}</span>}
+            {clientRelease.release?.version && (
+              <span className="nav-version-badge">{formatVersionLabel(clientRelease.release.version)}</span>
+            )}
           </button>
           {isAdmin && (
             <>

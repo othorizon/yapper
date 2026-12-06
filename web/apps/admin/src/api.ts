@@ -315,6 +315,31 @@ export interface TeamVocabRow {
   updated_at: string;
 }
 
+export interface ReleaseArtifactPayload {
+  arch: string;
+  kind: string;
+  file: string;
+  size: number;
+  sha256: string;
+  download_url: string;
+}
+
+export interface PlatformReleasePayload {
+  version: string;
+  build: string;
+  published_at: string;
+  notes?: string | null;
+  artifacts: ReleaseArtifactPayload[];
+}
+
+export interface LatestReleasesResponse {
+  channel: string;
+  platforms: {
+    macos?: PlatformReleasePayload | null;
+    windows?: PlatformReleasePayload | null;
+  };
+}
+
 export function buildQueryString(params?: Record<string, string | number | undefined | null>): string {
   if (!params) return '';
   const qs = new URLSearchParams();
@@ -375,6 +400,8 @@ export const api = {
     }),
   logout: () => request<{ ok: boolean }>('/api/v1/auth/logout', { method: 'POST', body: '{}' }),
   bootstrap: () => request<BootstrapData>('/api/v1/bootstrap'),
+  latestReleases: (channel = 'stable') =>
+    request<LatestReleasesResponse>(`/api/v1/releases/latest${buildQueryString({ channel })}`),
   teamMembers: () => request<{ members: TeamMember[] }>('/api/v1/team/members'),
 
   listProjects: () => request<{ projects: ProjectRow[] }>('/api/v1/projects'),

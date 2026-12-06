@@ -239,4 +239,13 @@ describe('admin console calls', () => {
     expect(calls[0][0]).toBe('/api/v1/admin/assets/voice?project_id=unassigned&page=1&page_size=20');
     expect(calls[1][0]).toBe('/api/v1/admin/assets/voice/take-1/audio-url');
   });
+
+  it('fetches latest stable releases via GET /api/v1/releases/latest?channel=stable', async () => {
+    const fetchMock = stubFetch(200, { channel: 'stable', platforms: {} });
+    const res = await api.latestReleases();
+    expect(res).toEqual({ channel: 'stable', platforms: {} });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('/api/v1/releases/latest?channel=stable');
+    expect(init.credentials).toBe('include');
+  });
 });
