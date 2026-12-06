@@ -165,9 +165,9 @@ async function run() {
     assert.ok(mcpToken.startsWith('blt_mcp_'), `unexpected MCP token format: ${mcpToken}`);
     await snap(page, '05-admin-mcp-token.png', 'Streamable HTTP MCP personal token generated');
 
-    // Step 6: Project Daily Reports + Admin tabs — Members & Quotas, Bailian Model Config, Team Vocab
-    await page.getByRole('button', { name: '项目日报' }).click();
-    await page.getByRole('heading', { name: '项目日报' }).waitFor({ state: 'visible', timeout: 10000 });
+    // Step 6: Project Daily Reports & Overview + Admin tabs — Members & Quotas, Bailian Model Config, Team Vocab
+    await page.getByRole('button', { name: '日报与全景' }).click();
+    await page.getByRole('heading', { name: '项目日报与全景' }).waitFor({ state: 'visible', timeout: 10000 });
     await page.locator('.report-project', { hasText: 'Yapper Cloud E2E' }).waitFor({ state: 'visible', timeout: 10000 });
 
     await page.getByRole('button', { name: '成员与额度' }).click();
