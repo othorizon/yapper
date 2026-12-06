@@ -38,6 +38,11 @@ var ErrInvalidInput = errors.New("invalid input")
 // ErrNotOwner is returned when a member asks to refresh reports they do not own.
 var ErrNotOwner = errors.New("only the project owner can refresh its daily report")
 
+type notOwnerError string
+
+func (e notOwnerError) Error() string        { return string(e) }
+func (e notOwnerError) Is(target error) bool { return target == ErrNotOwner }
+
 // ProgressEntry is one line of progress in the report's main view. Standalone
 // entries are one piece of progress; a linked thread joins several records that
 // the records themselves tie together, and says why in EvidenceReason.

@@ -348,7 +348,7 @@ func (s *Service) RefreshOverview(ctx context.Context, userID uuid.UUID, project
 	if projectID != "" {
 		acc, err := s.collab.ResolveProjectAccess(ctx, userID, projectID)
 		if err != nil || !acc.IsOwner() {
-			return nil, fmt.Errorf("%w: only the project owner can refresh its overview", ErrNotOwner)
+			return nil, notOwnerError("only the project owner can refresh its overview")
 		}
 		var p overviewProject
 		var on bool
@@ -367,7 +367,7 @@ func (s *Service) RefreshOverview(ctx context.Context, userID uuid.UUID, project
 			return nil, err
 		}
 		if len(list) == 0 {
-			return nil, fmt.Errorf("%w: no owned project has overview enabled", ErrNotOwner)
+			return nil, notOwnerError("no owned project has overview enabled")
 		}
 		targets = list
 	}

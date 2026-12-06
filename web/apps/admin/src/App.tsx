@@ -523,7 +523,7 @@ export default function App() {
                               className="btn-ghost small"
                               onClick={() => void openShareModal('item', it.id, it.title)}
                             >
-                              分享
+                              共享
                             </button>
                           )}
                         </div>
