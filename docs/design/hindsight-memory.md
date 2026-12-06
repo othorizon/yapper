@@ -364,7 +364,10 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
 2. **听写**（`server/internal/assets`）：
    - `POST /api/v1/assets/voice/finalize`：可带 `project_id`（无写权限则按未归类保存）；
    - `PATCH /api/v1/assets/voice/{take_id}`：`project_id` 为字符串或 `null`（未归类），仅说话人本人可调用；
-   - `GET /api/v1/assets/voice`：返回 `project_id`、`project_name`（项目已删除或未归类时为空字符串）、`project_memory_status`、`project_summary`；录音下载只限本人。
+   - `GET /api/v1/assets/voice`：返回 `project_id`、`project_name`（项目已删除或未归类时为空字符串）、`project_memory_status`、`project_summary`；录音下载只限本人。可按 `source_type`（不传为全部类型）、`project_id`（`unassigned` 为未归类）、`q`（文字或 App 名，`%` `_` 按字面匹配）、`from` / `to`（听写时间，RFC 3339；只写日期的 `to` 含当天）筛选，返回 `server_time`；
+   - `POST /api/v1/assets/voice/batch-move`：`{"project_id": "<id>" | null, "take_ids": [...]}` 或 `{"project_id": ..., "filter": {...}}`（`filter` 的字段同上面的筛选，另须带 `listed_at`，即列表返回的 `server_time`；服务端只处理 `created_at` 不晚于它的听写，所以列表加载之后才到服务端的听写，哪怕时间更早，也不会被一起处理。`filter` 里有未知字段、非字符串值（含 `null`）、无法解析的日期或缺少 `listed_at` 时返回 `400 bad_filter`，`take_ids` 与 `filter` 同时出现也返回 400）。目标项目先校验一次写权限（403 时一条都不动），然后逐条走单条移动的逻辑，所以每条听写的 `move_out` / `move_in` 事件、`project_moved_at` 都和单条移动一样；不属于调用者的 `take_id` 跳过。返回 `moved_count`（本来就在目标项目里的不计入）；有听写没能移动时返回 500 和 `failed_take_ids`，再移一次没有副作用；
+   - `POST /api/v1/assets/voice/batch-delete`：同样接受 `take_ids` 或 `filter`，每次最多同时删 4 条；某条失败时继续删其余的，最后返回 500 和 `failed_take_ids`（客户端照旧整批重试，删除是幂等的）；
+   - 用 `filter` 选择时最多 500 条（`assets.MaxFilteredBatch`），超出返回 `422 too_many` 和 `limit`，一条都不改。按 `take_ids` 选择不设上限，桌面端的批量删除不受影响。为什么批量不需要新的处理流程：事件消费者本来就按「项目 + 日期」合并，每个日期的日报只重算一次，全景每个项目只标记一次重建，每轮最多重算 20 个日期（§3.3、§6.1）；500 条的上限让一次请求和它带来的重算都控制在几轮定时任务之内。
 3. **事项**：`PATCH /api/v1/items/{id}` 改 `project_id` 时，要求调用者是事项 owner 或原项目 owner，并对目标项目有写权限。
 4. **日报与全景**（`server/internal/reports`）：
    - `GET /api/v1/reports/daily`、`GET /api/v1/reports/overview`：只读，按 `CanRead()` 过滤；
@@ -384,7 +387,8 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
 1. **项目设置**：选择可见性（公开 / 邀请制 / 私有）、两个开关；只有邀请制显示成员管理；扩大可见范围时弹出确认。
 2. **项目日报与全景页（成员页面）**：项目选择器（默认「全部已开启项目」）；只有当前用户是该项目 owner 时显示「刷新日报」「刷新全景」；全景卡片显示内容、更新时间与刷新方式；日报主视图区分「历史背景」与「今日进展」并标出引用的日期，底部折叠「详细记录」，支持日期范围、成员筛选与 Markdown 原文。
 3. **项目笔记**：项目页只读列表，作者或 owner 显示删除。
-4. **管理后台页面**（侧栏「管理后台」分区）：「全部项目」页展示所有项目（含私有与邀请制）的列表、项目笔记（只读）、项目全景与项目日报，支持单个项目与全部已开启项目手动刷新；「用量与语音记录」保留双表分页与筛选，新增按项目筛选（含「未归类」）、项目名列与录音下载按钮。
+4. **听写历史（成员页面，侧栏「听写历史」）**：只列本人的听写，默认只看听写，可切换语音备注、录屏或全部类型；按项目（含「未归类」）、关键字、日期范围筛选，服务端分页。可以逐条勾选、按住 Shift 连选、勾选整页（翻页后已选的保留），整页勾满且还有更多时可以「选择全部 N 条」（超过 500 条时提示缩小筛选范围）。选中后可以「移到项目…」（「未归类」和有写权限的项目）或「删除」。删除先确认，无法撤销；移进其他成员能看到日报或全景的项目（非私有且开了日报或全景）时先确认，确认框写明会计入日报、全景还是两者，并说明文字和录音仍仅自己可见。确认框、提示和空列表按当前类型称呼（听写、语音备注、录屏，全部类型时称「记录」）。点「选择全部」时记下当时的筛选条件、条数和列表的 `server_time`，之后翻页、刷新都不改变它；操作时发送这份筛选和 `listed_at`。改筛选会清空选择；新筛选的结果到达之前不能勾选。
+5. **管理后台页面**（侧栏「管理后台」分区）：「全部项目」页展示所有项目（含私有与邀请制）的列表、项目笔记（只读）、项目全景与项目日报，支持单个项目与全部已开启项目手动刷新；「用量与听写」保留双表分页与筛选，新增按项目筛选（含「未归类」）、项目名列与录音下载按钮。
 
 ---
 
@@ -540,6 +544,7 @@ CREATE TABLE IF NOT EXISTS mental_model_states (
 | 设置：按应用指定 | 按应用指定项目 · 添加应用… · 移除 | Default Project by App · Add App… · Remove |
 | 浮窗 / 历史：切换与移动 | 切换项目 · 移动到项目… | Switch Project · Move to Project… |
 | 听写历史：被过滤 | 未计入项目日报 | Not in daily report |
+| Web 听写历史：批量操作 | 听写历史 · 已选择 %d 条 · 选择全部 %d 条 · 移到项目… · 删除 · 取消选择 · 删除 %d 条听写？ | Dictation History · %d selected · Select all %d · Move to Project… · Delete · Deselect All · Delete %d dictations? |
 | 日报与全景 | 项目全景 · 刷新全景 · 刷新日报 · 历史背景 · 今日进展 · 详细记录 | Project Overview · Refresh Overview · Refresh Report · Background · Today · Details |
 | 项目笔记列表 | 项目笔记 · 删除笔记 | Project Notes · Delete Note |
 | 没有 Hindsight | 记忆引擎未启用，暂时无法生成项目全景。 | The memory engine is off, so there's no project overview yet. |

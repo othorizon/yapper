@@ -10,6 +10,7 @@ import {
   type TeamMember,
 } from './api';
 import { ProjectGroup, ProjectOverviewCard, todayLocalISO } from './DailyReportsSection';
+import { formatDateTime, i18n, t } from './i18n';
 import { visibilityLabel } from './ProjectVisibility';
 
 function AdminProjectNotesCard({ project }: { project: ProjectRow }) {
@@ -41,18 +42,18 @@ function AdminProjectNotesCard({ project }: { project: ProjectRow }) {
   return (
     <div className="card mt">
       <div className="section-head">
-        <h3>{project.name} · 项目笔记</h3>
+        <h3>{t('admin_projects.notes_title', { name: project.name })}</h3>
         <span className="badge">{visibilityLabel(project.visibility)}</span>
       </div>
       {error && <div className="alert-error">{error}</div>}
       {loading ? (
-        <p className="muted small">正在加载…</p>
+        <p className="muted small">{t('common_ui.loading')}</p>
       ) : notes.length === 0 ? (
-        <p className="muted small">暂无项目笔记。</p>
+        <p className="muted small">{t('notes.empty')}</p>
       ) : (
         <ul className="note-list">
           {notes.map((note) => {
-            const meta = [note.author_name, new Date(note.created_at).toLocaleString()].filter(Boolean).join(' · ');
+            const meta = [note.author_name, formatDateTime(note.created_at)].filter(Boolean).join(' · ');
             return (
               <li key={note.id} className="note-row">
                 <div className="note-body">
@@ -153,7 +154,7 @@ export function AdminProjectsSection({
         project_id: targetId || undefined,
       });
       await loadAll();
-      if (!targetId) onNotice?.('已刷新全部项目日报。');
+      if (!targetId) onNotice?.(t('admin_projects.refreshed_reports'));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -169,7 +170,7 @@ export function AdminProjectsSection({
         project_id: targetId || undefined,
       });
       await loadAll();
-      if (!targetId) onNotice?.('已刷新全部项目全景。');
+      if (!targetId) onNotice?.(t('admin_projects.refreshed_overviews'));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -203,7 +204,7 @@ export function AdminProjectsSection({
   return (
     <section>
       <div className="section-head">
-        <h2>全部项目</h2>
+        <h2>{t('common_ui.all_projects')}</h2>
         <div className="row-actions">
           <button
             type="button"
@@ -211,7 +212,7 @@ export function AdminProjectsSection({
             disabled={refreshingOverviewId !== '' || overviewEnabled.length === 0}
             onClick={() => void handleRefreshOverview()}
           >
-            {refreshingOverviewId === '__all__' ? '正在刷新…' : '刷新全部全景'}
+            {refreshingOverviewId === '__all__' ? t('common_ui.refreshing') : t('admin_projects.refresh_all_overviews')}
           </button>
           <button
             type="button"
@@ -219,10 +220,10 @@ export function AdminProjectsSection({
             disabled={refreshingReportId !== '' || reportEnabled.length === 0}
             onClick={() => void handleRefreshReport()}
           >
-            {refreshingReportId === '__all__' ? '正在刷新…' : '刷新全部日报'}
+            {refreshingReportId === '__all__' ? t('common_ui.refreshing') : t('admin_projects.refresh_all_reports')}
           </button>
           <button type="button" className="btn-secondary small" onClick={() => setShowMarkdown((v) => !v)}>
-            {showMarkdown ? '预览' : 'Markdown 原文'}
+            {showMarkdown ? t('reports.view_preview') : t('reports.view_markdown')}
           </button>
         </div>
       </div>
@@ -230,7 +231,7 @@ export function AdminProjectsSection({
       <div className="card">
         <div className="filter-bar">
           <label className="inline-label small muted">
-            开始日期
+            {t('common_ui.start_date')}
             <input
               type="date"
               value={startDate}
@@ -242,7 +243,7 @@ export function AdminProjectsSection({
             />
           </label>
           <label className="inline-label small muted">
-            结束日期
+            {t('common_ui.end_date')}
             <input
               type="date"
               value={endDate}
@@ -254,7 +255,7 @@ export function AdminProjectsSection({
             />
           </label>
           <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-            <option value="">全部项目</option>
+            <option value="">{t('common_ui.all_projects')}</option>
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name} ({p.key}) · {visibilityLabel(p.visibility)}
@@ -262,7 +263,7 @@ export function AdminProjectsSection({
             ))}
           </select>
           <select value={member} onChange={(e) => setMember(e.target.value)}>
-            <option value="">全部成员</option>
+            <option value="">{t('common_ui.all_members')}</option>
             {members.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.display_name || m.email}
@@ -275,26 +276,26 @@ export function AdminProjectsSection({
 
       <div className="card mt">
         <div className="section-head">
-          <h3>项目列表</h3>
+          <h3>{t('admin_projects.list_title')}</h3>
           {selectedProject && (
             <button type="button" className="btn-ghost small" onClick={() => setProjectId('')}>
-              显示全部项目
+              {t('admin_projects.show_all')}
             </button>
           )}
         </div>
         {loading && projects.length === 0 ? (
-          <p className="muted small">正在加载…</p>
+          <p className="muted small">{t('common_ui.loading')}</p>
         ) : projects.length === 0 ? (
-          <p className="muted small">暂无项目。</p>
+          <p className="muted small">{t('admin_projects.empty')}</p>
         ) : (
           <table className="table">
             <thead>
               <tr>
-                <th>项目</th>
-                <th>所有者</th>
-                <th>可见性</th>
-                <th>日报与全景</th>
-                <th>事项</th>
+                <th>{t('admin_projects.col.project')}</th>
+                <th>{t('admin_projects.col.owner')}</th>
+                <th>{t('admin_projects.col.visibility')}</th>
+                <th>{t('admin_projects.col.reports')}</th>
+                <th>{t('admin_projects.col.items')}</th>
                 <th></th>
               </tr>
             </thead>
@@ -311,11 +312,11 @@ export function AdminProjectsSection({
                       <span className="badge">{visibilityLabel(p.visibility)}</span>
                     </td>
                     <td>
-                      {p.daily_report_enabled && <span className="badge">项目日报</span>}
-                      {p.overview_enabled && <span className="badge">项目全景</span>}
-                      {!p.daily_report_enabled && !p.overview_enabled && <span className="muted small">未开启</span>}
+                      {p.daily_report_enabled && <span className="badge">{t('admin_projects.badge.report')}</span>}
+                      {p.overview_enabled && <span className="badge">{t('admin_projects.badge.overview')}</span>}
+                      {!p.daily_report_enabled && !p.overview_enabled && <span className="muted small">{t('admin_projects.badge.off')}</span>}
                     </td>
-                    <td>{p.open_items}</td>
+                    <td>{i18n().formatNumber(p.open_items)}</td>
                     <td>
                       <button
                         type="button"
@@ -325,7 +326,7 @@ export function AdminProjectsSection({
                           setProjectId(isSelected ? '' : p.id);
                         }}
                       >
-                        {isSelected ? '收起' : '查看'}
+                        {isSelected ? t('common_ui.collapse') : t('admin_projects.view')}
                       </button>
                     </td>
                   </tr>
@@ -363,7 +364,7 @@ export function AdminProjectsSection({
 
       {!loading && projects.length > 0 && overviewItems.length === 0 && reportGroups.length === 0 && (
         <p className="muted mt">
-          {selectedProject ? '未开启日报和全景。' : '暂无开启日报或全景的项目。'}
+          {selectedProject ? t('admin_projects.none_enabled_selected') : t('admin_projects.none_enabled_all')}
         </p>
       )}
     </section>

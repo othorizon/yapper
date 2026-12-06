@@ -1,7 +1,11 @@
+import { createI18n } from '@blurt/i18n';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ClientDownloadsSection, type ClientReleaseState } from './ClientDownloads';
+import { CATALOGS, setLangPick } from './i18n';
+
+const zh = createI18n(CATALOGS, 'zh-Hans', { region: '' });
 
 function baseState(overrides: Partial<ClientReleaseState> = {}): ClientReleaseState {
   return {
@@ -15,9 +19,17 @@ function baseState(overrides: Partial<ClientReleaseState> = {}): ClientReleaseSt
 }
 
 describe('ClientDownloadsSection rendering', () => {
+  beforeEach(() => {
+    setLangPick('zh-Hans');
+  });
+
+  afterEach(() => {
+    setLangPick('auto');
+  });
+
   it('renders a plain empty state with no GitHub link when nothing is published', () => {
     const html = renderToStaticMarkup(createElement(ClientDownloadsSection, { state: baseState({ status: 'empty' }) }));
-    expect(html).toContain('暂无可下载的版本');
+    expect(html).toContain(zh.t('downloads.empty'));
     expect(html).not.toMatch(/github/i);
   });
 
@@ -25,9 +37,9 @@ describe('ClientDownloadsSection rendering', () => {
     const html = renderToStaticMarkup(
       createElement(ClientDownloadsSection, { state: baseState({ status: 'error', error: 'HTTP 500' }) }),
     );
-    expect(html).toContain('无法获取最新版本');
-    expect(html).toContain('请稍后重试。');
-    expect(html).toContain('重试');
+    expect(html).toContain(zh.t('downloads.error.title'));
+    expect(html).toContain(zh.t('downloads.error.body'));
+    expect(html).toContain(zh.t('common_ui.retry'));
     expect(html).not.toMatch(/github/i);
   });
 
@@ -87,7 +99,7 @@ describe('ClientDownloadsSection rendering', () => {
 
     expect(html).toContain('v1.3.0');
     expect(html).toContain('v1.3.0 (202612061200)');
-    expect(html).toContain('发布于 2026-12-06');
+    expect(html).toContain(zh.t('downloads.published_at', { date: '2026-12-06' }));
     expect(html).toContain('/api/v1/releases/download/stable/202612061200/Yapper-1.3.0-202612061200-universal.dmg');
     expect(html).toContain('/api/v1/releases/download/stable/202612061200/Yapper_1.3.0_x64-setup.exe');
     expect(html).toContain('/api/v1/releases/download/stable/202612061200/Yapper_1.3.0_x64_en-US.msi');
@@ -131,9 +143,9 @@ describe('ClientDownloadsSection rendering', () => {
       }),
     );
 
-    expect(html).toContain('适用于 Apple 芯片');
-    expect(html).toContain('尚未发布 Windows 版本。');
-    expect(html).toContain('暂无更新说明。');
+    expect(html).toContain(zh.t('downloads.mac.arm64'));
+    expect(html).toContain(zh.t('downloads.platform_unavailable', { platform: 'Windows' }));
+    expect(html).toContain(zh.t('downloads.no_notes'));
     expect(html).not.toMatch(/github/i);
   });
 

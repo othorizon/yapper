@@ -3,6 +3,7 @@ package assets
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ func (p *Pipeline) RegisterRoutes(r chi.Router) {
 	r.Post("/api/v1/assets/voice/finalize", p.handleFinalize)
 	r.Get("/api/v1/assets/voice", p.handleList)
 	r.Post("/api/v1/assets/voice/batch-delete", p.handleBatchDelete)
+	r.Post("/api/v1/assets/voice/batch-move", p.handleBatchMove)
 	r.Get("/api/v1/assets/voice/{take_id}/audio-url", p.handleAudioURL)
 	r.Patch("/api/v1/assets/voice/{take_id}", p.handleMove)
 	r.Delete("/api/v1/assets/voice/{take_id}", p.handleDelete)
@@ -51,7 +53,7 @@ func (p *Pipeline) handleList(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.FromContext(r.Context())
 	q := r.URL.Query()
 	query := UserSyncQuery{
-		SourceType:     strings.TrimSpace(q.Get("source_type")),
+		HistoryFilter:  HistoryFilterFrom(q.Get),
 		IncludeDeleted: parseQueryBool(q.Get("include_deleted")),
 		Page:           1,
 		PageSize:       100,
@@ -157,24 +159,123 @@ func (p *Pipeline) handleDelete(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// batchBody selects the takes of a batch action: "take_ids", or "filter" (the
+// history list's source_type, project_id, q, from and to) for every take that
+// matches it, up to MaxFilteredBatch.
+type batchBody struct {
+	TakeIDs []string                   `json:"take_ids"`
+	Filter  map[string]json.RawMessage `json:"filter"`
+	Project json.RawMessage            `json:"project_id"` // absent = nil, null = "null"
+}
+
+func (b batchBody) selection() (TakeSelection, error) {
+	sel := TakeSelection{TakeIDs: b.TakeIDs}
+	if b.Filter != nil {
+		if len(b.TakeIDs) > 0 {
+			return sel, fmt.Errorf("%w: send take_ids or filter, not both", ErrBadFilter)
+		}
+		f, err := ParseBatchFilter(b.Filter)
+		if err != nil {
+			return sel, err
+		}
+		sel.Filter = &f
+	}
+	return sel, nil
+}
+
+func writeTooMany(w http.ResponseWriter) {
+	httpx.WriteJSON(w, http.StatusUnprocessableEntity, map[string]any{
+		"ok":    false,
+		"code":  "too_many",
+		"error": "more dictations match than one action can take",
+		"limit": MaxFilteredBatch,
+	})
+}
+
+// handleBatchDelete deletes the selected takes. It answers 500 when any take
+// could not be deleted (listing them), so clients retry; deleting is idempotent.
 func (p *Pipeline) handleBatchDelete(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.FromContext(r.Context())
-	var body struct {
-		TakeIDs []string `json:"take_ids"`
-	}
+	var body batchBody
 	if err := httpx.DecodeJSON(r, &body, 256<<10); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	count, err := p.BatchDelete(r.Context(), u.UserID, body.TakeIDs)
+	sel, err := body.selection()
 	if err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "batch_delete_failed", err.Error())
+		httpx.WriteError(w, http.StatusBadRequest, "bad_filter", err.Error())
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"ok":            true,
-		"deleted_count": count,
-	})
+	res, err := p.BatchDelete(r.Context(), u.UserID, sel)
+	switch {
+	case errors.Is(err, ErrTooManyTakes):
+		writeTooMany(w)
+	case err != nil:
+		httpx.WriteError(w, http.StatusInternalServerError, "batch_delete_failed", err.Error())
+	case len(res.Failed) > 0:
+		httpx.WriteJSON(w, http.StatusInternalServerError, map[string]any{
+			"ok":              false,
+			"code":            "batch_delete_failed",
+			"error":           "some dictations could not be deleted",
+			"deleted_count":   res.Count,
+			"failed_take_ids": res.Failed,
+		})
+	default:
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":              true,
+			"deleted_count":   res.Count,
+			"failed_take_ids": res.Failed,
+		})
+	}
+}
+
+// handleBatchMove moves the selected takes: body {"project_id": "<id>" | null}
+// plus "take_ids" or "filter". Like handleBatchDelete it answers 500 when any
+// take could not be moved, listing them; moving again is harmless.
+func (p *Pipeline) handleBatchMove(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.FromContext(r.Context())
+	var body batchBody
+	if err := httpx.DecodeJSON(r, &body, 256<<10); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if len(body.Project) == 0 {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "project_id is required (null for Unassigned)")
+		return
+	}
+	var target *string
+	if err := json.Unmarshal(body.Project, &target); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "project_id must be a string or null")
+		return
+	}
+	sel, err := body.selection()
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_filter", err.Error())
+		return
+	}
+	res, err := p.BatchMove(r.Context(), u.UserID, sel, target)
+	switch {
+	case errors.Is(err, ErrTooManyTakes):
+		writeTooMany(w)
+	case errors.Is(err, ErrProjectNotWritable):
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "you cannot add to that project")
+	case err != nil:
+		httpx.WriteError(w, http.StatusInternalServerError, "batch_move_failed", err.Error())
+	case len(res.Failed) > 0:
+		httpx.WriteJSON(w, http.StatusInternalServerError, map[string]any{
+			"ok":              false,
+			"code":            "batch_move_failed",
+			"error":           "some dictations could not be moved",
+			"moved_count":     res.Count,
+			"failed_take_ids": res.Failed,
+		})
+	default:
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":              true,
+			"moved_count":     res.Count,
+			"failed_take_ids": res.Failed,
+		})
+	}
 }
 
 func (p *Pipeline) handleAdminList(w http.ResponseWriter, r *http.Request) {

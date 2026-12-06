@@ -1,14 +1,15 @@
 import { useState } from 'react';
 import { api, confirmRequiredCount, type ProjectRow, type ProjectVisibility } from './api';
+import { plural, t } from './i18n';
 
-export const VISIBILITY_OPTIONS: { value: ProjectVisibility; label: string; detail: string }[] = [
-  { value: 'public', label: '公开', detail: '团队所有成员都可以查看和编辑。' },
-  { value: 'invite_only', label: '邀请制', detail: '只有你邀请的成员可以查看或编辑。' },
-  { value: 'private', label: '私有', detail: '只有你可以查看。' },
-];
+export const VISIBILITY_VALUES: readonly ProjectVisibility[] = ['public', 'invite_only', 'private'];
 
 export function visibilityLabel(v: ProjectVisibility): string {
-  return VISIBILITY_OPTIONS.find((o) => o.value === v)?.label ?? v;
+  return VISIBILITY_VALUES.includes(v) ? t(`visibility.${v}`) : v;
+}
+
+export function visibilityDetail(v: ProjectVisibility): string {
+  return VISIBILITY_VALUES.includes(v) ? t(`visibility.${v}.detail`) : '';
 }
 
 /**
@@ -39,31 +40,31 @@ export function ProjectVisibilityPicker({ project, onChanged }: { project: Proje
 
   return (
     <div className="visibility-choices">
-      <div className="card-label">可见性</div>
-      {VISIBILITY_OPTIONS.map((o) => (
-        <label key={o.value} className="visibility-choice">
+      <div className="card-label">{t('visibility.label')}</div>
+      {VISIBILITY_VALUES.map((value) => (
+        <label key={value} className="visibility-choice">
           <input
             type="radio"
             name={`visibility-${project.id}`}
-            checked={project.visibility === o.value}
+            checked={project.visibility === value}
             disabled={pending !== null}
-            onChange={() => void change(o.value)}
+            onChange={() => void change(value)}
           />
           <span>
-            <strong>{o.label}</strong> <span className="muted small">{o.detail}</span>
+            <strong>{visibilityLabel(value)}</strong> <span className="muted small">{visibilityDetail(value)}</span>
           </span>
         </label>
       ))}
       {pending && (
         <div className="confirm-box">
-          <strong>要更改「{project.name}」的可见性吗？</strong>
-          <p className="muted small">已有 {pending.affected} 条内容将对更多人可见。</p>
+          <strong>{t('visibility.confirm.title', { name: project.name })}</strong>
+          <p className="muted small">{plural('visibility.confirm.body', pending.affected)}</p>
           <div className="inline-form">
             <button className="btn-secondary" onClick={() => setPending(null)}>
-              取消
+              {t('common_ui.cancel')}
             </button>
             <button className="btn-primary" onClick={() => void change(pending.to, true)}>
-              更改
+              {t('visibility.confirm.ok')}
             </button>
           </div>
         </div>
@@ -101,7 +102,7 @@ export function ProjectDailyReportSwitch({ project, onChanged }: { project: Proj
           onChange={(e) => void toggle(e.target.checked)}
         />
         <span>
-          <strong>项目日报</strong> <span className="muted small">每天整理该项目的听写和事项。</span>
+          <strong>{t('visibility.daily_report')}</strong> <span className="muted small">{t('visibility.daily_report.detail')}</span>
         </span>
       </label>
       {error && <div className="alert-error">{error}</div>}
@@ -137,7 +138,7 @@ export function ProjectOverviewSwitch({ project, onChanged }: { project: Project
           onChange={(e) => void toggle(e.target.checked)}
         />
         <span>
-          <strong>项目全景</strong> <span className="muted small">持续整理项目的进展、决策和风险。</span>
+          <strong>{t('visibility.overview')}</strong> <span className="muted small">{t('visibility.overview.detail')}</span>
         </span>
       </label>
       {error && <div className="alert-error">{error}</div>}

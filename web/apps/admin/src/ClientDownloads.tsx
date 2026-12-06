@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { t } from './i18n';
 import {
   clearReleaseCache,
   detectClientPlatform,
@@ -103,7 +104,7 @@ function DownloadIcon() {
 function ReleaseNotesContent({ body }: { body: string }) {
   const blocks = useMemo(() => parseReleaseNotes(body), [body]);
   if (blocks.length === 0) {
-    return <p className="muted small">暂无更新说明。</p>;
+    return <p className="muted small">{t('downloads.no_notes')}</p>;
   }
   return (
     <div className="release-notes-body">
@@ -135,9 +136,9 @@ function ReleaseNotesContent({ body }: { body: string }) {
 }
 
 function macSubtitleForArch(arch: string | undefined): string {
-  if (arch === 'arm64') return '适用于 Apple 芯片';
-  if (arch === 'x86_64') return '适用于 Intel 处理器';
-  return '适用于 Apple 芯片与 Intel 处理器';
+  if (arch === 'arm64') return t('downloads.mac.arm64');
+  if (arch === 'x86_64') return t('downloads.mac.x86_64');
+  return t('downloads.mac.universal');
 }
 
 function PlatformDownloadCard({
@@ -156,8 +157,8 @@ function PlatformDownloadCard({
   const title = isMac ? 'macOS' : 'Windows';
   const primaryAsset = platformRelease?.primaryAsset ?? null;
   const secondaryAsset = platformRelease?.secondaryAsset ?? null;
-  const subtitle = isMac ? macSubtitleForArch(primaryAsset?.arch) : '适用于 Windows 10 及以上（64 位）';
-  const primaryBtnLabel = isMac ? '下载 macOS 版' : '下载 Windows 版';
+  const subtitle = isMac ? macSubtitleForArch(primaryAsset?.arch) : t('downloads.windows.subtitle');
+  const primaryBtnLabel = isMac ? t('downloads.download_mac') : t('downloads.download_windows');
   const primarySize = primaryAsset ? formatBytes(primaryAsset.size) : '';
   const secondarySize = secondaryAsset ? formatBytes(secondaryAsset.size) : '';
 
@@ -198,7 +199,7 @@ function PlatformDownloadCard({
             <p className="muted">{subtitle}</p>
           </div>
         </div>
-        {recommended && <span className="rec-badge">当前系统</span>}
+        {recommended && <span className="rec-badge">{t('downloads.current_os')}</span>}
       </div>
 
       {platformMeta && <div className="dl-platform-version muted">{platformMeta}</div>}
@@ -223,7 +224,7 @@ function PlatformDownloadCard({
                   type="button"
                   onClick={() => void copySha256(primaryAsset.sha256)}
                 >
-                  {copiedSha ? '已复制' : '复制'}
+                  {copiedSha ? t('common_ui.copied') : t('common_ui.copy')}
                 </button>
               </div>
             )}
@@ -246,14 +247,14 @@ function PlatformDownloadCard({
                 rel="noopener noreferrer"
                 title={secondaryAsset.sha256 ? `SHA-256: ${secondaryAsset.sha256}` : secondaryAsset.name}
               >
-                {secondarySize ? `MSI 安装包（${secondarySize}）` : 'MSI 安装包'}
+                {secondarySize ? t('downloads.msi_with_size', { size: secondarySize }) : t('downloads.msi')}
               </a>
             )}
           </div>
         </>
       ) : (
         <div className="dl-empty-platform">
-          <p className="muted">尚未发布 {title} 版本。</p>
+          <p className="muted">{t('downloads.platform_unavailable', { platform: title })}</p>
         </div>
       )}
     </div>
@@ -313,9 +314,9 @@ export function ClientDownloadsSection({ state }: { state: ClientReleaseState })
   return (
     <section>
       <div className="section-head dl-section-head">
-        <h2>客户端下载</h2>
+        <h2>{t('downloads.title')}</h2>
         <div className="dl-meta-row">
-          {status === 'loading' && <span className="dl-tag">正在获取最新版本…</span>}
+          {status === 'loading' && <span className="dl-tag">{t('downloads.checking')}</span>}
           {status === 'ready' && release && (
             <>
               {versionLabel && (
@@ -323,7 +324,7 @@ export function ClientDownloadsSection({ state }: { state: ClientReleaseState })
                   {release.build ? `${versionLabel} (${release.build})` : versionLabel}
                 </span>
               )}
-              {publishedDate && <span className="dl-tag">发布于 {publishedDate}</span>}
+              {publishedDate && <span className="dl-tag">{t('downloads.published_at', { date: publishedDate })}</span>}
             </>
           )}
           <button
@@ -332,7 +333,7 @@ export function ClientDownloadsSection({ state }: { state: ClientReleaseState })
             disabled={status === 'loading'}
             onClick={() => refresh(true)}
           >
-            刷新
+            {t('downloads.refresh')}
           </button>
         </div>
       </div>
@@ -354,17 +355,17 @@ export function ClientDownloadsSection({ state }: { state: ClientReleaseState })
 
       {status === 'empty' && (
         <div className="card dl-fallback">
-          <h3>暂无可下载的版本</h3>
+          <h3>{t('downloads.empty')}</h3>
         </div>
       )}
 
       {status === 'error' && (
         <div className="card dl-fallback">
-          <h3>无法获取最新版本</h3>
-          <p className="muted">请稍后重试。</p>
+          <h3>{t('downloads.error.title')}</h3>
+          <p className="muted">{t('downloads.error.body')}</p>
           <div className="dl-fallback-actions">
             <button className="btn-primary" type="button" onClick={() => refresh(true)}>
-              重试
+              {t('common_ui.retry')}
             </button>
           </div>
         </div>
@@ -377,13 +378,13 @@ export function ClientDownloadsSection({ state }: { state: ClientReleaseState })
       {serverUrl && (
         <div className="card dl-server-card mt">
           <div className="dl-server-info">
-            <div className="dl-server-title">服务器地址</div>
-            <div className="muted small">安装后，在客户端登录团队账号时填写此地址。</div>
+            <div className="dl-server-title">{t('downloads.server.title')}</div>
+            <div className="muted small">{t('downloads.server.desc')}</div>
           </div>
           <div className="dl-server-copy">
             <code>{serverUrl}</code>
             <button className="btn-secondary" type="button" onClick={() => void copyServerUrl()}>
-              {copiedServer ? '已复制' : '复制'}
+              {copiedServer ? t('common_ui.copied') : t('common_ui.copy')}
             </button>
           </div>
         </div>
@@ -392,7 +393,7 @@ export function ClientDownloadsSection({ state }: { state: ClientReleaseState })
       {status === 'ready' && release && (
         <div className="card dl-notes-card mt">
           <div className="dl-notes-head">
-            <h3>更新说明</h3>
+            <h3>{t('downloads.notes_title')}</h3>
           </div>
           {separateNotes ? (
             <div className="dl-notes-split">

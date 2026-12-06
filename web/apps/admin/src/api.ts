@@ -169,6 +169,23 @@ export interface VoiceAssetRow {
   project_summary?: string;
 }
 
+/** Narrows the member's own dictation history (GET /api/v1/assets/voice). */
+export interface HistoryFilter {
+  /** dictation · voice_memo · recording; empty for every type. */
+  source_type?: string;
+  /** A project id, or `unassigned`; empty for every project. */
+  project_id?: string;
+  q?: string;
+  /** RFC 3339 bounds on when the dictation was made, inclusive. */
+  from?: string;
+  to?: string;
+  /** Batch actions only: the list's server_time; the server leaves out dictations stored after it. */
+  listed_at?: string;
+}
+
+/** The dictations a batch action applies to: these ids, or everything matching a filter (at most 500). */
+export type HistorySelection = { take_ids: string[] } | { filter: HistoryFilter };
+
 export interface UsageLedgerRow {
   id: string;
   user_id?: string | null;
@@ -471,6 +488,26 @@ export const api = {
     }),
   removeItemShare: (id: string, targetUserID: string) =>
     request<{ ok: boolean }>(`/api/v1/items/${id}/shares/${targetUserID}`, { method: 'DELETE' }),
+
+  myVoiceAssets: (params: HistoryFilter & { page: number; page_size: number }) =>
+    request<{ assets: VoiceAssetRow[]; total: number; page: number; page_size: number; server_time: string }>(
+      `/api/v1/assets/voice${buildQueryString({ ...params })}`,
+    ),
+  myVoiceAssetAudioURL: (takeId: string) =>
+    request<{ ok: boolean; take_id: string; download_url: string; expires_in_seconds: number }>(
+      `/api/v1/assets/voice/${encodeURIComponent(takeId)}/audio-url`,
+    ),
+  /** Moves the selected dictations into a project, or to Unassigned when projectId is null. */
+  moveVoiceAssets: (selection: HistorySelection, projectId: string | null) =>
+    request<{ ok: boolean; moved_count: number; failed_take_ids: string[] }>('/api/v1/assets/voice/batch-move', {
+      method: 'POST',
+      body: JSON.stringify({ ...selection, project_id: projectId }),
+    }),
+  deleteVoiceAssets: (selection: HistorySelection) =>
+    request<{ ok: boolean; deleted_count: number; failed_take_ids: string[] }>('/api/v1/assets/voice/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify(selection),
+    }),
 
   listMCPTokens: () => request<{ mcp_endpoint: string; tokens: MCPTokenInfo[] }>('/api/v1/auth/mcp-tokens'),
   createMCPToken: (name: string) =>

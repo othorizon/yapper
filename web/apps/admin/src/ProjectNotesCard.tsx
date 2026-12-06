@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, type ProjectNoteRow, type ProjectRow } from './api';
+import { formatDateTime, t } from './i18n';
 
 export function canDeleteProjectNote(
   note: Pick<ProjectNoteRow, 'author_id' | 'can_delete'>,
@@ -62,17 +63,17 @@ export function ProjectNotesCard({
 
   return (
     <div className="card">
-      <h3>项目笔记</h3>
+      <h3>{t('notes.title')}</h3>
       {error && <div className="alert-error">{error}</div>}
       {loading ? (
-        <p className="muted small">正在加载…</p>
+        <p className="muted small">{t('common_ui.loading')}</p>
       ) : notes.length === 0 ? (
-        <p className="muted small">暂无项目笔记。</p>
+        <p className="muted small">{t('notes.empty')}</p>
       ) : (
         <ul className="note-list">
           {notes.map((note) => {
             const canDelete = canDeleteProjectNote(note, project, currentUserId);
-            const meta = [note.author_name, new Date(note.created_at).toLocaleString()].filter(Boolean).join(' · ');
+            const meta = [note.author_name, formatDateTime(note.created_at)].filter(Boolean).join(' · ');
             return (
               <li key={note.id} className="note-row">
                 <div className="note-body">
@@ -88,7 +89,7 @@ export function ProjectNotesCard({
                       disabled={deletingId === note.id}
                       onClick={() => void handleDelete(note.id)}
                     >
-                      {deletingId === note.id ? '正在删除…' : '删除'}
+                      {deletingId === note.id ? t('notes.deleting') : t('common_ui.delete')}
                     </button>
                   </div>
                 )}

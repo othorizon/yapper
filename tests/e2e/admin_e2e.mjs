@@ -81,7 +81,8 @@ async function run() {
       ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }
       : {}),
   });
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  // The portal follows the browser's language; these steps find controls by their Chinese names.
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' });
   const page = await context.newPage();
 
   try {
@@ -109,7 +110,7 @@ async function run() {
 
     // Step 3: Projects & Items tab — create project (default private) and item through real UI
     await page.getByRole('button', { name: '项目与事项' }).click();
-    await page.getByRole('heading', { name: '项目与待办' }).waitFor({ state: 'visible' });
+    await page.getByRole('heading', { name: '项目与事项' }).waitFor({ state: 'visible' });
     await page.getByPlaceholder('新建项目名称').fill('Yapper Cloud E2E');
     await page.getByRole('button', { name: '新建' }).click();
     const projectRow = page.locator('.project-list li', { hasText: 'Yapper Cloud E2E' }).first();
@@ -118,7 +119,7 @@ async function run() {
     await projectRow.click();
     await page.getByRole('heading', { name: '项目笔记' }).waitFor({ state: 'visible', timeout: 10000 });
 
-    await page.getByPlaceholder('添加待办标题…').fill('Verify OSS V4 presigned upload and Cloud Handoff');
+    await page.getByPlaceholder('事项标题').fill('Verify OSS V4 presigned upload and Cloud Handoff');
     await page.getByPlaceholder('补充说明（可选）').fill('Created during automated GitHub Actions E2E run.');
     await page.getByRole('button', { name: '创建' }).click();
     await page.getByText('Verify OSS V4 presigned upload and Cloud Handoff').waitFor({ state: 'visible', timeout: 10000 });
@@ -162,9 +163,9 @@ async function run() {
 
     // Step 5: MCP Access tab — generate personal Bearer token and call real POST /mcp
     await page.getByRole('button', { name: 'MCP 访问' }).click();
-    await page.getByRole('heading', { name: 'Streamable HTTP MCP 接入' }).waitFor({ state: 'visible' });
+    await page.getByRole('heading', { name: 'MCP 访问', exact: true }).waitFor({ state: 'visible' });
     await page.getByPlaceholder('令牌名称（例如 Claude Code）').fill('CI Verification Agent');
-    await page.getByRole('button', { name: '生成个人令牌' }).click();
+    await page.getByRole('button', { name: '新建 MCP 令牌' }).click();
     const tokenCode = page.locator('.token-reveal code');
     await tokenCode.waitFor({ state: 'visible', timeout: 10000 });
     const mcpToken = (await tokenCode.textContent()).trim();
@@ -387,7 +388,7 @@ async function run() {
     await snap(page, '08-admin-all-projects.png', 'Admin console — All projects (including private) with reports, overview, and notes');
 
     // Step 9: Screenshot Usage & Voice Assets tab after proxy calls (including project filter)
-    await page.getByRole('button', { name: '用量与语音记录' }).click();
+    await page.getByRole('button', { name: '用量与听写' }).click();
     await page.getByLabel('按项目筛选').waitFor({ state: 'visible', timeout: 10000 });
     await page.waitForTimeout(800);
     await snap(page, '09-admin-usage-assets.png', 'Admin view — Usage ledger and archived voice assets');

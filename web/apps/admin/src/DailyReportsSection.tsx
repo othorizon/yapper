@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { liveSelection } from './projectSelection';
+import { formatDateTime, plural, t } from './i18n';
 import {
   api,
   type DailyReportData,
@@ -19,23 +20,24 @@ export function todayLocalISO(): string {
   return `${y}-${m}-${day}`;
 }
 
-const STATUS_TEXT: Record<string, string> = {
-  updating: '更新中',
-  finalized: '已定稿',
-};
+const STATUS_KEYS = ['updating', 'finalized'] as const;
+
+function statusLabel(status: string): string {
+  return (STATUS_KEYS as readonly string[]).includes(status) ? t(`reports.status.${status}`) : status;
+}
 
 export function degradedOverviewMessage(reason?: string): string {
   if (reason === 'unreachable') {
-    return '暂时无法获取项目全景，请稍后再试。';
+    return t('reports.overview.unreachable');
   }
-  return '团队未启用项目全景。';
+  return t('reports.overview.disabled');
 }
 
 function formatOverviewTime(iso?: string): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString();
+  return formatDateTime(d);
 }
 
 export function ProjectOverviewCard({
@@ -59,8 +61,8 @@ export function ProjectOverviewCard({
       <div className="section-head">
         <div className="report-status-line">
           <h3>{item.project_name}</h3>
-          <span className="badge">项目全景</span>
-          {updatedText && <span className="muted small">更新于 {updatedText}</span>}
+          <span className="badge">{t('reports.overview.badge')}</span>
+          {updatedText && <span className="muted small">{t('reports.overview.updated_at', { time: updatedText })}</span>}
         </div>
         {allowRefresh && (
           <button
@@ -69,7 +71,7 @@ export function ProjectOverviewCard({
             disabled={busy}
             onClick={() => onRefresh(item.project_id)}
           >
-            {refreshing ? '正在刷新…' : '刷新全景'}
+            {refreshing ? t('common_ui.refreshing') : t('reports.overview.refresh')}
           </button>
         )}
       </div>
@@ -78,7 +80,7 @@ export function ProjectOverviewCard({
       ) : item.content ? (
         <div className="overview-content">{item.content}</div>
       ) : (
-        <p className="muted small">{updatedText ? '暂无内容。' : '尚未生成。'}</p>
+        <p className="muted small">{updatedText ? t('reports.overview.empty_content') : t('reports.overview.not_generated')}</p>
       )}
     </div>
   );
@@ -89,7 +91,7 @@ function DayBlock({ day, showMarkdown }: { day: DayReport; showMarkdown: boolean
     <div className="report-day">
       <div className="report-status-line">
         <strong>{day.report_date}</strong>
-        <span className="badge">{STATUS_TEXT[day.status] || day.status}</span>
+        <span className="badge">{statusLabel(day.status)}</span>
       </div>
       {showMarkdown ? (
         <pre className="code-block mt">{day.content_md}</pre>
@@ -98,7 +100,7 @@ function DayBlock({ day, showMarkdown }: { day: DayReport; showMarkdown: boolean
           {day.summary && <p className="report-summary">{day.summary}</p>}
           {day.highlights.some((h) => h.history_context) && (
             <div className="report-section-block">
-              <h4>历史背景</h4>
+              <h4>{t('reports.history_context')}</h4>
               <ul className="report-list">
                 {day.highlights
                   .filter((h) => h.history_context)
@@ -106,7 +108,11 @@ function DayBlock({ day, showMarkdown }: { day: DayReport; showMarkdown: boolean
                     <li key={`history-${h.source_refs.join(',')}-${idx}`}>
                       <span>{h.history_context}</span>
                       {h.referenced_report_dates && h.referenced_report_dates.length > 0 && (
-                        <span className="muted small">（引用 {h.referenced_report_dates.join('、')}）</span>
+                        <span className="muted small">
+                          {t('reports.referenced_dates', {
+                            dates: h.referenced_report_dates.join(t('common_ui.list_sep')),
+                          })}
+                        </span>
                       )}
                     </li>
                   ))}
@@ -114,34 +120,36 @@ function DayBlock({ day, showMarkdown }: { day: DayReport; showMarkdown: boolean
             </div>
           )}
           <div className="report-section-block">
-            <h4>当日进展</h4>
+            <h4>{t('reports.progress')}</h4>
             <ul className="report-list">
               {day.highlights.map((h, idx) => (
                 <li key={`${h.source_refs.join(',')}-${idx}`}>
                   <span className="report-meta">{[...h.author_names, h.time].filter(Boolean).join(' · ')}</span>
-                  {'：'}
+                  {t('reports.colon')}
                   <span>{h.text}</span>
                   {h.kind === 'linked_thread' && h.evidence_reason && (
-                    <div className="muted small">依据：{h.evidence_reason}</div>
+                    <div className="muted small">{t('reports.evidence', { reason: h.evidence_reason })}</div>
                   )}
                 </li>
               ))}
             </ul>
           </div>
           <details className="report-details">
-            <summary>详细记录</summary>
+            <summary>{t('reports.details')}</summary>
             <ul className="report-list">
               {day.sections.records.map((r) => (
                 <li key={r.ref}>
                   <span className="report-meta">{[r.author_name, r.time].filter(Boolean).join(' · ')}</span>
-                  {'：'}
+                  {t('reports.colon')}
                   <span>{r.text}</span>
                 </li>
               ))}
             </ul>
             {day.sections.members.length > 0 && (
               <p className="muted small">
-                {day.sections.members.map((m) => `${m.author_name} ${m.records} 条`).join(' · ')}
+                {day.sections.members
+                  .map((m) => plural('reports.member_records', m.records, { name: m.author_name }))
+                  .join(' · ')}
               </p>
             )}
           </details>
@@ -178,11 +186,11 @@ export function ProjectGroup({
             disabled={busy}
             onClick={() => onRefresh(group.project_id)}
           >
-            {refreshing ? '正在刷新…' : '刷新日报'}
+            {refreshing ? t('common_ui.refreshing') : t('reports.refresh')}
           </button>
         )}
       </div>
-      {group.days.length === 0 && <p className="muted small">这段时间没有日报。</p>}
+      {group.days.length === 0 && <p className="muted small">{t('reports.empty_range')}</p>}
       {group.days.map((d) => (
         <DayBlock key={d.report_date} day={d} showMarkdown={showMarkdown} />
       ))}
@@ -311,10 +319,10 @@ export function DailyReportsSection({ projects, members }: { projects: ProjectRo
   return (
     <section>
       <div className="section-head">
-        <h2>项目日报与全景</h2>
+        <h2>{t('reports.title')}</h2>
         <div className="row-actions">
           <button type="button" className="btn-secondary small" onClick={() => setShowMarkdown((v) => !v)}>
-            {showMarkdown ? '预览' : 'Markdown 原文'}
+            {showMarkdown ? t('reports.view_preview') : t('reports.view_markdown')}
           </button>
         </div>
       </div>
@@ -322,7 +330,7 @@ export function DailyReportsSection({ projects, members }: { projects: ProjectRo
       <div className="card">
         <div className="filter-bar">
           <label className="inline-label small muted">
-            开始日期
+            {t('common_ui.start_date')}
             <input
               type="date"
               value={startDate}
@@ -334,7 +342,7 @@ export function DailyReportsSection({ projects, members }: { projects: ProjectRo
             />
           </label>
           <label className="inline-label small muted">
-            结束日期
+            {t('common_ui.end_date')}
             <input
               type="date"
               value={endDate}
@@ -346,7 +354,7 @@ export function DailyReportsSection({ projects, members }: { projects: ProjectRo
             />
           </label>
           <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-            <option value="">全部已开启项目</option>
+            <option value="">{t('reports.filter.all_enabled')}</option>
             {selectableProjects.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name} ({p.key})
@@ -354,8 +362,8 @@ export function DailyReportsSection({ projects, members }: { projects: ProjectRo
             ))}
           </select>
           <select value={member} onChange={(e) => setMember(e.target.value)}>
-            <option value="">全部成员</option>
-            <option value="me">仅看自己</option>
+            <option value="">{t('common_ui.all_members')}</option>
+            <option value="me">{t('reports.filter.only_me')}</option>
             {members.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.display_name || m.email}
@@ -365,17 +373,18 @@ export function DailyReportsSection({ projects, members }: { projects: ProjectRo
         </div>
         {report && (
           <p className="muted small mt">
-            {report.start_date === report.end_date ? report.start_date : `${report.start_date} 至 ${report.end_date}`}（
-            {report.timezone}）
+            {report.start_date === report.end_date
+              ? t('reports.date_single', { date: report.start_date, timezone: report.timezone })
+              : t('reports.date_range', { start: report.start_date, end: report.end_date, timezone: report.timezone })}
           </p>
         )}
         {error && <div className="alert-error mt">{error}</div>}
       </div>
 
       {loading && !report && !overview ? (
-        <p className="muted mt">正在加载…</p>
+        <p className="muted mt">{t('common_ui.loading')}</p>
       ) : selectableProjects.length === 0 ? (
-        <p className="muted mt">还没有开启日报或全景的项目。项目所有者可在项目设置中开启。</p>
+        <p className="muted mt">{t('reports.no_enabled_projects')}</p>
       ) : (
         <>
           {overviewItems.map((item) => (

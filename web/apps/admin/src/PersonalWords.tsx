@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError, type MemberWord } from './api';
+import { t } from './i18n';
 
 const keyOf = (term: string) => term.toLowerCase().replace(/[\s_-]/gu, '');
 
@@ -24,7 +25,7 @@ export function PersonalWords({ userID }: { userID: string }) {
     }).catch(() => {
       if (current) {
         setLoadFailed(true);
-        setError('无法加载个人词库。');
+        setError(t('words.personal.load_error'));
       }
     }).finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
@@ -46,7 +47,7 @@ export function PersonalWords({ userID }: { userID: string }) {
         await api.memberWords().then(({ terms }) => setWords(terms), () => {});
       }
       setFailedEdits(edits);
-      setError('无法保存更改。');
+      setError(t('words.personal.save_error'));
     } finally {
       setSaving(false);
     }
@@ -61,7 +62,7 @@ export function PersonalWords({ userID }: { userID: string }) {
     const rename = editing && keyOf(editing.term) !== key;
     if (rename && existing?.state === 'active') {
       setFailedEdits([]);
-      setError('词库中已有这个词。请换一个词。');
+      setError(t('words.personal.duplicate_error'));
       return;
     }
     const updated: MemberWord = { ...(editing ?? existing), term, source: 'manual', state: 'active' };
@@ -72,17 +73,17 @@ export function PersonalWords({ userID }: { userID: string }) {
   return (
     <div className="card">
       <form className="inline-form" onSubmit={submit}>
-        <input aria-label="词条" placeholder="词条（如 GitHub）" maxLength={256} required
+        <input aria-label={t('words.personal.term_label')} placeholder={t('words.personal.term_placeholder')} maxLength={256} required
           value={input} disabled={saving} onChange={(e) => { setInput(e.target.value); setFailedEdits([]); if (!loadFailed) setError(''); }} />
         <button className="btn-primary" disabled={loading || loadFailed || saving || !keyOf(input)}>
-          {editing ? '保存' : '添加'}
+          {editing ? t('common_ui.save') : t('common_ui.add')}
         </button>
         {editing && <button type="button" className="btn-ghost" disabled={saving}
-          onClick={() => { setEditing(null); setInput(''); setError(''); }}>取消</button>}
+          onClick={() => { setEditing(null); setInput(''); setError(''); }}>{t('common_ui.cancel')}</button>}
       </form>
       {error && <p role="alert">{error}
-        {loadFailed && <button className="btn-ghost small" onClick={() => setAttempt((n) => n + 1)}>重新加载</button>}
-        {failedEdits.length > 0 && <button className="btn-ghost small" onClick={() => void save(failedEdits)}>重试</button>}
+        {loadFailed && <button className="btn-ghost small" onClick={() => setAttempt((n) => n + 1)}>{t('words.personal.reload')}</button>}
+        {failedEdits.length > 0 && <button className="btn-ghost small" onClick={() => void save(failedEdits)}>{t('common_ui.retry')}</button>}
       </p>}
       {personal.length > 0 && <ul className="kv-list">
         {personal.map((word) => <li key={word.term}>
@@ -90,8 +91,8 @@ export function PersonalWords({ userID }: { userID: string }) {
           <div className="row-actions">
             <button className="btn-secondary small" disabled={saving} onClick={() => {
               setEditing(word); setInput(word.term); setError('');
-            }}>编辑</button>
-            <button className="btn-ghost small" disabled={saving} onClick={() => void save([{ ...word, state: 'removed' }])}>移除</button>
+            }}>{t('common_ui.edit')}</button>
+            <button className="btn-ghost small" disabled={saving} onClick={() => void save([{ ...word, state: 'removed' }])}>{t('common_ui.remove')}</button>
           </div>
         </li>)}
       </ul>}

@@ -1,35 +1,27 @@
 import { Fragment, useEffect, useState } from 'react';
 import { api, type ProjectRow, type TeamMember, type UsageLedgerRow, type VoiceAssetRow } from './api';
+import { formatDateTime, i18n, plural, t } from './i18n';
 
 const PAGE_SIZES = [20, 50, 100];
 
-const PROJECT_STATUS_LABELS: Record<string, string> = {
-  unassigned: '未归类',
-  pending: '待处理',
-  processing: '处理中',
-  included: '已计入项目日报',
-  filtered_non_work: '未计入项目日报',
-  failed: '处理失败',
-};
+const PROJECT_STATUS_KEYS = ['unassigned', 'pending', 'processing', 'included', 'filtered_non_work', 'failed'] as const;
+const SOURCE_KEYS = ['dictation', 'voice_memo', 'recording'] as const;
+const JOB_KEYS = ['asr', 'polish', 'translate', 'vision', 'organize', 'memory', 'vocab', 'report'] as const;
 
-const SOURCE_LABELS: Record<string, string> = {
-  dictation: '听写',
-  voice_memo: '语音备注',
-  recording: '录屏',
-};
+const projectStatusLabel = (v: string) =>
+  v === 'unassigned'
+    ? t('project.inbox')
+    : (PROJECT_STATUS_KEYS as readonly string[]).includes(v)
+      ? t(`assets.status.${v}`)
+      : v || '—';
 
-const JOB_LABELS: Record<string, string> = {
-  asr: '语音识别',
-  polish: '润色',
-  translate: '翻译',
-  vision: '图片识别',
-  organize: '整理',
-  memory: '项目记忆',
-  vocab: '词库提取',
-  report: '日报汇总',
-};
+const sourceLabel = (v: string) =>
+  (SOURCE_KEYS as readonly string[]).includes(v) ? t(`assets.source.${v}`) : v;
 
-function PaginationBar({
+const jobLabel = (v: string) =>
+  (JOB_KEYS as readonly string[]).includes(v) ? t(`ledger.job.${v}`) : v;
+
+export function PaginationBar({
   page,
   pageSize,
   total,
@@ -48,11 +40,11 @@ function PaginationBar({
   return (
     <div className="pagination-bar">
       <span className="muted small">
-        共 {total.toLocaleString()} 条 · 第 {page} / {totalPages} 页
+        {plural('pagination.summary', total, { page, totalPages })}
       </span>
       <div className="pagination-controls">
         <label className="small muted inline-label">
-          每页
+          {t('pagination.per_page')}
           <select
             value={pageSize}
             disabled={loading}
@@ -71,7 +63,7 @@ function PaginationBar({
           disabled={loading || page <= 1}
           onClick={() => onPageChange(page - 1)}
         >
-          上一页
+          {t('pagination.prev')}
         </button>
         <button
           type="button"
@@ -79,7 +71,7 @@ function PaginationBar({
           disabled={loading || page >= totalPages}
           onClick={() => onPageChange(page + 1)}
         >
-          下一页
+          {t('pagination.next')}
         </button>
       </div>
     </div>
@@ -215,11 +207,11 @@ export function AdminAssetsSection({
 
   return (
     <section>
-      <h2>用量与语音记录</h2>
+      <h2>{t('assets.title')}</h2>
 
       <div className="card">
         <div className="table-head-bar">
-          <h3>团队语音记录</h3>
+          <h3>{t('assets.voice_title')}</h3>
           <div className="filter-bar">
             <select
               value={assetUserId}
@@ -228,7 +220,7 @@ export function AdminAssetsSection({
                 setAssetsPage(1);
               }}
             >
-              <option value="">全部成员</option>
+              <option value="">{t('common_ui.all_members')}</option>
               {members.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.display_name || m.email}
@@ -236,15 +228,15 @@ export function AdminAssetsSection({
               ))}
             </select>
             <select
-              aria-label="按项目筛选"
+              aria-label={t('assets.filter.project_label')}
               value={assetProjectId}
               onChange={(e) => {
                 setAssetProjectId(e.target.value);
                 setAssetsPage(1);
               }}
             >
-              <option value="">全部项目</option>
-              <option value="unassigned">未归类</option>
+              <option value="">{t('common_ui.all_projects')}</option>
+              <option value="unassigned">{t('project.inbox')}</option>
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name} ({p.key})
@@ -258,10 +250,12 @@ export function AdminAssetsSection({
                 setAssetsPage(1);
               }}
             >
-              <option value="">全部来源</option>
-              <option value="dictation">听写</option>
-              <option value="voice_memo">语音备注</option>
-              <option value="recording">录屏</option>
+              <option value="">{t('assets.filter.all_sources')}</option>
+              {SOURCE_KEYS.map((k) => (
+                <option key={k} value={k}>
+                  {sourceLabel(k)}
+                </option>
+              ))}
             </select>
             <select
               value={assetProjectStatus}
@@ -270,15 +264,15 @@ export function AdminAssetsSection({
                 setAssetsPage(1);
               }}
             >
-              <option value="">全部状态</option>
-              <option value="unassigned">未归类</option>
-              <option value="pending">待处理</option>
-              <option value="included">已计入项目日报</option>
-              <option value="filtered_non_work">未计入项目日报</option>
+              <option value="">{t('assets.filter.all_statuses')}</option>
+              <option value="unassigned">{t('project.inbox')}</option>
+              <option value="pending">{t('assets.status.pending')}</option>
+              <option value="included">{t('assets.status.included')}</option>
+              <option value="filtered_non_work">{t('assets.status.filtered_non_work')}</option>
             </select>
             <input
               type="search"
-              placeholder="搜索内容或 App…"
+              placeholder={t('assets.filter.search')}
               value={assetQueryInput}
               onChange={(e) => setAssetQueryInput(e.target.value)}
             />
@@ -289,11 +283,11 @@ export function AdminAssetsSection({
         <table className="table">
           <thead>
             <tr>
-              <th>时间</th>
-              <th>成员</th>
-              <th>来源 / App</th>
-              <th>文本</th>
-              <th>项目</th>
+              <th>{t('assets.col.time')}</th>
+              <th>{t('assets.col.member')}</th>
+              <th>{t('assets.col.source_app')}</th>
+              <th>{t('assets.col.text')}</th>
+              <th>{t('assets.col.project')}</th>
               <th></th>
             </tr>
           </thead>
@@ -301,7 +295,7 @@ export function AdminAssetsSection({
             {assets.length === 0 && (
               <tr>
                 <td colSpan={6} className="muted">
-                  {assetsLoading ? '正在加载…' : '暂无记录'}
+                  {assetsLoading ? t('common_ui.loading') : t('assets.empty')}
                 </td>
               </tr>
             )}
@@ -314,19 +308,19 @@ export function AdminAssetsSection({
                     className="clickable-row"
                     onClick={() => setExpandedAssetId(isOpen ? null : v.id)}
                   >
-                    <td className="nowrap">{new Date(v.timestamp).toLocaleString()}</td>
+                    <td className="nowrap">{formatDateTime(v.timestamp)}</td>
                     <td>{v.user_display_name || v.user_email || '—'}</td>
                     <td>
-                      <div>{SOURCE_LABELS[v.source_type] || v.source_type}</div>
+                      <div>{sourceLabel(v.source_type)}</div>
                       {v.app_name && <div className="muted small">{v.app_name}</div>}
                     </td>
                     <td>
                       <div className="clamp-2">{displayText}</div>
                     </td>
                     <td>
-                      <div>{v.project_name || '未归类'}</div>
+                      <div>{v.project_name || t('project.inbox')}</div>
                       <span className="badge">
-                        {PROJECT_STATUS_LABELS[v.project_memory_status || ''] || v.project_memory_status || '—'}
+                        {projectStatusLabel(v.project_memory_status || '')}
                       </span>
                     </td>
                     <td>
@@ -338,7 +332,7 @@ export function AdminAssetsSection({
                           setExpandedAssetId(isOpen ? null : v.id);
                         }}
                       >
-                        {isOpen ? '收起' : '展开'}
+                        {isOpen ? t('common_ui.collapse') : t('assets.expand')}
                       </button>
                     </td>
                   </tr>
@@ -347,16 +341,16 @@ export function AdminAssetsSection({
                       <td colSpan={6}>
                         <div className="asset-detail-grid">
                           <div>
-                            <div className="muted small">识别原文</div>
+                            <div className="muted small">{t('assets.detail.raw_text')}</div>
                             <div className="detail-text">{v.raw_text || '—'}</div>
                           </div>
                           <div>
-                            <div className="muted small">最终文字</div>
+                            <div className="muted small">{t('assets.detail.final_text')}</div>
                             <div className="detail-text">{v.corrected_text || v.polished_text || '—'}</div>
                           </div>
                           {v.project_summary && (
                             <div>
-                              <div className="muted small">计入项目日报的内容</div>
+                              <div className="muted small">{t('assets.detail.report_summary')}</div>
                               <div className="detail-text">{v.project_summary}</div>
                             </div>
                           )}
@@ -364,9 +358,9 @@ export function AdminAssetsSection({
                             <div className="row-actions">
                               <span className="muted small">
                                 {[
-                                  v.project_name ? `项目：${v.project_name}` : '未归类',
-                                  v.app_name ? `App：${v.app_name}` : '',
-                                  v.audio_path || v.audio_file_id ? '已保存录音' : '',
+                                  v.project_name ? t('assets.detail.project', { name: v.project_name }) : t('project.inbox'),
+                                  v.app_name ? t('assets.detail.app', { name: v.app_name }) : '',
+                                  v.audio_path || v.audio_file_id ? t('assets.detail.has_audio') : '',
                                 ]
                                   .filter(Boolean)
                                   .join(' · ')}
@@ -381,7 +375,7 @@ export function AdminAssetsSection({
                                     void handleDownloadAudio(v.take_id);
                                   }}
                                 >
-                                  {downloadingTakeId === v.take_id ? '正在下载…' : '下载录音'}
+                                  {downloadingTakeId === v.take_id ? t('assets.downloading') : t('assets.download_audio')}
                                 </button>
                               )}
                             </div>
@@ -410,7 +404,7 @@ export function AdminAssetsSection({
 
       <div className="card mt">
         <div className="table-head-bar">
-          <h3>模型调用记录</h3>
+          <h3>{t('ledger.title')}</h3>
           <div className="filter-bar">
             <select
               value={ledgerUserId}
@@ -419,8 +413,8 @@ export function AdminAssetsSection({
                 setLedgerPage(1);
               }}
             >
-              <option value="">全部</option>
-              <option value="system">仅系统调用</option>
+              <option value="">{t('ledger.filter.all_users')}</option>
+              <option value="system">{t('ledger.filter.system_only')}</option>
               {members.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.display_name || m.email}
@@ -434,16 +428,16 @@ export function AdminAssetsSection({
                 setLedgerPage(1);
               }}
             >
-              <option value="">全部用途</option>
-              {Object.entries(JOB_LABELS).map(([k, label]) => (
+              <option value="">{t('ledger.filter.all_jobs')}</option>
+              {JOB_KEYS.map((k) => (
                 <option key={k} value={k}>
-                  {label}
+                  {jobLabel(k)}
                 </option>
               ))}
             </select>
             <input
               type="search"
-              placeholder="按模型名筛选…"
+              placeholder={t('ledger.filter.model_search')}
               value={ledgerModelInput}
               onChange={(e) => setLedgerModelInput(e.target.value)}
             />
@@ -454,32 +448,32 @@ export function AdminAssetsSection({
         <table className="table">
           <thead>
             <tr>
-              <th>时间</th>
-              <th>成员</th>
-              <th>模型</th>
-              <th>用途</th>
-              <th>Token</th>
-              <th>语音时长（秒）</th>
+              <th>{t('ledger.col.time')}</th>
+              <th>{t('ledger.col.member')}</th>
+              <th>{t('ledger.col.model')}</th>
+              <th>{t('ledger.col.job')}</th>
+              <th>{t('ledger.col.tokens')}</th>
+              <th>{t('ledger.col.asr_seconds')}</th>
             </tr>
           </thead>
           <tbody>
             {ledger.length === 0 && (
               <tr>
                 <td colSpan={6} className="muted">
-                  {ledgerLoading ? '正在加载…' : '暂无记录'}
+                  {ledgerLoading ? t('common_ui.loading') : t('ledger.empty')}
                 </td>
               </tr>
             )}
             {ledger.map((u) => (
               <tr key={u.id}>
-                <td className="nowrap">{new Date(u.created_at).toLocaleString()}</td>
-                <td>{u.user_display_name || u.user_email || '系统调用'}</td>
+                <td className="nowrap">{formatDateTime(u.created_at)}</td>
+                <td>{u.user_display_name || u.user_email || t('ledger.system')}</td>
                 <td>
                   <code>{u.model}</code>
                 </td>
-                <td>{JOB_LABELS[u.job_type] || u.job_type}</td>
-                <td>{u.total_tokens.toLocaleString()}</td>
-                <td>{u.asr_seconds}</td>
+                <td>{jobLabel(u.job_type)}</td>
+                <td>{i18n().formatNumber(u.total_tokens)}</td>
+                <td>{i18n().formatNumber(u.asr_seconds)}</td>
               </tr>
             ))}
           </tbody>

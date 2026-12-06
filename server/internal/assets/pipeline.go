@@ -120,7 +120,7 @@ type FinalizeInput struct {
 
 // UserSyncQuery filters member dictation history sync queries.
 type UserSyncQuery struct {
-	SourceType     string
+	HistoryFilter
 	AfterUpdatedAt *time.Time
 	IncludeDeleted bool
 	Page           int
@@ -784,17 +784,24 @@ func (p *Pipeline) DeleteByTakeID(ctx context.Context, userID uuid.UUID, takeID 
 // move_out / move_in events: the old project's bank is cleared by the scheduler,
 // the new one gets the take through the episode filter.
 func (p *Pipeline) MoveToProject(ctx context.Context, userID uuid.UUID, takeID string, projectID *string) (*VoiceAsset, error) {
+	asset, _, err := p.moveToProject(ctx, userID, takeID, projectID)
+	return asset, err
+}
+
+// moveToProject is MoveToProject that also reports whether the take changed
+// project (false when it was already there).
+func (p *Pipeline) moveToProject(ctx context.Context, userID uuid.UUID, takeID string, projectID *string) (*VoiceAsset, bool, error) {
 	takeID = strings.TrimSpace(takeID)
 	var target *string
 	if projectID != nil && strings.TrimSpace(*projectID) != "" {
 		if target = p.writableProject(ctx, userID, *projectID); target == nil {
-			return nil, ErrProjectNotWritable
+			return nil, false, ErrProjectNotWritable
 		}
 	}
 
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -807,23 +814,24 @@ func (p *Pipeline) MoveToProject(ctx context.Context, userID uuid.UUID, takeID s
 		FOR UPDATE
 	`, takeID, userID).Scan(&current, &docID, &takenAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrTakeNotFound
+		return nil, false, ErrTakeNotFound
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if (current == nil && target == nil) || (current != nil && target != nil && *current == *target) {
 		_ = tx.Rollback(ctx)
-		return p.GetByTakeID(ctx, userID, takeID)
+		asset, err := p.GetByTakeID(ctx, userID, takeID)
+		return asset, false, err
 	}
 
 	if target != nil {
 		var live int
 		if err := tx.QueryRow(ctx, `SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, *target).Scan(&live); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return nil, ErrProjectNotWritable
+				return nil, false, ErrProjectNotWritable
 			}
-			return nil, err
+			return nil, false, err
 		}
 	}
 
@@ -837,7 +845,7 @@ func (p *Pipeline) MoveToProject(ctx context.Context, userID uuid.UUID, takeID s
 		    updated_at = now()
 		WHERE take_id = $1 AND user_id = $2
 	`, takeID, userID, target); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var events []projectevents.Event
 	if current != nil {
@@ -848,7 +856,7 @@ func (p *Pipeline) MoveToProject(ctx context.Context, userID uuid.UUID, takeID s
 				EventType: projectevents.MoveOut, DocID: docID, AffectedAt: takenAt,
 			})
 		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	if target != nil {
@@ -858,36 +866,13 @@ func (p *Pipeline) MoveToProject(ctx context.Context, userID uuid.UUID, takeID s
 		})
 	}
 	if err := p.recorder().Record(ctx, tx, events...); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return p.GetByTakeID(ctx, userID, takeID)
-}
-
-// BatchDelete idempotently deletes multiple voice assets owned by userID.
-func (p *Pipeline) BatchDelete(ctx context.Context, userID uuid.UUID, takeIDs []string) (int, error) {
-	deleted := 0
-	seen := make(map[string]struct{}, len(takeIDs))
-	for _, id := range takeIDs {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			continue
-		}
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		ok, err := p.DeleteByTakeID(ctx, userID, id)
-		if err != nil {
-			return deleted, err
-		}
-		if ok {
-			deleted++
-		}
-	}
-	return deleted, nil
+	asset, err := p.GetByTakeID(ctx, userID, takeID)
+	return asset, true, err
 }
 
 // PresignAudioURL generates a short-lived owner-only OSS download URL for a voice asset's archived WAV.
@@ -978,12 +963,7 @@ func (p *Pipeline) ListForUserSync(ctx context.Context, userID uuid.UUID, q User
 		pageSize = 500
 	}
 
-	args := []any{userID}
-	conds := []string{"v.user_id = $1"}
-	if st := strings.TrimSpace(q.SourceType); st != "" {
-		args = append(args, normalizeSourceType(st))
-		conds = append(conds, fmt.Sprintf("v.source_type = $%d", len(args)))
-	}
+	conds, args := q.HistoryFilter.conds([]string{"v.user_id = $1"}, []any{userID})
 	if !q.IncludeDeleted {
 		conds = append(conds, "v.deleted_at IS NULL")
 	}
@@ -998,7 +978,7 @@ func (p *Pipeline) ListForUserSync(ctx context.Context, userID uuid.UUID, q User
 		return nil, 0, err
 	}
 
-	orderBy := "v.timestamp DESC"
+	orderBy := "v.timestamp DESC, v.take_id DESC"
 	if q.AfterUpdatedAt != nil {
 		orderBy = "v.updated_at ASC"
 	}
