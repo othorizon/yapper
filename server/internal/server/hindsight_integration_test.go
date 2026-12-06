@@ -55,7 +55,9 @@ type mockHindsightServer struct {
 	lastMatch             string
 	// down makes every request fail with 503 (Hindsight unreachable).
 	down bool
-	srv  *httptest.Server
+	// onMentalModelRefresh, when set, runs while a mental model refresh is in flight.
+	onMentalModelRefresh func(bank, modelID, mode string)
+	srv                  *httptest.Server
 }
 
 func newMockHindsightServer() *mockHindsightServer {
@@ -238,6 +240,12 @@ func newMockHindsightServer() *mockHindsightServer {
 				Mode string `json:"mode"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&req)
+			hook := m.onMentalModelRefresh
+			if hook != nil {
+				m.mu.Unlock()
+				hook(bank, modelID, req.Mode)
+				m.mu.Lock()
+			}
 			m.mmRefreshes = append(m.mmRefreshes, mockMentalModelRefresh{Bank: bank, ModelID: modelID, Mode: req.Mode})
 			mm.Content = fmt.Sprintf("Overview (%s) across %d docs in %s", req.Mode, len(m.docs[bank]), bank)
 			mm.LastRefreshedAt = time.Now().UTC().Format(time.RFC3339)

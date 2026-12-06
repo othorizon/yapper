@@ -540,7 +540,7 @@ export default function App() {
             {shareTarget && (
               <div className="modal-backdrop" onClick={() => setShareTarget(null)}>
                 <div className="modal" onClick={(e) => e.stopPropagation()}>
-                  <h3>{shareTarget.kind === 'project' ? shareTarget.title : `分享：${shareTarget.title}`}</h3>
+                  <h3>{shareTarget.kind === 'project' ? shareTarget.title : `共享：${shareTarget.title}`}</h3>
                   {settingsProject && <ProjectVisibilityPicker project={settingsProject} onChanged={refreshItems} />}
                   {settingsProject && <ProjectDailyReportSwitch project={settingsProject} onChanged={refreshItems} />}
                   {settingsProject && <ProjectOverviewSwitch project={settingsProject} onChanged={refreshItems} />}
@@ -579,7 +579,7 @@ export default function App() {
                       </li>
                     ))}
                     {shares.length === 0 && (
-                      <li className="muted small">{settingsProject ? '还没有邀请成员。' : '当前为私有，未分享给任何人。'}</li>
+                      <li className="muted small">{settingsProject ? '还没有邀请成员。' : '还没有共享给其他人。'}</li>
                     )}
                   </ul>
                   )}

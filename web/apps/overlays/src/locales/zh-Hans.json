@@ -477,5 +477,5 @@
   "island.rec.split_items": "拆成多条事项",
   "island.rec.split_items_tip": "打开后，本次录屏会按内容拆成多条事项",
   "island.rec.split_badge": "拆分",
-  "island.project_unavailable": "项目已不可用，已改用「未归类」。"
+  "island.project_unavailable": "项目不可用，已改用「未归类」。"
 }

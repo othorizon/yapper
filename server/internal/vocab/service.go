@@ -148,8 +148,9 @@ func (s *Service) IngestCandidates(ctx context.Context, userID uuid.UUID, projec
 		}
 		_ = s.upsertAutoUserTerm(ctx, userID, term, key, c.SoundsLike, false)
 		if teamEligible {
-			_ = s.recordSource(ctx, key, projectID)
-			_ = s.maybePromoteTeamTerm(ctx, term, key, c.SoundsLike)
+			if ok, err := s.recordSourceIfPublic(ctx, key, projectID); err == nil && ok {
+				_ = s.maybePromoteTeamTerm(ctx, term, key, c.SoundsLike)
+			}
 		}
 	}
 }
@@ -274,14 +275,43 @@ func (s *Service) isPublicProject(ctx context.Context, projectID string) bool {
 
 // recordSource notes that a team-vocabulary candidate was seen in a public project.
 func (s *Service) recordSource(ctx context.Context, termKey, projectID string) error {
-	_, err := s.pool.Exec(ctx, `
+	_, err := s.recordSourceIfPublic(ctx, termKey, projectID)
+	return err
+}
+
+// recordSourceIfPublic locks the project row with FOR SHARE so a concurrent
+// DeleteProject cannot race and leave an orphaned vocab_term_sources row.
+func (s *Service) recordSourceIfPublic(ctx context.Context, termKey, projectID string) (bool, error) {
+	if strings.TrimSpace(projectID) == "" {
+		return false, nil
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var livePublic int
+	if err := tx.QueryRow(ctx, `
+		SELECT 1 FROM projects WHERE id = $1 AND visibility = 'public' AND deleted_at IS NULL FOR SHARE
+	`, projectID).Scan(&livePublic); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `
 		INSERT INTO vocab_term_sources (term_key, project_id, hits, updated_at)
 		VALUES ($1, $2, 1, now())
 		ON CONFLICT (term_key, project_id) DO UPDATE SET
 			hits = vocab_term_sources.hits + 1,
 			updated_at = now()
-	`, termKey, projectID)
-	return err
+	`, termKey, projectID); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Sync executes the 4 conflict-free merge rules between a client's vocabulary.json and cloud personal/team tables.

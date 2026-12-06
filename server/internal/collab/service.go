@@ -529,6 +529,14 @@ func (s *Service) UpsertProjectShare(ctx context.Context, ownerID uuid.UUID, pro
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	var live int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, projectID).Scan(&live); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO project_shares (project_id, target_user_id, permission, shared_by)
 		VALUES ($1, $2, $3, $4)
@@ -560,6 +568,14 @@ func (s *Service) RemoveProjectShare(ctx context.Context, ownerID uuid.UUID, pro
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	var live int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, projectID).Scan(&live); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
 
 	if _, err := tx.Exec(ctx, `DELETE FROM project_shares WHERE project_id = $1 AND target_user_id = $2`, projectID, targetUserID); err != nil {
 		return err
@@ -656,7 +672,6 @@ func (s *Service) CreateItem(ctx context.Context, userID uuid.UUID, in CreateIte
 			return nil, ErrForbidden
 		}
 		projID = &pid
-		_ = s.pool.QueryRow(ctx, `SELECT key FROM projects WHERE id = $1`, pid).Scan(&itemPrefix)
 	}
 
 	kind := strings.TrimSpace(in.Kind)
@@ -671,8 +686,12 @@ func (s *Service) CreateItem(ctx context.Context, userID uuid.UUID, in CreateIte
 		return nil, fmt.Errorf("%w: invalid state %q", ErrInvalidInput, state)
 	}
 
-	itemCode := fmt.Sprintf("%s-%s", itemPrefix, id[len(id)-5:])
-	attBytes, _ := json.Marshal(nonNilAttachments(in.Attachments))
+	atts := normalizeAttachments(in.Attachments)
+	if err := s.validateAttachmentOwnership(ctx, userID, atts, nil); err != nil {
+		return nil, err
+	}
+
+	attBytes, _ := json.Marshal(atts)
 	srcBytes, _ := json.Marshal(nonNilMap(in.SourceMeta))
 
 	tx, err := s.pool.Begin(ctx)
@@ -680,6 +699,15 @@ func (s *Service) CreateItem(ctx context.Context, userID uuid.UUID, in CreateIte
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if projID != nil {
+		if err := tx.QueryRow(ctx, `SELECT key FROM projects WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, *projID).Scan(&itemPrefix); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, ErrNotFound
+			}
+			return nil, err
+		}
+	}
+	itemCode := fmt.Sprintf("%s-%s", itemPrefix, id[len(id)-5:])
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO items (id, project_id, owner_id, item_code, visibility, kind, state, title, body_md, quote, severity, attachments, source_meta)
 		VALUES ($1, $2, $3, $4, 'private', $5, $6, $7, $8, $9, $10, $11, $12)
@@ -743,9 +771,9 @@ func (s *Service) ListItems(ctx context.Context, userID uuid.UUID, q ListItemsQu
 		conds = append(conds, fmt.Sprintf(`i.kind = ANY($%d)`, len(args)))
 	}
 	if s := strings.TrimSpace(q.Query); s != "" {
-		args = append(args, "%"+s+"%")
+		args = append(args, "%"+escapeLikePattern(s)+"%")
 		n := len(args)
-		conds = append(conds, fmt.Sprintf(`(i.title ILIKE $%d OR i.body_md ILIKE $%d OR i.quote ILIKE $%d OR i.item_code ILIKE $%d)`, n, n, n, n))
+		conds = append(conds, fmt.Sprintf(`(i.title ILIKE $%d ESCAPE '\' OR i.body_md ILIKE $%d ESCAPE '\' OR i.quote ILIKE $%d ESCAPE '\' OR i.item_code ILIKE $%d ESCAPE '\')`, n, n, n, n))
 	}
 	args = append(args, q.Limit)
 
@@ -944,7 +972,10 @@ func (s *Service) UpdateItem(ctx context.Context, userID uuid.UUID, itemID strin
 	}
 	atts := cur.Attachments
 	if in.Attachments != nil {
-		atts = *in.Attachments
+		atts = normalizeAttachments(*in.Attachments)
+		if err := s.validateAttachmentOwnership(ctx, userID, atts, cur.Attachments); err != nil {
+			return nil, err
+		}
 	}
 	workMeta := cur.WorkMeta
 	if workMeta == nil {
@@ -970,6 +1001,15 @@ func (s *Service) UpdateItem(ctx context.Context, userID uuid.UUID, itemID strin
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if projID != nil {
+		var live int
+		if err := tx.QueryRow(ctx, `SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, *projID).Scan(&live); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, ErrNotFound
+			}
+			return nil, err
+		}
+	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE items
 		SET project_id = $2, kind = $3, state = $4, title = $5, body_md = $6, quote = $7,
@@ -988,7 +1028,12 @@ func (s *Service) UpdateItem(ctx context.Context, userID uuid.UUID, itemID strin
 	if moved {
 		// The old project's report showed the item on the day it last changed there.
 		if cur.ProjectID != nil {
-			events = append(events, itemEvent(*cur.ProjectID, itemID, projectevents.MoveOut, cur.UpdatedAt))
+			var prevLive int
+			if err := tx.QueryRow(ctx, `SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, *cur.ProjectID).Scan(&prevLive); err == nil {
+				events = append(events, itemEvent(*cur.ProjectID, itemID, projectevents.MoveOut, cur.UpdatedAt))
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return nil, err
+			}
 		}
 		if projID != nil {
 			events = append(events, itemEvent(*projID, itemID, projectevents.MoveIn, now))
@@ -1037,7 +1082,12 @@ func (s *Service) DeleteItem(ctx context.Context, userID uuid.UUID, itemID strin
 		return err
 	}
 	if projectID != nil {
-		if err := s.events.Record(ctx, tx, itemEvent(*projectID, itemID, projectevents.Delete, lastChange)); err != nil {
+		var live int
+		if err := tx.QueryRow(ctx, `SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, *projectID).Scan(&live); err == nil {
+			if err := s.events.Record(ctx, tx, itemEvent(*projectID, itemID, projectevents.Delete, lastChange)); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 	}
@@ -1200,6 +1250,75 @@ func nonNilAttachments(a []AttachmentRef) []AttachmentRef {
 		return []AttachmentRef{}
 	}
 	return a
+}
+
+func normalizeAttachments(a []AttachmentRef) []AttachmentRef {
+	if len(a) == 0 {
+		return []AttachmentRef{}
+	}
+	out := make([]AttachmentRef, len(a))
+	for i, att := range a {
+		att.FileID = strings.TrimSpace(att.FileID)
+		att.VoiceFileID = strings.TrimSpace(att.VoiceFileID)
+		out[i] = att
+	}
+	return out
+}
+
+func collectAttachmentFileIDs(atts []AttachmentRef) []string {
+	seen := make(map[string]struct{}, len(atts)*2)
+	out := make([]string, 0, len(atts))
+	add := func(raw string) {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	for _, a := range atts {
+		add(a.FileID)
+		add(a.VoiceFileID)
+	}
+	return out
+}
+
+// validateAttachmentOwnership ensures every newly referenced file_id or
+// voice_file_id in atts belongs to userID in user_files (unless that exact
+// file ID was already present on the item prior to an update).
+func (s *Service) validateAttachmentOwnership(ctx context.Context, userID uuid.UUID, atts []AttachmentRef, existing []AttachmentRef) error {
+	allowedExisting := make(map[string]struct{}, len(existing)*2)
+	for _, id := range collectAttachmentFileIDs(existing) {
+		allowedExisting[id] = struct{}{}
+	}
+	var toCheck []string
+	for _, id := range collectAttachmentFileIDs(atts) {
+		if _, ok := allowedExisting[id]; ok {
+			continue
+		}
+		toCheck = append(toCheck, id)
+	}
+	if len(toCheck) == 0 {
+		return nil
+	}
+	var ownedCount int
+	if err := s.pool.QueryRow(ctx, `
+		SELECT COUNT(DISTINCT id) FROM user_files
+		WHERE id = ANY($1) AND user_id = $2
+	`, toCheck, userID).Scan(&ownedCount); err != nil {
+		return err
+	}
+	if ownedCount != len(toCheck) {
+		return fmt.Errorf("%w: attachment file is not owned by caller", ErrForbidden)
+	}
+	return nil
+}
+
+func escapeLikePattern(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
 func nonNilMap(m map[string]any) map[string]any {

@@ -98,7 +98,7 @@ func (s *Service) handleRefreshOverview(w http.ResponseWriter, r *http.Request) 
 	_ = httpx.DecodeJSON(r, &body, 32<<10)
 	projectID := strings.TrimSpace(body.ProjectID)
 	_, err := s.RefreshOverview(r.Context(), u.UserID, projectID, time.Now())
-	if err != nil && !errors.Is(err, ErrOverviewDegraded) {
+	if err != nil && !allOverviewDegraded(err) {
 		writeReportErr(w, err)
 		return
 	}
@@ -107,7 +107,7 @@ func (s *Service) handleRefreshOverview(w http.ResponseWriter, r *http.Request) 
 		writeReportErr(w, qErr)
 		return
 	}
-	if errors.Is(err, ErrOverviewDegraded) && !res.Degraded {
+	if allOverviewDegraded(err) && !res.Degraded {
 		res.Degraded = true
 		if s.memory == nil || !s.memory.Enabled() {
 			res.DegradedReason = "disabled"
@@ -187,7 +187,7 @@ func (s *Service) handleAdminRefreshOverview(w http.ResponseWriter, r *http.Requ
 	_ = httpx.DecodeJSON(r, &body, 32<<10)
 	projectID := strings.TrimSpace(body.ProjectID)
 	refreshedIDs, err := s.RefreshOverviewAdmin(r.Context(), projectID, time.Now())
-	if err != nil && !errors.Is(err, ErrOverviewDegraded) {
+	if err != nil && !allOverviewDegraded(err) {
 		writeReportErr(w, err)
 		return
 	}
@@ -196,7 +196,7 @@ func (s *Service) handleAdminRefreshOverview(w http.ResponseWriter, r *http.Requ
 		writeReportErr(w, qErr)
 		return
 	}
-	if errors.Is(err, ErrOverviewDegraded) && !res.Degraded {
+	if allOverviewDegraded(err) && !res.Degraded {
 		res.Degraded = true
 		if s.memory == nil || !s.memory.Enabled() {
 			res.DegradedReason = "disabled"
@@ -211,6 +211,37 @@ func (s *Service) handleAdminRefreshOverview(w http.ResponseWriter, r *http.Requ
 		"overview":              res,
 		"refreshed_project_ids": refreshedIDs,
 	})
+}
+
+// allOverviewDegraded reports whether err is non-nil and every leaf error in a
+// possibly joined error tree is ErrOverviewDegraded. If any real internal or DB
+// error occurred alongside a degraded project, it returns false so the handler
+// surfaces a 500 instead of silently returning 200 degraded.
+func allOverviewDegraded(err error) bool {
+	if err == nil {
+		return false
+	}
+	if err == ErrOverviewDegraded {
+		return true
+	}
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
+		sub := u.Unwrap()
+		if len(sub) == 0 {
+			return false
+		}
+		for _, e := range sub {
+			if !allOverviewDegraded(e) {
+				return false
+			}
+		}
+		return true
+	}
+	if u, ok := err.(interface{ Unwrap() error }); ok {
+		if inner := u.Unwrap(); inner != nil {
+			return allOverviewDegraded(inner)
+		}
+	}
+	return false
 }
 
 func writeReportErr(w http.ResponseWriter, err error) {

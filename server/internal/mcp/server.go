@@ -516,7 +516,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "recall_memory",
-			"description": "Recall memories (facts or multi-hop reflect synthesis) from dictations, voice memos, items and project notes you can access. scope=mine searches only your personal memory; scope=project searches the project given by project_id (you need read access), or without project_id every project you can read plus items shared directly with you; scope=all (default) both.",
+			"description": "Recall memories (facts or multi-hop reflect synthesis) from dictations, voice notes, items and project notes you can access. scope=mine searches only your personal memory; scope=project searches the project given by project_id (you need read access), or without project_id every project you can read plus items shared directly with you; scope=all (default) both.",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"query"},

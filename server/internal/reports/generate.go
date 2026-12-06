@@ -54,9 +54,36 @@ func (s *Service) UpdateReports(ctx context.Context, dateStr string, now time.Ti
 // did not change is finalized as it is, without calling the model again. A
 // report whose content changed is followed by the later reports citing it.
 func (s *Service) FinalizeReports(ctx context.Context, dateStr string, now time.Time) error {
-	return s.forEnabledProjects(ctx, func(p reportProject) error {
-		return s.generateAndCascade(ctx, p, dateStr, true, false, now)
-	})
+	_, err := s.FinalizeReportsWithFailed(ctx, dateStr, now)
+	return err
+}
+
+// FinalizeReportsWithFailed runs FinalizeReports and returns the set of project
+// IDs whose finalization failed (or was cut short by context cancellation).
+// If listing enabled projects itself fails, the returned map is nil alongside a
+// non-nil error so callers know not to mark overviews done for the day.
+func (s *Service) FinalizeReportsWithFailed(ctx context.Context, dateStr string, now time.Time) (map[string]bool, error) {
+	list, err := s.enabledProjects(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	failed := make(map[string]bool)
+	var errs []error
+	for _, p := range list {
+		if ctx.Err() != nil {
+			failed[p.ID] = true
+			continue
+		}
+		if err := s.generateAndCascade(ctx, p, dateStr, true, false, now); err != nil {
+			s.logger.Warn("daily report finalize failed", "project", p.ID, "date", dateStr, "err", err)
+			failed[p.ID] = true
+			errs = append(errs, fmt.Errorf("project %s: %w", p.ID, err))
+		}
+	}
+	if ctx.Err() != nil {
+		errs = append(errs, ctx.Err())
+	}
+	return failed, errors.Join(errs...)
 }
 
 // RefreshReports is a member's manual refresh of dateStr (default today) at now.
@@ -216,32 +243,43 @@ func (s *Service) enabledProjects(ctx context.Context, ownerID *uuid.UUID) ([]re
 type storedReport struct {
 	Status       string
 	Watermark    *time.Time
+	Summary      string
+	Highlights   []ProgressEntry
 	ContentMD    string
 	HindsightDoc string
 }
 
 func (s *Service) loadStored(ctx context.Context, projectID, dateStr string) (*storedReport, error) {
 	var r storedReport
+	var hlBytes []byte
 	err := s.pool.QueryRow(ctx, `
-		SELECT status, source_watermark, content_md, hindsight_doc
+		SELECT status, source_watermark, summary_text, highlights_json, content_md, hindsight_doc
 		FROM daily_reports WHERE project_id = $1 AND report_date = $2::date
-	`, projectID, dateStr).Scan(&r.Status, &r.Watermark, &r.ContentMD, &r.HindsightDoc)
+	`, projectID, dateStr).Scan(&r.Status, &r.Watermark, &r.Summary, &hlBytes, &r.ContentMD, &r.HindsightDoc)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	_ = json.Unmarshal(hlBytes, &r.Highlights)
 	return &r, nil
 }
 
 // generate brings p's report for dateStr up to date and reports whether its
-// content changed (created, rewritten differently or removed), which is what
-// makes the reports citing it follow. A day without content has no report (an
-// existing one is removed). Unless force, an unchanged report is left alone
-// (or, when final, finalized as it is). final marks the report finalized and
-// writes it to the project's memory; a report already final stays final.
+// citable semantic content changed (created, summary/highlights changed, or
+// removed), which is what makes the reports citing it follow. A day without
+// content has no report (an existing one is removed). Unless force, an
+// unchanged non-degraded report is left alone (or, when final, finalized as it
+// is). final marks the report finalized and writes it to the project's memory;
+// a report already final stays final.
 func (s *Service) generate(ctx context.Context, p reportProject, dateStr string, final, force bool) (bool, error) {
+	unlock, err := s.genLocks.Lock(ctx, p.ID+":"+dateStr)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
 	startUTC, endUTC, err := s.dayBounds(dateStr)
 	if err != nil {
 		return false, err
@@ -286,7 +324,13 @@ func (s *Service) generate(ctx context.Context, p reportProject, dateStr string,
 	if err != nil {
 		return false, err
 	}
-	summary, highlights := s.organize(ctx, p, dateStr, records, offered)
+	summary, highlights, degraded, orgErr := s.organize(ctx, p, dateStr, records, offered)
+	// When LLM organization fails transiently and a non-degraded organized report
+	// already exists (Watermark != nil), preserve the existing report and surface
+	// the error so the next round retries instead of clobbering with raw fallback.
+	if degraded && stored != nil && stored.Watermark != nil {
+		return false, fmt.Errorf("organize report degraded: %w", orgErr)
+	}
 	cited := citedDates(highlights)
 	contentMD := renderMarkdown(p.Name, dateStr, summary, highlights, records)
 	details := ReportDetails{Records: records, Members: memberActivity(records)}
@@ -298,6 +342,13 @@ func (s *Service) generate(ctx context.Context, p reportProject, dateStr string,
 	if final {
 		status = "finalized"
 	}
+	// Do not advance source_watermark when falling back due to LLM degradation,
+	// so the next round retries LLM organization instead of freezing the fallback.
+	var saveWatermark *time.Time
+	if !degraded {
+		wm := watermark
+		saveWatermark = &wm
+	}
 	hlBytes, _ := json.Marshal(highlights)
 	secBytes, _ := json.Marshal(details)
 	refBytes, _ := json.Marshal(refs)
@@ -307,6 +358,16 @@ func (s *Service) generate(ctx context.Context, p reportProject, dateStr string,
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "daily_report:"+p.ID+":"+dateStr); err != nil {
+		return false, err
+	}
+	var liveProject int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, p.ID).Scan(&liveProject); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
 	var gotStatus string
 	err = tx.QueryRow(ctx, `
 		INSERT INTO daily_reports (id, project_id, report_date, status, summary_text, highlights_json,
@@ -326,7 +387,7 @@ func (s *Service) generate(ctx context.Context, p reportProject, dateStr string,
 			generated_at = now(),
 			updated_at = now()
 		RETURNING status
-	`, httpx.NewULID(), p.ID, dateStr, status, summary, hlBytes, contentMD, secBytes, refBytes, citedBytes, watermark).Scan(&gotStatus)
+	`, httpx.NewULID(), p.ID, dateStr, status, summary, hlBytes, contentMD, secBytes, refBytes, citedBytes, saveWatermark).Scan(&gotStatus)
 	if err != nil {
 		return false, err
 	}
@@ -336,7 +397,7 @@ func (s *Service) generate(ctx context.Context, p reportProject, dateStr string,
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
-	changed := stored == nil || stored.ContentMD != contentMD
+	changed := stored == nil || citableSignature(stored.Summary, stored.Highlights) != citableSignature(summary, highlights)
 	if gotStatus == "finalized" {
 		return changed, s.writeMemory(ctx, p.ID, dateStr, endUTC, contentMD)
 	}
@@ -353,6 +414,13 @@ func reportDocID(dateStr string) string { return "daily_report:" + dateStr }
 // writeMemory writes a finalized report to project_<pid> and records the doc id.
 func (s *Service) writeMemory(ctx context.Context, projectID, dateStr string, endUTC time.Time, contentMD string) error {
 	if s.memory == nil || !s.memory.Enabled() {
+		return nil
+	}
+	var live bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL)`, projectID).Scan(&live); err != nil {
+		return err
+	}
+	if !live {
 		return nil
 	}
 	doc := reportDocID(dateStr)
@@ -375,12 +443,23 @@ func (s *Service) writeMemory(ctx context.Context, projectID, dateStr string, en
 // cited, and its memory doc. Rows of later reports citing it stay, so those
 // reports are found and regenerated without the citation.
 func (s *Service) removeReport(ctx context.Context, projectID, dateStr, hindsightDoc string) error {
-	if _, err := s.pool.Exec(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "daily_report:"+projectID+":"+dateStr); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
 		WITH refs AS (
 			DELETE FROM daily_report_references WHERE project_id = $1 AND report_date = $2::date
 		)
 		DELETE FROM daily_reports WHERE project_id = $1 AND report_date = $2::date
 	`, projectID, dateStr); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	if hindsightDoc != "" && s.memory != nil && s.memory.Enabled() {
@@ -562,21 +641,22 @@ const reportSystemPrompt = `你整理一个项目某一天的工作记录，写�
 // entries, offering the earlier reports it may cite, and checks what it returns
 // against the records and the offered reports: an entry keeps history only when
 // it cites at least one offered report. Without a model, or when its answer is
-// unusable, every record becomes one standalone entry citing nothing.
-func (s *Service) organize(ctx context.Context, p reportProject, dateStr string, records []DetailRecord, offered []citableReport) (string, []ProgressEntry) {
+// unusable, every record becomes one standalone entry citing nothing. degraded
+// is true only when an LLM is configured but failed or produced unusable output.
+func (s *Service) organize(ctx context.Context, p reportProject, dateStr string, records []DetailRecord, offered []citableReport) (string, []ProgressEntry, bool, error) {
 	byRef := map[string]DetailRecord{}
 	for _, r := range records {
 		byRef[r.Ref] = r
 	}
-	fallback := func() (string, []ProgressEntry) {
+	fallback := func(degraded bool, err error) (string, []ProgressEntry, bool, error) {
 		out := make([]ProgressEntry, 0, len(records))
 		for _, r := range records {
 			out = append(out, newEntry("standalone", r.Text, "", []string{r.Ref}, byRef))
 		}
-		return "", out
+		return "", out, degraded, err
 	}
 	if s.proxy == nil {
-		return fallback()
+		return fallback(false, nil)
 	}
 
 	var user strings.Builder
@@ -599,10 +679,11 @@ func (s *Service) organize(ctx context.Context, p reportProject, dateStr string,
 	}
 	raw, _, err := s.proxy.SystemChatCompletion(ctx, "", "report", messages, 2000, true)
 	if err != nil {
-		if !errors.Is(err, proxy.ErrProviderNotConfigured) {
-			s.logger.Warn("daily report model call failed; listing records instead", "project", p.ID, "date", dateStr, "err", err)
+		if errors.Is(err, proxy.ErrProviderNotConfigured) {
+			return fallback(false, nil)
 		}
-		return fallback()
+		s.logger.Warn("daily report model call failed; listing records instead", "project", p.ID, "date", dateStr, "err", err)
+		return fallback(true, err)
 	}
 	var parsed struct {
 		Summary    string `json:"summary"`
@@ -617,7 +698,7 @@ func (s *Service) organize(ctx context.Context, p reportProject, dateStr string,
 	}
 	if err := json.Unmarshal([]byte(stripJSONFence(raw)), &parsed); err != nil {
 		s.logger.Warn("daily report model answer is not JSON; listing records instead", "project", p.ID, "date", dateStr, "err", err)
-		return fallback()
+		return fallback(true, fmt.Errorf("invalid report JSON: %w", err))
 	}
 	out := make([]ProgressEntry, 0, len(parsed.Highlights))
 	for _, h := range parsed.Highlights {
@@ -643,9 +724,9 @@ func (s *Service) organize(ctx context.Context, p reportProject, dateStr string,
 		out = append(out, e)
 	}
 	if len(out) == 0 {
-		return fallback()
+		return fallback(true, errors.New("model returned no valid report highlights"))
 	}
-	return strings.TrimSpace(parsed.Summary), out
+	return strings.TrimSpace(parsed.Summary), out, false, nil
 }
 
 // newEntry builds a progress entry whose authors and time come from its records.
@@ -685,7 +766,7 @@ func renderMarkdown(projectName, dateStr, summary string, highlights []ProgressE
 		sb.WriteString("\n")
 	}
 	if len(highlights) > 0 {
-		sb.WriteString("### 今日进展\n")
+		sb.WriteString("### 当日进展\n")
 		for _, h := range highlights {
 			meta := strings.Join(append(append([]string{}, h.AuthorNames...), h.Time), " · ")
 			fmt.Fprintf(&sb, "- **%s**：%s\n", strings.Trim(meta, " ·"), h.Text)

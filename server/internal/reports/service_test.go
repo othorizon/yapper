@@ -1,6 +1,8 @@
 package reports
 
 import (
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -37,5 +39,47 @@ func TestADayClosesAtTheFinalizeHourOfTheNextDay(t *testing.T) {
 		if got := svc.closedAt("2026-12-04", at); got != c.want {
 			t.Fatalf("closedAt(2026-12-04, %s) = %v, want %v", c.at, got, c.want)
 		}
+	}
+}
+
+func TestAllOverviewDegraded(t *testing.T) {
+	dbErr := errors.New("connection refused")
+	deg1 := fmt.Errorf("project p1: %w: timeout", ErrOverviewDegraded)
+	deg2 := fmt.Errorf("project p2: %w", fmt.Errorf("%w: 503", ErrOverviewDegraded))
+
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"direct", ErrOverviewDegraded, true},
+		{"wrapped", deg1, true},
+		{"joined_all_degraded", errors.Join(deg1, deg2), true},
+		{"joined_mixed_db_err", errors.Join(deg1, fmt.Errorf("project p3: %w", dbErr)), false},
+		{"only_db_err", dbErr, false},
+	}
+	for _, tc := range cases {
+		if got := allOverviewDegraded(tc.err); got != tc.want {
+			t.Errorf("%s: allOverviewDegraded(%v) = %v, want %v", tc.name, tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestCitableSignatureNormalizesWhitespace(t *testing.T) {
+	a := citableSignature("  Gateway   今天有进展 \n", []ProgressEntry{
+		{Text: "修复  PROJ-1\t超时", HistoryContext: "延续  2026-06-01 "},
+	})
+	b := citableSignature("Gateway 今天有进展", []ProgressEntry{
+		{Text: "修复 PROJ-1 超时", HistoryContext: "延续 2026-06-01"},
+	})
+	if a != b {
+		t.Fatalf("whitespace-only drift should keep same citableSignature:\n%q\nvs\n%q", a, b)
+	}
+	c := citableSignature("Gateway 今天有进展", []ProgressEntry{
+		{Text: "修复 PROJ-2 重试", HistoryContext: "延续 2026-06-01"},
+	})
+	if a == c {
+		t.Fatalf("semantic highlight change must produce a different citableSignature")
 	}
 }

@@ -706,15 +706,28 @@ func (s *Service) processProjectEpisode(ctx context.Context, userID uuid.UUID, a
 			keptText = append(keptText, r.effectiveText())
 		}
 	}
+	live, err := s.isProjectLive(ctx, projectID)
+	if err != nil {
+		return err
+	}
 	fromWork, fromRest := splitVocabByText(extracted.Vocab, strings.Join(keptText, "\n"))
-	s.dispatchVocab(ctx, userID, projectID, fromWork)
+	if live {
+		s.dispatchVocab(ctx, userID, projectID, fromWork)
+	}
 	s.dispatchVocab(ctx, userID, "", fromRest)
-	if len(includedTakes) == 0 {
+	if !live || len(includedTakes) == 0 {
 		return nil
 	}
 
 	docID := "ep_proj_" + httpx.NewULID()
 	if s.Enabled() {
+		live, err = s.isProjectLive(ctx, projectID)
+		if err != nil {
+			return err
+		}
+		if !live {
+			return nil
+		}
 		docContent := fmt.Sprintf("工作动态（成员：%s，时间：%s）：\n%s",
 			authorLabel,
 			candidates[0].Timestamp.UTC().Format("2006-01-02 15:04 UTC"),
@@ -760,10 +773,28 @@ func (s *Service) processProjectEpisode(ctx context.Context, userID uuid.UUID, a
 	return nil
 }
 
+// isProjectLive reports whether projectID exists and has not been soft-deleted.
+func (s *Service) isProjectLive(ctx context.Context, projectID string) (bool, error) {
+	if strings.TrimSpace(projectID) == "" {
+		return false, nil
+	}
+	var live bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL)
+	`, projectID).Scan(&live)
+	return live, err
+}
+
 // dispatchVocab hands candidate terms to the vocab hook, if one is attached.
+// When projectID is non-empty, terms are skipped if the project has been deleted.
 func (s *Service) dispatchVocab(ctx context.Context, userID uuid.UUID, projectID string, terms []VocabCandidate) {
 	if len(terms) == 0 {
 		return
+	}
+	if strings.TrimSpace(projectID) != "" {
+		if live, err := s.isProjectLive(ctx, projectID); err != nil || !live {
+			return
+		}
 	}
 	s.mu.RLock()
 	vh := s.vocabHook
@@ -897,6 +928,13 @@ func (s *Service) ReindexDoc(ctx context.Context, bankID, docID string) error {
 		if len(lines) == 0 {
 			return s.client.DeleteDocument(ctx, bankID, docID)
 		}
+		live, err := s.isProjectLive(ctx, projectID)
+		if err != nil {
+			return err
+		}
+		if !live {
+			return nil
+		}
 		return s.client.UpsertDocument(ctx, bankID, DocumentItem{
 			DocumentID: docID,
 			Content:    "工作动态：\n" + strings.Join(lines, "\n"),
@@ -980,7 +1018,7 @@ func (s *Service) SyncItem(ctx context.Context, itemID string) error {
 		       i.item_code, i.kind, i.state, i.title, i.body_md, i.quote, i.work_meta, i.updated_at, i.deleted_at
 		FROM items i
 		LEFT JOIN users u ON u.id = i.owner_id
-		LEFT JOIN projects p ON p.id = i.project_id
+		LEFT JOIN projects p ON p.id = i.project_id AND p.deleted_at IS NULL
 		WHERE i.id = $1
 	`, itemID).Scan(
 		&ownerID, &ownerName, &projectID, &projName, &projVis, &hasShares,
@@ -1050,12 +1088,18 @@ func (s *Service) SyncItem(ctx context.Context, itemID string) error {
 	}
 	author := "author:" + ownerID.String()
 	if inProject {
-		if err := s.client.UpsertDocument(ctx, ProjectBankID(*projectID), DocumentItem{
-			DocumentID: docID, Content: content, Timestamp: ts,
-			Tags:     []string{"project:" + *projectID, author, "source:item"},
-			Metadata: meta,
-		}); err != nil {
+		live, err := s.isProjectLive(ctx, *projectID)
+		if err != nil {
 			return err
+		}
+		if live {
+			if err := s.client.UpsertDocument(ctx, ProjectBankID(*projectID), DocumentItem{
+				DocumentID: docID, Content: content, Timestamp: ts,
+				Tags:     []string{"project:" + *projectID, author, "source:item"},
+				Metadata: meta,
+			}); err != nil {
+				return err
+			}
 		}
 	}
 	if hasShares && projVis != collab.VisibilityPublic {
@@ -1407,12 +1451,16 @@ func (s *Service) resolveMember(ctx context.Context, self uuid.UUID, member stri
 	return uid, nil
 }
 
+func escapeLikePattern(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
 // fallbackRecallPG answers recall from PostgreSQL text search when Hindsight is off,
 // over the same reach as the banks: mine = the caller's dictations and items;
 // project = items in projects they can read plus items directly shared with them;
 // all = both.
 func (s *Service) fallbackRecallPG(ctx context.Context, userID uuid.UUID, query, scope, projectID string, memberUID *uuid.UUID, limit int) ([]RecallFact, error) {
-	pattern := "%" + query + "%"
+	pattern := "%" + escapeLikePattern(query) + "%"
 	out := make([]RecallFact, 0, limit)
 	self := memberUID == nil || *memberUID == userID
 	if (scope == "mine" || scope == "all") && self {
@@ -1421,7 +1469,7 @@ func (s *Service) fallbackRecallPG(ctx context.Context, userID uuid.UUID, query,
 			FROM voice_assets
 			WHERE user_id = $1 AND deleted_at IS NULL
 			  AND ($4 = '' OR project_id = $4)
-			  AND (raw_text ILIKE $2 OR polished_text ILIKE $2 OR COALESCE(corrected_text, '') ILIKE $2)
+			  AND (raw_text ILIKE $2 ESCAPE '\' OR polished_text ILIKE $2 ESCAPE '\' OR COALESCE(corrected_text, '') ILIKE $2 ESCAPE '\')
 			ORDER BY timestamp DESC LIMIT $3
 		`, userID, pattern, limit, projectID)
 		if err != nil {
@@ -1484,7 +1532,7 @@ func (s *Service) fallbackRecallPG(ctx context.Context, userID uuid.UUID, query,
 				FROM memory_notes
 				WHERE project_id = ANY($1) AND deleted_at IS NULL
 				  AND ($2::uuid IS NULL OR author_id = $2)
-				  AND (title ILIKE $3 OR content ILIKE $3)
+				  AND (title ILIKE $3 ESCAPE '\' OR content ILIKE $3 ESCAPE '\')
 				ORDER BY updated_at DESC LIMIT $4
 			`, pids, memberUID, pattern, limit)
 			if err != nil {
@@ -1598,6 +1646,14 @@ func (s *Service) SaveMemoryNote(ctx context.Context, userID uuid.UUID, p SaveNo
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	var liveProject int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, projectID).Scan(&liveProject); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, collab.ErrNotFound
+		}
+		return nil, err
+	}
 
 	var createdAt time.Time
 	if err := tx.QueryRow(ctx, `

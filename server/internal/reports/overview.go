@@ -24,7 +24,7 @@ const (
 	// project does a periodic full rebuild to clear drift (design §6.2).
 	OverviewFullRebuildInterval = 7 * 24 * time.Hour
 
-	overviewDisabledNotice    = "Project overview is not enabled."
+	overviewDisabledNotice    = "Project overview is not enabled for this team."
 	overviewUnreachableNotice = "Project overview is temporarily unavailable."
 )
 
@@ -73,6 +73,7 @@ type overviewState struct {
 	NeedsFullRebuild  bool
 	DirtyDates        []string
 	LastError         string
+	UpdatedAt         *time.Time
 }
 
 type overviewSignals struct {
@@ -172,11 +173,11 @@ func markOverviewNeedsRebuildTx(ctx context.Context, tx pgx.Tx, projectID string
 	mergedJSON, _ := json.Marshal(merged)
 	_, err = tx.Exec(ctx, `
 		INSERT INTO mental_model_states (project_id, model_id, needs_full_rebuild, dirty_dates, updated_at)
-		VALUES ($1, $2, true, $3, now())
+		VALUES ($1, $2, true, $3, clock_timestamp())
 		ON CONFLICT (project_id) DO UPDATE SET
 			needs_full_rebuild = true,
 			dirty_dates = EXCLUDED.dirty_dates,
-			updated_at = now()
+			updated_at = GREATEST(clock_timestamp(), mental_model_states.updated_at + interval '1 microsecond')
 	`, projectID, OverviewModelID, mergedJSON)
 	return err
 }
@@ -304,6 +305,13 @@ func (s *Service) queryOverviewForProjects(ctx context.Context, projects []colla
 // when needs_full_rebuild is set or 7 days have passed since last_full_rebuild_at,
 // and otherwise does a delta refresh.
 func (s *Service) RefreshDailyOverviews(ctx context.Context, now time.Time) error {
+	return s.RefreshDailyOverviewsSkipping(ctx, now, nil)
+}
+
+// RefreshDailyOverviewsSkipping runs RefreshDailyOverviews while skipping any
+// project whose ID is in skipProjectIDs (e.g. projects whose report finalization
+// failed earlier in the same scheduler round).
+func (s *Service) RefreshDailyOverviewsSkipping(ctx context.Context, now time.Time, skipProjectIDs map[string]bool) error {
 	if s.memory == nil || !s.memory.Enabled() {
 		return nil
 	}
@@ -313,6 +321,9 @@ func (s *Service) RefreshDailyOverviews(ctx context.Context, now time.Time) erro
 	}
 	var errs []error
 	for _, p := range list {
+		if skipProjectIDs[p.ID] {
+			continue
+		}
 		if _, err := s.ProcessPendingEvents(ctx, p.ID, now); err != nil {
 			s.logger.Warn("consume events before daily overview failed", "project", p.ID, "err", err)
 			errs = append(errs, fmt.Errorf("project %s: %w", p.ID, err))
@@ -463,7 +474,7 @@ func (s *Service) refreshOneOverview(ctx context.Context, p overviewProject, now
 			s.recordOverviewError(ctx, p.ID, err)
 			return fmt.Errorf("%w: %v", ErrOverviewDegraded, err)
 		}
-		return s.saveOverviewSuccess(ctx, p.ID, now, "clear", nil, true)
+		return s.saveOverviewSuccess(ctx, p.ID, now, "clear", nil, true, state.UpdatedAt)
 	}
 
 	mode := "delta"
@@ -483,7 +494,7 @@ func (s *Service) refreshOneOverview(ctx context.Context, p overviewProject, now
 		s.recordOverviewError(ctx, p.ID, err)
 		return fmt.Errorf("%w: %v", ErrOverviewDegraded, err)
 	}
-	return s.saveOverviewSuccess(ctx, p.ID, now, mode, sig.Watermark, mode == "full")
+	return s.saveOverviewSuccess(ctx, p.ID, now, mode, sig.Watermark, mode == "full", state.UpdatedAt)
 }
 
 // finalizeBoundary is today's finalize timestamp (YYYY-MM-DD <finalizeHour>:00:00 in team timezone).
@@ -537,7 +548,7 @@ func (s *Service) collectOverviewSignals(ctx context.Context, projectID string) 
 	}, nil
 }
 
-func (s *Service) saveOverviewSuccess(ctx context.Context, projectID string, now time.Time, mode string, watermark *time.Time, resetFull bool) error {
+func (s *Service) saveOverviewSuccess(ctx context.Context, projectID string, now time.Time, mode string, watermark *time.Time, resetFull bool, expectedUpdatedAt *time.Time) error {
 	nowUTC := now.UTC()
 	if resetFull {
 		_, err := s.pool.Exec(ctx, `
@@ -545,30 +556,38 @@ func (s *Service) saveOverviewSuccess(ctx context.Context, projectID string, now
 				project_id, model_id, last_refreshed_at, last_full_rebuild_at,
 				last_refresh_mode, source_watermark, needs_full_rebuild, dirty_dates,
 				last_error, updated_at
-			) VALUES ($1, $2, $3, $3, $4, $5, false, '[]'::jsonb, '', now())
+			) VALUES ($1, $2, $3, $3, $4, $5, false, '[]'::jsonb, '', clock_timestamp())
 			ON CONFLICT (project_id) DO UPDATE SET
 				last_refreshed_at = EXCLUDED.last_refreshed_at,
 				last_full_rebuild_at = EXCLUDED.last_full_rebuild_at,
 				last_refresh_mode = EXCLUDED.last_refresh_mode,
 				source_watermark = EXCLUDED.source_watermark,
-				needs_full_rebuild = false,
-				dirty_dates = '[]'::jsonb,
+				needs_full_rebuild = CASE
+					WHEN $6::timestamptz IS NOT NULL AND mental_model_states.updated_at = $6::timestamptz
+					THEN false
+					ELSE mental_model_states.needs_full_rebuild
+				END,
+				dirty_dates = CASE
+					WHEN $6::timestamptz IS NOT NULL AND mental_model_states.updated_at = $6::timestamptz
+					THEN '[]'::jsonb
+					ELSE mental_model_states.dirty_dates
+				END,
 				last_error = '',
-				updated_at = now()
-		`, projectID, OverviewModelID, nowUTC, mode, watermark)
+				updated_at = GREATEST(clock_timestamp(), mental_model_states.updated_at + interval '1 microsecond')
+		`, projectID, OverviewModelID, nowUTC, mode, watermark, expectedUpdatedAt)
 		return err
 	}
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO mental_model_states (
 			project_id, model_id, last_refreshed_at, last_refresh_mode,
 			source_watermark, needs_full_rebuild, last_error, updated_at
-		) VALUES ($1, $2, $3, $4, $5, false, '', now())
+		) VALUES ($1, $2, $3, $4, $5, false, '', clock_timestamp())
 		ON CONFLICT (project_id) DO UPDATE SET
 			last_refreshed_at = EXCLUDED.last_refreshed_at,
 			last_refresh_mode = EXCLUDED.last_refresh_mode,
 			source_watermark = EXCLUDED.source_watermark,
 			last_error = '',
-			updated_at = now()
+			updated_at = GREATEST(clock_timestamp(), mental_model_states.updated_at + interval '1 microsecond')
 	`, projectID, OverviewModelID, nowUTC, mode, watermark)
 	return err
 }
@@ -627,7 +646,7 @@ func (s *Service) loadOverviewStates(ctx context.Context, projectIDs []string) (
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT project_id, last_refreshed_at, last_full_rebuild_at, last_refresh_mode,
-		       source_watermark, needs_full_rebuild, dirty_dates, last_error
+		       source_watermark, needs_full_rebuild, dirty_dates, last_error, updated_at
 		FROM mental_model_states
 		WHERE project_id = ANY($1)
 	`, projectIDs)
@@ -643,7 +662,7 @@ func (s *Service) loadOverviewStates(ctx context.Context, projectIDs []string) (
 		)
 		if err := rows.Scan(
 			&pid, &st.LastRefreshedAt, &st.LastFullRebuildAt, &st.LastRefreshMode,
-			&st.SourceWatermark, &st.NeedsFullRebuild, &dirtyBuf, &st.LastError,
+			&st.SourceWatermark, &st.NeedsFullRebuild, &dirtyBuf, &st.LastError, &st.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

@@ -125,6 +125,14 @@ func (s *Service) DeleteProjectNote(ctx context.Context, userID uuid.UUID, proje
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	var liveProject int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, projectID).Scan(&liveProject); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+
 	var (
 		authorID  *uuid.UUID
 		docID     string

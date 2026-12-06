@@ -175,30 +175,28 @@ func (s *Service) ResolveItemAccess(ctx context.Context, userID uuid.UUID, itemI
 
 // CanUserAccessSharedFile reports whether userID has read access to any item referencing fileID in its attachments JSONB.
 func (s *Service) CanUserAccessSharedFile(ctx context.Context, userID uuid.UUID, fileID string) (bool, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT id FROM items
-		WHERE deleted_at IS NULL
-		  AND (
-		    attachments @> jsonb_build_array(jsonb_build_object('file_id', $1::text))
-		    OR attachments @> jsonb_build_array(jsonb_build_object('voice_file_id', $1::text))
-		  )
-		LIMIT 20
-	`, fileID)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var itemID string
-		if err := rows.Scan(&itemID); err != nil {
-			return false, err
-		}
-		acc, err := s.ResolveItemAccess(ctx, userID, itemID)
-		if err == nil && acc.CanRead() {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
+	var ok bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM items i
+			LEFT JOIN projects p ON p.id = i.project_id AND p.deleted_at IS NULL
+			WHERE i.deleted_at IS NULL
+			  AND (
+			    i.attachments @> jsonb_build_array(jsonb_build_object('file_id', $2::text))
+			    OR i.attachments @> jsonb_build_array(jsonb_build_object('voice_file_id', $2::text))
+			  )
+			  AND (
+			    i.owner_id = $1
+			    OR EXISTS (
+			      SELECT 1 FROM item_shares ish
+			      WHERE ish.item_id = i.id AND ish.target_user_id = $1
+			    )
+			    OR (p.id IS NOT NULL AND `+projectPermissionSQL("p", "$1")+` <> 'none')
+			  )
+		)
+	`, userID, fileID).Scan(&ok)
+	return ok, err
 }
 
 // ListAccessibleProjectIDs returns all non-deleted project IDs userID can read.

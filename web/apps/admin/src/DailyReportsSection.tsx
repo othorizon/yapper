@@ -28,7 +28,7 @@ export function degradedOverviewMessage(reason?: string): string {
   if (reason === 'unreachable') {
     return '暂时无法获取项目全景，请稍后再试。';
   }
-  return '项目全景未启用。';
+  return '团队未启用项目全景。';
 }
 
 function formatOverviewTime(iso?: string): string {
@@ -114,7 +114,7 @@ function DayBlock({ day, showMarkdown }: { day: DayReport; showMarkdown: boolean
             </div>
           )}
           <div className="report-section-block">
-            <h4>今日进展</h4>
+            <h4>当日进展</h4>
             <ul className="report-list">
               {day.highlights.map((h, idx) => (
                 <li key={`${h.source_refs.join(',')}-${idx}`}>

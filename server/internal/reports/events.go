@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/blurt/team-server/internal/httpx"
 	"github.com/blurt/team-server/internal/memory"
 	"github.com/blurt/team-server/internal/projectevents"
 )
@@ -85,6 +87,7 @@ func (s *Service) ProcessPendingEvents(ctx context.Context, projectID string, no
 		return nil, err
 	}
 
+	today := s.DateOf(now)
 	var results []ProjectEventResult
 	var errs []error
 	for start := 0; start < len(events); {
@@ -96,68 +99,234 @@ func (s *Service) ProcessPendingEvents(ctx context.Context, projectID string, no
 		start = end
 
 		pid := batch[0].projectID
-		if err := s.applyProjectEvents(ctx, pid, batch); err != nil {
-			s.logger.Warn("consume project events failed; retrying next round", "project_id", pid, "err", err)
-			errs = append(errs, fmt.Errorf("project %s: %w", pid, err))
-			continue
-		}
-		ids := make([]string, len(batch))
-		res := ProjectEventResult{ProjectID: pid, Events: len(batch)}
-		var rebuildDates []string
-		for i, ev := range batch {
-			ids[i] = ev.id
-			if !slices.Contains(res.Dates, ev.date) {
-				res.Dates = append(res.Dates, ev.date)
-			}
-			if ev.rebuild {
-				res.RebuildOverview = true
-				if !slices.Contains(rebuildDates, ev.date) {
-					rebuildDates = append(rebuildDates, ev.date)
-				}
-			}
-		}
-		if err := s.regenerateEventDates(ctx, pid, res.Dates, now); err != nil {
-			s.logger.Warn("regenerate reports after project events failed; retrying next round", "project_id", pid, "err", err)
-			errs = append(errs, fmt.Errorf("project %s: reports: %w", pid, err))
-			continue
-		}
-		tx, err := s.pool.Begin(ctx)
+		res, err := s.processProjectEventBatch(ctx, pid, batch, today, now)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("project %s: begin tx: %w", pid, err))
-			continue
+			s.logger.Warn("consume project events failed; retrying remaining next round", "project_id", pid, "err", err)
+			errs = append(errs, fmt.Errorf("project %s: %w", pid, err))
 		}
-		if res.RebuildOverview {
-			if err := markOverviewNeedsRebuildTx(ctx, tx, pid, rebuildDates); err != nil {
-				_ = tx.Rollback(ctx)
-				errs = append(errs, fmt.Errorf("project %s: mark overview rebuild: %w", pid, err))
-				continue
-			}
+		if res.Events > 0 || len(res.Dates) > 0 {
+			results = append(results, res)
 		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE project_report_events SET status = 'processed', processed_at = now()
-			WHERE id = ANY($1)
-		`, ids); err != nil {
-			_ = tx.Rollback(ctx)
-			errs = append(errs, fmt.Errorf("project %s: mark processed: %w", pid, err))
-			continue
-		}
-		if err := tx.Commit(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("project %s: commit processed: %w", pid, err))
-			continue
-		}
-		results = append(results, res)
 	}
 	return results, errors.Join(errs...)
 }
 
-// regenerateEventDates regenerates projectID's reports for the dates its events
-// touched and cascades, when its daily report is on.
-func (s *Service) regenerateEventDates(ctx context.Context, projectID string, dates []string, now time.Time) error {
-	p, err := s.reportProjectFor(ctx, projectID)
-	if err != nil || p == nil {
+// processProjectEventBatch processes one project's pending events date by date
+// in ascending order, checkpointing each date (marking its events processed and
+// persisting any newly discovered downstream cascade dates) as it goes. Work is
+// bounded by cascadeBudget() per round so long cascades resume cleanly across
+// rounds without redoing earlier dates from scratch.
+func (s *Service) processProjectEventBatch(ctx context.Context, pid string, batch []pendingEvent, today string, now time.Time) (ProjectEventResult, error) {
+	evsByDate := make(map[string][]pendingEvent)
+	pendingDates := make(map[string]bool)
+	for _, ev := range batch {
+		evsByDate[ev.date] = append(evsByDate[ev.date], ev)
+		pendingDates[ev.date] = true
+	}
+
+	rp, err := s.reportProjectFor(ctx, pid)
+	if err != nil {
+		return ProjectEventResult{ProjectID: pid}, err
+	}
+
+	res := ProjectEventResult{ProjectID: pid}
+	budget := s.cascadeBudget()
+	for len(pendingDates) > 0 {
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		var d string
+		for k := range pendingDates {
+			if d == "" || k < d {
+				d = k
+			}
+		}
+		needsReport := rp != nil && d <= today
+		if needsReport && budget <= 0 {
+			// Remaining dates are already pending in project_report_events for the next round.
+			break
+		}
+		delete(pendingDates, d)
+		evs := evsByDate[d]
+
+		if len(evs) > 0 {
+			if err := s.applyProjectEvents(ctx, pid, evs); err != nil {
+				return res, err
+			}
+		}
+
+		var newDown []string
+		if needsReport {
+			budget--
+			changed, genErr := s.generate(ctx, *rp, d, s.closedAt(d, now), true)
+			if genErr != nil {
+				if changed {
+					// Report was saved with new content before failing (e.g., Hindsight write);
+					// persist downstream citing dates so retry doesn't lose cascade.
+					persistCtx := ctx
+					var cancel context.CancelFunc
+					if persistCtx.Err() != nil {
+						persistCtx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+					}
+					if down, cerr := s.citingDates(persistCtx, pid, d); cerr == nil {
+						var laterToQueue []string
+						for _, later := range down {
+							if later <= today && len(evsByDate[later]) == 0 {
+								laterToQueue = append(laterToQueue, later)
+							}
+						}
+						_ = s.enqueueCascadeDates(persistCtx, pid, laterToQueue)
+					}
+					if cancel != nil {
+						cancel()
+					}
+				}
+				return res, fmt.Errorf("reports %s: %w", d, genErr)
+			}
+			if changed {
+				down, err := s.citingDates(ctx, pid, d)
+				if err != nil {
+					return res, fmt.Errorf("reports citing %s: %w", d, err)
+				}
+				for _, later := range down {
+					if later <= today {
+						newDown = append(newDown, later)
+					}
+				}
+			}
+		}
+
+		ids := make([]string, 0, len(evs))
+		needsRebuild := false
+		for _, ev := range evs {
+			ids = append(ids, ev.id)
+			if ev.rebuild {
+				needsRebuild = true
+			}
+		}
+
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return res, fmt.Errorf("begin tx %s: %w", d, err)
+		}
+		var projectLive int
+		liveErr := tx.QueryRow(ctx, `SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, pid).Scan(&projectLive)
+		isLive := liveErr == nil
+		if liveErr != nil && !errors.Is(liveErr, pgx.ErrNoRows) {
+			_ = tx.Rollback(ctx)
+			return res, fmt.Errorf("lock project %s: %w", d, liveErr)
+		}
+		if isLive && needsRebuild {
+			if err := markOverviewNeedsRebuildTx(ctx, tx, pid, []string{d}); err != nil {
+				_ = tx.Rollback(ctx)
+				return res, fmt.Errorf("mark overview rebuild %s: %w", d, err)
+			}
+		}
+		if len(ids) > 0 {
+			if _, err := tx.Exec(ctx, `
+				UPDATE project_report_events SET status = 'processed', processed_at = now()
+				WHERE id = ANY($1)
+			`, ids); err != nil {
+				_ = tx.Rollback(ctx)
+				return res, fmt.Errorf("mark processed %s: %w", d, err)
+			}
+		}
+		addedSynth := make(map[string]pendingEvent)
+		if isLive && len(newDown) > 0 {
+			for _, later := range newDown {
+				if len(evsByDate[later]) > 0 {
+					continue
+				}
+				evID, inserted, err := insertCascadeEventTx(ctx, tx, pid, later)
+				if err != nil {
+					_ = tx.Rollback(ctx)
+					return res, fmt.Errorf("enqueue cascade %s: %w", later, err)
+				}
+				if inserted {
+					addedSynth[later] = pendingEvent{
+						id:          evID,
+						projectID:   pid,
+						date:        later,
+						subjectType: projectevents.SubjectNote,
+						subjectID:   "cascade:" + later,
+						eventType:   projectevents.Change,
+					}
+				}
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return res, fmt.Errorf("commit processed %s: %w", d, err)
+		}
+
+		delete(evsByDate, d)
+		if !slices.Contains(res.Dates, d) {
+			res.Dates = append(res.Dates, d)
+		}
+		res.Events += len(evs)
+		if needsRebuild {
+			res.RebuildOverview = true
+		}
+		if isLive {
+			for _, later := range newDown {
+				if sEv, ok := addedSynth[later]; ok {
+					evsByDate[later] = append(evsByDate[later], sEv)
+				}
+				pendingDates[later] = true
+			}
+		}
+	}
+	return res, nil
+}
+
+// enqueueCascadeDates persists pending cascade report-regeneration events for
+// dates that do not already have a pending event for projectID.
+func (s *Service) enqueueCascadeDates(ctx context.Context, projectID string, dates []string) error {
+	if len(dates) == 0 {
+		return nil
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
 		return err
 	}
-	return s.regenerateAndCascade(ctx, *p, dates, now)
+	defer func() { _ = tx.Rollback(ctx) }()
+	var live int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, projectID).Scan(&live); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	for _, d := range dates {
+		if _, _, err := insertCascadeEventTx(ctx, tx, projectID, d); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func insertCascadeEventTx(ctx context.Context, tx pgx.Tx, projectID, dateStr string) (string, bool, error) {
+	var exists bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM project_report_events
+			WHERE project_id = $1 AND affected_date = $2::date AND status = 'pending'
+		)
+	`, projectID, dateStr).Scan(&exists); err != nil {
+		return "", false, err
+	}
+	if exists {
+		return "", false, nil
+	}
+	id := httpx.NewULID()
+	_, err := tx.Exec(ctx, `
+		INSERT INTO project_report_events
+			(id, project_id, affected_date, subject_type, subject_id, event_type, doc_id, requires_overview_rebuild)
+		VALUES ($1, $2, $3::date, $4, $5, $6, '', false)
+	`, id, projectID, dateStr, projectevents.SubjectNote, "cascade:"+dateStr, projectevents.Change)
+	if err != nil {
+		return "", false, err
+	}
+	return id, true, nil
 }
 
 // applyProjectEvents reconciles one project's bank with its events (deduplicated).
@@ -181,7 +350,7 @@ func (s *Service) applyProjectEvents(ctx context.Context, projectID string, batc
 		seen[k] = true
 		switch ev.subjectType {
 		case projectevents.SubjectVoice:
-			if ev.eventType == projectevents.MoveOut || ev.eventType == projectevents.Delete {
+			if (ev.eventType == projectevents.MoveOut || ev.eventType == projectevents.Delete || ev.eventType == projectevents.Change) && ev.docID != "" {
 				if err := s.memory.ReindexDoc(ctx, bank, ev.docID); err != nil {
 					errs = append(errs, err)
 				}

@@ -33,6 +33,9 @@ type reportEnv struct {
 	// report's date and the earlier reports the prompt offered, it returns the
 	// dates to cite and the history context, put on the first entry.
 	cite func(date string, offered []offeredReport) (dates []string, history string)
+	// reportHook, when set, intercepts report LLM HTTP calls (e.g., to simulate
+	// timeouts or transient 500 errors).
+	reportHook func(ctx context.Context, project, date string) (status int, content string, handled bool)
 }
 
 // offeredReport is an earlier report as the report prompt offers it.
@@ -108,7 +111,28 @@ func newReportEnvWith(t *testing.T, withHindsight bool) *reportEnv {
 		case strings.Contains(string(raw), "work_items"):
 			content = fakeWorkFilter(prompt.String())
 		case strings.Contains(string(raw), "linked_thread"):
-			content = e.fakeReport(prompt.String())
+			pStr := prompt.String()
+			e.mu.Lock()
+			hook := e.reportHook
+			e.mu.Unlock()
+			if hook != nil {
+				proj, dt := "", ""
+				if m := reportProjectLine.FindStringSubmatch(pStr); m != nil {
+					proj = strings.TrimSpace(m[1])
+				}
+				if m := reportDateLine.FindStringSubmatch(pStr); m != nil {
+					dt = m[1]
+				}
+				if status, custom, handled := hook(r.Context(), proj, dt); handled {
+					if status >= 400 {
+						http.Error(w, custom, status)
+						return
+					}
+					content = custom
+					break
+				}
+			}
+			content = e.fakeReport(pStr)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{

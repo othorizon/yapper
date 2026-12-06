@@ -51,6 +51,12 @@ func newDeleteProjectFixture(t *testing.T) *deleteProjectFixture {
 	e.finalize(f.owner, "take-billing", "PROJ-7 对账", f.other, now.Add(3*time.Second))
 	e.processEpisodes()
 
+	if _, err := e.app.Pool.Exec(context.Background(), `
+		INSERT INTO user_files (id, user_id, category, object_key, filename, size_bytes, content_type, status, committed_at)
+		VALUES ('file_apple_frame', $1, 'screenshot', 'users/owner/file_apple_frame.png', 'apple.png', 128, 'image/png', 'committed', now())
+	`, uuid.MustParse(f.owner.id)); err != nil {
+		t.Fatalf("seed owner file_apple_frame: %v", err)
+	}
 	code, resp := e.do("POST", "/api/v1/items", f.owner.token, map[string]any{
 		"project_id": f.pid, "title": "Apple 网关重试", "kind": "task",
 		"attachments": []map[string]any{{"file_id": "file_apple_frame", "kind": "frame"}},

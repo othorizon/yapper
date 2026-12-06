@@ -20,8 +20,45 @@ import (
 // Interval is how often the production loop runs a round.
 const Interval = 30 * time.Minute
 
-// roundTimeout bounds one production round.
-const roundTimeout = 3 * time.Minute
+// Default per-step timeouts so a slow or failing step (such as a long event
+// cascade) never starves subsequent steps in the same round.
+const (
+	defaultEventsTimeout   = 5 * time.Minute
+	defaultUpdateTimeout   = 5 * time.Minute
+	defaultFinalizeTimeout = 5 * time.Minute
+	defaultOverviewTimeout = 5 * time.Minute
+	defaultVocabTimeout    = 5 * time.Minute
+	defaultPurgeTimeout    = 2 * time.Minute
+)
+
+// StepTimeouts configures independent timeouts for each scheduler step.
+// Zero values fall back to the defaults above.
+type StepTimeouts struct {
+	Events   time.Duration
+	Update   time.Duration
+	Finalize time.Duration
+	Overview time.Duration
+	Vocab    time.Duration
+	Purge    time.Duration
+}
+
+func defaultStepTimeouts() StepTimeouts {
+	return StepTimeouts{
+		Events:   defaultEventsTimeout,
+		Update:   defaultUpdateTimeout,
+		Finalize: defaultFinalizeTimeout,
+		Overview: defaultOverviewTimeout,
+		Vocab:    defaultVocabTimeout,
+		Purge:    defaultPurgeTimeout,
+	}
+}
+
+func stepContext(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d <= 0 {
+		return parent, func() {}
+	}
+	return context.WithTimeout(parent, d)
+}
 
 // TeamVocab is the nightly team vocabulary pass (vocab.Service).
 type TeamVocab interface {
@@ -41,6 +78,7 @@ type Scheduler struct {
 	// teamVocab, when set, runs once a night (see recomputeTeamVocab).
 	teamVocab         TeamVocab
 	purger            ProjectPurger
+	timeouts          StepTimeouts
 	lastTeamVocabDate string
 	lastOverviewDate  string
 
@@ -59,10 +97,37 @@ func New(reportSvc *reports.Service, logger *slog.Logger) *Scheduler {
 		logger = slog.Default()
 	}
 	return &Scheduler{
-		reports: reportSvc,
-		logger:  logger,
-		stopCh:  make(chan struct{}),
+		reports:  reportSvc,
+		logger:   logger,
+		timeouts: defaultStepTimeouts(),
+		stopCh:   make(chan struct{}),
 	}
+}
+
+// SetStepTimeouts overrides per-step timeouts (non-positive fields keep defaults).
+func (s *Scheduler) SetStepTimeouts(t StepTimeouts) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := defaultStepTimeouts()
+	if t.Events > 0 {
+		d.Events = t.Events
+	}
+	if t.Update > 0 {
+		d.Update = t.Update
+	}
+	if t.Finalize > 0 {
+		d.Finalize = t.Finalize
+	}
+	if t.Overview > 0 {
+		d.Overview = t.Overview
+	}
+	if t.Vocab > 0 {
+		d.Vocab = t.Vocab
+	}
+	if t.Purge > 0 {
+		d.Purge = t.Purge
+	}
+	s.timeouts = d
 }
 
 // SetTeamVocab attaches the nightly team vocabulary pass.
@@ -93,45 +158,71 @@ func (s *Scheduler) SetProjectPurger(p ProjectPurger) {
 //  6. every round, purge the memory bank of deleted projects whose purge right
 //     after the delete failed (Hindsight down).
 //
-// A failing step is logged and returned; later steps still run.
+// A failing or timed-out step is logged and returned; later steps still run
+// with their own independent timeout budgets.
 func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	var errs []error
-	if err := s.consumeProjectEvents(ctx, now); err != nil {
+
+	eventsCtx, cancelEvents := stepContext(ctx, s.timeouts.Events)
+	if err := s.consumeProjectEvents(eventsCtx, now); err != nil {
 		errs = append(errs, err)
 	}
+	cancelEvents()
+
 	today := s.reports.DateOf(now)
-	if err := s.reports.UpdateReports(ctx, today, now); err != nil {
+	updateCtx, cancelUpdate := stepContext(ctx, s.timeouts.Update)
+	if err := s.reports.UpdateReports(updateCtx, today, now); err != nil {
 		s.logger.Warn("intraday daily report update failed", "date", today, "err", err)
 		errs = append(errs, fmt.Errorf("update %s: %w", today, err))
 	}
+	cancelUpdate()
+
 	if s.reports.PastFinalizeHour(now) {
 		yesterday := s.reports.DateOf(now.AddDate(0, 0, -1))
-		if err := s.reports.FinalizeReports(ctx, yesterday, now); err != nil {
-			s.logger.Warn("finalize yesterday's daily reports failed", "date", yesterday, "err", err)
-			errs = append(errs, fmt.Errorf("finalize %s: %w", yesterday, err))
+		finCtx, cancelFin := stepContext(ctx, s.timeouts.Finalize)
+		failedFinalize, finErr := s.reports.FinalizeReportsWithFailed(finCtx, yesterday, now)
+		cancelFin()
+		if finErr != nil {
+			s.logger.Warn("finalize yesterday's daily reports failed", "date", yesterday, "err", finErr)
+			errs = append(errs, fmt.Errorf("finalize %s: %w", yesterday, finErr))
 		}
-		if err := s.refreshDailyOverviews(ctx, now); err != nil {
-			errs = append(errs, err)
+		// Only run daily overview refresh if we know which projects finalized;
+		// skip any project whose finalization failed so its overview is never
+		// marked refreshed for the day without yesterday's finalized report.
+		if finErr == nil || failedFinalize != nil {
+			ovCtx, cancelOv := stepContext(ctx, s.timeouts.Overview)
+			if err := s.refreshDailyOverviews(ovCtx, now, failedFinalize); err != nil {
+				errs = append(errs, err)
+			}
+			cancelOv()
 		}
 	}
-	if err := s.recomputeTeamVocab(ctx, now); err != nil {
+
+	vocabCtx, cancelVocab := stepContext(ctx, s.timeouts.Vocab)
+	if err := s.recomputeTeamVocab(vocabCtx, now); err != nil {
 		errs = append(errs, err)
 	}
+	cancelVocab()
+
 	if s.purger != nil {
-		if err := s.purger.PurgeDeletedProjects(ctx); err != nil {
+		purgeCtx, cancelPurge := stepContext(ctx, s.timeouts.Purge)
+		if err := s.purger.PurgeDeletedProjects(purgeCtx); err != nil {
 			s.logger.Warn("purge deleted projects' memory failed", "err", err)
 			errs = append(errs, fmt.Errorf("purge deleted projects: %w", err))
 		}
+		cancelPurge()
 	}
 	return errors.Join(errs...)
 }
 
 // refreshDailyOverviews runs the daily project overview refresh once per date
-// after the finalize hour. Callers hold s.mu.
-func (s *Scheduler) refreshDailyOverviews(ctx context.Context, now time.Time) error {
+// after the finalize hour. Projects in skipProjects are deferred until their
+// daily report finalizes; lastOverviewDate only advances once none are skipped.
+// Callers hold s.mu.
+func (s *Scheduler) refreshDailyOverviews(ctx context.Context, now time.Time, skipProjects map[string]bool) error {
 	if !s.reports.PastFinalizeHour(now) {
 		return nil
 	}
@@ -139,11 +230,13 @@ func (s *Scheduler) refreshDailyOverviews(ctx context.Context, now time.Time) er
 	if s.lastOverviewDate == today {
 		return nil
 	}
-	if err := s.reports.RefreshDailyOverviews(ctx, now); err != nil {
+	if err := s.reports.RefreshDailyOverviewsSkipping(ctx, now, skipProjects); err != nil {
 		s.logger.Warn("daily project overview refresh failed", "date", today, "err", err)
 		return fmt.Errorf("overview %s: %w", today, err)
 	}
-	s.lastOverviewDate = today
+	if len(skipProjects) == 0 {
+		s.lastOverviewDate = today
+	}
 	return nil
 }
 
@@ -192,9 +285,7 @@ func (s *Scheduler) loop() {
 	for {
 		select {
 		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(context.Background(), roundTimeout)
-			_ = s.Tick(ctx, time.Now())
-			cancel()
+			_ = s.Tick(context.Background(), time.Now())
 		case <-s.stopCh:
 			return
 		}

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,6 +24,10 @@ import (
 
 // MaxRangeDays is the longest date range one query may ask for.
 const MaxRangeDays = 31
+
+// defaultMaxCascadeRegens caps how many report regenerations one round runs per
+// project before deferring remaining cascade dates to the next round.
+const defaultMaxCascadeRegens = 20
 
 // ErrReportOff is returned when the caller asks for a project whose daily report is off.
 var ErrReportOff = errors.New("daily report is off for this project")
@@ -127,14 +132,76 @@ type Options struct {
 
 // Service manages project daily reports.
 type Service struct {
-	pool         *pgxpool.Pool
-	proxy        *proxy.Service
-	collab       *collab.Service
-	memory       *memory.Service
-	logger       *slog.Logger
-	loc          *time.Location
-	tzName       string
-	finalizeHour int
+	pool              *pgxpool.Pool
+	proxy             *proxy.Service
+	collab            *collab.Service
+	memory            *memory.Service
+	logger            *slog.Logger
+	loc               *time.Location
+	tzName            string
+	finalizeHour      int
+	maxRegensPerRound int
+	genLocks          keyedLock
+}
+
+// SetMaxCascadeRegenerations overrides the per-round report regeneration cap
+// (<= 0 restores defaultMaxCascadeRegens). Intended for tests and tuning.
+func (s *Service) SetMaxCascadeRegenerations(n int) {
+	s.maxRegensPerRound = n
+}
+
+func (s *Service) cascadeBudget() int {
+	if s.maxRegensPerRound > 0 {
+		return s.maxRegensPerRound
+	}
+	return defaultMaxCascadeRegens
+}
+
+// keyedLock provides per-key context-cancellable mutual exclusion with automatic
+// cleanup when no goroutines hold or wait on a key.
+type keyedLock struct {
+	mu      sync.Mutex
+	entries map[string]*keyedLockEntry
+}
+
+type keyedLockEntry struct {
+	ch   chan struct{}
+	refs int
+}
+
+func (k *keyedLock) Lock(ctx context.Context, key string) (func(), error) {
+	k.mu.Lock()
+	if k.entries == nil {
+		k.entries = make(map[string]*keyedLockEntry)
+	}
+	e, ok := k.entries[key]
+	if !ok {
+		e = &keyedLockEntry{ch: make(chan struct{}, 1)}
+		k.entries[key] = e
+	}
+	e.refs++
+	k.mu.Unlock()
+
+	select {
+	case e.ch <- struct{}{}:
+		return func() {
+			<-e.ch
+			k.mu.Lock()
+			e.refs--
+			if e.refs == 0 {
+				delete(k.entries, key)
+			}
+			k.mu.Unlock()
+		}, nil
+	case <-ctx.Done():
+		k.mu.Lock()
+		e.refs--
+		if e.refs == 0 {
+			delete(k.entries, key)
+		}
+		k.mu.Unlock()
+		return nil, ctx.Err()
+	}
 }
 
 // NewService constructs the daily reports service.

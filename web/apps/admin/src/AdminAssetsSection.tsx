@@ -7,8 +7,8 @@ const PROJECT_STATUS_LABELS: Record<string, string> = {
   unassigned: '未归类',
   pending: '待处理',
   processing: '处理中',
-  included: '已计入项目',
-  filtered_non_work: '未计入项目',
+  included: '已计入项目日报',
+  filtered_non_work: '未计入项目日报',
   failed: '处理失败',
 };
 
@@ -273,8 +273,8 @@ export function AdminAssetsSection({
               <option value="">全部状态</option>
               <option value="unassigned">未归类</option>
               <option value="pending">待处理</option>
-              <option value="included">已计入项目</option>
-              <option value="filtered_non_work">未计入项目</option>
+              <option value="included">已计入项目日报</option>
+              <option value="filtered_non_work">未计入项目日报</option>
             </select>
             <input
               type="search"
@@ -356,7 +356,7 @@ export function AdminAssetsSection({
                           </div>
                           {v.project_summary && (
                             <div>
-                              <div className="muted small">计入项目的内容</div>
+                              <div className="muted small">计入项目日报的内容</div>
                               <div className="detail-text">{v.project_summary}</div>
                             </div>
                           )}

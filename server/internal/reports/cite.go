@@ -189,6 +189,22 @@ func mentionsAny(text string, codes []string) bool {
 	return false
 }
 
+// citableSignature returns the normalized semantic content downstream reports
+// are actually offered in writeOffered (summary, highlight texts, and history
+// context). Comparing this instead of raw markdown prevents whitespace or
+// presentation drift from triggering spurious cascades.
+func citableSignature(summary string, highlights []ProgressEntry) string {
+	var sb strings.Builder
+	sb.WriteString(oneLine(summary))
+	for _, h := range highlights {
+		sb.WriteByte('\n')
+		sb.WriteString(oneLine(h.Text))
+		sb.WriteByte('\x1f')
+		sb.WriteString(oneLine(h.HistoryContext))
+	}
+	return sb.String()
+}
+
 // writeOffered writes the earlier reports into the report prompt: one
 // "[report:<date>] <summary>" line each, then its entries indented.
 func writeOffered(sb *strings.Builder, offered []citableReport) {
@@ -284,10 +300,12 @@ func (s *Service) generateAndCascade(ctx context.Context, p reportProject, dateS
 // regenerateAndCascade regenerates p's reports for dates (even when their own
 // records did not change, and already final ones too: a final report stays
 // final and its memory document is rewritten; one left without content is
-// removed). It goes in ascending date order, and a report whose content
+// removed). It goes in ascending date order, and a report whose citable content
 // changed adds the later reports citing it; one that came out the same stops
 // there. Citations only point to earlier dates, so this ends. Dates after
-// now's date are ignored. Every date is tried; failures are joined.
+// now's date are ignored. Work per round is bounded by cascadeBudget(); any
+// remaining pending dates (on budget exhaustion or context cancellation) are
+// persisted into project_report_events so the next round resumes cleanly.
 func (s *Service) regenerateAndCascade(ctx context.Context, p reportProject, dates []string, now time.Time) error {
 	today := s.DateOf(now)
 	pending := map[string]bool{}
@@ -296,8 +314,16 @@ func (s *Service) regenerateAndCascade(ctx context.Context, p reportProject, dat
 			pending[d] = true
 		}
 	}
+	budget := s.cascadeBudget()
 	var errs []error
 	for len(pending) > 0 {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		if budget <= 0 {
+			break
+		}
 		var d string
 		for k := range pending {
 			if d == "" || k < d {
@@ -305,6 +331,7 @@ func (s *Service) regenerateAndCascade(ctx context.Context, p reportProject, dat
 			}
 		}
 		delete(pending, d)
+		budget--
 		changed, err := s.generate(ctx, p, d, s.closedAt(d, now), true)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("regenerate %s: %w", d, err))
@@ -321,6 +348,22 @@ func (s *Service) regenerateAndCascade(ctx context.Context, p reportProject, dat
 			if later <= today {
 				pending[later] = true
 			}
+		}
+	}
+	if len(pending) > 0 {
+		remaining := make([]string, 0, len(pending))
+		for d := range pending {
+			remaining = append(remaining, d)
+		}
+		slices.Sort(remaining)
+		persistCtx := ctx
+		var cancel context.CancelFunc
+		if persistCtx.Err() != nil {
+			persistCtx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+		}
+		if err := s.enqueueCascadeDates(persistCtx, p.ID, remaining); err != nil {
+			errs = append(errs, fmt.Errorf("defer cascade %v: %w", remaining, err))
 		}
 	}
 	return errors.Join(errs...)
