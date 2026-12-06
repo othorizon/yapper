@@ -14,6 +14,9 @@ These are checks on our own UI strings, not on anything a user dictates.
 import json
 import plistlib
 import re
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -271,6 +274,40 @@ class OneWordPerConcept(unittest.TestCase):
             review = self.every(lang)["review"]
             for k in ("field.next", "field.next_step", "field.next_steps"):
                 self.assertEqual(review[k], review["field.next_steps"], (lang, k))
+
+
+class CopyCheckWorkingTree(unittest.TestCase):
+    def test_new_portal_catalogs_and_inline_copy_before_and_after_staging(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            (repo / ".gitignore").write_text("ignored.json\n", encoding="utf-8")
+            subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                            "commit", "-qm", "base"], cwd=repo, check=True)
+            portal = repo / "web/apps/admin/src"
+            catalogs = portal / "locales"
+            catalogs.mkdir(parents=True)
+            (catalogs / "en.json").write_text('{"history":"History"}', encoding="utf-8")
+            (catalogs / "zh-Hans.json").write_text('{"history":"一键"}', encoding="utf-8")
+            (catalogs / "ignored.json").write_text('{"name":"ignored"}', encoding="utf-8")
+            page = portal / "Dictation History.tsx"
+            page.write_text("export default () => <h1>History</h1>", encoding="utf-8")
+
+            for staged in (False, True):
+                with self.subTest(staged=staged):
+                    if staged:
+                        subprocess.run(["git", "add", "web"], cwd=repo, check=True)
+                    run = subprocess.run([sys.executable, ROOT / "tools/copy-check.py", "HEAD"],
+                                         cwd=repo, capture_output=True, text=True)
+                    self.assertEqual(run.returncode, 1, run.stderr)
+                    self.assertIn('en.json: {"history":"History"}', run.stdout)
+                    self.assertIn('zh-Hans.json: {"history":"一键"}  ← 一键', run.stdout)
+                    self.assertIn("2 added or changed lines", run.stdout)
+                    self.assertNotIn("ignored.json", run.stdout)
+                    note = next(line for line in run.stdout.splitlines() if line.startswith("Note:"))
+                    self.assertIn(page.name, note)
+                    self.assertNotIn("locales/", note)
 
 
 class BannedWordsEverywhere(unittest.TestCase):

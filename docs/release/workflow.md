@@ -8,7 +8,7 @@
 ## 1. Day-to-Day Development (`dev`)
 
 1. Work on `dev` (or short-lived topic branches merged into `dev`).
-2. Run relevant local unit tests (Python / Rust / Go / Web) and `python3 tools/copy-check.py` before pushing.
+2. Run relevant local unit tests (Python / Rust / Go / Web) and `python3 tools/copy-check.py` with the [base for the change](../design/copy.md#choosing-the-review-scope) before pushing.
 3. Push commits to `origin/dev`.
 
 ## 2. On-Demand Dev Test Builds (No Release)
