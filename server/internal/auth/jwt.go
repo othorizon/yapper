@@ -197,7 +197,7 @@ func RotateRefreshToken(ctx context.Context, pool *pgxpool.Pool, cfg *config.Con
 	}, &u, nil
 }
 
-// SetWebSessionCookie attaches an HttpOnly session cookie storing a signed JWT.
+// SetWebSessionCookie attaches the HttpOnly browser session cookie.
 func SetWebSessionCookie(w http.ResponseWriter, cfg *config.Config, token string, maxAge time.Duration) {
 	secure := strings.HasPrefix(cfg.PublicBaseURL, "https://")
 	http.SetCookie(w, &http.Cookie{

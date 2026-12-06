@@ -53,10 +53,18 @@ func (e *AuthError) Write(w http.ResponseWriter) {
 // active user. It is RequireUser without the middleware, for handlers that accept
 // another credential as well (e.g. a release download ticket).
 func (s *Service) AuthenticateUser(r *http.Request) (*Principal, *AuthError) {
+	return s.authenticateUser(nil, r)
+}
+
+func (s *Service) authenticateUser(w http.ResponseWriter, r *http.Request) (*Principal, *AuthError) {
 	raw := extractBearer(r)
 	if raw == "" {
 		if c, err := r.Cookie(WebSessionCookieName); err == nil {
 			raw = strings.TrimSpace(c.Value)
+			if strings.HasPrefix(raw, webSessionPrefix) {
+				return s.webSessionUser(r.Context(), w, raw)
+			}
+			// Cookies issued before the migration remain valid until their JWT expires.
 		}
 	}
 	if raw == "" {
@@ -88,7 +96,7 @@ func (s *Service) ActiveUser(ctx context.Context, uid uuid.UUID) (*Principal, *A
 // RequireUser authenticates via Bearer JWT or HttpOnly web session cookie.
 func (s *Service) RequireUser(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, aerr := s.AuthenticateUser(r)
+		u, aerr := s.authenticateUser(w, r)
 		if aerr != nil {
 			aerr.Write(w)
 			return

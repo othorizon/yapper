@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   api,
+  ApiError,
   buildMCPClientConfig,
   formatQuotaPercent,
   type AuthProviders,
@@ -50,6 +51,7 @@ export default function App() {
   const [boot, setBoot] = useState<BootstrapData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [sessionUnavailable, setSessionUnavailable] = useState(false);
   const [tab, setTab] = useState<Tab>('overview');
   const clientRelease = useLatestClientRelease(Boolean(boot));
 
@@ -87,18 +89,18 @@ export default function App() {
 
   async function loadSession() {
     setLoading(true);
+    setSessionUnavailable(false);
     setError('');
     try {
-      const p = await api.providers();
-      setProviders(p);
-      try {
-        const b = await api.bootstrap();
-        setBoot(b);
-      } catch {
-        setBoot(null);
-      }
+      setProviders(await api.providers());
+      setBoot(await api.bootstrap());
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+        setBoot(null);
+        if (e.status === 403) setError(e.message);
+      } else {
+        setSessionUnavailable(true);
+      }
     } finally {
       setLoading(false);
     }
@@ -190,6 +192,17 @@ export default function App() {
 
   if (loading) {
     return <div className="center-shell">正在加载…</div>;
+  }
+
+  if (sessionUnavailable) {
+    return (
+      <div className="center-shell">
+        <div className="login-card">
+          <p role="alert">暂时无法打开团队空间。</p>
+          <button className="btn-secondary" onClick={() => void loadSession()}>重试</button>
+        </div>
+      </div>
+    );
   }
 
   if (!boot) {

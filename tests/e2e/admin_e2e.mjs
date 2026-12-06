@@ -101,6 +101,12 @@ async function run() {
     await page.getByRole('heading', { name: '概览与额度' }).waitFor({ state: 'visible', timeout: 15000 });
     await snap(page, '02-admin-overview-oidc.png', 'Signed in via Mock OIDC — Overview & Quota dashboard');
 
+    // A transient bootstrap failure on reload must not send a signed-in user back to OIDC.
+    await page.route('**/api/v1/bootstrap', (route) => route.fulfill({ status: 503, body: '{}' }), { times: 1 });
+    await page.reload();
+    await page.getByRole('button', { name: '重试', exact: true }).click();
+    await page.getByRole('heading', { name: '概览与额度' }).waitFor();
+
     // Step 3: Projects & Items tab — create project (default private) and item through real UI
     await page.getByRole('button', { name: '项目与事项' }).click();
     await page.getByRole('heading', { name: '项目与待办' }).waitFor({ state: 'visible' });

@@ -113,12 +113,10 @@ func (s *Service) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	access, _, err := SignAccessToken(s.cfg, *u)
-	if err != nil {
+	if err := s.startWebSession(r.Context(), w, u.UserID); err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "session_failed", err.Error())
 		return
 	}
-	SetWebSessionCookie(w, s.cfg, access, s.cfg.AccessTokenTTL)
 	http.Redirect(w, r, entry.ReturnTo, http.StatusFound)
 }
 
@@ -174,6 +172,12 @@ func (s *Service) handleLogout(w http.ResponseWriter, r *http.Request) {
 		hash := icrypto.SHA256Hex(strings.TrimSpace(req.RefreshToken))
 		_, _ = s.pool.Exec(r.Context(), `UPDATE refresh_tokens SET revoked_at = now() WHERE token_hash = $1`, hash)
 	}
+	if c, err := r.Cookie(WebSessionCookieName); err == nil && strings.HasPrefix(c.Value, webSessionPrefix) {
+		if _, err := s.pool.Exec(r.Context(), `DELETE FROM web_sessions WHERE token_hash = $1`, icrypto.SHA256Hex(c.Value)); err != nil {
+			httpx.WriteError(w, http.StatusServiceUnavailable, "session_unavailable", "session unavailable")
+			return
+		}
+	}
 	ClearWebSessionCookie(w, s.cfg)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -213,7 +217,10 @@ func (s *Service) handleDevLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.WebCookie {
-		SetWebSessionCookie(w, s.cfg, pair.AccessToken, s.cfg.AccessTokenTTL)
+		if err := s.startWebSession(r.Context(), w, u.UserID); err != nil {
+			httpx.WriteError(w, http.StatusInternalServerError, "session_failed", err.Error())
+			return
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok":     true,
