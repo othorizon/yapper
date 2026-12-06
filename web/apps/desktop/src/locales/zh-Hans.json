@@ -1262,7 +1262,7 @@
   "main.new_project.create": "创建",
   "main.project.delete": "删除项目…",
   "main.project.delete_confirm.title": "删除项目「{a}」？",
-  "main.project.delete_confirm.message": "项目中的事项会移到未归类，项目共享也会随之停止。此操作无法撤销。",
+  "main.project.delete_confirm.message": "项目中的听写和事项会移到未归类，项目日报、项目全景和项目笔记会被删除。此操作无法撤销。",
   "main.project.delete_confirm.action": "删除项目",
   "main.project.deleted": "已删除「{a}」",
   "main.menu.share": "共享…",

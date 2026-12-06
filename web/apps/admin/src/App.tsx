@@ -19,6 +19,7 @@ import { AdminVocabSection } from './AdminVocabSection';
 import { ClientDownloadsSection, LoginDownloadCard, useLatestClientRelease } from './ClientDownloads';
 import { DailyReportsSection } from './DailyReportsSection';
 import { ProjectNotesCard } from './ProjectNotesCard';
+import { liveSelection } from './projectSelection';
 import {
   ProjectDailyReportSwitch,
   ProjectOverviewSwitch,
@@ -129,6 +130,9 @@ export default function App() {
     setProjects(pr.projects);
     setItems(ir.items);
     setMembers(mr.members);
+    // The selected project was deleted (or is no longer visible): show Unassigned.
+    const next = liveSelection(selectedProject, pr.projects, 'inbox');
+    if (next !== selectedProject) setSelectedProject(next);
   }
 
   async function refreshMCP() {

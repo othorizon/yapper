@@ -808,7 +808,7 @@
 "main.new_project.create" = "Create";
 "main.project.delete" = "Delete Project…";
 "main.project.delete_confirm.title" = "Delete “%@”?";
-"main.project.delete_confirm.message" = "Items in this project will move to Unassigned, and project sharing will end. This can’t be undone.";
+"main.project.delete_confirm.message" = "Dictations and items in this project will move to Unassigned. Its daily reports, overview and notes will be deleted. This can’t be undone.";
 "main.project.delete_confirm.action" = "Delete Project";
 "main.project.deleted" = "Deleted “%@”";
 
