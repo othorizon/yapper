@@ -178,6 +178,9 @@ async function run() {
     await page.getByRole('heading', { name: '阿里云百炼配置' }).waitFor({ state: 'visible', timeout: 10000 });
     await snap(page, '07-admin-models.png', 'Admin view — Bailian model catalog and proxy settings');
 
+    await page.getByRole('navigation').getByRole('button', { name: '个人词库' }).click();
+    await page.getByRole('heading', { name: '个人词库', level: 2 }).waitFor();
+    await page.getByRole('heading', { name: '我隐藏的团队词' }).waitFor();
     await page.getByRole('button', { name: '团队词库' }).click();
     await page.getByRole('heading', { name: '团队词库' }).waitFor({ state: 'visible', timeout: 10000 });
 

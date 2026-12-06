@@ -70,8 +70,7 @@ export function PersonalWords({ userID }: { userID: string }) {
 
   const personal = words.filter((w) => w.state === 'active' && ['manual', 'learned', 'auto'].includes(w.source));
   return (
-    <div className="card mt">
-      <h3>个人词库</h3>
+    <div className="card">
       <form className="inline-form" onSubmit={submit}>
         <input aria-label="词条" placeholder="词条（如 GitHub）" maxLength={256} required
           value={input} disabled={saving} onChange={(e) => { setInput(e.target.value); setFailedEdits([]); if (!loadFailed) setError(''); }} />

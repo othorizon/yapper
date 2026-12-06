@@ -34,6 +34,7 @@ import {
 
 type Tab =
   | 'overview'
+  | 'personal-words'
   | 'items'
   | 'reports'
   | 'mcp'
@@ -263,6 +264,9 @@ export default function App() {
           <button className={tab === 'overview' ? 'active' : ''} onClick={() => setTab('overview')}>
             概览与额度
           </button>
+          <button className={tab === 'personal-words' ? 'active' : ''} onClick={() => setTab('personal-words')}>
+            个人词库
+          </button>
           <button className={tab === 'items' ? 'active' : ''} onClick={() => setTab('items')}>
             项目与事项
           </button>
@@ -375,6 +379,12 @@ export default function App() {
                 <p className="muted small">录音、截图与备忘录通过直链上传至阿里云 OSS，语音文本将归档至企业资产库。</p>
               </div>
             </div>
+          </section>
+        )}
+
+        {tab === 'personal-words' && (
+          <section>
+            <h2>个人词库</h2>
             <PersonalWords key={boot.user.id} userID={boot.user.id} />
             <HiddenTeamWords />
           </section>
