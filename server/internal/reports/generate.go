@@ -1,0 +1,603 @@
+package reports
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/blurt/team-server/internal/httpx"
+	"github.com/blurt/team-server/internal/memory"
+	"github.com/blurt/team-server/internal/proxy"
+)
+
+// reportProject is a project whose daily report is on.
+type reportProject struct {
+	ID   string
+	Name string
+}
+
+// itemStateLabels name item states the way the apps do.
+var itemStateLabels = map[string]string{
+	"new":         "新",
+	"todo":        "要做",
+	"handed_off":  "已交给 Agent",
+	"in_progress": "进行中",
+	"to_verify":   "待验证",
+	"done":        "已完成",
+	"wontfix":     "不做",
+	"discarded":   "已丢弃",
+}
+
+// UpdateReports is a round's intraday step: it writes dateStr's report for every
+// project whose daily report is on and that has something new since its last
+// report. Unchanged projects are skipped without calling the model.
+func (s *Service) UpdateReports(ctx context.Context, dateStr string) error {
+	return s.forEnabledProjects(ctx, func(p reportProject) error {
+		return s.generate(ctx, p, dateStr, false, false)
+	})
+}
+
+// FinalizeReports is a round's finalize step for dateStr (yesterday at 02:00):
+// every enabled project with content that day gets a finalized report, written to
+// its project memory. A report that is already final and unchanged is left
+// alone, so repeated rounds finalize a date once; an open report whose content
+// did not change is finalized as it is, without calling the model again.
+func (s *Service) FinalizeReports(ctx context.Context, dateStr string) error {
+	return s.forEnabledProjects(ctx, func(p reportProject) error {
+		return s.generate(ctx, p, dateStr, true, false)
+	})
+}
+
+// RefreshReports is a member's manual refresh of dateStr (default today) at now.
+// With projectID the caller must own it and its daily report must be on; without,
+// it refreshes every project the caller owns whose daily report is on, and
+// returns ErrNotOwner when there is none. It regenerates even when nothing
+// changed. It returns the ids of the projects it refreshed.
+func (s *Service) RefreshReports(ctx context.Context, userID uuid.UUID, projectID, dateStr string, now time.Time) ([]string, error) {
+	dateStr = strings.TrimSpace(dateStr)
+	if dateStr == "" {
+		dateStr = s.DateOf(now)
+	}
+	if _, _, err := s.dayBounds(dateStr); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	if dateStr > s.DateOf(now) {
+		return nil, fmt.Errorf("%w: date %s is in the future", ErrInvalidInput, dateStr)
+	}
+
+	var targets []reportProject
+	projectID = strings.TrimSpace(projectID)
+	if projectID != "" {
+		acc, err := s.collab.ResolveProjectAccess(ctx, userID, projectID)
+		if err != nil || !acc.IsOwner() {
+			return nil, ErrNotOwner
+		}
+		var p reportProject
+		var on bool
+		if err := s.pool.QueryRow(ctx, `SELECT id, name, daily_report_enabled FROM projects WHERE id = $1 AND deleted_at IS NULL`, projectID).Scan(&p.ID, &p.Name, &on); err != nil {
+			return nil, err
+		}
+		if !on {
+			return nil, ErrReportOff
+		}
+		targets = []reportProject{p}
+	} else {
+		list, err := s.enabledProjects(ctx, &userID)
+		if err != nil {
+			return nil, err
+		}
+		if len(list) == 0 {
+			return nil, ErrNotOwner
+		}
+		targets = list
+	}
+
+	final := s.closedAt(dateStr, now)
+	ids := make([]string, 0, len(targets))
+	var errs []error
+	for _, p := range targets {
+		if err := s.generate(ctx, p, dateStr, final, true); err != nil {
+			errs = append(errs, fmt.Errorf("project %s: %w", p.ID, err))
+			continue
+		}
+		ids = append(ids, p.ID)
+	}
+	return ids, errors.Join(errs...)
+}
+
+func (s *Service) forEnabledProjects(ctx context.Context, fn func(reportProject) error) error {
+	list, err := s.enabledProjects(ctx, nil)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, p := range list {
+		if err := fn(p); err != nil {
+			s.logger.Warn("daily report failed", "project", p.ID, "err", err)
+			errs = append(errs, fmt.Errorf("project %s: %w", p.ID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// enabledProjects lists live projects whose daily report is on, optionally only ownerID's.
+func (s *Service) enabledProjects(ctx context.Context, ownerID *uuid.UUID) ([]reportProject, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, name FROM projects
+		WHERE deleted_at IS NULL AND daily_report_enabled
+		  AND ($1::uuid IS NULL OR owner_id = $1)
+		ORDER BY created_at ASC
+	`, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []reportProject
+	for rows.Next() {
+		var p reportProject
+		if err := rows.Scan(&p.ID, &p.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// storedReport is what generate needs to know about an existing report row.
+type storedReport struct {
+	Status       string
+	Watermark    *time.Time
+	ContentMD    string
+	HindsightDoc string
+}
+
+func (s *Service) loadStored(ctx context.Context, projectID, dateStr string) (*storedReport, error) {
+	var r storedReport
+	err := s.pool.QueryRow(ctx, `
+		SELECT status, source_watermark, content_md, hindsight_doc
+		FROM daily_reports WHERE project_id = $1 AND report_date = $2::date
+	`, projectID, dateStr).Scan(&r.Status, &r.Watermark, &r.ContentMD, &r.HindsightDoc)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+// generate brings p's report for dateStr up to date. A day without content has
+// no report (an existing one is removed). Unless force, an unchanged report is
+// left alone (or, when final, finalized as it is). final marks the report
+// finalized and writes it to the project's memory.
+func (s *Service) generate(ctx context.Context, p reportProject, dateStr string, final, force bool) error {
+	startUTC, endUTC, err := s.dayBounds(dateStr)
+	if err != nil {
+		return err
+	}
+	stored, err := s.loadStored(ctx, p.ID, dateStr)
+	if err != nil {
+		return err
+	}
+	records, watermark, err := s.collect(ctx, p.ID, startUTC, endUTC)
+	if err != nil {
+		return err
+	}
+	if len(records) == 0 {
+		if stored != nil {
+			return s.removeReport(ctx, p.ID, dateStr, stored.HindsightDoc)
+		}
+		return nil
+	}
+
+	unchanged := stored != nil && sameTime(stored.Watermark, watermark)
+	if unchanged && !force {
+		if !final || stored.Status == "finalized" {
+			return nil
+		}
+		if _, err := s.pool.Exec(ctx, `
+			UPDATE daily_reports SET status = 'finalized', updated_at = now()
+			WHERE project_id = $1 AND report_date = $2::date
+		`, p.ID, dateStr); err != nil {
+			return err
+		}
+		return s.writeMemory(ctx, p.ID, dateStr, endUTC, stored.ContentMD)
+	}
+
+	summary, highlights := s.organize(ctx, p, dateStr, records)
+	contentMD := renderMarkdown(p.Name, dateStr, summary, highlights, records)
+	details := ReportDetails{Records: records, Members: memberActivity(records)}
+	refs := make([]string, 0, len(records))
+	for _, r := range records {
+		refs = append(refs, r.Ref)
+	}
+	status := "updating"
+	if final {
+		status = "finalized"
+	}
+	hlBytes, _ := json.Marshal(highlights)
+	secBytes, _ := json.Marshal(details)
+	refBytes, _ := json.Marshal(refs)
+	var gotStatus string
+	err = s.pool.QueryRow(ctx, `
+		INSERT INTO daily_reports (id, project_id, report_date, status, summary_text, highlights_json,
+		                           content_md, sections_json, source_refs, source_watermark, generated_at, updated_at)
+		VALUES ($1, $2, $3::date, $4, $5, $6, $7, $8, $9, $10, now(), now())
+		ON CONFLICT (project_id, report_date) DO UPDATE SET
+			status = CASE WHEN daily_reports.status = 'finalized' THEN 'finalized' ELSE EXCLUDED.status END,
+			summary_text = EXCLUDED.summary_text,
+			highlights_json = EXCLUDED.highlights_json,
+			content_md = EXCLUDED.content_md,
+			sections_json = EXCLUDED.sections_json,
+			source_refs = EXCLUDED.source_refs,
+			source_watermark = EXCLUDED.source_watermark,
+			generated_at = now(),
+			updated_at = now()
+		RETURNING status
+	`, httpx.NewULID(), p.ID, dateStr, status, summary, hlBytes, contentMD, secBytes, refBytes, watermark).Scan(&gotStatus)
+	if err != nil {
+		return err
+	}
+	if gotStatus == "finalized" {
+		return s.writeMemory(ctx, p.ID, dateStr, endUTC, contentMD)
+	}
+	return nil
+}
+
+func sameTime(a *time.Time, b time.Time) bool {
+	return a != nil && a.Equal(b)
+}
+
+// reportDocID is the finalized report's document in the project's memory.
+func reportDocID(dateStr string) string { return "daily_report:" + dateStr }
+
+// writeMemory writes a finalized report to project_<pid> and records the doc id.
+func (s *Service) writeMemory(ctx context.Context, projectID, dateStr string, endUTC time.Time, contentMD string) error {
+	if s.memory == nil || !s.memory.Enabled() {
+		return nil
+	}
+	doc := reportDocID(dateStr)
+	if err := s.memory.Client().UpsertDocument(ctx, memory.ProjectBankID(projectID), memory.DocumentItem{
+		DocumentID: doc,
+		Content:    contentMD,
+		Timestamp:  endUTC.Add(-time.Second).Format(time.RFC3339),
+		Tags:       []string{"project:" + projectID, "source:daily_report"},
+		Metadata:   map[string]any{"report_date": dateStr, "project_id": projectID},
+	}); err != nil {
+		return fmt.Errorf("write report to project memory: %w", err)
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE daily_reports SET hindsight_doc = $3 WHERE project_id = $1 AND report_date = $2::date
+	`, projectID, dateStr, doc)
+	return err
+}
+
+// removeReport deletes a report whose day no longer has content, and its memory doc.
+func (s *Service) removeReport(ctx context.Context, projectID, dateStr, hindsightDoc string) error {
+	if _, err := s.pool.Exec(ctx, `DELETE FROM daily_reports WHERE project_id = $1 AND report_date = $2::date`, projectID, dateStr); err != nil {
+		return err
+	}
+	if hindsightDoc != "" && s.memory != nil && s.memory.Enabled() {
+		return s.memory.Client().DeleteDocument(ctx, memory.ProjectBankID(projectID), hindsightDoc)
+	}
+	return nil
+}
+
+// collect gathers the project's records for one day in time order: dictations
+// whose filtered work content is in the project (project_summary, never the
+// transcript) and items changed that day (not deleted or discarded). The
+// watermark is the latest change time among every dictation and item of the day,
+// including ones that do not show (still being filtered, discarded, deleted), so
+// that any change to the day's sources is seen by the next round.
+func (s *Service) collect(ctx context.Context, projectID string, startUTC, endUTC time.Time) ([]DetailRecord, time.Time, error) {
+	var (
+		records   []DetailRecord
+		watermark time.Time
+	)
+	bump := func(t time.Time) {
+		if t.After(watermark) {
+			watermark = t
+		}
+	}
+
+	vRows, err := s.pool.Query(ctx, `
+		SELECT v.take_id, v.user_id, COALESCE(NULLIF(u.display_name, ''), u.email, ''), v.app_name,
+		       v.project_summary, v.timestamp, v.updated_at,
+		       (v.deleted_at IS NULL AND v.project_memory_status = 'included' AND v.project_summary <> '')
+		FROM voice_assets v
+		LEFT JOIN users u ON u.id = v.user_id
+		WHERE v.project_id = $1 AND v.timestamp >= $2 AND v.timestamp < $3
+	`, projectID, startUTC, endUTC)
+	if err != nil {
+		return nil, watermark, err
+	}
+	for vRows.Next() {
+		var (
+			takeID, name, app, summary string
+			uid                        uuid.UUID
+			at, updated                time.Time
+			live                       bool
+		)
+		if err := vRows.Scan(&takeID, &uid, &name, &app, &summary, &at, &updated, &live); err != nil {
+			vRows.Close()
+			return nil, watermark, err
+		}
+		bump(updated)
+		if !live {
+			continue
+		}
+		records = append(records, DetailRecord{
+			Ref:        "voice:" + takeID,
+			Type:       "voice",
+			Time:       at.In(s.loc).Format("15:04"),
+			At:         at,
+			AuthorID:   uid.String(),
+			AuthorName: name,
+			Text:       strings.TrimSpace(summary),
+			AppName:    app,
+		})
+	}
+	vRows.Close()
+	if err := vRows.Err(); err != nil {
+		return nil, watermark, err
+	}
+
+	iRows, err := s.pool.Query(ctx, `
+		SELECT i.id, i.item_code, i.owner_id, COALESCE(NULLIF(u.display_name, ''), u.email, ''),
+		       i.state, i.title, i.work_meta, i.updated_at,
+		       (i.deleted_at IS NULL AND i.state <> 'discarded')
+		FROM items i
+		LEFT JOIN users u ON u.id = i.owner_id
+		WHERE i.project_id = $1 AND i.updated_at >= $2 AND i.updated_at < $3
+	`, projectID, startUTC, endUTC)
+	if err != nil {
+		return nil, watermark, err
+	}
+	for iRows.Next() {
+		var (
+			id, code, name, state, title string
+			owner                        uuid.UUID
+			workBytes                    []byte
+			updated                      time.Time
+			live                         bool
+		)
+		if err := iRows.Scan(&id, &code, &owner, &name, &state, &title, &workBytes, &updated, &live); err != nil {
+			iRows.Close()
+			return nil, watermark, err
+		}
+		bump(updated)
+		if !live {
+			continue
+		}
+		ref := code
+		if ref == "" {
+			ref = id
+		}
+		records = append(records, DetailRecord{
+			Ref:        "item:" + ref,
+			Type:       "item",
+			Time:       updated.In(s.loc).Format("15:04"),
+			At:         updated,
+			AuthorID:   owner.String(),
+			AuthorName: name,
+			Text:       itemText(code, title, state, workBytes),
+			ItemCode:   code,
+			State:      state,
+		})
+	}
+	iRows.Close()
+	if err := iRows.Err(); err != nil {
+		return nil, watermark, err
+	}
+
+	sort.SliceStable(records, func(i, j int) bool {
+		if !records[i].At.Equal(records[j].At) {
+			return records[i].At.Before(records[j].At)
+		}
+		return records[i].Ref < records[j].Ref
+	})
+	return records, watermark, nil
+}
+
+// itemText is an item's line: "[CODE] title（state）· PR: … · Commit: … · note".
+func itemText(code, title, state string, workBytes []byte) string {
+	var sb strings.Builder
+	if code != "" {
+		sb.WriteString("[" + code + "] ")
+	}
+	sb.WriteString(strings.TrimSpace(title))
+	if label := itemStateLabels[state]; label != "" {
+		sb.WriteString("（" + label + "）")
+	}
+	if len(workBytes) > 0 {
+		var wm map[string]any
+		if json.Unmarshal(workBytes, &wm) == nil {
+			for _, k := range []struct{ key, label string }{{"pr", "PR: "}, {"commit", "Commit: "}, {"note", ""}} {
+				if v, _ := wm[k.key].(string); strings.TrimSpace(v) != "" {
+					sb.WriteString(" · " + k.label + strings.TrimSpace(v))
+				}
+			}
+		}
+	}
+	return sb.String()
+}
+
+func memberActivity(records []DetailRecord) []MemberActivity {
+	idx := map[string]int{}
+	out := []MemberActivity{}
+	for _, r := range records {
+		i, ok := idx[r.AuthorID]
+		if !ok {
+			i = len(out)
+			idx[r.AuthorID] = i
+			out = append(out, MemberActivity{AuthorID: r.AuthorID, AuthorName: r.AuthorName})
+		}
+		out[i].Records++
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Records > out[j].Records })
+	return out
+}
+
+const reportSystemPrompt = `你整理一个项目某一天的工作记录，写成项目日报。记录按时间升序给出，每行以 [ref] 开头。
+
+规则：
+1. 默认每条值得记录的进展单独成一条（kind = "standalone"）。
+2. 只有记录里有具体依据时，才把几条记录合并成一条脉络（kind = "linked_thread"）：同一个 [item_code]、工单或 PR；明确回应前面的反馈；同一事项当天连续推进。合并时必须在 evidence_reason 里写明依据。没有这样的依据就不要合并。
+3. 只写记录明确支持的进展。不要推断记录里没有的起因、结论或计划。
+4. 当天全是零散动态时，一份简短的动态列表就是完整日报，不要强行归纳。
+5. 保留 [item_code]、工单号、PR / 模块名与成员姓名。用记录本身的语言书写。
+6. source_refs 只能用记录行开头给出的 ref，每条至少一个。
+
+只输出 JSON：
+{"summary": "一两句话概括当天的进展", "highlights": [{"kind": "standalone" | "linked_thread", "text": "...", "evidence_reason": "...", "source_refs": ["..."]}]}`
+
+// organize asks the model to turn the day's records into a summary and progress
+// entries, and checks what it returns against the records. Without a model, or
+// when its answer is unusable, every record becomes one standalone entry.
+func (s *Service) organize(ctx context.Context, p reportProject, dateStr string, records []DetailRecord) (string, []ProgressEntry) {
+	byRef := map[string]DetailRecord{}
+	for _, r := range records {
+		byRef[r.Ref] = r
+	}
+	fallback := func() (string, []ProgressEntry) {
+		out := make([]ProgressEntry, 0, len(records))
+		for _, r := range records {
+			out = append(out, newEntry("standalone", r.Text, "", []string{r.Ref}, byRef))
+		}
+		return "", out
+	}
+	if s.proxy == nil {
+		return fallback()
+	}
+
+	var user strings.Builder
+	fmt.Fprintf(&user, "项目：%s\n日期：%s\n记录：\n", p.Name, dateStr)
+	for _, r := range records {
+		kind := "事项"
+		if r.Type == "voice" {
+			kind = "听写"
+			if r.AppName != "" {
+				kind += "（" + r.AppName + "）"
+			}
+		}
+		fmt.Fprintf(&user, "[%s] %s %s · %s：%s\n", r.Ref, r.Time, r.AuthorName, kind, oneLine(r.Text))
+	}
+	messages := []map[string]string{
+		{"role": "system", "content": reportSystemPrompt},
+		{"role": "user", "content": user.String()},
+	}
+	raw, _, err := s.proxy.SystemChatCompletion(ctx, "", "report", messages, 2000, true)
+	if err != nil {
+		if !errors.Is(err, proxy.ErrProviderNotConfigured) {
+			s.logger.Warn("daily report model call failed; listing records instead", "project", p.ID, "date", dateStr, "err", err)
+		}
+		return fallback()
+	}
+	var parsed struct {
+		Summary    string `json:"summary"`
+		Highlights []struct {
+			Kind           string   `json:"kind"`
+			Text           string   `json:"text"`
+			EvidenceReason string   `json:"evidence_reason"`
+			SourceRefs     []string `json:"source_refs"`
+		} `json:"highlights"`
+	}
+	if err := json.Unmarshal([]byte(stripJSONFence(raw)), &parsed); err != nil {
+		s.logger.Warn("daily report model answer is not JSON; listing records instead", "project", p.ID, "date", dateStr, "err", err)
+		return fallback()
+	}
+	out := make([]ProgressEntry, 0, len(parsed.Highlights))
+	for _, h := range parsed.Highlights {
+		text := strings.TrimSpace(h.Text)
+		refs := make([]string, 0, len(h.SourceRefs))
+		seen := map[string]bool{}
+		for _, ref := range h.SourceRefs {
+			ref = strings.TrimSpace(ref)
+			if _, ok := byRef[ref]; ok && !seen[ref] {
+				seen[ref] = true
+				refs = append(refs, ref)
+			}
+		}
+		if text == "" || len(refs) == 0 {
+			continue
+		}
+		kind, evidence := "standalone", ""
+		if h.Kind == "linked_thread" && len(refs) >= 2 && strings.TrimSpace(h.EvidenceReason) != "" {
+			kind, evidence = "linked_thread", strings.TrimSpace(h.EvidenceReason)
+		}
+		out = append(out, newEntry(kind, text, evidence, refs, byRef))
+	}
+	if len(out) == 0 {
+		return fallback()
+	}
+	return strings.TrimSpace(parsed.Summary), out
+}
+
+// newEntry builds a progress entry whose authors and time come from its records.
+func newEntry(kind, text, evidence string, refs []string, byRef map[string]DetailRecord) ProgressEntry {
+	e := ProgressEntry{Kind: kind, Text: text, EvidenceReason: evidence, SourceRefs: refs, AuthorIDs: []string{}, AuthorNames: []string{}}
+	seen := map[string]bool{}
+	var first time.Time
+	for _, ref := range refs {
+		r := byRef[ref]
+		if first.IsZero() || r.At.Before(first) {
+			first = r.At
+			e.Time = r.Time
+		}
+		if !seen[r.AuthorID] {
+			seen[r.AuthorID] = true
+			e.AuthorIDs = append(e.AuthorIDs, r.AuthorID)
+			e.AuthorNames = append(e.AuthorNames, r.AuthorName)
+		}
+	}
+	return e
+}
+
+// renderMarkdown is the report as Markdown: summary, progress, then every record.
+func renderMarkdown(projectName, dateStr, summary string, highlights []ProgressEntry, records []DetailRecord) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "## %s · %s\n\n", projectName, dateStr)
+	if summary != "" {
+		sb.WriteString(summary + "\n\n")
+	}
+	if len(highlights) > 0 {
+		sb.WriteString("### 今日进展\n")
+		for _, h := range highlights {
+			meta := strings.Join(append(append([]string{}, h.AuthorNames...), h.Time), " · ")
+			fmt.Fprintf(&sb, "- **%s**：%s\n", strings.Trim(meta, " ·"), h.Text)
+			if h.Kind == "linked_thread" && h.EvidenceReason != "" {
+				fmt.Fprintf(&sb, "  - 依据：%s\n", h.EvidenceReason)
+			}
+		}
+		sb.WriteString("\n")
+	}
+	if len(records) > 0 {
+		sb.WriteString("### 详细记录\n")
+		for _, r := range records {
+			fmt.Fprintf(&sb, "- %s %s：%s\n", r.Time, r.AuthorName, oneLine(r.Text))
+		}
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func stripJSONFence(s string) string {
+	t := strings.TrimSpace(s)
+	if strings.HasPrefix(t, "```") {
+		if idx := strings.Index(t, "\n"); idx >= 0 {
+			t = t[idx+1:]
+		}
+		t = strings.TrimSuffix(strings.TrimSpace(t), "```")
+	}
+	return strings.TrimSpace(t)
+}

@@ -136,6 +136,12 @@ public enum TeamAPI {
         return try TeamVisibilityChange.parse(status: status, body: data)
     }
 
+    /// Owner only. Turns the project daily report on or off.
+    public static func setProjectDailyReport(projectID: String, enabled: Bool) async throws -> TeamProject {
+        let data = try await request(method: "PATCH", path: "/api/v1/projects/\(projectID)", body: ["daily_report_enabled": enabled])
+        return try JSONDecoder().decode(ProjectResp.self, from: data).project
+    }
+
     public static func deleteProject(projectID: String) async throws {
         _ = try await request(method: "DELETE", path: "/api/v1/projects/\(projectID)")
     }
@@ -469,6 +475,18 @@ public enum TeamAPI {
     public static func deleteVoiceAsset(takeID: String) async throws {
         let enc = takeID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? takeID
         _ = try await request(method: "DELETE", path: "/api/v1/assets/voice/\(enc)", timeout: 30)
+    }
+
+    private struct VoiceAssetResp: Decodable { let asset: TeamVoiceAsset? }
+
+    /// Moves one of my dictations into a project, or to Unassigned when `projectID` is nil. Only the speaker can move a
+    /// dictation; the server refuses a project I can't add to (403).
+    public static func moveVoiceAsset(takeID: String, projectID: String?) async throws -> TeamVoiceAsset? {
+        let enc = takeID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? takeID
+        let data = try await request(method: "PATCH", path: "/api/v1/assets/voice/\(enc)", body: [
+            "project_id": projectID.map { $0 as Any } ?? NSNull(),
+        ], timeout: 30)
+        return (try? JSONDecoder().decode(VoiceAssetResp.self, from: data))?.asset
     }
 
     public static func batchDeleteVoiceAssets(takeIDs: [String]) async throws {

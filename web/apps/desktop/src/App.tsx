@@ -218,7 +218,13 @@ export default function App() {
   const [teamSession, setTeamSession] = useState<TeamSessionStatus | null>(null);
   const [teamSync, setTeamSync] = useState<TeamSyncSnapshot>(EMPTY_SYNC_SNAPSHOT);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
-  const [shareTarget, setShareTarget] = useState<{ kind: 'project' | 'item'; id: string; title: string; visibility?: ProjectRow['visibility'] } | null>(null);
+  const [shareTarget, setShareTarget] = useState<{
+    kind: 'project' | 'item';
+    id: string;
+    title: string;
+    visibility?: ProjectRow['visibility'];
+    dailyReport?: boolean;
+  } | null>(null);
   const [deleteProjectTarget, setDeleteProjectTarget] = useState<ProjectRow | null>(null);
   const onboardingChecked = useRef(false);
   useEffect(() => {
@@ -429,6 +435,15 @@ export default function App() {
   const projectRow = useCallback((id: string): ProjectRow | null => (id === 'inbox' ? projects?.inbox ?? null : projects?.projects.find((p) => p.id === id) ?? null), [projects]);
   const projectName = useCallback((id: string) => (id === 'inbox' ? t('project.inbox') : projectRow(id)?.name ?? t('main.project.removed_name')), [projectRow]);
   const shownProject = isProject(place) ? projectRow(place.slice(8)) : null;
+  // Moving a team item takes its owner or its project's owner; other writers only edit it (design/hindsight-memory.md §1.3).
+  const canMoveItem = useCallback(
+    (r: ItemRow) => {
+      const sync = teamSync.items[r.uid];
+      if (!sync || sync.permission === 'owner') return sync?.canEdit !== false;
+      return projectRow(r.project_id)?.permission === 'owner';
+    },
+    [teamSync.items, projectRow],
+  );
 
   // ---------------------------------------------------------------- the list
   const filter = filters[place] ?? NO_FILTER;
@@ -643,7 +658,7 @@ export default function App() {
 
   const moveItems = async (uids: string[], to: string, redoing = false) => {
     if (projectRow(to)?.permission === 'read') return;
-    const its = itemsOf(uids).filter((r) => canEditItem(r) && r.project_id !== to);
+    const its = itemsOf(uids).filter((r) => canMoveItem(r) && r.project_id !== to);
     if (!its.length) return;
     const name = t('main.move.undo_name', { a: projectName(to) });
     try {
@@ -1060,7 +1075,7 @@ export default function App() {
 
   /** M: the Move popover under the selection (or the button that asked). */
   function pickProject(uids?: string[], anchorEl?: HTMLElement | null) {
-    const its = (uids ? itemsOf(uids) : selectedRows).filter(canEditItem);
+    const its = (uids ? itemsOf(uids) : selectedRows).filter(canMoveItem);
     if (!its.length) return;
     const here = new Set(its.map((i) => i.project_id));
     const el = anchorEl ?? document.querySelector<HTMLElement>(`[data-uid="${its[its.length - 1].uid}"] .mw-c-title`) ?? listRef.current;
@@ -1180,8 +1195,9 @@ export default function App() {
       return s === 'failed' || s === 'syncing';
     });
     const allEditable = items.every((i) => teamSync.items[i.uid]?.canEdit !== false);
+    const allMovable = items.every(canMoveItem);
     return tidy([
-      !inSelection && allEditable && { label: t('main.menu.move_to'), icon: <Icon name="move" size={14} />, submenu: moveMenu(items) },
+      !inSelection && allMovable && { label: t('main.menu.move_to'), icon: <Icon name="move" size={14} />, submenu: moveMenu(items) },
       allEditable && { label: t('main.menu.kind'), icon: <Icon name="tag" size={14} />, submenu: kindMenu(items) },
       one && allEditable && { label: t('main.menu.rename'), icon: <Icon name="pencil" size={14} />, keys: 'E', run: () => setRenaming(items[0].uid) },
       one && oneRec?.canManageShares && {
@@ -1246,7 +1262,14 @@ export default function App() {
     return tidy([
       { label: cur ? t('main.project.use_none') : t('main.project.use'), icon: <ScopeGlyph size={13} />, tip: t('main.project.use.tip'), run: () => useProject(cur ? null : p.id) },
       { label: p.pinned ? t('main.project.unpin') : t('main.project.pin'), icon: <PinGlyph size={13} off={p.pinned} />, run: () => saveProject(p.id, { pinned: !p.pinned }) },
-      isOwner && { label: t('main.menu.share'), icon: <Icon name="cloud" size={14} />, run: () => setShareTarget({ kind: 'project', id: p.id, title: p.name, visibility: p.cloud ? p.visibility ?? 'private' : undefined }) },
+      isOwner && { label: t('main.menu.share'), icon: <Icon name="cloud" size={14} />, run: () =>
+          setShareTarget({
+            kind: 'project',
+            id: p.id,
+            title: p.name,
+            visibility: p.cloud ? p.visibility ?? 'private' : undefined,
+            dailyReport: p.cloud ? p.daily_report_enabled ?? false : undefined,
+          }) },
       isOwner && { label: t('main.project.rename'), icon: <Icon name="pencil" size={14} />, keys: 'F2', run: () => setRenamingProject(p.id) },
       isOwner && { label: t('main.project.settings'), icon: <Icon name="sliders" size={14} />, keys: 'Ctrl+I', run: () => setSettingsFor(p) },
       isOwner && { kind: 'separator' },
@@ -1328,7 +1351,7 @@ export default function App() {
     const n = items.length;
     const acts: PlanAction[] = [
       { id: 'hand_off', title: t('main.selection.hand_off'), tip: b ? blockText(b) : plural('main.selection.hand_off.tip', n), enabled: !b },
-      ...(editable.length ? [{ id: 'move', title: t('main.selection.move'), tip: plural('main.selection.move.tip', n), enabled: true }] : []),
+      ...(items.some(canMoveItem) ? [{ id: 'move', title: t('main.selection.move'), tip: plural('main.selection.move.tip', n), enabled: true }] : []),
     ];
     const states = editable.length ? actionsFor(editable, false) : [];
     const way: Action | null = b?.why === 'finished' ? (states.includes('reopen') ? 'reopen' : null) : b?.why === 'discarded' ? (states.includes('restore') ? 'restore' : null) : null;
@@ -1757,7 +1780,7 @@ export default function App() {
       const canRenameProj = !shownProject?.permission || shownProject.permission === 'owner';
       return stop(() => (inList && sel.length === 1 ? canEditItem(sel[0]) && setRenaming(sel[0].uid) : isProject(place) && canRenameProj && setRenamingProject(place.slice(8))));
     }
-    if (key === 'm') return stop(() => sel.some(canEditItem) && pickProject());
+    if (key === 'm') return stop(() => sel.some(canMoveItem) && pickProject());
     if (key === 's')
       return stop(() => {
         const el = sel.length ? document.querySelector<HTMLElement>(`.mw-row[data-uid="${CSS.escape(sel[0].uid)}"] .mw-c-ring button`) : null;
@@ -1817,6 +1840,7 @@ export default function App() {
   const paletteEntries = (): PaletteEntry[] => {
     const items = selectedRows;
     const editable = items.filter(canEditItem);
+    const movable = items.filter(canMoveItem);
     const out: PaletteEntry[] = [];
     const ic = (n: string) => <Icon name={n as never} size={15} />;
     if (items.length) {
@@ -1825,7 +1849,7 @@ export default function App() {
         { id: 'hand_off', title: t('main.menu.hand_off'), icon: <StatusRing state="handed_off" size={14} />, keys: 'Ctrl+Enter', disabled: !!b, hint: b ? blockText(b) : t('main.palette.hint.copy_instruction'), section: 'selected', pinned: true, run: () => void handOff(items.map((i) => i.uid)) },
         { id: 'copy_full', title: t('main.cmd.copy_full'), icon: ic('align-left'), disabled: !!b, hint: b ? blockText(b) : t('main.palette.hint.copy_full'), section: 'selected', run: () => void handOff(items.map((i) => i.uid), true) },
         ...(editable.length ? actionsFor(editable, false).map((a): PaletteEntry => ({ id: `state:${a}`, title: menuCase(t(`action.${a}`)), icon: <StatusRing state={stateTarget(a, editable)} size={14} />, keys: actionKey(a, mac), hint: t(`action.${a}.hint`), section: 'selected', pinned: true, run: () => apply(a, editable) })) : []),
-        ...(editable.length ? [{ id: 'move_pick', title: t('main.palette.move_pick'), icon: ic('move'), keys: 'M', hint: plural('main.selection.move.tip', editable.length), section: 'selected', pinned: true, run: () => setTimeout(() => pickProject(editable.map((i) => i.uid))) } as PaletteEntry] : []),
+        ...(movable.length ? [{ id: 'move_pick', title: t('main.palette.move_pick'), icon: ic('move'), keys: 'M', hint: plural('main.selection.move.tip', movable.length), section: 'selected', pinned: true, run: () => setTimeout(() => pickProject(movable.map((i) => i.uid))) } as PaletteEntry] : []),
         { id: 'export', title: t('main.menu.export_bundle'), icon: ic('archive'), section: 'selected', run: () => exportBundle(items) },
         { id: 'picture', title: t('mw.open_picture'), icon: ic('eye'), keys: t('main.keys.space'), section: 'selected', run: () => openPicture(items) },
         { id: 'reveal', title: revealLabel(), icon: ic('reveal'), keys: 'Ctrl+Shift+R', disabled: signedIn, section: 'selected', run: () => revealItems(items) },
@@ -2047,7 +2071,7 @@ export default function App() {
       )}
       {dictationPage && (
         <main className="mw-wide content">
-          <DictationView project={projects?.current ?? null} onShowItem={(uid) => reveal(uid)} onSettings={() => setScreen({ kind: 'settings' })} onToast={(m) => showToast(m)} teamManaged={signedIn} />
+          <DictationView project={projects?.current ?? null} projects={writableProjects.filter((p) => p.cloud).map(({ id, name }) => ({ id, name }))} onShowItem={(uid) => reveal(uid)} onSettings={() => setScreen({ kind: 'settings' })} onToast={(m) => showToast(m)} teamManaged={signedIn} />
         </main>
       )}
 
@@ -2318,6 +2342,7 @@ export default function App() {
           id={shareTarget.id}
           title={shareTarget.title}
           visibility={shareTarget.visibility}
+          dailyReport={shareTarget.dailyReport}
           currentUserId={teamSession?.bootstrap?.user.id}
           onClose={() => setShareTarget(null)}
           onChanged={() => void teamApi.syncNow().catch(() => {})}

@@ -42,6 +42,7 @@
 - **谁能移动**：
   - 听写：只有说话人本人。目标是项目时需要该项目的写权限；移到「未归类」永远允许，不管他对原项目还有没有权限。
   - 事项：事项 owner 或所在项目的 owner。其他有写权限的人只能改内容和状态。
+  - 客户端照此显示入口（#10）：听写历史的「移到项目」在登录团队后出现，列出「未归类」和有写权限的团队项目，当前所在的打勾；事项的「移到项目」只对事项 owner 或所在项目的 owner 出现。客户端同步事项时，也只在这两种情况下把项目带给服务端。
 - 听写归入任何项目后，**听写原文与 `.wav` 录音依然只属于说话人本人**，其他成员看不到。进入项目记忆与项目日报的，是经过单人轻度隐私与非工作过滤后的工作内容（§3.2）。
 
 ### 1.4 管理后台与成员入口
@@ -150,7 +151,7 @@ flowchart LR
    - 工作内容 → 不过度压缩，保留工单号 `[item_code]`、PR/模块名、现象、回应对象、决策与结论，只去掉口语填充和无关私人细节。写入 `voice_assets.project_summary`，以 `ep_proj_{episode_id}` 写入 `project_{pid}`，标 `included`、记录 `project_doc_id`。
 3. **作者能看到过滤结果**：作者自己的听写历史里，`filtered_non_work` 的记录显示「未计入项目日报」。这一期不提供"强制计入"；作者认为判错时，可以把内容写成一条事项。
 4. **事项同步**：事项创建、编辑、状态流转、提交 `work_meta`、定向分享变化或移动时，异步以 `item_{item_id}` 同步到个人库、当前项目的 `project_{pid}` 与（按 §2.2）`shared_items`；移出时从旧项目库删除。丢弃（`discarded`）或删除的事项从三处都删掉。
-   - 实现：`collab` 的事项变更钩子带上"刚离开的项目"，`memory.EnqueueItemSync` 入队，后台 worker 逐条执行（先删旧项目库里的文档，再 `SyncItem`）；`memory.FlushItemSyncs` 同步跑完队列，供没有 worker 的调用方（集成测试）使用。#10 的事件消费者接手移动清理后，可以去掉钩子里的旧项目参数。
+   - 实现：`collab` 的事项变更钩子让 `memory.EnqueueItemSync` 入队，后台 worker 逐条 `SyncItem`（个人库、当前项目库、`shared_items`）；`memory.FlushItemSyncs` 同步跑完队列，供没有 worker 的调用方（集成测试）使用。旧项目库里的 `item_*` 不在请求里删，由下一轮的事件消费者删（§3.3）。
 
 ### 3.3 移动、删除的事件记录与定时处理
 
@@ -162,7 +163,15 @@ flowchart LR
    - **事项变更 / 移动 / 删除**：立即写 `items`；离开旧项目记 `move_out` 或 `delete`，新建、修改或进入新项目记 `change` / `move_in`。
    - **笔记删除**：软删除 `memory_notes`，记 `subject = note, event = delete`。
    - `move_out` 与 `delete` 带 `requires_overview_rebuild = true`。
+   - 实现（#10）：`projectevents.Recorder` 在改数据的同一个事务里写事件，`affected_date` 是团队时区的日期：听写用它的 `timestamp`；事项移出、删除用它最后一次修改的时间（旧项目的日报在那天显示过它），新建、修改、移入用当前时间。事项被丢弃（`discarded`）记 `change`，同样带 `requires_overview_rebuild = true`。
+   - 听写移动接口：`PATCH /api/v1/assets/voice/{take_id}`，请求体 `{"project_id": "<id>" | null}`（`null` 为未归类；缺少 `project_id` 返回 400）。不是说话人的听写返回 404，目标项目没有写权限返回 403。移动同时写 `voice_assets.project_moved_at`：之后客户端迟到的 ASR / 润色 / finalize 请求即使带着原项目，也不会再改它的归属，只有再次移动能改。
+   - 项目轨的过滤结果只写回仍在该项目、仍是 `pending` 的听写；过滤进行中被移走或删除的听写保持新状态，已写入的 `ep_proj_*` 按留下的听写重建。
 2. **定时任务消费**（按项目、按 `affected_date` 升序合并去重）：
+   - 实现（#10）：消费者是 `reports.ProcessPendingEvents`（`server/internal/reports/events.go`），作为一轮的第一步由 `scheduler/events.go` 调用；手动刷新可传项目 ID 只消费该项目。目前它做的是记忆库这一半：
+     - 听写 `move_out` / `delete`：按留下的听写重建旧项目库里的 `ep_proj_*`，没有留下的就删掉；被移动听写所在的个人 episode 重新写入，`project:<pid>` 标签跟着听写走。移入的听写由项目轨的过滤写进新项目库（`pending` → `included`），不在消费时写；
+     - 事项：只要它已不是该项目里未删除、未丢弃的事项，就从该项目库删掉 `item_*`；仍在项目里的由事项同步保持最新；
+     - 笔记 `delete`：从项目库删掉对应文档。
+     - 一个项目的记忆库更新失败时，它的事件保持 `pending`，下一轮重试；成功后标 `processed`。每个项目返回受影响的日期（升序）和是否需要全景全量重建，重算日报、级联下游和标记全景由日报（#11）与全景（#14）接上。
    - 清理或重算 `project_{pid}` 中的对应文档（`ep_proj_*`、`item_*`、`note_*`），并为目标项目写入新文档；
    - `requires_overview_rebuild = true` 时，在 `mental_model_states` 标记 `needs_full_rebuild = true` 并合并 `dirty_dates`，**不立即刷新全景**；
    - 重算受影响日期的项目日报（含已定稿日期：仍有内容就保持 `finalized` 并重新写入 `daily_report:{date}`；没有内容就删除该文档与日报行）；
@@ -235,7 +244,7 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
 - **设置 → 听写**：「使用该 App 上次选择的项目」开关；「按应用指定项目」列表（从近期或已安装的应用添加，可选任意可写项目或「未归类」）；
 - **听写历史**：每条显示所属项目（或「未归类」），支持「移动到项目…」；`filtered_non_work` 显示「未计入项目日报」；
 - **请求**：ASR / 润色代理请求带 `X-Blurt-Project-Id`（未归类不传；`X-Yapper-Project-Id` 同义）；`POST /api/v1/assets/voice/finalize` 带 `project_id`。语音备注同样带上（取开始录音时的项目）。服务端校验写权限，无权或项目不存在时按「未归类」保存，不阻塞上屏：代理请求的归档与校验都在后台队列里做。
-- **同一条听写的多个请求**（ASR 分片、润色、finalize 到达顺序不定）：带了可写项目的请求把它放进该项目，但只在项目轨还没开始处理之前（`project_memory_status` 为 `unassigned` / `pending`）；没带项目的请求（如之后只改文字的 finalize）不会把它移出项目。移动另走 #10 的接口。
+- **同一条听写的多个请求**（ASR 分片、润色、finalize 到达顺序不定）：带了可写项目的请求把它放进该项目，但只在项目轨还没开始处理之前（`project_memory_status` 为 `unassigned` / `pending`）；没带项目的请求（如之后只改文字的 finalize）不会把它移出项目。被说话人移动过的听写（`project_moved_at` 不为空）不再被这些请求改动，见 §3.3。
 
 ---
 
@@ -243,8 +252,20 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
 
 继承 [dictation.md §Custom words](dictation.md) 的约束（只作 Hint、严控容量、删除墓碑优先、与本地 `vocabulary.json` 无冲突合并）：
 
-- **个人热词**（`scope = 'user'`）：从本人全部有效听写与事项中总结。
+- **个人热词**（`scope = 'user'`）：从本人全部有效听写与事项中总结，与项目、可见性无关。
 - **团队热词**（`scope = 'team'`）：**只从公开项目**的 `included` 听写与事项中总结。每个词记录来源项目（`vocab_term_sources`）；每晚只用当前仍公开的项目重算，某个词的来源都不再公开时，从团队词表移除。
+
+实现（#17）：
+
+- **候选词从哪来**：
+  - 归到项目的听写：项目轨的过滤调用（§3.2 第 2 条）同时给出候选词。所有候选词都进说话人的个人热词；只有**出现在被保留（`included`）的片段原文里**的词，才带上这个项目作为团队候选。被判为非工作内容的片段里的词只进个人热词。
+  - 未归类的听写：个人轨的 Episode 写入个人库之后，对其中未归类的听写单独做一次只提取热词的调用（`job_type = 'vocab'`），结果只进个人热词。每个 Episode 只做一次；未配置 Hindsight 时个人轨整体不处理，这一步也不做。
+  - 用户纠错（`vocab` 自己每 15 分钟一轮，看最近 7 天）：纠正后的词都进个人热词；听写是公开项目里的 `included` 时，同时作为该项目的团队候选。
+  - 公开项目的名称：每轮直接进团队热词，来源记为该项目。
+- **升级为团队热词**：团队候选先在 `vocab_term_sources` 记一笔（词, 来源项目），再沿用原规则：至少 2 名成员的个人热词里都有这个词（或它已在团队词表里）才进团队词表。
+- **每晚重算**：`scheduler.Tick` 的一步，团队时区到了定稿时刻（`DAILY_REPORT_FINALIZE_HOUR`）后每天一次（进程内记录）。删除来源里没有任何"仍公开且未删除"项目的团队词；管理员手动添加的词（`source = 'manual'`）不受影响。来源记录本身不删，项目重新公开后，新的候选会让词再升级回来。管理员改名时来源跟着新词走。
+- **墓碑优先级不变**：成员删除或拒绝的词仍记在 `user_vocab_overrides`，同步时照样挡住团队词；重算不动它们。
+- **事项暂未接入**：事项同步没有模型调用，目前还没有从事项里提取候选词的步骤（#17 之前也没有），个人与团队热词实际只来自听写和公开项目名称。接入时按同样的规则：所有候选进个人热词，公开项目里的事项才带项目作为团队候选。
 
 ---
 
@@ -272,12 +293,14 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
    - **每 30 分钟**一轮：先消费 `project_report_events`；再只为**上次生成后有新听写、新事项或刚处理过事件**的已开启项目更新今日日报（`status = 'updating'`）；
    - **次日 02:00**（团队时区，`DAILY_REPORT_FINALIZE_HOUR` 可调）：先消费事件，再定稿昨日日报（`finalized`）并写入 `daily_report:{date}`；**当天没有任何内容的项目不生成日报**；
    - 查询（`GET /api/v1/reports/daily`、MCP）只读数据库已有的日报，不触发生成。
-   - **一轮的入口**：所有定时任务按"一轮"执行，入口是 `scheduler.Scheduler.Tick(ctx, now)`（`server/internal/scheduler`），`now` 由调用方给出。生产环境每 30 分钟用真实时间调一次（`MEMORY_WORKER_ENABLED` 打开时）；测试直接传要模拟的时间（白天某一轮、次日 02:00、满 7 天），不真实等待。定稿是否到点按 `now` 在团队时区的小时判断，同一天只定稿一次（进程内记录）。事件消费、全景每日刷新和每晚团队热词重算都加进这一轮，顺序按上面的规则；个人热词的纠错挖掘与时间点无关，仍是 `vocab` 自己每 15 分钟一次。
+   - **一轮的入口**：所有定时任务按"一轮"执行，入口是 `scheduler.Scheduler.Tick(ctx, now)`（`server/internal/scheduler`），`now` 由调用方给出。生产环境每 30 分钟用真实时间调一次（`MEMORY_WORKER_ENABLED` 打开时）；测试直接传要模拟的时间（白天某一轮、次日 02:00、满 7 天），不真实等待。定稿是否到点按 `now` 在团队时区的小时判断；"已定稿"直接读日报行的 `status`，所以重启后也不会重复定稿（同一日期已 `finalized` 且内容时间没变就跳过；仍是 `updating` 但内容没变的，直接改成 `finalized` 并写入项目记忆库，不再调模型）。事件消费、全景每日刷新和每晚团队热词重算都加进这一轮，顺序按上面的规则；个人热词的纠错挖掘与时间点无关，仍是 `vocab` 自己每 15 分钟一次。
+   - **"有没有变化"怎么判断**：`source_watermark` 是生成时该项目当天所有听写（含还在过滤、被过滤掉、已删除的）与事项的最晚变更时间；本轮算出的值与日报行里的相同就跳过，不调模型。当天没有可写的记录时删除已有的日报行与 `daily_report:{date}` 文档。
 5. **手动刷新**：
    - 成员入口：只有项目 owner 能刷新（立即消费该项目事件、重算目标日期并级联下游）；
    - 管理后台：管理员可刷新任何已开启的项目；
    - 其他有读权限的成员只能查看。
-6. **输出**：单项目日报返回主视图（`summary`、`highlights`、`content_md`）与明细（`sections`、成员活跃统计）。指定 `project_id` 时校验 `CanRead()` 与开关，可查单日或多日（≤ 31 天）；不指定时返回调用者有权访问且已开启日报的所有项目，按项目分组。
+6. **输出**：单项目日报返回主视图（`summary`、`highlights`、`content_md`）与明细（`sections`、成员活跃统计）。接口与 MCP 返回同一结构：`{start_date, end_date, timezone, projects: [{project_id, project_name, permission, days: [...]}]}`，`days` 按日期倒序；每天是 `{report_date, status, summary, highlights[{kind, text, evidence_reason, source_refs, author_ids, author_names, time}], content_md, sections{records, members}, source_watermark, generated_at}`。按成员筛选时只留该成员的记录和其参与的条目，没有记录的日期不返回。指定的项目没开日报返回 `409 daily_report_off`。
+7. **开关在哪里**：项目 owner 在 Web 项目设置、Windows/Linux 与 Mac 的项目「共享」面板里打开或关闭「项目日报」（`PATCH /api/v1/projects/{id}` 的 `daily_report_enabled`）；本地项目列表随项目同步带上这个开关。指定 `project_id` 时校验 `CanRead()` 与开关，可查单日或多日（≤ 31 天）；不指定时返回调用者有权访问且已开启日报的所有项目，按项目分组。
 
 ### 6.2 项目全景（`project_{pid}` / `overview`）
 
@@ -510,9 +533,9 @@ CREATE TABLE IF NOT EXISTS mental_model_states (
 
 #6 已删除 `user_memory_prefs`、团队记忆库 `team_workspace`、`X-*-Team-Eligible` / `X-*-Team-Exclude-Reason` 请求头和各端的团队动态开关、App 黑名单与「纳入团队动态 / 设为仅自己可见」。在后续票合入前，以下是有意保留的过渡状态，不是终态：
 
-- 听写已按当前项目归类（#8），按 App 切换当前项目的规则已由 #16 补上，但还不能移动：旧的 `PATCH /api/v1/assets/voice/{take_id}`（改团队可见性）已删除，带 `project_id` 的移动接口由 #10 提供。
+- 听写已按当前项目归类（#8），可以在两端的听写历史里移动（#10，§3.3），按 App 切换当前项目的规则也已由 #16 补上（§4）。
 - 事项已按 §3.2 第 4 条进入项目库与 `shared_items`（#9），`recall_memory` 已是 `mine` | `project` | `all`。删除项目时把事项重同步到 `shared_items`、清掉项目库由 #15 补上；在那之前，被删项目里事项的 `item_*` 文档留在已不可检索的项目库里（检索只查可访问的项目）。
-- `get_team_daily_report` 暂留，只读 PostgreSQL，不再读写任何团队记忆库；团队日报行仍会生成，但不再含听写内容。#11 改为项目日报时一并删除。
-- 个人自动热词目前只从项目轨的听写挖掘（原来依赖团队动态开关），未归类听写暂时不贡献个人热词，由 #17 处理。
-- 删除听写时保留 `project_id` 与 `project_memory_status`，供 #10 的删除事件判断它是否曾进入项目；`project_summary` / `project_doc_id` 清空，项目库里的文档同时撤回。
+- 团队日报与 `get_team_daily_report` 已由 #11 删除，换成项目日报（§6.1）；下一轮按内容时间更新今日日报、定稿昨日日报。
+- 删除听写时保留 `project_id` 与 `project_memory_status`，`project_summary` / `project_doc_id` 清空，并记一条 `delete` 事件；项目库里的文档在下一轮由事件消费者撤回（#10），个人库里的文档仍在删除时立即撤回。
+- 事件消费者（#10）目前只更新记忆库并返回受影响的日期；把这些受影响日期接上项目日报重算与级联下游（§6.1），以及标记全景全量重建（#14），在后续票补齐。
 - 三个 PR 依次合入 `dev`：① 服务端 + MCP → ② Web → ③ macOS 与 Windows/Linux 客户端；每个阶段用 `dev-build.yml` 出测试包。三个都合入后，`dev` → `main` 统一发 **1.5.0**。

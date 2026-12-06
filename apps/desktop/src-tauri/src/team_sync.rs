@@ -57,6 +57,20 @@ pub struct ItemRecord {
     pub updated_at: String,
     #[serde(default)]
     pub dirty: bool,
+    /// the item's project on the server as last synced (None: Unassigned, or an older ledger)
+    #[serde(default)]
+    pub project_id: Option<String>,
+}
+
+/// Whether a push may send the item's project (a move): the item's owner, or the owner of the project it is in
+/// on the server; other writers only edit it (docs/design/hindsight-memory.md §1.3).
+fn may_send_project(rec: &ItemRecord, projects_by_id: &HashMap<String, Value>) -> bool {
+    rec.permission == "owner"
+        || rec
+            .project_id
+            .as_deref()
+            .and_then(|pid| projects_by_id.get(pid))
+            .is_some_and(|p| p["permission"].as_str() == Some("owner"))
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -548,6 +562,7 @@ pub fn enqueue_sync(app: &AppHandle, uids: &[String]) {
                 source_video_file_id: None,
                 updated_at: String::new(),
                 dirty: true,
+                project_id: None,
             });
             rec.sync_status = "syncing".into();
             rec.sync_error = None;
@@ -691,15 +706,15 @@ async fn run_push_once(app: &AppHandle, uid: &str) {
     };
 
     let state = item["state"].as_str().unwrap_or("new");
-    let (existing_ver, existing_perm, remote_atts) = inner()
+    let (existing_ver, may_move, remote_atts) = inner()
         .read()
         .ok()
         .and_then(|g| {
-            g.records
-                .get(uid)
-                .map(|r| (r.cloud_version, r.permission.clone(), r.remote_attachments.clone()))
+            g.records.get(uid).map(|r| {
+                (r.cloud_version, may_send_project(r, &g.projects_by_id), r.remote_attachments.clone())
+            })
         })
-        .unwrap_or_else(|| (None, "owner".to_string(), Vec::new()));
+        .unwrap_or_else(|| (None, true, Vec::new()));
 
     if should_drop_unsynced(uid, Some(state), existing_ver) {
         let mut guard = inner().write().unwrap_or_else(|e| e.into_inner());
@@ -741,7 +756,7 @@ async fn run_push_once(app: &AppHandle, uid: &str) {
     let (body_md, source_meta) = build_cloud_content(item);
 
     let synced_res = if let Some(ver) = existing_ver {
-        let patch_project = (existing_perm == "owner").then(|| project_id.unwrap_or("inbox"));
+        let patch_project = may_move.then(|| project_id.unwrap_or("inbox"));
         let patch = build_update_payload(
             Some(ver),
             patch_project,
@@ -840,6 +855,7 @@ async fn run_push_once(app: &AppHandle, uid: &str) {
                         .map(String::from),
                     updated_at: synced["updated_at"].as_str().unwrap_or("").to_string(),
                     dirty: still_pending,
+                    project_id: synced["project_id"].as_str().filter(|s| !s.is_empty()).map(String::from),
                 },
             );
             save_ledger(&guard);
@@ -870,6 +886,7 @@ fn mark_push_failed(app: &AppHandle, uid: &str, err: &str) {
             source_video_file_id: None,
             updated_at: String::new(),
             dirty: true,
+            project_id: None,
         });
         rec.sync_status = "failed".into();
         rec.sync_error = Some(err.to_string());
@@ -1384,24 +1401,32 @@ async fn run_pull_inner(app: &AppHandle, sweep_local: bool) -> Result<(), String
     }
 }
 
+/// The local registry row (projects.py sync-cloud) of a project from the server, with its id.
+fn cloud_project_row(p: &Value) -> Option<(String, Value)> {
+    let id = p["id"].as_str().filter(|s| !s.is_empty())?.to_string();
+    let row = json!({
+        "id": id,
+        "name": p["name"].as_str().unwrap_or(""),
+        "key": p["key"].as_str().unwrap_or(""),
+        "description": p["description"].as_str().unwrap_or(""),
+        "permission": p["permission"].as_str().unwrap_or("owner"),
+        "visibility": p["visibility"].as_str().unwrap_or("private"),
+        "daily_report_enabled": p["daily_report_enabled"].as_bool().unwrap_or(false),
+        "owner_id": p["owner_id"].as_str().unwrap_or(""),
+        "owner_name": p["owner_name"].as_str().unwrap_or(""),
+    });
+    Some((id, row))
+}
+
 async fn pull_projects_inner(app: &AppHandle) -> Result<(), String> {
     let remote = team_cloud::list_projects().await.map_err(|e| e.message)?;
     let mut by_id = HashMap::new();
     let mut payload = Vec::new();
     for p in remote {
-        let Some(id) = p["id"].as_str().filter(|s| !s.is_empty()).map(String::from) else {
+        let Some((id, row)) = cloud_project_row(&p) else {
             continue;
         };
-        payload.push(json!({
-            "id": id,
-            "name": p["name"].as_str().unwrap_or(""),
-            "key": p["key"].as_str().unwrap_or(""),
-            "description": p["description"].as_str().unwrap_or(""),
-            "permission": p["permission"].as_str().unwrap_or("owner"),
-            "visibility": p["visibility"].as_str().unwrap_or("private"),
-            "owner_id": p["owner_id"].as_str().unwrap_or(""),
-            "owner_name": p["owner_name"].as_str().unwrap_or(""),
-        }));
+        payload.push(row);
         by_id.insert(id, p);
     }
     {
@@ -1530,6 +1555,7 @@ async fn pull_items_inner(app: &AppHandle) -> Result<(), String> {
                     .map(String::from),
                 updated_at: it["updated_at"].as_str().unwrap_or("").to_string(),
                 dirty: false,
+                project_id: it["project_id"].as_str().filter(|s| !s.is_empty()).map(String::from),
             },
         );
     }
@@ -1762,6 +1788,17 @@ pub async fn team_sync_set_project_visibility(
     }
 }
 
+/// Turns a cloud project's daily report on or off (owner only), then refreshes the local projects.
+#[tauri::command]
+pub async fn team_sync_set_project_daily_report(app: AppHandle, id: String, enabled: bool) -> Result<Value, String> {
+    let p = team_cloud::set_project_daily_report(&id, enabled)
+        .await
+        .map_err(|e| e.message)?;
+    pull_projects_inner(&app).await?;
+    notify_changed(Some(&app));
+    Ok(json!({ "project": p }))
+}
+
 #[tauri::command]
 pub async fn team_sync_delete_project(app: AppHandle, id: String) -> Result<Value, String> {
     team_cloud::delete_project(&id).await.map_err(|e| e.message)?;
@@ -1953,6 +1990,24 @@ pub async fn organize_cards_cloud(
 mod tests {
     use super::*;
 
+    #[test]
+    fn cloud_project_rows_carry_the_daily_report_switch() {
+        let (id, row) = cloud_project_row(&json!({
+            "id": "p1", "name": "Checkout", "key": "CHK", "permission": "owner",
+            "visibility": "invite_only", "daily_report_enabled": true, "owner_id": "u1", "owner_name": "Alice",
+        }))
+        .unwrap();
+        assert_eq!(id, "p1");
+        assert_eq!(row["daily_report_enabled"], json!(true));
+        assert_eq!(row["visibility"], json!("invite_only"));
+
+        // Off unless the server says on.
+        let (_, off) = cloud_project_row(&json!({ "id": "p2", "name": "Mobile" })).unwrap();
+        assert_eq!(off["daily_report_enabled"], json!(false));
+
+        assert!(cloud_project_row(&json!({ "name": "no id" })).is_none());
+    }
+
     fn sample_rec(status: &str, dirty: bool, ver: Option<i64>, err: Option<&str>) -> ItemRecord {
         ItemRecord {
             uid: "01TEST00000000000000000000".into(),
@@ -1968,6 +2023,7 @@ mod tests {
             source_video_file_id: None,
             updated_at: String::new(),
             dirty,
+            project_id: None,
         }
     }
 
@@ -2020,6 +2076,25 @@ mod tests {
 
         assert_eq!(compute_sync_state_for_uid(legacy, false, None), SyncState::Synced);
         assert_eq!(compute_sync_state_for_uid(valid, false, None), SyncState::Syncing);
+    }
+
+    #[test]
+    fn only_the_item_owner_or_its_project_owner_sends_a_move() {
+        let projects: HashMap<String, Value> = [
+            ("mine".to_string(), json!({"permission": "owner"})),
+            ("theirs".to_string(), json!({"permission": "write"})),
+        ]
+        .into_iter()
+        .collect();
+        let mut rec = sample_rec("synced", false, Some(1), None);
+        assert!(may_send_project(&rec, &projects), "the item's owner moves it");
+        rec.permission = "write".into();
+        rec.project_id = Some("theirs".into());
+        assert!(!may_send_project(&rec, &projects), "a writer in someone else's project only edits");
+        rec.project_id = Some("mine".into());
+        assert!(may_send_project(&rec, &projects), "the project's owner moves anyone's item in it");
+        rec.project_id = None;
+        assert!(!may_send_project(&rec, &projects), "an Unassigned item that is not mine stays put");
     }
 
     #[test]

@@ -26,6 +26,8 @@ final class TeamSyncStore: ObservableObject {
         var remoteAttachments: [TeamAttachment]
         var updatedAt: String
         var dirty: Bool
+        /// the item's project on the server as last synced (nil: Unassigned, or an older ledger)
+        var projectID: String? = nil
     }
 
     private struct PersistedLedger: Codable {
@@ -126,6 +128,23 @@ final class TeamSyncStore: ObservableObject {
 
     func canEdit(item uid: String) -> Bool {
         permission(for: uid).canEdit
+    }
+
+    /// Moving a team item to another project or Unassigned takes its owner or the owner of the project it is in;
+    /// other writers only edit it (docs/design/hindsight-memory.md §1.3). A local-only item is mine to move.
+    func canMove(item uid: String, inProject projectID: String) -> Bool {
+        guard canEdit(item: uid) else { return false }
+        if permission(for: uid) == .owner { return true }
+        guard projectID != "inbox" else { return false }
+        return projectsByID[projectID]?.permission == .owner || ProjectStore.shared.project(id: projectID)?.isOwner == true
+    }
+
+    /// Whether a push may send the item's project (a move): I own the item, or the project it is in on the server.
+    private func maySendProject(_ rec: ItemRecord?) -> Bool {
+        guard let rec else { return false }
+        if rec.permission == .owner { return true }
+        guard let pid = rec.projectID else { return false }
+        return projectsByID[pid]?.permission == .owner || ProjectStore.shared.project(id: pid)?.isOwner == true
     }
 
     func canManageShares(item uid: String) -> Bool {
@@ -343,7 +362,7 @@ final class TeamSyncStore: ObservableObject {
 
             let syncedItem: TeamItem
             if let ver = existing?.cloudVersion {
-                let patchProjectID = existing?.permission == .owner ? (projectID ?? "inbox") : nil
+                let patchProjectID = maySendProject(existing) ? (projectID ?? "inbox") : nil
                 do {
                     syncedItem = try await TeamAPI.updateItem(
                         itemID: uid,
@@ -423,7 +442,8 @@ final class TeamSyncStore: ObservableObject {
                 itemCode: syncedItem.itemCode,
                 remoteAttachments: syncedItem.attachments ?? [],
                 updatedAt: syncedItem.updatedAt ?? "",
-                dirty: stillPending
+                dirty: stillPending,
+                projectID: syncedItem.projectID
             )
             saveLedger()
             notifyChanged()
@@ -693,6 +713,7 @@ final class TeamSyncStore: ObservableObject {
                 "description": p.description,
                 "permission": p.permission.rawValue,
                 "visibility": p.visibility,
+                "daily_report_enabled": p.dailyReportEnabled,
                 "owner_id": p.ownerID,
                 "owner_name": p.ownerName ?? "",
             ])
@@ -763,7 +784,8 @@ final class TeamSyncStore: ObservableObject {
                 itemCode: it.itemCode,
                 remoteAttachments: it.attachments ?? [],
                 updatedAt: it.updatedAt ?? "",
-                dirty: false
+                dirty: false,
+                projectID: it.projectID
             )
         }
 
@@ -871,6 +893,16 @@ final class TeamSyncStore: ObservableObject {
     func visibility(of projectID: String) -> ProjectVisibility? {
         let raw = projectsByID[projectID]?.visibility ?? ProjectStore.shared.project(id: projectID)?.visibility
         return raw.flatMap(ProjectVisibility.init(rawValue:))
+    }
+
+    /// Turns a cloud project's daily report on or off (owner only); refreshes the project list.
+    func setProjectDailyReport(id: String, enabled: Bool) async throws {
+        _ = try await TeamAPI.setProjectDailyReport(projectID: id, enabled: enabled)
+        try await pullProjectsNow()
+    }
+
+    func dailyReportEnabled(of projectID: String) -> Bool {
+        projectsByID[projectID]?.dailyReportEnabled ?? false
     }
 
     func renameProject(id: String, to name: String) async throws {

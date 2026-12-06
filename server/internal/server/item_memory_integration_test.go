@@ -79,6 +79,14 @@ func newMemEnv(t *testing.T, withHindsight bool) *memEnv {
 	return &memEnv{visEnv: &visEnv{t: t, ts: ts, app: app}, hs: hs}
 }
 
+// tick runs one scheduler round now (it consumes move and delete events).
+func (e *memEnv) tick() {
+	e.t.Helper()
+	if err := e.app.Scheduler.Tick(context.Background(), time.Now()); err != nil {
+		e.t.Fatalf("Tick: %v", err)
+	}
+}
+
 // flush runs the item syncs that requests queued.
 func (e *memEnv) flush() {
 	e.t.Helper()
@@ -359,11 +367,12 @@ func TestItemChangesReachItsBanks(t *testing.T) {
 		t.Errorf("Dora still recalls an item no longer shared with her: %v", w)
 	}
 
-	// Moving the item to another project leaves the old project's bank.
+	// Moving the item to another project leaves the old project's bank at the next round.
 	if c, r := e.do("PATCH", "/api/v1/items/"+apple, olivia.token, map[string]any{"project_id": priv}); c != 200 {
 		t.Fatalf("move to private: %d %v", c, r)
 	}
 	e.flush()
+	e.tick()
 	if e.hs.HasDoc(pubBank, "item_"+apple) || !e.hs.HasDoc(privBank, "item_"+apple) {
 		t.Errorf("move: in old bank=%v, in new bank=%v", e.hs.HasDoc(pubBank, "item_"+apple), e.hs.HasDoc(privBank, "item_"+apple))
 	}
@@ -372,6 +381,7 @@ func TestItemChangesReachItsBanks(t *testing.T) {
 		t.Fatalf("move to Unassigned: %d %v", c, r)
 	}
 	e.flush()
+	e.tick()
 	if e.hs.HasDoc(privBank, "item_"+apple) || !e.hs.HasDoc("user_"+olivia.id, "item_"+apple) {
 		t.Errorf("move to Unassigned: still in project bank=%v, in personal bank=%v",
 			e.hs.HasDoc(privBank, "item_"+apple), e.hs.HasDoc("user_"+olivia.id, "item_"+apple))

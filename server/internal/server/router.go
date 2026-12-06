@@ -19,6 +19,7 @@ import (
 	"github.com/blurt/team-server/internal/mcp"
 	"github.com/blurt/team-server/internal/memory"
 	"github.com/blurt/team-server/internal/organize"
+	"github.com/blurt/team-server/internal/projectevents"
 	"github.com/blurt/team-server/internal/proxy"
 	"github.com/blurt/team-server/internal/reports"
 	"github.com/blurt/team-server/internal/scheduler"
@@ -79,6 +80,7 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 		sched.Start()
 	}
 	vocabSvc := vocab.NewService(pool, cfg.MemoryWorkerEnabled, logger)
+	sched.SetTeamVocab(vocabSvc) // nightly team vocabulary pass (#17)
 
 	memSvc.SetVocabHook(vocabSvc.IngestCandidates)
 	assetPipe.SetRetractHook(memSvc.RetractOrReindexDoc)
@@ -88,6 +90,11 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 		return err == nil && acc.CanWrite()
 	})
 	collabSvc.SetMemoryHooks(memSvc.EnqueueItemSync, memSvc.EnqueueProjectSync)
+	// Moves and deletes are recorded as project events, dated in the team timezone;
+	// the scheduler consumes them.
+	events := projectevents.NewRecorder(reportSvc.Location())
+	assetPipe.SetEventRecorder(events)
+	collabSvc.SetEventRecorder(events)
 
 	mcpSrv := mcp.NewServer(collabSvc, storeSvc)
 	mcpSrv.SetMemoryAndReports(memSvc, reportSvc)

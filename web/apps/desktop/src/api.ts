@@ -124,6 +124,8 @@ export interface ProjectRow {
   cloud?: boolean;
   permission?: 'owner' | 'write' | 'read';
   visibility?: 'public' | 'invite_only' | 'private';
+  /** A cloud project's daily report switch (its owner turns it on). */
+  daily_report_enabled?: boolean;
   owner_id?: string;
   owner_name?: string;
   /** K3 counts over items that aren't discarded: open = new … in progress; inbox = new + to verify */
@@ -566,6 +568,9 @@ export const api = {
       'dictation_history_commit_delete',
       { ids },
     ),
+  /** moves my dictation into a server project, or to Unassigned with null (Team Cloud only) */
+  dictationMove: (takeId: string, projectId: string | null) =>
+    invoke<{ ok: boolean }>('dictation_history_move', { takeId, projectId }),
   dictationAudioUrl: (takeId: string) =>
     invoke<{ ok: boolean; download_url: string; expires_in_seconds: number }>('dictation_history_audio_url', { takeId }),
   dictationItem: (id: string, project: string | null, lang: string) =>

@@ -166,6 +166,17 @@ pub async fn set_project_visibility(id: &str, visibility: &str, confirm: bool) -
     visibility_change_from(status, &out)
 }
 
+/// Turns a project's daily report on or off (owner only); returns the updated project.
+pub async fn set_project_daily_report(id: &str, enabled: bool) -> Result<Value, ApiError> {
+    let out = request(
+        reqwest::Method::PATCH,
+        &format!("/api/v1/projects/{id}"),
+        Some(json!({ "daily_report_enabled": enabled })),
+    )
+    .await?;
+    Ok(out["project"].clone())
+}
+
 pub async fn delete_project(id: &str) -> Result<(), ApiError> {
     let _ = request(reqwest::Method::DELETE, &format!("/api/v1/projects/{id}"), None).await?;
     Ok(())
@@ -753,6 +764,13 @@ pub async fn voice_asset_audio_url(take_id: &str) -> Result<Value, ApiError> {
 pub async fn voice_asset_delete(take_id: &str) -> Result<Value, ApiError> {
     let path = format!("/api/v1/assets/voice/{}", uri_encode(take_id.trim()));
     request(reqwest::Method::DELETE, &path, None).await
+}
+
+/// Moves one of my dictations into a project, or to Unassigned when `project_id` is None.
+pub async fn voice_asset_move(take_id: &str, project_id: Option<&str>) -> Result<Value, ApiError> {
+    let path = format!("/api/v1/assets/voice/{}", uri_encode(take_id.trim()));
+    let pid = project_id.map(str::trim).filter(|p| !p.is_empty());
+    request(reqwest::Method::PATCH, &path, Some(json!({ "project_id": pid }))).await
 }
 
 pub async fn voice_assets_batch_delete(take_ids: &[String]) -> Result<Value, ApiError> {
