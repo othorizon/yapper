@@ -330,7 +330,7 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
    1. 先消费该项目全部待处理事件，确认受影响的记忆文档、日报与下游日报都已更新；
    2. **上次刷新后没有任何变化**（无新听写、事项、笔记、定稿日报，也无移出或删除）→ **整个跳过**，满 7 天也不重建；
    3. 有变化时，检查项目是否还有有效内容：未删除且 `included` 的听写、未删除且非 `discarded` 的事项、非空日报、未删除的项目笔记。**四类全空** → 调用 `POST /v1/default/banks/project_{pid}/mental-models/overview/clear`；
-   4. 否则满足任一条件就做全量重建（`{"mode": "full"}`）：`needs_full_rebuild = true`（有移出或删除）；距 `last_full_rebuild_at` 满 7 天（或从未全量重建）。都不满足则增量（`{"mode": "delta"}`）；
+   4. 否则满足任一条件就做全量重建（`{"mode": "full"}`）：`needs_full_rebuild = true`（有移出或删除）；距 `last_full_rebuild_at` 满 7 天（或从未全量重建）。都不满足则增量（请求体省略 `mode`、发送 `{}`，由 Hindsight 1.3.1 按模型的 `trigger.mode = "delta"` 执行；显式传 `{"mode": "delta"}` 会被返回 `422`）；
    5. 全量重建或清空成功后，清零 `needs_full_rebuild`、`dirty_dates`，重置 `last_full_rebuild_at = now()`。
 3. **手动刷新**：与日报相同（成员入口仅 owner；管理后台的管理员可刷新任何项目），同样先消费事件；手动刷新不受"没有变化就跳过"限制。
 4. **没有 Hindsight 时**：全景完全依托 Hindsight，不另建 PostgreSQL 版本。接口返回 `degraded: true`、`degraded_reason`（`"disabled"` 或 `"unreachable"`）与 `notice`，Web 显示不可用，日报不受影响。

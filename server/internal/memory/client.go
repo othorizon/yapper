@@ -487,14 +487,17 @@ func (c *HTTPClient) GetMentalModel(ctx context.Context, bankID, modelID string)
 	return &out, nil
 }
 
-// RefreshMentalModel refreshes modelID in bankID using mode ("delta" or "full"). Returns ErrMentalModelNotFound on 404.
+// RefreshMentalModel refreshes modelID in bankID using mode ("delta" or "full").
+// Hindsight 1.3.1's refresh endpoint only accepts {"mode":"full"} or an omitted
+// mode (which runs the mental model's configured trigger.mode, e.g. "delta"),
+// and rejects {"mode":"delta"} with HTTP 422. Returns ErrMentalModelNotFound on 404.
 func (c *HTTPClient) RefreshMentalModel(ctx context.Context, bankID, modelID, mode string) (*MentalModel, error) {
 	if !c.Enabled() {
 		return nil, nil
 	}
 	payload := map[string]any{}
-	if strings.TrimSpace(mode) != "" {
-		payload["mode"] = strings.TrimSpace(mode)
+	if m := strings.TrimSpace(mode); m != "" && m != "delta" {
+		payload["mode"] = m
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {
