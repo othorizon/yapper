@@ -411,7 +411,7 @@ def setup_recommend(audio: str = "local", text: str = "cloud", budget: str = "pa
 @mcp.tool(description=(
     "Connect a curated service with the key the user created: preset deepseek | dashscope (Alibaba Cloud Model "
     "Studio; region china | global — a key works only in its own region) | volcengine-speech (app_id + "
-    "access_token instead of key; mainland China). Blurt tests it and stores it in the login Keychain; the key is "
+    "access_token instead of key; mainland China). Yapper tests it and saves it on this Mac; the key is "
     "never logged or returned — never repeat it to the user either. " + SETUP_RULE))
 def setup_connect(preset: str, key: str | None = None, region: str | None = None, app_id: str | None = None,
                   access_token: str | None = None) -> dict:

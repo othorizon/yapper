@@ -787,7 +787,7 @@
 "main.error.oss_forbidden" = "Can’t write to this bucket. Check its access policy.";
 "main.error.oss_network" = "Can’t connect to cloud storage. Check your network and endpoint.";
 "main.error.oss_upload_failed" = "Couldn’t upload files to cloud storage. Try again in a moment.";
-"main.error.oss_save_failed" = "Couldn’t save cloud storage settings. Check file permissions, then try again.";
+"main.error.oss_save_failed" = "Couldn’t save cloud storage settings. Try again.";
 "main.error.oss_read_failed" = "Can’t download the test file. Check the bucket’s read permissions.";
 "main.error.oss_cleanup_failed" = "Some files couldn’t be moved to the Trash. Check their permissions and try again.";
 "main.error.oss_trash_unsupported" = "Moving files to the Trash is unavailable on this system.";
