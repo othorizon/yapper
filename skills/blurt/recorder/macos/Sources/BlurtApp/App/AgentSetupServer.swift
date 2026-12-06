@@ -7,7 +7,7 @@
 //                     the curated options with their measured lines, where each service's key is made
 //   connect           a curated service's key (Volcengine Speech: App ID + Access Token): tested as the Add Service sheet
 //                     tests it (polish_cloud.py check on its curated model; Volcengine: the speech clip), then
-//                     CloudStore.connect — the login Keychain — and the jobs follow (CloudServiceSheetModel.afterChange)
+//                     CloudStore.connect — an owner-only file (SecretFile) — and the jobs follow (CloudServiceSheetModel.afterChange)
 //   test              a connected service, with the key the app holds
 //   use               a job's model: the job row's pop-up (JobModelControl.set) or the comparison's Use
 //                     (DictationChoiceAction.use); a model Blurt didn't measure only with `custom`, after the job's own
@@ -17,7 +17,7 @@
 //                     no field, nothing pasted: what it heard, the polished text, the timings
 //
 // Changes need a grant (BlurtCore AgentSetupGrant): the user's Allow — Blurt asks, naming the agent it finds among the requesting process's ancestors. A key is only ever
-// read from a `connect` request, handed to the test on stdin and to the Keychain; it is never logged, written to a
+// read from a `connect` request, handed to the test on stdin and to its secret file; it is never logged, written to a
 // file or sent back. Tests (BLURT_TEST_COMMANDS=1) answer the Allow question from BLURT_TEST_SETUP_ALLOW (1 | 0)
 // instead of showing it, and keep keys in memory (CloudStore.Key.testBuild).
 import AppKit
@@ -271,7 +271,7 @@ enum AgentSetupServer {
         guard let svc = connected.first(where: { $0.id == who }) ?? connected.first(where: { $0.preset == who }) else {
             return AgentSetupError("not_connected", "\(who) is not connected").json
         }
-        guard let key = CloudStore.key(svc) else { return AgentSetupError("no_key", "\(who) has no key in Keychain").json }
+        guard let key = CloudStore.key(svc) else { return AgentSetupError("no_key", "\(who) has no saved key").json }
         var out = check(svc, key: key)
         out["service"] = svc.id
         return out
@@ -339,7 +339,7 @@ enum AgentSetupServer {
             if parsed.needsTest, case .cloud(let id, let model) = c {
                 // the Custom Model sheet's gate: the job itself first, saved only when it passes
                 guard let svc = connected.first(where: { $0.id == id }), let key = CloudStore.key(svc) else {
-                    return AgentSetupError("no_key", "\(id) has no key in Keychain").json
+                    return AgentSetupError("no_key", "\(id) has no saved key").json
                 }
                 let body = try? JSONSerialization.data(withJSONObject: ["cloud": CloudStore.payload(svc, model: model, key: key), "job": j.rawValue])
                 let o = script("polish_cloud.py", ["check"], stdin: body, timeout: 45)

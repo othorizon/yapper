@@ -460,6 +460,33 @@ v0.9 补充（主窗口）：
   - 新版应用沿用 `dev.blurt.recorder` 这个 bundle id 和全部配置键，覆盖安装即可；
   - Sparkle 从这一版开始接入。
 - **团队共享目录**：按 `meta.json.author` 区分是谁录的。
+- **密钥（Secrets，macOS，2026-12-06 起）**：团队登录的 refresh token、云端润色 / 识别的 Key、云存储 AccessKey、手机遥控和远程查看的
+  配对密钥，都存在只有本用户能读的文件里，不再放登录钥匙串（`BlurtCore/SecretFile.swift`）。
+  - **为什么**：应用是自签名的，没有 Team ID。钥匙串条目的访问列表（partition list）在没有 Team ID 时只认存它的那个构建的 CDHash，
+    所以每次更新或重装后第一次启动，每个条目都弹一次“Yapper 想访问钥匙串中的密钥…”，要输入登录密码；点“拒绝”就退出了登录。
+    云 Mac 实测：条目的 partition list 是 `cdhash:<旧构建>`，新构建读取时弹窗。Developer ID 签名没有这个问题，但目前没有。
+  - **代价（创始人 2026-12-06 接受）**：同一用户下运行的其他进程能读这些文件，钥匙串本来能拦住它们。
+  - **位置和权限**：`~/Library/Application Support/dev.easyagentteam.yapper/secrets/`（`BlurtPaths.appSupport`，所有构建共用，和原来的
+    钥匙串条目一样不随 `$YAPPER_HOME` 变）。目录 0700，文件 0600，创建时就是这个权限（`mkdir 0700`、`open(O_CREAT|O_EXCL, 0600)`），
+    不是写完再 chmod。目录排除在 Time Machine 备份之外，对应钥匙串的 `ThisDeviceOnly`。
+  - **文件名**：一个钥匙串条目一个文件，`<service>.<account>`，两部分只保留 `[A-Za-z0-9-]`，其他字节写成 `_XX`（十六进制），
+    所以不会撞名，例如 `Yapper_20Team_20Auth.refresh_5Ftoken`。太长（>200 字节）时改用 SHA-256。
+  - **写**：同目录下的 0600 临时文件，写完 fsync，再 rename 覆盖，最后 fsync 目录。写到一半崩溃不会留下半个密钥。
+  - **读**：`O_NOFOLLOW`，不跟符号链接；只读属于当前 uid 的普通文件。文件或目录有 group/other 权限位而属主是自己时，改回
+    0600 / 0700；属主不是自己就当它不存在。
+  - **从钥匙串迁移（每个条目最多一次）**：读一个还没有文件的条目时，去读一次旧的钥匙串条目。读到了就写成文件，写成功后删掉钥匙串
+    条目；没有这个条目、读取被拒绝或出错，都当作“没有密钥”（例如退出登录）。不管结果如何，都写一个标记
+    `<文件名>.keychain-checked`，以后再也不问钥匙串。所以变更上线后第一次启动，每个条目最多弹一次，之后不再弹。钥匙串锁着、
+    不能弹窗（`errSecInteractionNotAllowed`）时不写标记，下次再试（这时也没有弹窗）。只查“有没有”（`has`）时只读条目属性
+    （`kSecUseAuthenticationUIFail`），不会弹窗；确定没有时同样写标记。
+  - **之后的写和删只动文件**。写一个新值也会写标记：旧的钥匙串值不会再被读回来。删除（退出登录、移除 Key、移除设备）删文件，
+    也删掉因“拒绝”而留在钥匙串里的旧条目。
+  - **测试构建**（`BLURT_TEST_COMMANDS=1`）照旧只在内存或自己的 `BLURT_HOME` 里存，不碰这些文件和钥匙串。
+  - **其他平台**：iOS 继续用钥匙串（它没有这个问题，`BlurtRemoteKit` 不变）；Windows 继续用凭据管理器。
+  - 单元测试：`Tests/BlurtCoreTests/SecretFileTests.swift`（权限、原子覆盖、符号链接 / 别人的文件 / 宽松权限、删除、用假钥匙串测迁移）。
+  - 云 Mac 实测（2026-12-06，macOS 26.6.2）：旧构建登录后钥匙串条目只认旧 CDHash；装上新构建后第一次启动弹一次，点“允许”后会话保持、
+    钥匙串条目被删，再启动不弹；点“拒绝”则退出登录，再启动不弹，“退出登录”删掉残留条目也不弹。之后经 Sparkle 1.3.1 → 1.3.2，
+    不弹，会话从文件恢复。目录 0700、文件 0600、属主为当前用户、已排除在 Time Machine 外（见 updates.md）。
 - **可选**：`index.py backlog <repo>` 生成 `.blurt/BACKLOG.md`，给没装应用的人和 agent 看。
 
 ---

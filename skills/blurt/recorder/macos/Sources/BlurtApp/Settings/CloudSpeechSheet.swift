@@ -6,7 +6,7 @@
 //                     Edit…. Nothing stands there while none is set: Add Cloud Model…'s Service list ends with
 //                     "OpenAI-compatible speech recognition…", which opens this sheet (CloudSpeech.addRequest).
 //   the sheet         the service (OpenAI, Groq or another OpenAI-compatible API: base URL and model; or DashScope), the
-//                     audio speed, the API key (kept in the login Keychain, service "Blurt Cloud Speech", account = the
+//                     audio speed, the API key (kept in an owner-only file, SecretFile, service "Yapper Cloud Speech", account = the
 //                     model's id; the field never shows it back). `options`: Advanced → Cloud recognition's Options… —
 //                     the recogniser's model and the speed; a key that comes from Cloud services is said, not asked for.
 // A Model Studio or OpenAI key connected under Cloud services (CloudStore) recognises speech too, with nothing to set
@@ -17,7 +17,6 @@
 // BLURT_ASR_API_KEY / BLURT_ASR_BASE_URL / BLURT_ASR_MODEL (the OpenAI-compatible service) and DASHSCOPE_API_KEY —
 // over whatever the shell exports. Nothing is written to a file or a log.
 import AppKit
-import Security
 import SwiftUI
 import BlurtCore
 
@@ -303,27 +302,17 @@ enum CloudSpeech {
         }
     }
 
-    // MARK: the key (login Keychain)
+    // MARK: the key (an owner-only file, SecretFile; moved there from the login Keychain)
 
     enum Key {
         static let service = "Yapper Cloud Speech"
-        /// test builds (test commands) keep keys in memory: they never touch the login Keychain
+        /// test builds (test commands) keep keys in memory: they never touch the stored keys
         private static var testKeys: [String: String] = [:]
         private static var testing: Bool { ProcessInfo.processInfo.environment["BLURT_TEST_COMMANDS"] == "1" }
 
-        private static func query(_ account: String) -> [String: Any] {
-            [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
-        }
-
         static func read(_ account: String) -> String? {
             if testing { return testKeys[account] }
-            var q = query(account)
-            q[kSecReturnData as String] = true
-            q[kSecMatchLimit as String] = kSecMatchLimitOne
-            var out: AnyObject?
-            guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data,
-                  let k = String(data: d, encoding: .utf8), !k.isEmpty else { return nil }
-            return k
+            return SecretFile.shared.readString(service: service, account: account)
         }
 
         @discardableResult
@@ -331,22 +320,15 @@ enum CloudSpeech {
             defer { CloudSpeech.invalidate() }
             let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
             if testing { testKeys[account] = k.isEmpty ? nil : k; return true }
-            // deleted only when asked to (an empty key); a new key replaces the old one in place, so a failed write
-            // (a locked Keychain, an item another signature made) never loses the key that was there
-            guard !k.isEmpty else {
-                let r = SecItemDelete(query(account) as CFDictionary)
-                return r == errSecSuccess || r == errSecItemNotFound
-            }
-            let update = SecItemUpdate(query(account) as CFDictionary, [kSecValueData as String: Data(k.utf8)] as CFDictionary)
-            guard update == errSecItemNotFound else { return update == errSecSuccess }
-            var q = query(account)
-            q[kSecValueData as String] = Data(k.utf8)
-            q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            q[kSecAttrLabel as String] = "Yapper Cloud Speech (\(account))"
-            return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+            // deleted only when asked to (an empty key); a new key replaces the old file atomically, so a failed write
+            // never loses the key that was there
+            guard !k.isEmpty else { return SecretFile.shared.delete(service: service, account: account) }
+            return SecretFile.shared.writeString(k, service: service, account: account)
         }
 
-        static func has(_ account: String) -> Bool { testing ? read(account) != nil : credentialExists(query(account)) }
+        static func has(_ account: String) -> Bool {
+            testing ? read(account) != nil : SecretFile.shared.exists(service: service, account: account)
+        }
     }
 
     private static func trimmed(_ s: String) -> String { s.trimmingCharacters(in: .whitespaces) }

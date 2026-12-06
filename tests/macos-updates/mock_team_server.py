@@ -4,8 +4,10 @@
   python3 tests/macos-updates/mock_team_server.py --dmg DIR/Yapper-1.3.1-202612020000-arm64.dmg \
       --version 1.3.1 --build 202612020000 --log /tmp/mock-requests.jsonl
 
-Team server (default http://127.0.0.1:8765): the minimum TeamAuthStore needs to restore a session from the Keychain
-(POST /api/v1/auth/refresh accepts the refresh token "rt-test"; GET /api/v1/bootstrap), plus the release endpoints the
+Team server (default http://127.0.0.1:8765): the minimum TeamAuthStore needs to sign in (GET /auth/login sends the
+browser straight back to the app's callback with a code; POST /api/v1/auth/desktop/exchange returns the refresh token
+"rt-test", which the app saves itself) and to restore a session (POST /api/v1/auth/refresh accepts "rt-test";
+GET /api/v1/bootstrap), plus the release endpoints the
 Mac client uses: the appcast (Bearer required) and the download (ticket required), which redirects to the "OSS" origin
 (default http://localhost:8766, another host and port). The OSS stand-in refuses (400) any request with Authorization,
 as OSS refuses one signed both by header and by query. Every request's method, path and headers go to --log as JSON lines.
@@ -71,6 +73,13 @@ def make_team(args):
 
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if self.path == "/api/v1/auth/desktop/exchange":
+                if (json.loads(body or b"{}") or {}).get("code") != "c-test":
+                    return self.send(400, b'{"error":"invalid code"}')
+                tok = f"at-{int(time.time())}-{os.urandom(4).hex()}"
+                TOKENS.add(tok)
+                tokens = {"access_token": tok, "refresh_token": "rt-test", "expires_in": args.token_seconds}
+                return self.send(200, json.dumps({"tokens": tokens}).encode())
             if self.path == "/api/v1/auth/refresh":
                 rt = (json.loads(body or b"{}") or {}).get("refresh_token")
                 if rt != "rt-test":
@@ -84,6 +93,11 @@ def make_team(args):
         def do_GET(self):
             u = urlparse(self.path)
             q = parse_qs(u.query)
+            if u.path == "/auth/login":
+                cb, state = q.get("desktop_callback", [""])[0], q.get("desktop_state", [""])[0]
+                if not cb.startswith("http://127.0.0.1:"):
+                    return self.send(400, b'{"error":"bad callback"}')
+                return self.send(302, headers={"Location": f"{cb}?code=c-test&state={quote(state)}"}, note="sign-in")
             if u.path == "/api/v1/bootstrap":
                 if not self.bearer():
                     return self.send(401, b'{"error":"unauthorized"}')

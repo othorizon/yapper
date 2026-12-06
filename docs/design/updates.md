@@ -22,11 +22,19 @@ How the Mac app and the Windows app learn about a new version, download it and i
   (the cloud Mac had SIP and Gatekeeper off). Check it with the first dev-channel update on a real Mac.
   End to end with the client, 2026-12-06 (macOS 26.6.2, SIP off): a scheduled check while signed out made no request; signed in, the feed
   request carried the Bearer, neither download hop did, 1.3.0 → 1.3.1 installed and relaunched, and the designated requirement was unchanged.
-- **Open: the Keychain asks again after every update of a self-signed app.** macOS keys a Keychain item's access ("partition list") to the
-  Team ID of the app that created it, or, with no Team ID, to that build's CDHash. After an update the refresh token in the Keychain
-  (`TeamAuthStore.Key`, service `Yapper Team Auth`) belongs to the old CDHash, so the new build gets "Yapper wants to access key … enter the
-  login keychain password" at launch; Deny loses the session. Seen on the cloud Mac: partition list `apple-tool:, cdhash:<v1>`, running v2.
-  A Developer ID build doesn't have this. Fix before shipping self-signed updates, e.g. keep the refresh token in an owner-only file instead.
+- **The Mac app keeps its secrets in owner-only files, not the Keychain** (founder's decision, 2026-12-06). macOS keys a Keychain item's
+  access ("partition list") to the Team ID of the app that created it, or, with no Team ID, to that build's CDHash. After an update the
+  refresh token (service `Yapper Team Auth`) belonged to the old CDHash, so the new build got "Yapper wants to access key … enter the login
+  keychain password" at launch, once per item; Deny lost the session. Seen on the cloud Mac: partition list `apple-tool:, cdhash:<v1>`,
+  running v2. A Developer ID build wouldn't have this, but there is none yet. Now every Keychain user in the Mac app goes through
+  `BlurtCore.SecretFile`: `~/Library/Application Support/dev.easyagentteam.yapper/secrets/`, folder 0700, files 0600, written atomically,
+  excluded from backups. The first read of each item moves it out of the Keychain: at most one prompt per item, on the first launch of the
+  first build with the change, and none after it. Details and the trade-off: [desktop-app.md](desktop-app.md) §3, Secrets.
+  Verified on the cloud Mac, 2026-12-06 (macOS 26.6.2, self-signed, `tests/macos-updates/mock_team_server.py`, which now also stands in
+  for the browser sign-in): a build from before the change (101de836) signed in and saved the token itself (partition list
+  `cdhash:<old build>`). The new build installed over it asked once; Allow kept the session (refresh 200 with the moved token), the
+  Keychain item was gone, and the next launch asked nothing. Deny signed out, the next launch asked nothing, and Sign Out removed the
+  leftover item without a prompt. Then 1.3.1 → 1.3.2 through Sparkle: new CDHash, no prompt, the session restored from the file.
 - **No downgrades.** Sparkle refuses to install a lower `CFBundleVersion`, and the server only offers a higher build. To roll back, publish the
   old code again as a new build.
 

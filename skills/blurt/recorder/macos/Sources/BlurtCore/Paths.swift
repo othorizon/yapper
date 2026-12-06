@@ -21,6 +21,12 @@ public enum BlurtPaths {
                 "TORCH_HOME": cache.appendingPathComponent("torch").path, "UV_CACHE_DIR": cache.appendingPathComponent("uv").path]
     }
     #endif
+    /// ~/Library/Application Support/dev.easyagentteam.yapper — one per user account, like the Keychain items it
+    /// replaces (SecretFile): the same for every build, whatever $YAPPER_HOME says.
+    public static var appSupport: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/dev.easyagentteam.yapper", isDirectory: true)
+    }
     /// ~/.yapper/config.json (shared with record.py)
     public static var config: URL { home.appendingPathComponent("config.json") }
     /// ~/.yapper/index.db (C3; written only by index.py, opened read-only here)

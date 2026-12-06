@@ -737,7 +737,7 @@
 "dictation.cloud.model.note.speech.seedasr" = "准确，约 0.5 秒";
 "dictation.cloud.key" = "API Key";
 "dictation.cloud.key.placeholder" = "粘贴 API Key";
-"dictation.cloud.key.stored" = "已保存在钥匙串中。输入新 Key 可替换。";
+"dictation.cloud.key.stored" = "已保存在本机。输入新 Key 可替换。";
 "dictation.cloud.key.forget" = "删除已保存的 Key";
 "dictation.cloud.test" = "测试连接";
 "dictation.cloud.check.ok" = "连接成功 · %@ 秒";

@@ -35,7 +35,7 @@ enum DictationCloud {
     /// 6 ms a character, polish_cloud) — after it the local model answers instead.
     static func requestBudget(chars: Int) -> Double { 4 + 0.006 * Double(chars) }
 
-    // MARK: the key (login Keychain): CloudStore's, by the old provider's account
+    // MARK: the key (SecretFile): CloudStore's, by the old provider's account
 
     enum Key {
         static func read(_ p: Provider) -> String? { CloudStore.Key.read(p.rawValue) }
