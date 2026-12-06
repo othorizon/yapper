@@ -315,6 +315,16 @@ export interface TeamVocabRow {
   updated_at: string;
 }
 
+export interface MemberWord {
+  restore_revision?: number;
+  term: string;
+  source: TeamVocabRow['source'] | 'default' | 'project';
+  state: TeamVocabRow['state'] | 'removed' | 'rejected';
+  sounds_like?: string[];
+  hits?: number;
+  seen?: number;
+}
+
 export interface ReleaseArtifactPayload {
   arch: string;
   kind: string;
@@ -539,6 +549,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload ?? {}),
     }),
+
+  memberWords: () => request<{ terms: MemberWord[] }>('/api/v1/vocab/words'),
+  changeMemberWords: (userID: string, terms: (MemberWord & { if_revision: number })[]) => request<{ terms: MemberWord[] }>('/api/v1/vocab/words', {
+    method: 'PATCH',
+    body: JSON.stringify({ user_id: userID, terms }),
+  }),
+
+  hiddenTeamWords: () => request<{ terms: Pick<TeamVocabRow, 'id' | 'term'>[] }>('/api/v1/vocab/hidden'),
+  restoreTeamWord: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/vocab/hidden/${encodeURIComponent(id)}/restore`, { method: 'POST' }),
 
   adminListTeamVocab: (params?: { page?: number; page_size?: number; q?: string; source?: string }) =>
     request<{ terms: TeamVocabRow[]; total: number; page: number; page_size: number }>(

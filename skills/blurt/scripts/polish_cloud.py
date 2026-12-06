@@ -237,6 +237,8 @@ def request(cfg: dict, msgs: list[dict], max_tokens: int) -> tuple[str, dict, di
                 body.update(extra)
                 break
     headers = {"Authorization": "Bearer " + cfg["key"], "Content-Type": "application/json"}
+    if cfg.get("cloud_vocabulary"):
+        headers["X-Yapper-Vocabulary"] = "cloud-v1"
     if cfg.get("take_id"):
         headers["X-Blurt-Take-Id"] = cfg["take_id"]
     if cfg.get("source_type"):
@@ -284,7 +286,10 @@ def complete(cfg: dict, msgs: list[dict], timeout: float, max_tokens: int, allow
         text = (ch.get("message") or {}).get("content") or ""
     if not text.strip() and not allow_empty:
         raise CloudError("empty answer", "empty")
-    return {"text": text, "usage": j.get("usage") or {}, "ms": int((time.perf_counter() - t0) * 1000)}
+    result = {"text": text, "usage": j.get("usage") or {}, "ms": int((time.perf_counter() - t0) * 1000)}
+    if cfg.get("cloud_vocabulary"):
+        result["words"] = j.get("yapper_vocabulary") or []
+    return result
 
 
 def _send(url: str, body: dict, headers: dict, timeout: float) -> dict:

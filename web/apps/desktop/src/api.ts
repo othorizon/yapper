@@ -681,8 +681,8 @@ export const api = {
   /** an app's icon as Windows shows it (a PNG data URL), null when there is none: dictation/commands.rs `app_icon` */
   appIcon: (exe: string) => invoke<string | null>('app_icon', { exe }),
   dictationWords: () => invoke<{ terms: VocabTerm[] }>('dictation_words'),
-  dictationWordsEdit: (op: 'add' | 'remove' | 'rename' | 'accept' | 'reject' | 'restore' | 'suggest', term: string, to?: string) =>
-    invoke<Record<string, unknown>>('dictation_words_edit', { op, term, to: to ?? null }),
+  dictationWordsEdit: (op: 'add' | 'remove' | 'rename' | 'accept' | 'reject' | 'restore' | 'suggest', term: string, to?: string, restoreSource?: string) =>
+    invoke<Record<string, unknown>>('dictation_words_edit', { op, term, to: to ?? null, restoreSource }),
   dictationWordsSync: () => invoke<{ ok: boolean; changed?: boolean; terms: VocabTerm[] }>('dictation_words_sync'),
   dictationRecentApps: () => invoke<{ apps: RecentDictationApp[] }>('dictation_recent_apps'),
   feedbackSend: (ids: string[], context: boolean, preview = false) => invoke<Record<string, any>>('feedback_send', { ids, context, preview }),

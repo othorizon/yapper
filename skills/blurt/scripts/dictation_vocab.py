@@ -594,6 +594,10 @@ def _write_doc(path: Path, doc: dict) -> None:
     os.replace(tmp, path)
 
 
+def _cloud_key(term: str) -> str:
+    return re.sub(r"[\s_-]", "", term.lower())
+
+
 def learn_fix(doc: dict, heard: str, fixed: str, explicit: bool = True) -> str | None:
     """DictationVocabulary.learn on the file's document: a known word gains `heard` as a sounds-like; a new one is
     used at once when the correction is explicit (the user saved it) or only case / spacing, else it is a suggestion
@@ -605,7 +609,13 @@ def learn_fix(doc: dict, heard: str, fixed: str, explicit: bool = True) -> str |
     terms = doc.setdefault("terms", [])
     for t in terms:
         if t.get("term") != f:
-            continue
+            if not doc.get("user_id") or _cloud_key(t.get("term", "")) != _cloud_key(f):
+                continue
+            if t.get("state") in ("rejected", "removed"):
+                return None
+            t["term"] = f
+            if t.get("source") != "manual":
+                t["source"] = "learned"
         st = t.get("state", "active")
         if st in ("rejected", "removed"):
             return None
@@ -665,9 +675,18 @@ def main(argv=None) -> int:
         p.add_argument("--corrected", required=True, help="the user's corrected text")
         p.add_argument("--file", help="vocabulary.json (default $BLURT_HOME/dictation/vocabulary.json)")
         if name == "learn":
+            p.add_argument("--document-stdin", action="store_true")
             p.add_argument("--suggest", action="store_true", help="a new word only as a suggestion (as the watch does)")
             p.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
+    if getattr(a, "document_stdin", False):
+        import sys
+        doc = json.load(sys.stdin)
+        found = fixes(a.raw, a.corrected)
+        for fx in found:
+            fx["result"] = learn_fix(doc, fx["heard"], fx["fixed"], explicit=not a.suggest)
+        print(json.dumps({"ok": True, "document": doc, "fixes": found}, ensure_ascii=False))
+        return 0
     path = Path(a.file) if a.file else None
     out = learn(a.raw, a.corrected, explicit=not getattr(a, "suggest", False), path=path,
                 dry_run=a.cmd == "fixes" or getattr(a, "dry_run", False))

@@ -25,6 +25,7 @@ import (
 
 // Service proxies Bailian (DashScope) model requests, enforces user quotas, records usage, and archives voice assets.
 type Service struct {
+	vocabulary VocabularyLookup
 	pool       *pgxpool.Pool
 	users      *users.Service
 	assets     *assets.Pipeline

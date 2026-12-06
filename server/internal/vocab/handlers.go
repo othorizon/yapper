@@ -16,6 +16,11 @@ import (
 // RegisterMemberRoutes mounts the client conflict-free vocabulary sync endpoint.
 func (s *Service) RegisterMemberRoutes(r chi.Router) {
 	r.Post("/api/v1/vocab/sync", s.handleSync)
+	r.Get("/api/v1/vocab/words", s.handleWords)
+	r.Patch("/api/v1/vocab/words", func(w http.ResponseWriter, r *http.Request) { s.changeWords(w, r, false) })
+	r.Post("/api/v1/vocab/import", func(w http.ResponseWriter, r *http.Request) { s.changeWords(w, r, true) })
+	r.Get("/api/v1/vocab/hidden", s.handleHiddenTeam)
+	r.Post("/api/v1/vocab/hidden/{id}/restore", s.handleRestoreTeam)
 }
 
 // RegisterAdminRoutes mounts admin team vocabulary management endpoints.
@@ -44,6 +49,42 @@ func (s *Service) handleSync(w http.ResponseWriter, r *http.Request) {
 		"overrides":   res.Overrides,
 		"server_time": res.ServerTime,
 	})
+}
+
+// Only list existing team words hidden by the signed-in member.
+func (s *Service) handleHiddenTeam(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.FromContext(r.Context())
+	rows, err := s.pool.Query(r.Context(), `
+        SELECT t.id, t.term FROM vocab_terms t JOIN user_vocab_overrides o USING (term_key)
+        WHERE t.scope = 'team' AND o.user_id = $1 AND o.state IN ('removed','rejected')
+        ORDER BY t.term, t.id`, u.UserID)
+	if err != nil {
+		httpx.WriteError(w, 500, "list_failed", err.Error())
+		return
+	}
+	type word struct {
+		ID   string `json:"id"`
+		Term string `json:"term"`
+	}
+	words, err := pgx.CollectRows(rows, pgx.RowToStructByPos[word])
+	if err != nil {
+		httpx.WriteError(w, 500, "list_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"terms": words})
+}
+
+func (s *Service) handleRestoreTeam(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.FromContext(r.Context())
+	_, err := s.pool.Exec(r.Context(), `
+        UPDATE user_vocab_overrides o SET state = 'active', restore_revision = restore_revision + 1, updated_at = now()
+        FROM vocab_terms t WHERE t.scope = 'team' AND t.id = $1 AND t.term_key = o.term_key
+          AND o.user_id = $2 AND o.state IN ('removed','rejected')`, chi.URLParam(r, "id"), u.UserID)
+	if err != nil {
+		httpx.WriteError(w, 500, "restore_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Service) handleAdminListTeam(w http.ResponseWriter, r *http.Request) {

@@ -39,7 +39,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use super::apps;
 use super::context::Context;
@@ -2284,17 +2284,23 @@ impl Engine {
             }
             // "Learned “X” · Undo": the word goes again
             "dictation.forget" => {
-                for t in arg.split('\n') {
-                    let _ = super::commands::dictation_words_edit(self.app.clone(), "remove".into(), t.to_string(), None);
-                }
+                let app = self.app.clone();
+                let terms = arg.to_string();
+                tauri::async_runtime::spawn(async move {
+                    for t in terms.lines() {
+                        let _ = super::commands::dictation_words_edit(app.clone(), "remove".into(), t.to_string(), None, None).await;
+                    }
+                });
             }
-            // "New word from your edit: X · Add to Words"
             "dictation.accept" => {
-                let terms: Vec<String> = arg.split('\n').filter(|t| !t.is_empty()).map(String::from).collect();
-                for t in &terms {
-                    let _ = super::commands::dictation_words_edit(self.app.clone(), "accept".into(), t.clone(), None);
-                }
-                say_learned(&self.app, &terms);
+                let app = self.app.clone();
+                let terms: Vec<String> = arg.lines().map(String::from).collect();
+                tauri::async_runtime::spawn(async move {
+                    for term in &terms {
+                        if super::commands::dictation_words_edit(app.clone(), "accept".into(), term.clone(), None, None).await.is_err() { return; }
+                    }
+                    say_learned(&app, &terms);
+                });
             }
             "dictation.mic" => self.open_settings("dictation/mic"),
             "team.sign_in" => {
@@ -3693,7 +3699,18 @@ fn start_watch(app: &AppHandle, pid: u32, typed: &str, location: usize) {
         }
         let runner = app.state::<AppState>().runner();
         let args: Vec<String> = ["learn", "--raw", &typed, "--corrected", &edited, "--suggest"].iter().map(|s| s.to_string()).collect();
-        let Ok(v) = runner.run("dictation_vocab.py", &args, None, Duration::from_secs(30)) else { return };
+        let mut args = args;
+        let cloud_words = if super::cloud::team_managed() {
+            let Ok(doc) = tauri::async_runtime::block_on(super::commands::word_document()) else { return };
+            args.push("--document-stdin".into());
+            Some(doc)
+        } else { None };
+        let stdin = cloud_words.as_ref().map(Value::to_string);
+        let Ok(v) = runner.run("dictation_vocab.py", &args, stdin.as_deref().map(str::as_bytes), Duration::from_secs(30)) else { return };
+        if let Some(before) = cloud_words {
+            if tauri::async_runtime::block_on(super::commands::commit_word_changes(&before, &v["document"])).is_err() { return; }
+            let _ = app.emit("dictation://words-changed", json!({}));
+        }
         let mut suggested: Vec<String> = Vec::new();
         for fx in v["fixes"].as_array().cloned().unwrap_or_default() {
             let Some(term) = fx["fixed"].as_str() else { continue };
@@ -3745,6 +3762,7 @@ pub(super) struct Polished {
 }
 
 fn vocab() -> Value {
+    if super::cloud::team_managed() { return json!([]); }
     // only active terms are used (a suggestion, a removed or rejected term isn't; dictation_vocab.py reads it the same)
     let p = paths::blurt_home().join("dictation").join("vocabulary.json");
     let v: Value = std::fs::read_to_string(p)

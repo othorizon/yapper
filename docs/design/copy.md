@@ -124,6 +124,7 @@ release (`python3 tools/copy-check.py v<last release>`), and the founder reads t
 | Project visibility (owner's choice, GLOSSARY.md) and its confirmation; proposed in #7, pending the copy judge | 可见性 · 公开 · 邀请制 · 私有 · 要更改「%@」的可见性吗？ · 已有 %d 条内容将对更多人可见。 · 更改 · 还没有邀请成员。 | Visibility · Public · Invite Only · Private · Change who can see “%@”? · %d existing entries will be visible to more people. · Change · No one invited yet. |
 | Sidebar group of projects other members own that you can see (was 共享项目 · Shared Projects); proposed in #7, pending the copy judge | 其他成员的项目 | Teammates’ Projects |
 | Sharing permissions & read-only banner | 可查看 · 可编辑 · 共享给你 · 仅可查看 | Can View · Can Edit · Shared with you · View only |
+| Member’s hidden team words (Team Web Portal) | 我隐藏的团队词 · 恢复 | Hidden Team Words · Restore |
 | Account, quota & MCP settings | 账号 · 用量与额度 · MCP 访问 · 新建 MCP 令牌 · 服务地址 | Account · Usage & Quota · MCP Access · New MCP Token · Endpoint |
 | Recording split toggle & default | 拆成多条事项 · 拆分 · 默认拆成多条事项 | Split into multiple items · Split · Split into multiple items by default |
 | Full recording sync & private bar | 同步完整录屏 · 原录屏 · 仅自己可见 · 录屏时间轴 | Sync full recordings · Original recording · Only visible to you · Recording timeline |

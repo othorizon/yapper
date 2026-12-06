@@ -111,6 +111,10 @@ public final class TeamAuthStore: ObservableObject {
     }
 
     private func setCredentials(_ creds: Credentials?, boot: TeamBootstrap?) {
+        let account = boot.map { serverURL + "/" + $0.user.id }
+        DictationVocabulary.shared.useCloud(account: account) {
+            Task { @MainActor in await TeamMemoryStore.shared.syncVocab() }
+        }
         Self.credBox.set(creds)
         self.bootstrap = boot
         self.signedIn = creds != nil && boot != nil

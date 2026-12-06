@@ -1700,27 +1700,36 @@ def cloud_polish(text: str, terms: list | None, context: dict | str | None, vari
     if len(units(raw)) <= 2:
         res["reason"] = "short"
         return {**res, "ms": 0}
-    all_terms = vocab.load() if terms is None else vocab.normalize(terms)
+    if cloud.get("provider") == "team":
+        all_terms = []
+    else:
+        all_terms = vocab.load() if terms is None else vocab.normalize(terms)
     ctx = context if isinstance(context, dict) else ({"title": context} if context else None)
     use = vocab.ranked(vocab.relevant(all_terms, raw, context_all(ctx)), raw, context_all(ctx))
     try:
         cfg = polish_cloud.settings(cloud)
         res["model"] = cfg["provider"] + ":" + cfg["model"]
         limit = (structure_timeout_s() if structured else CLOUD_TIMEOUT) + CLOUD_PER_CHAR * len(raw)
+        prompt_terms = [t["term"] for t in use]
+        if cfg["provider"] == "team":
+            cfg["cloud_vocabulary"] = True
+            prompt_terms = []
         if mode == "structure_light":   # Light's job and the structuring in one call: the words and context too
             msgs = [{"role": "system", "content": structure_light_system()}]
             for q, a in STRUCTURE_EXAMPLES:
                 msgs += [{"role": "user", "content": q}, {"role": "assistant", "content": a}]
-            msgs.append({"role": "user", "content": polish_cloud.user_message(raw, [t["term"] for t in use], ctx, variant)})
+            msgs.append({"role": "user", "content": polish_cloud.user_message(raw, prompt_terms, ctx, variant)})
         elif structured:    # the local structuring prompt: the cloud model followed it (lists in 5 of 5 takes)
             msgs = messages(raw, mode="structure")
         else:
-            msgs = polish_cloud.messages(raw, [t["term"] for t in use], ctx, variant)
+            msgs = polish_cloud.messages(raw, prompt_terms, ctx, variant)
         r = polish_cloud.complete(cfg, msgs, min(timeout or limit, limit) if structured else limit,
                                   max_tokens=int(len(raw) * 2) + 200)
     except polish_cloud.CloudError as e:
         res.update(fell_back=True, reason="cloud_" + e.code, error=str(e)[:200])
         return {**res, "ms": int((time.perf_counter() - t0) * 1000)}
+    if cfg.get("cloud_vocabulary"):
+        use = vocab.normalize(r.get("words") or [])
     res["usage"] = {k: v for k, v in r["usage"].items() if isinstance(v, (int, float))}
     out = clean_structured(r["text"]) if structured else clean_output(r["text"])
     res["polished"] = out

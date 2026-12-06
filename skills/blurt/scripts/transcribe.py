@@ -2264,6 +2264,7 @@ def dashscope_native_url(base: str) -> str:
 
 
 class DashScope:
+    team_mode = False
     # A dictation goes here whole at key-up (docs/design/dictation.md §Cloud recognition): one request up to 50 s (the
     # eval's whole-take requests, dictation-eval-2026-10-31.md §2.1), a longer take cut at its pauses into ≤ 50 s parts
     # sent side by side (transcribe_track, CLOUD_WORKERS).
@@ -2301,8 +2302,11 @@ class DashScope:
         self.project_id = ""
         self.last: dict = {}
 
-    def _headers(self) -> dict[str, str]:
+    def _headers(self, words: bool = True) -> dict[str, str]:
         h = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
+        if self.team_mode and words and not getattr(self.args, "prompt", None):
+            h["X-Yapper-Vocabulary"] = "cloud-v1"
+            h["X-Blurt-ASR-Echo-Retry"] = "server"
         take_id = (getattr(self, "take_id", "") or os.environ.get("BLURT_TAKE_ID") or "").strip()
         if take_id:
             h["X-Blurt-Take-Id"] = take_id
@@ -2323,7 +2327,7 @@ class DashScope:
 
     def set_vocab(self, terms: list[dict]) -> bool:
         """The dictation's words as Qwen3-ASR's context (measured: 27 of 35 terms with them, §2.4)."""
-        self.terms = [t["term"] for t in terms if t.get("term")]
+        self.terms = [] if self.team_mode else [t["term"] for t in terms if t.get("term")]
         return bool(self.terms)
 
     def set_field(self, text: str) -> None:
@@ -2367,7 +2371,10 @@ class DashScope:
         if model in _DASHSCOPE_OWN_API:
             return self._request_native(x, words, field)
         try:
-            return self._request(x, self.context_text(words, field))
+            context = self.context_text(words, field)
+            if self.team_mode and not words:
+                return self._request(x, context, words=False)
+            return self._request(x, context)
         except Fail as first:
             if first.code not in ("bad_response", "network") or not model:
                 raise                               # a key or quota answer is the same on both APIs
@@ -2397,21 +2404,21 @@ class DashScope:
                                     for i, t in enumerate(self.terms[:2000])}
         data = _post(dashscope_native_url(self.base), json.dumps({"model": self.model, "input": {"messages": messages},
                                                                    "parameters": params}).encode(),
-                     self._headers(),
+                     self._headers(words),
                      retries=self.retries, timeout=self.timeout, team=self.team_mode)
         text = (data.get("output") or {}).get("text") if isinstance(data, dict) else None
         if text is None:
             raise Fail(f"ASR API answered without a transcript: {json.dumps(data)[:300]}", "bad_response")
         return text.strip()
 
-    def _request(self, x, context: str) -> str:
+    def _request(self, x, context: str, words: bool = True) -> str:
         audio = "data:audio/wav;base64," + base64.b64encode(wav_bytes(speed_up(x, self.speed))).decode()
         payload = {"model": self.model, "stream": False,
                    "messages": [{"role": "system", "content": [{"type": "text", "text": context}]},
                                 {"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": audio}}]}],
                    "asr_options": {"enable_itn": True, **({"language": self.args.language} if self.args.language else {})}}
         data = _post(f"{self.base}/chat/completions", json.dumps(payload).encode(),
-                     self._headers(),
+                     self._headers(words),
                      retries=self.retries, timeout=self.timeout, team=self.team_mode)
         try:
             text = data["choices"][0]["message"]["content"]
@@ -4020,6 +4027,10 @@ def bias(backend, vocab, prior: str | None = None, hint: str | None = None, app:
     contextual-earnings22) — with the app's name first. True when the backend was biased."""
     if not hasattr(backend, "set_vocab"):
         return False
+    if isinstance(backend, DashScope) and backend.team_mode:
+        # Team Server chooses the words from the authenticated account for each request.
+        backend.set_vocab([])
+        return True
     terms = dictation_vocab.load() if vocab is True else dictation_vocab.normalize(vocab) if vocab else []
     cap = getattr(backend, "max_terms", dictation_vocab.QWEN_MAX_TERMS)
     limit = min(PRIOR_TERMS, cap) if prior else cap

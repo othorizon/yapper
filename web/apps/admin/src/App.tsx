@@ -16,6 +16,8 @@ import {
 } from './api';
 import { AdminAssetsSection } from './AdminAssetsSection';
 import { AdminProjectsSection } from './AdminProjectsSection';
+import { PersonalWords } from './PersonalWords';
+import { HiddenTeamWords } from './HiddenTeamWords';
 import { AdminVocabSection } from './AdminVocabSection';
 import { ClientDownloadsSection, useLatestClientRelease } from './ClientDownloads';
 import { formatVersionLabel } from './releases';
@@ -373,6 +375,8 @@ export default function App() {
                 <p className="muted small">录音、截图与备忘录通过直链上传至阿里云 OSS，语音文本将归档至企业资产库。</p>
               </div>
             </div>
+            <PersonalWords key={boot.user.id} userID={boot.user.id} />
+            <HiddenTeamWords />
           </section>
         )}
 

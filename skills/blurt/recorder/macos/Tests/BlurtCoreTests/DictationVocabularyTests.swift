@@ -13,6 +13,25 @@ final class DictationVocabularyTests: XCTestCase {
     }
     override func tearDown() { try? FileManager.default.removeItem(at: dir) }
 
+    func testCloudEditsPreserveSpellingAndLeaveLegacyFileUntouched() throws {
+        XCTAssertTrue(v.add("LegacyWord"))
+        let legacy = try Data(contentsOf: v.url)
+        v.useCloud(account: "alice", onEdit: {})
+        let team = try JSONDecoder().decode(TeamVocabTerm.self, from: Data(#"{"term":"LookEE","source":"team","state":"active"}"#.utf8))
+        v.receiveCloud([team], acknowledged: [:], account: "alice")
+        XCTAssertTrue(v.rename("LookEE", to: "LOOKee"))
+        let pending = v.pendingEdits()
+        XCTAssertEqual(pending["lookee"]?.source, .manual)
+        v.receiveCloud([team], acknowledged: [:], account: "alice")
+        XCTAssertEqual(v.active().map(\.term), ["LOOKee"])
+        v.rejectCloudEdits(pending, account: "alice")
+        XCTAssertEqual(v.active().map(\.term), ["LookEE"])
+        v.useCloud(account: "bob", onEdit: {})
+        v.receiveCloud([team], acknowledged: pending, account: "alice")
+        XCTAssertTrue(v.load().isEmpty)
+        XCTAssertEqual(try Data(contentsOf: v.url), legacy)
+    }
+
     func testAddRemoveAndTheFile() throws {
         XCTAssertTrue(v.add("Claude Code", soundsLike: ["cloud code"]))
         XCTAssertFalse(v.add("Claude Code"))                         // already there
@@ -34,6 +53,21 @@ final class DictationVocabularyTests: XCTestCase {
         // the file's own (the Dictation Lab), so both send the speech model the same words in the same order
         XCTAssertEqual(v.payload().first?["source"] as? String, "manual")
         XCTAssertEqual(v.payload().first?["hits"] as? Int, 0)
+    }
+
+    func testWebRestoreReactivatesRejectedSpellingAsTeamWord() throws {
+        v.add("lookee", source: .learned)
+        v.reject("lookee")
+        let data = Data(#"{"scope":"team","source":"manual","term":"Lookee","sounds_like":["lucky"],"restore_revision":1}"#.utf8)
+        let team = try JSONDecoder().decode(TeamVocabTerm.self, from: data)
+        XCTAssertTrue(v.mergeCloudSync(serverTerms: [team], serverOverrides: []))
+        let restored = try XCTUnwrap(DictationVocabulary.team(v.load()).first)
+        XCTAssertEqual(restored.term, "Lookee")
+        XCTAssertEqual(restored.soundsLike, ["lucky"])
+        v.remove(restored.term)
+        XCTAssertEqual(v.payloadForCloudSync().first?["restore_revision"] as? Int, 1)
+        XCTAssertFalse(v.mergeCloudSync(serverTerms: [team], serverOverrides: []))
+        XCTAssertTrue(v.active().isEmpty)
     }
 
     /// The Words tab: the projects' names and keys under their own heading, not in "Your words" (v0.9 dogfood).

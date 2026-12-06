@@ -1486,10 +1486,7 @@ pub fn run() {
                 team_auth::on_window_focus(w.app_handle());
                 team_sync::pull_if_stale(w.app_handle(), 5);
                 if team_auth::is_signed_in() && !team_auth::gate_bypassed() {
-                    let h = w.app_handle().clone();
-                    tauri::async_runtime::spawn(async move {
-                        let _ = dictation::commands::dictation_words_sync(h).await;
-                    });
+                    let _ = w.emit("dictation://words-changed", serde_json::json!({}));
                 }
             }
             if matches!(ev, WindowEvent::ThemeChanged(_)) {

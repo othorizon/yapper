@@ -501,10 +501,10 @@ public enum TeamAPI {
         ], timeout: 30)
     }
 
-    public static func syncVocab(terms: [[String: Any]]) async throws -> TeamVocabSyncResponse {
-        let data = try await request(method: "POST", path: "/api/v1/vocab/sync", body: [
-            "terms": terms,
-        ])
+    public static func vocabulary(userID: String, terms: [[String: Any]] = [], importing: Bool = false) async throws -> TeamVocabSyncResponse {
+        let method = importing ? "POST" : terms.isEmpty ? "GET" : "PATCH"
+        let data = try await request(method: method, path: importing ? "/api/v1/vocab/import" : "/api/v1/vocab/words",
+                                     body: method == "GET" ? nil : ["user_id": userID, "terms": terms])
         return try JSONDecoder().decode(TeamVocabSyncResponse.self, from: data)
     }
 }

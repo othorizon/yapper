@@ -1814,7 +1814,9 @@ polish.py; `dictation_corrections.py` gone), `tests/test_dictation_stitch.py::te
 
 ## Custom words
 
-`$BLURT_HOME/dictation/vocabulary.json`, owned by the app (`BlurtCore/DictationVocabulary.swift`), read by
+In Team Cloud, the Words tab edits the signed-in member's server vocabulary. Team ASR gets the selected spellings from the server, through the compatible API's system context or the native API's weighted vocabulary. Cloud polish receives the relevant names in its final user message. A successful edit is visible to the next model request. The member list, precedence, migration and wire contract are documented in [team-cloud.md](team-cloud.md) and [hindsight-memory.md §5](hindsight-memory.md).
+
+The local test harness and standalone tools use `$BLURT_HOME/dictation/vocabulary.json`, owned by the app (`BlurtCore/DictationVocabulary.swift`), read by
 `scripts/dictation_vocab.py`:
 
 ```json

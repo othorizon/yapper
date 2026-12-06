@@ -82,6 +82,7 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 		sched.Start()
 	}
 	vocabSvc := vocab.NewService(pool, cfg.MemoryWorkerEnabled, logger)
+	proxySvc.SetVocabularyLookup(vocabSvc.ModelWords)
 	sched.SetTeamVocab(vocabSvc)   // nightly team vocabulary pass (#17)
 	sched.SetProjectPurger(memSvc) // retries deleted projects' memory purge (#15)
 

@@ -59,7 +59,7 @@
 //    into the app the take started in; when the user moved on, the text is copied ("Copied — paste with ⌘V").
 //    History: DictationHistory (history.jsonl, with asr / polish / load / total ms). A take whose speech recognition
 //    failed keeps its audio and a history row, and the island says what failed, with Retry.
-//  • words (DictationVocabulary, vocabulary.json): sent with every request as hints, never rewrites — the speech
+//  • words: Team Server selects hints for cloud recognition and polish. For local models the speech
 //    model is biased toward them where it can be (transcribe.py), polish gets them as spelling hints with
 //    the text around the cursor (DictationContext, read at the start, never stored). After the text goes in, the
 //    field is watched for a minute (DictationWatch) and the user's own fixes become words (DictationLearn).

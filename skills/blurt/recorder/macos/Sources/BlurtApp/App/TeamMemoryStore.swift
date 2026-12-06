@@ -1,5 +1,5 @@
 // TeamMemoryStore: multi-device dictation history (with tombstone propagation & idempotent cloud delete),
-// and two-tier conflict-free vocabulary sync.
+// and the signed-in member’s vocabulary.
 import Foundation
 import BlurtCore
 
@@ -131,24 +131,44 @@ public final class TeamMemoryStore: ObservableObject {
         }
     }
 
-    // MARK: - Two-tier vocabulary sync
+    // MARK: - Cloud vocabulary
+
+    private var vocabRequested = false
 
     public func syncVocab() async {
-        guard isSignedIn, !isSyncingVocab else { return }
+        guard isSignedIn else { return }
+        vocabRequested = true
+        guard !isSyncingVocab else { return }
         isSyncingVocab = true
         defer { isSyncingVocab = false }
-        do {
-            let payload = DictationVocabulary.shared.payloadForCloudSync()
-            let resp = try await TeamAPI.syncVocab(terms: payload)
-            let changed = DictationVocabulary.shared.mergeCloudSync(
-                serverTerms: resp.terms,
-                serverOverrides: resp.overrides
-            )
-            if changed {
+        let store = DictationVocabulary.shared
+        let marker = store.url.deletingLastPathComponent().appendingPathComponent("vocabulary-imported")
+        while vocabRequested {
+            vocabRequested = false
+            let auth = TeamAuthStore.shared
+            guard let user = auth.bootstrap?.user.id else { return }
+            let account = auth.serverURL + "/" + user
+            let edits = store.pendingEdits()
+            do {
+                if !FileManager.default.fileExists(atPath: marker.path) {
+                    let legacy = try store.legacyPayload()
+                    if !legacy.isEmpty { _ = try await TeamAPI.vocabulary(userID: user, terms: legacy, importing: true) }
+                    guard auth.bootstrap?.user.id == user, auth.serverURL + "/" + user == account else { continue }
+                    try FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try Data(account.utf8).write(to: marker, options: .atomic)
+                }
+                let response = try await TeamAPI.vocabulary(userID: user, terms: store.editPayload(edits))
+                store.receiveCloud(response.terms, acknowledged: edits, account: account)
                 NotificationCenter.default.post(name: Self.vocabSynced, object: nil)
+            } catch {
+                AppLogFile.error("vocab", error.localizedDescription)
+                if !edits.isEmpty, auth.bootstrap?.user.id == user, auth.serverURL + "/" + user == account {
+                    store.rejectCloudEdits(edits, account: account)
+                    if (error as? TeamAPIError)?.status == 409 { vocabRequested = true }
+                    NotificationCenter.default.post(name: Self.vocabSynced, object: nil)
+                    island.toast(Island.Toast(text: error.localizedDescription))
+                }
             }
-        } catch {
-            // Silent retry on next window focus / edit.
         }
     }
 }

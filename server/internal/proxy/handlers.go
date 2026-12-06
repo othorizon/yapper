@@ -104,6 +104,14 @@ func (s *Service) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 		payload["enable_thinking"] = false
 	}
 
+	var words []string
+	if !isVision {
+		var ok bool
+		words, ok = s.applyVocabulary(w, r, u.UserID, payload, "polish")
+		if !ok {
+			return
+		}
+	}
 	stream, _ := payload["stream"].(bool)
 	if stream {
 		if _, ok := payload["stream_options"]; !ok {
@@ -158,6 +166,9 @@ func (s *Service) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		responseText, usage = parseChatResponse(respBytes)
+		if len(words) > 0 {
+			respBytes = withPolishWords(respBytes, words)
+		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(upResp.StatusCode)
 		_, _ = w.Write(respBytes)
@@ -220,16 +231,21 @@ func (s *Service) proxyASRCompatible(w http.ResponseWriter, r *http.Request, u *
 		return
 	}
 
+	words, ok := s.applyVocabulary(w, r, u.UserID, payload, "compatible")
+	if !ok {
+		return
+	}
+
 	// The retry belongs to the same chunk. Only the accepted upstream response
 	// reaches the client, usage ledger and archive, including an empty transcript.
-	status, respBytes, ok := s.callASR(w, r.Context(), prov.BaseURL, prov.APIKey, payload)
+	status, respBytes, ok := s.callASR(w, r.Context(), prov.BaseURL+"/chat/completions", prov.APIKey, payload)
 	if !ok {
 		return
 	}
 	if r.Header.Get("X-Blurt-ASR-Echo-Retry") == "server" && status >= 200 && status < 300 {
 		text, _ := parseChatResponse(respBytes)
-		if clearEchoedContext(payload, text) {
-			status, respBytes, ok = s.callASR(w, r.Context(), prov.BaseURL, prov.APIKey, payload)
+		if clearEchoedContext(payload, text, words) {
+			status, respBytes, ok = s.callASR(w, r.Context(), prov.BaseURL+"/chat/completions", prov.APIKey, payload)
 			if !ok {
 				return
 			}
@@ -277,7 +293,7 @@ func (s *Service) proxyASRCompatible(w http.ResponseWriter, r *http.Request, u *
 }
 
 // The desktop sends one system context followed by one audio message.
-func clearEchoedContext(payload map[string]any, transcript string) bool {
+func clearEchoedContext(payload map[string]any, transcript string, words []string) bool {
 	if transcript == "" {
 		return false
 	}
@@ -287,21 +303,37 @@ func clearEchoedContext(payload map[string]any, transcript string) bool {
 	}
 	system, _ := messages[0].(map[string]any)
 	role, _ := system["role"].(string)
-	if role != "system" || strings.TrimSpace(extractMessageContent(system["content"])) != transcript {
+	if role != "system" {
 		return false
 	}
-	system["content"] = []map[string]string{{"type": "text", "text": ""}}
+	prompt := strings.TrimSpace(extractMessageContent(system["content"]))
+	replacement := ""
+	if prompt != transcript {
+		if len(words) == 0 {
+			return false
+		}
+		field := strings.TrimSpace(strings.TrimPrefix(prompt, strings.Join(words, ", ")))
+		if echoesVocabulary(transcript, words) {
+			replacement = field
+		} else if field != transcript {
+			return false
+		}
+	}
+	if prompt == replacement {
+		return false
+	}
+	system["content"] = []map[string]string{{"type": "text", "text": replacement}}
 	return true
 }
 
-func (s *Service) callASR(w http.ResponseWriter, ctx context.Context, baseURL, apiKey string, payload map[string]any) (int, []byte, bool) {
+func (s *Service) callASR(w http.ResponseWriter, ctx context.Context, url, apiKey string, payload map[string]any) (int, []byte, bool) {
 	outBody, err := json.Marshal(payload)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "encode_error", err.Error())
 		return 0, nil, false
 	}
 
-	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/chat/completions", bytes.NewReader(outBody))
+	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(outBody))
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "upstream_request_error", err.Error())
 		return 0, nil, false
@@ -360,41 +392,32 @@ func (s *Service) handleASRNative(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusForbidden, "model_not_allowed", "requested ASR model is not enabled by team admin")
 		return
 	}
-	outBody, err := json.Marshal(payload)
-	if err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "encode_error", err.Error())
+	words, ok := s.applyVocabulary(w, r, u.UserID, payload, "native")
+	if !ok {
 		return
 	}
-
-	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, DashScopeNativeURL(prov.BaseURL), bytes.NewReader(outBody))
-	if err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "upstream_request_error", err.Error())
+	url := DashScopeNativeURL(prov.BaseURL)
+	status, respBytes, ok := s.callASR(w, r.Context(), url, prov.APIKey, payload)
+	if !ok {
 		return
 	}
-	upReq.Header.Set("Authorization", "Bearer "+prov.APIKey)
-	upReq.Header.Set("Content-Type", "application/json")
-
-	upResp, err := s.httpClient.Do(upReq)
-	if err != nil {
-		httpx.WriteError(w, http.StatusBadGateway, "upstream_network_error", err.Error())
-		return
+	if len(words) > 0 && status >= 200 && status < 300 && r.Header.Get("X-Blurt-ASR-Echo-Retry") == "server" {
+		transcript, _ := parseNativeASRResponse(respBytes)
+		if echoesVocabulary(transcript, words) {
+			delete(payload["parameters"].(map[string]any), "vocabulary")
+			status, respBytes, ok = s.callASR(w, r.Context(), url, prov.APIKey, payload)
+			if !ok {
+				return
+			}
+			w.Header().Set("X-Blurt-ASR-Context-Retried", "1")
+		}
 	}
-	defer upResp.Body.Close()
-
-	respBytes, err := io.ReadAll(io.LimitReader(upResp.Body, 16<<20))
-	if err != nil {
-		httpx.WriteError(w, http.StatusBadGateway, "upstream_read_error", err.Error())
-		return
-	}
-
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(upResp.StatusCode)
+	w.WriteHeader(status)
 	_, _ = w.Write(respBytes)
-
-	if upResp.StatusCode < 200 || upResp.StatusCode >= 300 {
+	if status < 200 || status >= 300 {
 		return
 	}
-
 	rawText, usage := parseNativeASRResponse(respBytes)
 	audioBytes := ExtractAudioFromPayload(rawBody)
 	durMS := ParseWAVDurationMS(audioBytes)

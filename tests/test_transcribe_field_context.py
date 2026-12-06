@@ -156,6 +156,18 @@ class NoteField(unittest.TestCase):
 
 
 class DashScopeField(unittest.TestCase):
+    def test_team_request_leaves_spelling_to_the_server(self):
+        d = object.__new__(T.DashScope)
+        d.team_mode, d.key = True, "test"
+        d.args = type("A", (), {"prompt": None})()
+        d.set_vocab([{"term": "stale-local-word"}])
+        d.set_field("current field")
+        self.assertEqual(d.context_text(), "current field")
+        self.assertEqual(d._headers()["X-Yapper-Vocabulary"], "cloud-v1")
+        self.assertNotIn("X-Yapper-Vocabulary", d._headers(words=False))
+        d.team_mode = False
+        self.assertNotIn("X-Yapper-Vocabulary", d._headers())
+
     def test_the_field_follows_the_words_in_the_context(self):
         d = object.__new__(T.DashScope)
         d.args = type("A", (), {"prompt": None, "language": None})()

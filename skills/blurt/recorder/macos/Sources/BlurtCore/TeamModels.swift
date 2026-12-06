@@ -557,6 +557,7 @@ public struct TeamVocabTerm: Codable, Equatable, Sendable {
     public let id: String
     public let scope: String
     public let term: String
+    public let restoreRevision: Int
     public let termKey: String
     public let soundsLike: [String]
     public let source: String
@@ -566,6 +567,7 @@ public struct TeamVocabTerm: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, scope, term, source, state, hits, seen
+        case restoreRevision = "restore_revision"
         case termKey = "term_key"
         case soundsLike = "sounds_like"
     }
@@ -575,6 +577,7 @@ public struct TeamVocabTerm: Codable, Equatable, Sendable {
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
         scope = try c.decodeIfPresent(String.self, forKey: .scope) ?? "user"
         term = try c.decodeIfPresent(String.self, forKey: .term) ?? ""
+        restoreRevision = try c.decodeIfPresent(Int.self, forKey: .restoreRevision) ?? 0
         termKey = try c.decodeIfPresent(String.self, forKey: .termKey) ?? ""
         soundsLike = try c.decodeIfPresent([String].self, forKey: .soundsLike) ?? []
         source = try c.decodeIfPresent(String.self, forKey: .source) ?? "auto"

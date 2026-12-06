@@ -1,9 +1,5 @@
-//! The word list (`$BLURT_HOME/dictation/vocabulary.json`, dictation_vocab.py's file; the Mac's DictationVocabulary):
-//! names and terms the speech model is biased toward and polish spells exactly. Every dictation request sends
-//! `"vocab": true` (the speech server reads the file) and polish gets the active terms (engine.rs `vocab`). This is
-//! the editing the Words list needs — add, remove (kept as removed, so a suggestion of it doesn't come back), rename,
-//! accept a suggestion — on the file's own shape: a term is {"term", "sounds_like", "source", "state", "added",
-//! "hits", "seen"}; only `active` ones are used. Pure: tests below.
+//! Word-list edits on the member API's document (also used by the local test harness).
+//! The server selects active words for cloud recognition and polish.
 
 use serde_json::{json, Value};
 
@@ -24,7 +20,7 @@ fn terms_mut(doc: &mut Value) -> &mut Vec<Value> {
 }
 
 fn same(a: &str, b: &str) -> bool {
-    a.trim().to_lowercase() == b.trim().to_lowercase()
+    normalize_term_key(a) == normalize_term_key(b)
 }
 
 /// The terms in use: active ones (a term without a state is active, as the script reads it).
@@ -93,6 +89,12 @@ pub fn rename(doc: &mut Value, from: &str, to: &str) -> bool {
     if !same(from, to) && terms.iter().any(|t| same(t["term"].as_str().unwrap_or(""), to) && t["state"].as_str() != Some("removed")) {
         return false;
     }
+    if !terms.iter().any(|t| same(t["term"].as_str().unwrap_or(""), from)) {
+        return false;
+    }
+    if !same(from,to) {
+        terms.retain(|t| !same(t["term"].as_str().unwrap_or(""), to));
+    }
     match terms.iter_mut().find(|t| same(t["term"].as_str().unwrap_or(""), from)) {
         Some(t) => {
             t["term"] = json!(to);
@@ -154,6 +156,7 @@ pub fn payload_for_sync(doc: &Value) -> Vec<Value> {
                         "state": t["state"].as_str().unwrap_or("active"),
                         "hits": t["hits"].as_i64().unwrap_or(0),
                         "seen": t["seen"].as_i64().unwrap_or(0),
+                        "restore_revision": t["restore_revision"].as_i64().unwrap_or(0),
                     }))
                 })
                 .collect()
@@ -162,7 +165,7 @@ pub fn payload_for_sync(doc: &Value) -> Vec<Value> {
 }
 
 /// Conflict-free merge of server `/api/v1/vocab/sync` response into local `vocabulary.json`:
-/// 1. Tombstones (`removed` / `rejected`) in either local doc or server `overrides` take highest priority.
+/// 1. A web restore supersedes tombstones from before its revision. Later removals still win.
 /// 2. Local `manual` / `learned` terms retain identity and priority over `auto` / `team`.
 /// 3. `sounds_like` merges as a deduplicated union (max 8) and `hits` takes the max.
 /// 4. Local `project` and `default` terms are preserved untouched.
@@ -172,14 +175,6 @@ pub fn merge_cloud_sync(doc: &mut Value, server_terms: &[Value], server_override
 
     // 1. Apply server tombstones so removals from another device propagate locally.
     let mut tombstoned = std::collections::HashSet::<String>::new();
-    for t in terms.iter() {
-        if matches!(t["state"].as_str(), Some("removed" | "rejected")) {
-            let k = normalize_term_key(t["term"].as_str().unwrap_or(""));
-            if !k.is_empty() {
-                tombstoned.insert(k);
-            }
-        }
-    }
     for ov in server_overrides {
         let state = ov["state"].as_str().unwrap_or("");
         if state != "removed" && state != "rejected" {
@@ -225,12 +220,12 @@ pub fn merge_cloud_sync(doc: &mut Value, server_terms: &[Value], server_override
         if term.is_empty() || key.is_empty() {
             continue;
         }
-        let srv_source = match st["source"].as_str().unwrap_or("auto") {
-            "manual" => "manual",
-            "learned" => "learned",
-            "team" => "team",
-            _ => if st["scope"].as_str() == Some("team") { "team" } else { "auto" },
+        let srv_source = if st["scope"].as_str() == Some("team") {
+            "team"
+        } else {
+            st["source"].as_str().unwrap_or("auto")
         };
+        let revision = st["restore_revision"].as_i64().unwrap_or(0);
         if srv_source == "auto" || srv_source == "team" {
             server_cloud_keys.insert(key.clone());
         }
@@ -243,6 +238,19 @@ pub fn merge_cloud_sync(doc: &mut Value, server_terms: &[Value], server_override
         let srv_seen = st["seen"].as_i64().unwrap_or(1);
 
         if let Some(existing) = terms.iter_mut().find(|t| normalize_term_key(t["term"].as_str().unwrap_or("")) == key) {
+            if revision > existing["restore_revision"].as_i64().unwrap_or(0) {
+                existing["restore_revision"] = json!(revision);
+                let personal = matches!(existing["source"].as_str(), Some("manual" | "learned"));
+                if existing["state"].as_str() != Some("active") || !personal {
+                    existing["term"] = json!(term);
+                    existing["source"] = json!(srv_source);
+                    existing["state"] = json!(srv_state);
+                }
+                changed = true;
+            }
+            if matches!(existing["state"].as_str(), Some("removed" | "rejected")) {
+                continue;
+            }
             let cur_sl = str_vec(&existing["sounds_like"]);
             let merged_sl = merge_sounds_like(&cur_sl, &srv_sl);
             if merged_sl != cur_sl {
@@ -268,6 +276,7 @@ pub fn merge_cloud_sync(doc: &mut Value, server_terms: &[Value], server_override
         } else {
             terms.push(json!({
                 "term": term,
+                "restore_revision": revision,
                 "sounds_like": srv_sl,
                 "source": srv_source,
                 "state": srv_state,
@@ -298,6 +307,19 @@ pub fn merge_cloud_sync(doc: &mut Value, server_terms: &[Value], server_override
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_restore_reactivates_a_hidden_team_word_once() {
+        let mut doc = json!({"terms":[{"term":"lookee","state":"rejected","source":"learned"}]});
+        let team = [json!({"scope":"team","source":"manual","term":"Lookee","restore_revision":1})];
+        assert!(merge_cloud_sync(&mut doc, &team, &[], "now"));
+        assert_eq!(active(&doc)[0]["source"], "team");
+        assert_eq!(active(&doc)[0]["term"], "Lookee");
+        assert!(remove(&mut doc, "Lookee"));
+        assert_eq!(payload_for_sync(&doc)[0]["restore_revision"], 1);
+        assert!(!merge_cloud_sync(&mut doc, &team, &[], "now"));
+        assert!(active(&doc).is_empty());
+    }
 
     #[test]
     fn add_remove_rename() {

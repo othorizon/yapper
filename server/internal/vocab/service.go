@@ -21,22 +21,24 @@ import (
 
 // Term represents one personal or team-shared vocabulary entry.
 type Term struct {
-	ID         string     `json:"id"`
-	Scope      string     `json:"scope"` // "user" | "team"
-	OwnerID    *uuid.UUID `json:"owner_id,omitempty"`
-	Term       string     `json:"term"`
-	TermKey    string     `json:"term_key"`
-	SoundsLike []string   `json:"sounds_like"`
-	Source     string     `json:"source"` // "manual" | "learned" | "auto" | "team"
-	State      string     `json:"state"`  // "active" | "suggested"
-	Hits       int        `json:"hits"`
-	Seen       int        `json:"seen"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
+	RestoreRevision int64      `json:"restore_revision,omitempty"`
+	ID              string     `json:"id"`
+	Scope           string     `json:"scope"` // "user" | "team"
+	OwnerID         *uuid.UUID `json:"owner_id,omitempty"`
+	Term            string     `json:"term"`
+	TermKey         string     `json:"term_key"`
+	SoundsLike      []string   `json:"sounds_like"`
+	Source          string     `json:"source"` // "manual" | "learned" | "auto" | "team"
+	State           string     `json:"state"`  // "active" | "suggested"
+	Hits            int        `json:"hits"`
+	Seen            int        `json:"seen"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 // Override represents a per-user tombstone or local override for a term_key.
 type Override struct {
+	RestoreRevision int64     `json:"restore_revision,omitempty"`
 	TermKey         string    `json:"term_key"`
 	Term            string    `json:"term"`
 	State           string    `json:"state"` // "active" | "removed" | "rejected"
@@ -47,12 +49,14 @@ type Override struct {
 
 // ClientTermPayload is sent by clients during POST /api/v1/vocab/sync.
 type ClientTermPayload struct {
-	Term       string   `json:"term"`
-	SoundsLike []string `json:"sounds_like,omitempty"`
-	Source     string   `json:"source"` // manual | learned | auto | team | project | default
-	State      string   `json:"state"`  // active | suggested | removed | rejected
-	Hits       int      `json:"hits,omitempty"`
-	Seen       int      `json:"seen,omitempty"`
+	ExpectedRevision *int64   `json:"if_revision,omitempty"`
+	RestoreRevision  int64    `json:"restore_revision,omitempty"`
+	Term             string   `json:"term"`
+	SoundsLike       []string `json:"sounds_like,omitempty"`
+	Source           string   `json:"source"` // manual | learned | auto | team | project | default
+	State            string   `json:"state"`  // active | suggested | removed | rejected
+	Hits             int      `json:"hits,omitempty"`
+	Seen             int      `json:"seen,omitempty"`
 }
 
 // SyncRequest is uploaded by clients to synchronize vocabulary without conflict.
@@ -316,51 +320,11 @@ func (s *Service) recordSourceIfPublic(ctx context.Context, termKey, projectID s
 
 // Sync executes the 4 conflict-free merge rules between a client's vocabulary.json and cloud personal/team tables.
 func (s *Service) Sync(ctx context.Context, userID uuid.UUID, req SyncRequest) (*SyncResponse, error) {
-	for _, ct := range req.Terms {
-		term := strings.TrimSpace(ct.Term)
-		key := NormalizeTermKey(term)
-		if key == "" {
-			continue
-		}
-		state := strings.ToLower(strings.TrimSpace(ct.State))
-		source := strings.ToLower(strings.TrimSpace(ct.Source))
-
-		// Rule 1: Tombstones (removed / rejected) win unconditionally and persist in user_vocab_overrides.
-		if state == "removed" || state == "rejected" {
-			if err := s.upsertOverride(ctx, userID, key, term, state, ct.SoundsLike, ct.Hits); err != nil {
-				return nil, err
-			}
-			// Also remove any personal auto/manual entry so it does not resurface for this user.
-			_, _ = s.pool.Exec(ctx, `DELETE FROM vocab_terms WHERE scope = 'user' AND owner_id = $1 AND term_key = $2`, userID, key)
-			continue
-		}
-
-		// Ignore built-in / project-only client seeds from polluting cloud personal tables unless tombstoned above.
-		if source == "default" || source == "project" {
-			continue
-		}
-
-		// Rule 2 & 3: Active manual/learned user terms roam across devices and union sounds_like + hits.
-		if source == "manual" || source == "learned" {
-			if state != "active" && state != "suggested" {
-				state = "active"
-			}
-			// If the user explicitly re-added a previously removed term as manual, clear its tombstone.
-			if source == "manual" && state == "active" {
-				_, _ = s.pool.Exec(ctx, `DELETE FROM user_vocab_overrides WHERE user_id = $1 AND term_key = $2`, userID, key)
-			}
-			if err := s.upsertUserRoamingTerm(ctx, userID, term, key, ct.SoundsLike, source, state, ct.Hits, ct.Seen); err != nil {
-				return nil, err
-			}
-			continue
-		}
-
-		// For auto/team terms that the user accepted or updated hits/sounds_like on, record active override metadata.
-		if (source == "auto" || source == "team") && state == "active" && (len(ct.SoundsLike) > 0 || ct.Hits > 0) {
-			_ = s.upsertOverride(ctx, userID, key, term, "active", ct.SoundsLike, ct.Hits)
+	if len(req.Terms) > 0 {
+		if err := s.applyLegacySnapshot(ctx, userID, req); err != nil {
+			return nil, err
 		}
 	}
-
 	// Build merged response: overrides + personal terms + non-tombstoned team terms.
 	overrides, overrideMap, err := s.listUserOverrides(ctx, userID)
 	if err != nil {
@@ -382,6 +346,7 @@ func (s *Service) Sync(ctx context.Context, userID uuid.UUID, req SyncRequest) (
 			if ov.State == "removed" || ov.State == "rejected" {
 				continue // Rule 1: tombstoned for this user only
 			}
+			tt.RestoreRevision = ov.RestoreRevision
 			tt.SoundsLike = MergeSoundsLike(tt.SoundsLike, ov.ExtraSoundsLike, MaxSoundsLike)
 			if ov.Hits > tt.Hits {
 				tt.Hits = ov.Hits
@@ -395,6 +360,7 @@ func (s *Service) Sync(ctx context.Context, userID uuid.UUID, req SyncRequest) (
 			if ov.State == "removed" || ov.State == "rejected" {
 				continue
 			}
+			ut.RestoreRevision = ov.RestoreRevision
 			ut.SoundsLike = MergeSoundsLike(ut.SoundsLike, ov.ExtraSoundsLike, MaxSoundsLike)
 			if ov.Hits > ut.Hits {
 				ut.Hits = ov.Hits
@@ -403,7 +369,7 @@ func (s *Service) Sync(ctx context.Context, userID uuid.UUID, req SyncRequest) (
 		if existing, exists := mergedByKey[ut.TermKey]; exists {
 			// Union sounds_like and preserve manual/learned priority.
 			ut.SoundsLike = MergeSoundsLike(ut.SoundsLike, existing.SoundsLike, MaxSoundsLike)
-			if ut.Source == "auto" && existing.Source == "team" {
+			if ut.Source == "auto" && existing.Source == "team" || existing.RestoreRevision > 0 && (ut.Source == "auto" || ut.State == "suggested") {
 				existing.SoundsLike = ut.SoundsLike
 				mergedByKey[ut.TermKey] = existing
 				continue
@@ -430,6 +396,80 @@ func (s *Service) Sync(ctx context.Context, userID uuid.UUID, req SyncRequest) (
 		Overrides:  overrides,
 		ServerTime: time.Now().UTC(),
 	}, nil
+}
+
+func (s *Service) applyLegacySnapshot(ctx context.Context, userID uuid.UUID, req SyncRequest) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, "SELECT id FROM users WHERE id=$1 FOR UPDATE", userID); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, "SELECT term_key FROM user_vocab_overrides WHERE user_id=$1 AND cloud_managed", userID)
+	if err != nil {
+		return err
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	managed := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		managed[k] = true
+	}
+	for _, ct := range req.Terms {
+		term := strings.TrimSpace(ct.Term)
+		key := NormalizeTermKey(term)
+		if key == "" {
+			continue
+		}
+		if managed[key] {
+			continue
+		}
+		state := strings.ToLower(strings.TrimSpace(ct.State))
+		source := strings.ToLower(strings.TrimSpace(ct.Source))
+
+		// A removal only wins if the device has seen the latest explicit restore.
+		if state == "removed" || state == "rejected" {
+			if err := s.upsertOverride(ctx, tx, userID, key, term, state, ct.SoundsLike, ct.Hits, ct.RestoreRevision); err != nil {
+				return err
+			}
+			continue
+		}
+
+		// Ignore built-in / project-only client seeds from polluting cloud personal tables unless tombstoned above.
+		if source == "default" || source == "project" {
+			continue
+		}
+
+		// Rule 2 & 3: Active manual/learned user terms roam across devices and union sounds_like + hits.
+		if source == "manual" || source == "learned" {
+			if state != "active" && state != "suggested" {
+				state = "active"
+			}
+			// If the user explicitly re-added a previously removed term as manual, clear its tombstone.
+			if source == "manual" && state == "active" {
+				if _, err := tx.Exec(ctx, `UPDATE user_vocab_overrides SET state = 'active', updated_at = now()
+					WHERE user_id = $1 AND term_key = $2 AND state IN ('removed','rejected')`, userID, key); err != nil {
+					return err
+				}
+			}
+			if err := s.upsertUserRoamingTerm(ctx, tx, userID, term, key, ct.SoundsLike, source, state, ct.Hits, ct.Seen); err != nil {
+				return err
+			}
+			continue
+		}
+
+		// For auto/team terms that the user accepted or updated hits/sounds_like on, record active override metadata.
+		if (source == "auto" || source == "team") && state == "active" && (len(ct.SoundsLike) > 0 || ct.Hits > 0) {
+			if err := s.upsertOverride(ctx, tx, userID, key, term, "active", ct.SoundsLike, ct.Hits, ct.RestoreRevision); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 func sourcePriority(src string) int {
@@ -582,10 +622,10 @@ func (s *Service) isUserTombstoned(ctx context.Context, userID uuid.UUID, termKe
 	return err == nil && (state == "removed" || state == "rejected")
 }
 
-func (s *Service) upsertOverride(ctx context.Context, userID uuid.UUID, key, term, state string, extraSL []string, hits int) error {
+func (s *Service) upsertOverride(ctx context.Context, tx pgx.Tx, userID uuid.UUID, key, term, state string, extraSL []string, hits int, revision int64) error {
 	var curSLBytes []byte
 	var curHits int
-	_ = s.pool.QueryRow(ctx, `SELECT extra_sounds_like, hits FROM user_vocab_overrides WHERE user_id = $1 AND term_key = $2`, userID, key).Scan(&curSLBytes, &curHits)
+	_ = tx.QueryRow(ctx, `SELECT extra_sounds_like, hits FROM user_vocab_overrides WHERE user_id = $1 AND term_key = $2`, userID, key).Scan(&curSLBytes, &curHits)
 	var curSL []string
 	_ = json.Unmarshal(curSLBytes, &curSL)
 	mergedSL := MergeSoundsLike(curSL, extraSL, MaxSoundsLike)
@@ -593,24 +633,32 @@ func (s *Service) upsertOverride(ctx context.Context, userID uuid.UUID, key, ter
 		hits = curHits
 	}
 	slBytes, _ := json.Marshal(mergedSL)
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO user_vocab_overrides (user_id, term_key, term, state, extra_sounds_like, hits, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, now())
-		ON CONFLICT (user_id, term_key) DO UPDATE SET
-			term = EXCLUDED.term,
-			state = EXCLUDED.state,
-			extra_sounds_like = EXCLUDED.extra_sounds_like,
-			hits = GREATEST(user_vocab_overrides.hits, EXCLUDED.hits),
-			updated_at = now()
-	`, userID, key, term, state, slBytes, hits)
+	_, err := tx.Exec(ctx, `
+		WITH applied AS (
+			INSERT INTO user_vocab_overrides (user_id, term_key, term, state, extra_sounds_like, hits, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, now())
+			ON CONFLICT (user_id, term_key) DO UPDATE SET
+				term = EXCLUDED.term,
+				state = EXCLUDED.state,
+				extra_sounds_like = EXCLUDED.extra_sounds_like,
+				hits = GREATEST(user_vocab_overrides.hits, EXCLUDED.hits),
+				updated_at = now()
+			WHERE user_vocab_overrides.restore_revision = $7
+			  AND (EXCLUDED.state <> 'active' OR user_vocab_overrides.state = 'active')
+			RETURNING user_id, term_key, state
+		)
+		DELETE FROM vocab_terms t USING applied a
+		WHERE a.state IN ('removed','rejected') AND t.scope = 'user'
+		  AND t.owner_id = a.user_id AND t.term_key = a.term_key
+	`, userID, key, term, state, slBytes, hits, revision)
 	return err
 }
 
-func (s *Service) upsertUserRoamingTerm(ctx context.Context, userID uuid.UUID, term, key string, soundsLike []string, source, state string, hits, seen int) error {
+func (s *Service) upsertUserRoamingTerm(ctx context.Context, tx pgx.Tx, userID uuid.UUID, term, key string, soundsLike []string, source, state string, hits, seen int) error {
 	var curSLBytes []byte
 	var curSource string
 	var curHits, curSeen int
-	err := s.pool.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 		SELECT sounds_like, source, hits, seen
 		FROM vocab_terms WHERE scope = 'user' AND owner_id = $1 AND term_key = $2
 	`, userID, key).Scan(&curSLBytes, &curSource, &curHits, &curSeen)
@@ -632,7 +680,7 @@ func (s *Service) upsertUserRoamingTerm(ctx context.Context, userID uuid.UUID, t
 	if curHits > hits {
 		hits = curHits
 	}
-	_, err = s.pool.Exec(ctx, `
+	_, err = tx.Exec(ctx, `
 		INSERT INTO vocab_terms (id, scope, owner_id, term, term_key, sounds_like, source, state, hits, seen, created_at, updated_at)
 		VALUES ($1, 'user', $2, $3, $4, $5, $6, $7, $8, $9, now(), now())
 		ON CONFLICT (owner_id, term_key) WHERE scope = 'user' DO UPDATE SET
@@ -704,6 +752,7 @@ func (s *Service) maybePromoteTeamTerm(ctx context.Context, term, key string, so
 
 func (s *Service) upsertTeamTerm(ctx context.Context, term, key string, soundsLike []string, source string, active bool) error {
 	var curSLBytes []byte
+	incomingManual := source == "manual"
 	var curSource string
 	var curSeen int
 	err := s.pool.QueryRow(ctx, `
@@ -728,13 +777,13 @@ func (s *Service) upsertTeamTerm(ctx context.Context, term, key string, soundsLi
 		INSERT INTO vocab_terms (id, scope, owner_id, term, term_key, sounds_like, source, state, hits, seen, created_at, updated_at)
 		VALUES ($1, 'team', NULL, $2, $3, $4, $5, $6, 0, $7, now(), now())
 		ON CONFLICT (term_key) WHERE scope = 'team' DO UPDATE SET
-			term = EXCLUDED.term,
+			term = CASE WHEN vocab_terms.source='manual' AND NOT $8 THEN vocab_terms.term ELSE EXCLUDED.term END,
 			sounds_like = EXCLUDED.sounds_like,
 			source = EXCLUDED.source,
 			state = EXCLUDED.state,
 			seen = EXCLUDED.seen,
 			updated_at = now()
-	`, httpx.NewULID(), term, key, slBytes, source, state, newSeen)
+	`, httpx.NewULID(), term, key, slBytes, source, state, newSeen, incomingManual)
 	return err
 }
 
@@ -783,7 +832,7 @@ func (s *Service) listTerms(ctx context.Context, scope string, ownerID *uuid.UUI
 
 func (s *Service) listUserOverrides(ctx context.Context, userID uuid.UUID) ([]Override, map[string]Override, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT term_key, term, state, extra_sounds_like, hits, updated_at
+		SELECT term_key, term, state, extra_sounds_like, hits, updated_at, restore_revision
 		FROM user_vocab_overrides
 		WHERE user_id = $1
 		ORDER BY updated_at DESC
@@ -797,7 +846,7 @@ func (s *Service) listUserOverrides(ctx context.Context, userID uuid.UUID) ([]Ov
 	for rows.Next() {
 		var o Override
 		var slBytes []byte
-		if err := rows.Scan(&o.TermKey, &o.Term, &o.State, &slBytes, &o.Hits, &o.UpdatedAt); err != nil {
+		if err := rows.Scan(&o.TermKey, &o.Term, &o.State, &slBytes, &o.Hits, &o.UpdatedAt, &o.RestoreRevision); err != nil {
 			return nil, nil, err
 		}
 		_ = json.Unmarshal(slBytes, &o.ExtraSoundsLike)

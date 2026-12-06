@@ -233,7 +233,6 @@ final class DictationWordsModel: ObservableObject {
     }
 
     func beginRename(_ t: VocabTerm) {
-        guard t.source != .team else { return }
         selected = t.term
         renameText = t.term
         renaming = t.term
@@ -243,12 +242,12 @@ final class DictationWordsModel: ObservableObject {
         guard let old = renaming else { return }
         renaming = nil
         let n = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard n != old, let t = (mine + projects + builtIn).first(where: { $0.term == old }) else { return }
+        guard n != old, let t = (mine + team + projects + builtIn).first(where: { $0.term == old }) else { return }
         guard DictationVocabulary.shared.rename(old, to: n) else { return NSSound.beep() }
         let um = DictationHistoryWindow.shared.undoManager
         um?.registerUndo(withTarget: self) { m in
-            DictationVocabulary.shared.restore(t)
             DictationVocabulary.shared.remove(n)
+            DictationVocabulary.shared.restore(t)
             m.reload()
             m.syncCloud()
             m.selected = old
@@ -775,10 +774,8 @@ struct DictationWordsDetail: View {
                     Spacer(minLength: 8)
                     if !review {
                         Menu {
-                            if t.source != .team {
-                                Button(T("dictation.words.rename")) { w.beginRename(t) }
-                                Divider()
-                            }
+                            Button(T("dictation.words.rename")) { w.beginRename(t) }
+                            Divider()
                             Button(T("dictation.vocab.remove")) { w.remove(t) }
                         } label: {
                             Image(nsImage: BlurtIcon.more.symbolImage(pointSize: 13)).renderingMode(.template)

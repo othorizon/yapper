@@ -85,6 +85,15 @@ def test_openai_and_anthropic_requests(api):
     assert seen["body"]["system"] == "s" and [m["role"] for m in seen["body"]["messages"]] == ["user"]
 
 
+def test_team_polish_leaves_word_selection_to_the_proxy(api):
+    raw = "Please open the StaleName project"
+    api.reply = raw
+    polish.cloud_polish(raw, ["StaleName"], {}, None, cloud(api, provider="team"), "light")
+    seen = api.seen[-1]
+    assert seen["headers"]["x-yapper-vocabulary"] == "cloud-v1"
+    assert "Words: StaleName" not in seen["body"]["messages"][-1]["content"]
+
+
 def test_a_team_polish_names_the_takes_project_and_app(api):
     # the take's project (the current project when it started) reaches the Team Server as a header; none = Unassigned
     c = dict(cloud(api), take_id="d-1", app_name="Cursor", project_id="01PROJ")

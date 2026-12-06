@@ -14,7 +14,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde_json::{json, Value};
 
-use crate::{app_log, paths, settings, team_auth};
+use crate::{app_log, settings, team_auth};
 
 /// Maximum duration (seconds) per request sent to DashScope compatible ASR (matches `transcribe.py` `DashScope.max_chunk`).
 const MAX_CHUNK_SECS: usize = 50;
@@ -50,8 +50,8 @@ pub struct Context {
     pub project_id: Option<String>,
 }
 
-/// Build the system context string sent alongside the audio (active vocabulary terms, app name, hint, prior text, field text).
-pub fn build_context(ctx: &Context, vocab_terms: &[String]) -> String {
+/// Build the system context string sent alongside the audio (app name, hint, prior text, field text).
+pub fn build_context(ctx: &Context) -> String {
     let mut parts: Vec<String> = Vec::new();
     let app = ctx.app.trim();
     if !app.is_empty() {
@@ -60,9 +60,6 @@ pub fn build_context(ctx: &Context, vocab_terms: &[String]) -> String {
     let hint = ctx.hint.trim();
     if !hint.is_empty() {
         parts.push(hint.to_string());
-    }
-    if !vocab_terms.is_empty() {
-        parts.push(vocab_terms.join(", "));
     }
     let prior = ctx.prior.trim();
     if !prior.is_empty() {
@@ -143,19 +140,6 @@ pub fn extract_take_id(wav: &Path, override_id: Option<&str>) -> Option<String> 
         .map(str::trim)
         .filter(|s| s.starts_with("d-") || s.starts_with("v-") || s.starts_with("n-"))
         .map(String::from)
-}
-
-/// Read active vocabulary terms from `$BLURT_HOME/dictation/vocabulary.json` (mirrors `engine::vocab()`).
-fn active_vocab_terms() -> Vec<String> {
-    let p = paths::blurt_home().join("dictation").join("vocabulary.json");
-    let v: Value = std::fs::read_to_string(p)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(json!({}));
-    super::words::active(&v)
-        .into_iter()
-        .filter_map(|item| item.get("term").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from))
-        .collect()
 }
 
 /// Wrap raw 16-bit mono 16 kHz PCM bytes into a complete RIFF/WAVE buffer.
@@ -324,6 +308,7 @@ async fn post_chunk(
         let mut req = team_auth::http_client()
             .post(&url)
             .bearer_auth(&creds.1)
+            .header("X-Yapper-Vocabulary", "cloud-v1")
             .header("X-Blurt-ASR-Echo-Retry", "server")
             .header("X-Blurt-Source-Type", source_type)
             .json(&payload);
@@ -420,8 +405,7 @@ pub fn transcribe(
         .and_then(Value::as_str)
         .filter(|l| !l.is_empty() && *l != "auto")
         .map(String::from);
-    let vocab_terms = active_vocab_terms();
-    let context_str = build_context(ctx, &vocab_terms);
+    let context_str = build_context(ctx);
     let take_id = extract_take_id(wav, ctx.take_id.as_deref());
     let source_type = if purpose == Some("dictation") {
         "dictation"
@@ -435,6 +419,12 @@ pub fn transcribe(
     let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
     let privacy_ctx = ctx.clone();
     let handle = rt().spawn(async move {
+        if super::commands::legacy_words_pending() {
+            if let Err(err) = super::commands::word_document().await {
+                app_log::error("vocab", &err);
+                // Recognition can still use the member’s existing cloud words. Retry the import next time.
+            }
+        }
         let mut texts = Vec::with_capacity(total_chunks);
         for (idx, chunk) in chunks.into_iter().enumerate() {
             let chunk_tid = take_id.as_ref().map(|tid| {
@@ -493,8 +483,8 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            build_context(&ctx, &["Yapper".into(), "DashScope".into()]),
-            "Feishu\nDeploy note\nYapper, DashScope\nhello"
+            build_context(&ctx),
+            "Feishu\nDeploy note\nhello"
         );
     }
 

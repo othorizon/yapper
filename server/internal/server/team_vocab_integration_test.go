@@ -39,7 +39,7 @@ func fakeVocabTerms(prompt string) []map[string]any {
 // a ticket ("PROJ-…") as work and offers every CamelCase word as a vocabulary
 // candidate, both from the project work filter and from the personal-only
 // vocabulary pass.
-func newTeamVocabEnv(t *testing.T) *dictEnv {
+func newTeamVocabEnv(t *testing.T, capture ...func([]byte)) *dictEnv {
 	t.Helper()
 	dbURL := testDatabaseURL(t)
 	ctx := context.Background()
@@ -57,6 +57,9 @@ func newTeamVocabEnv(t *testing.T) *dictEnv {
 	t.Cleanup(hs.Close)
 	dash := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
+		for _, observe := range capture {
+			observe(raw)
+		}
 		var req struct {
 			Messages []struct {
 				Content any `json:"content"`
@@ -253,4 +256,66 @@ func TestPersonalVocabLearnsFromAllDictations(t *testing.T) {
 	wantTerms(t, "alice", e.syncedVocab(alice), map[string]string{"HarborCafe": "auto", "MaplePark": "auto"})
 	wantTerms(t, "bob", e.syncedVocab(bob), map[string]string{"HarborCafe": "auto", "MaplePark": "auto"})
 	wantTerms(t, "carol", e.syncedVocab(carol), map[string]string{"HarborCafe": "", "MaplePark": ""})
+}
+
+func TestMemberRestoresHiddenTeamWord(t *testing.T) {
+	e := newTeamVocabEnv(t)
+	admin := e.login("admin@company.com", "Admin")
+	alice := e.login("alice@company.com", "Alice")
+	bob := e.login("bob@company.com", "Bob")
+	created, data := e.do("POST", "/api/v1/admin/vocab/team", admin.token, map[string]any{"term": "Lookee", "sounds_like": []string{"lucky"}})
+	if created != 201 {
+		t.Fatal(created, data)
+	}
+	id := data["term"].(map[string]any)["id"].(string)
+	hidden := map[string]any{"term": "lookee", "source": "learned", "state": "rejected"}
+	e.syncedVocab(alice, hidden)
+	list := func(member visMember, count int) {
+		t.Helper()
+		code, res := e.do("GET", "/api/v1/vocab/hidden", member.token, nil)
+		if code != 200 {
+			t.Fatal(code, res)
+		}
+		words := res["terms"].([]any)
+		if len(words) != count || count == 1 && words[0].(map[string]any)["term"] != "Lookee" {
+			t.Fatal(words)
+		}
+	}
+	restore := func(member visMember) {
+		t.Helper()
+		code, res := e.do("POST", "/api/v1/vocab/hidden/"+id+"/restore", member.token, nil)
+		if code != 200 {
+			t.Fatal(code, res)
+		}
+	}
+	list(bob, 0)
+	restore(bob)
+	list(alice, 1)
+	restore(alice)
+	restore(alice)
+	list(alice, 0)
+	// An old device still sends its rejected lowercase spelling on every sync.
+	code, res := e.do("POST", "/api/v1/vocab/sync", alice.token, map[string]any{"terms": []any{hidden}})
+	if code != 200 {
+		t.Fatal(code, res)
+	}
+	words := res["terms"].([]any)
+	if len(words) != 1 {
+		t.Fatal(res)
+	}
+	word := words[0].(map[string]any)
+	if word["term"] != "Lookee" || word["scope"] != "team" || word["restore_revision"] != float64(1) {
+		t.Fatal(word)
+	}
+	// A local correction waiting for review must not displace the restored team spelling.
+	wantTerms(t, "restored", e.syncedVocab(alice, map[string]any{"term": "lookee", "source": "learned", "state": "suggested"}), map[string]string{"Lookee": "manual"})
+	hidden["restore_revision"] = word["restore_revision"]
+	e.syncedVocab(alice, hidden)
+	list(alice, 1)
+	// Metadata from a stale active copy cannot undo an intentional hide.
+	e.syncedVocab(alice, map[string]any{"term": "Lookee", "source": "team", "state": "active", "hits": 3})
+	list(alice, 1)
+	restore(alice)
+	wantTerms(t, "second restore", e.syncedVocab(alice, hidden), map[string]string{"Lookee": "manual"})
+	wantTerms(t, "personal spelling", e.syncedVocab(alice, map[string]any{"term": "LOOKee", "source": "manual", "state": "active"}), map[string]string{"LOOKee": "manual"})
 }
