@@ -1357,7 +1357,7 @@ past its time (4 s + 6 ms a character), an answer the guard refuses — is answe
   answer or a preface added, a list in Light. No word counts, no kept-word check, no number check, no repair. Every
   answer of the six evaluated models on the 30 takes passes; an answer to the text, or a summary, is still refused
   (`tests/test_polish_cloud.py`). The stitch guard over the joined windows uses the same allowance.
-- **The key** is in the login Keychain (service "Blurt Cloud Polish", account = the service's id: deepseek, dashscope,
+- **The key** is in an owner-only file (`SecretFile`, desktop-app.md §3 Secrets; the login Keychain before 2026-12-06) (service "Yapper Cloud Polish", account = the service's id: deepseek, dashscope,
   openai, anthropic as before, `custom-N` for the user's own); the app sends it with each request to the local server,
   never to a file or a log. Test (in the service's sheet) reads the model list, then runs `polish_cloud.py check` with
   the key on stdin. Never sent: the recording.

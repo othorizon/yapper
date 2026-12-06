@@ -818,7 +818,7 @@ A key press here is a key press on the Mac, and earlier apps in this category ha
 - The relay and direct paths use the same handshake and seals as the local network; neither can read or forge a frame. Candidates are
   only exchanged inside the sealed session, between paired devices.
 - A refused handshake is unauthenticated, so it's only believed when no other way in worked.
-- Keys: iOS Keychain (this device only), macOS login Keychain. Sequences are capped (32 steps, 3 s of waits), text at 64 KB; a screen
+- Keys: iOS Keychain (this device only); macOS owner-only files (`SecretFile`, desktop-app.md §3 Secrets; the login Keychain before 2026-12-06). Sequences are capped (32 steps, 3 s of waits), text at 64 KB; a screen
   request's numbers are clamped. The 1 MB frame limit applies only after the first sealed frame.
 - Left as they are (low): the relay can see room names, timing and sizes and can drop traffic, never read or forge it; a refusal
   during pairing is unauthenticated; scanning a code that claims an already paired Mac's id replaces that entry only after a confirmation

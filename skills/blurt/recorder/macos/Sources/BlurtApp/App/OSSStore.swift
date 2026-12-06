@@ -1,9 +1,8 @@
 // Cloud object storage on macOS (Settings → Storage → Cloud Storage; backed by skills/blurt/scripts/oss_sync.py):
 // non-secret settings live in ~/.blurt/config.json under `storage.oss`, while AccessKey ID and AccessKey Secret live
-// only in the login Keychain ("Blurt Cloud Storage") and are passed over stdin to oss_sync.py / handoff.py.
+// only in owner-only files (SecretFile, service "Yapper Cloud Storage") and are passed over stdin to oss_sync.py / handoff.py.
 import Foundation
 import Combine
-import Security
 import BlurtCore
 
 @MainActor
@@ -138,7 +137,7 @@ final class OSSStore: ObservableObject {
 
     func removeConfiguration() -> Bool {
         let slot = config.credentialSlot
-        // Keep the slot available for a retry if Keychain is locked.
+        // Keep the slot available for a retry if the write failed.
         var paused = config
         paused.enabled = false
         paused.revision = UUID().uuidString
@@ -337,19 +336,13 @@ final class OSSStore: ObservableObject {
         return try? JSONSerialization.data(withJSONObject: pair)
     }
 
-    // MARK: Keychain
+    // MARK: the key pair (owner-only files, SecretFile; moved there from the login Keychain)
 
     enum Key {
         static let service = "Yapper Cloud Storage"
         static var testBuild: Bool { ProcessInfo.processInfo.environment["BLURT_TEST_COMMANDS"] == "1" }
         private static var testKeys: [String: String] = [:]
         private static let testLock = NSLock()
-
-        private static func query(_ account: String) -> [String: Any] {
-            [kSecClass as String: kSecClassGenericPassword,
-             kSecAttrService as String: service,
-             kSecAttrAccount as String: account]
-        }
 
         static func writePair(slot: String, pair: [String: String]) -> Bool {
             guard let data = try? JSONEncoder().encode(pair) else { return false }
@@ -358,8 +351,12 @@ final class OSSStore: ObservableObject {
 
         static func hasPair(slot: String) -> Bool {
             if testBuild { return pair(slot: slot) != nil }
-            if slot.isEmpty { return credentialExists(query("access_key_id")) && credentialExists(query("access_key_secret")) }
-            return credentialExists(query(slot))
+            let store = SecretFile.shared
+            if slot.isEmpty {
+                return store.exists(service: service, account: "access_key_id")
+                    && store.exists(service: service, account: "access_key_secret")
+            }
+            return store.exists(service: service, account: slot)
         }
 
         static func pair(slot: String) -> [String: String]? {
@@ -380,15 +377,7 @@ final class OSSStore: ObservableObject {
                 let envKey = account == "access_key_id" ? "BLURT_OSS_ACCESS_KEY_ID" : "BLURT_OSS_ACCESS_KEY_SECRET"
                 return ProcessInfo.processInfo.environment[envKey].flatMap { $0.isEmpty ? nil : $0 }
             }
-            var q = query(account)
-            q[kSecReturnData as String] = true
-            q[kSecMatchLimit as String] = kSecMatchLimitOne
-            var out: AnyObject?
-            guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
-                  let d = out as? Data,
-                  let s = String(data: d, encoding: .utf8),
-                  !s.isEmpty else { return nil }
-            return s
+            return SecretFile.shared.readString(service: service, account: account)
         }
 
         @discardableResult
@@ -398,17 +387,8 @@ final class OSSStore: ObservableObject {
                 testLock.lock(); testKeys[account] = v; testLock.unlock()
                 return true
             }
-            guard !v.isEmpty else {
-                let r = SecItemDelete(query(account) as CFDictionary)
-                return r == errSecSuccess || r == errSecItemNotFound
-            }
-            let update = SecItemUpdate(query(account) as CFDictionary, [kSecValueData as String: Data(v.utf8)] as CFDictionary)
-            guard update == errSecItemNotFound else { return update == errSecSuccess }
-            var q = query(account)
-            q[kSecValueData as String] = Data(v.utf8)
-            q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            q[kSecAttrLabel as String] = "Yapper Cloud Storage (\(account))"
-            return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+            guard !v.isEmpty else { return SecretFile.shared.delete(service: service, account: account) }
+            return SecretFile.shared.writeString(v, service: service, account: account)
         }
 
         static func remove(slot: String) -> Bool {

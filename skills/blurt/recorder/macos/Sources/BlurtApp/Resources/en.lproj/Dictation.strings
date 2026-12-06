@@ -737,7 +737,7 @@
 "dictation.cloud.model.note.speech.seedasr" = "Accurate, about 0.5 s";
 "dictation.cloud.key" = "API key";
 "dictation.cloud.key.placeholder" = "Paste an API key";
-"dictation.cloud.key.stored" = "Saved in your Keychain. Type a new one to replace it.";
+"dictation.cloud.key.stored" = "Saved on this Mac. Type a new one to replace it.";
 "dictation.cloud.key.forget" = "Delete Saved Key";
 "dictation.cloud.test" = "Test Connection";
 "dictation.cloud.check.ok" = "Connected · %@ s";

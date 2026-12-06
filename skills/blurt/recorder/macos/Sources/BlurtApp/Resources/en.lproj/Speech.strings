@@ -144,7 +144,7 @@
 /* Cloud */
 "speech.cloud.title" = "Cloud recognition";
 "speech.cloud.off" = "Turned off in Privacy";
-"speech.cloud.sheet.note" = "Recognize speech in the cloud with your own API key. The key is stored in Keychain. Audio is uploaded to this service.";
+"speech.cloud.sheet.note" = "Recognize speech in the cloud with your own API key. The key is stored on this Mac. Audio is uploaded to this service.";
 "speech.cloud.speed.1" = "Normal (recommended)";
 "speech.cloud.speed" = "Audio speed";
 "speech.cloud.speed.15" = "1.5×";
