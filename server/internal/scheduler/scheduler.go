@@ -66,7 +66,9 @@ func (s *Scheduler) SetTeamVocab(v TeamVocab) {
 }
 
 // Tick runs one round as if the current time were now:
-//  1. consume pending move / delete / change events (see consumeProjectEvents);
+//  1. consume pending move / delete / change events and regenerate the reports
+//     of the dates they touched, cascading to later reports citing them (see
+//     consumeProjectEvents);
 //  2. update today's project daily reports (only projects with something new);
 //  3. once now is at or past the finalize hour in the team timezone, finalize
 //     yesterday's reports. Whether a report is already final is read from the
@@ -79,17 +81,17 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
 	defer s.mu.Unlock()
 
 	var errs []error
-	if err := s.consumeProjectEvents(ctx); err != nil {
+	if err := s.consumeProjectEvents(ctx, now); err != nil {
 		errs = append(errs, err)
 	}
 	today := s.reports.DateOf(now)
-	if err := s.reports.UpdateReports(ctx, today); err != nil {
+	if err := s.reports.UpdateReports(ctx, today, now); err != nil {
 		s.logger.Warn("intraday daily report update failed", "date", today, "err", err)
 		errs = append(errs, fmt.Errorf("update %s: %w", today, err))
 	}
 	if s.reports.PastFinalizeHour(now) {
 		yesterday := s.reports.DateOf(now.AddDate(0, 0, -1))
-		if err := s.reports.FinalizeReports(ctx, yesterday); err != nil {
+		if err := s.reports.FinalizeReports(ctx, yesterday, now); err != nil {
 			s.logger.Warn("finalize yesterday's daily reports failed", "date", yesterday, "err", err)
 			errs = append(errs, fmt.Errorf("finalize %s: %w", yesterday, err))
 		}
