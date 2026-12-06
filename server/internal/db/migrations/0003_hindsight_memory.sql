@@ -91,24 +91,28 @@ CREATE TABLE IF NOT EXISTS vocab_term_sources (
 );
 CREATE INDEX IF NOT EXISTS idx_vocab_term_sources_project ON vocab_term_sources (project_id);
 
--- 5. Pre-aggregated team / project / user daily reports
+-- 5. Project daily reports: one row per (project, date), only for projects with
+--    daily_report_enabled. source_watermark is the latest change time among the
+--    day's sources when the report was generated; a round skips the project while
+--    it is unchanged. summary_text / highlights_json are the main view,
+--    sections_json the details (records + member activity).
 CREATE TABLE IF NOT EXISTS daily_reports (
-    id            TEXT PRIMARY KEY,
-    report_date   DATE NOT NULL,
-    scope         TEXT NOT NULL CHECK (scope IN ('team', 'project', 'user')),
-    project_id    TEXT REFERENCES projects(id) ON DELETE CASCADE,
-    user_id       UUID REFERENCES users(id) ON DELETE CASCADE,
-    status        TEXT NOT NULL DEFAULT 'updating' CHECK (status IN ('updating', 'finalized')),
-    content_md    TEXT NOT NULL DEFAULT '',
-    sections_json JSONB NOT NULL DEFAULT '{}'::jsonb,
-    source_refs   JSONB NOT NULL DEFAULT '[]'::jsonb,
-    hindsight_doc TEXT NOT NULL DEFAULT '',
-    generated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+    id               TEXT PRIMARY KEY,
+    project_id       TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    report_date      DATE NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'updating' CHECK (status IN ('updating', 'finalized')),
+    summary_text     TEXT NOT NULL DEFAULT '',
+    highlights_json  JSONB NOT NULL DEFAULT '[]'::jsonb,
+    content_md       TEXT NOT NULL DEFAULT '',
+    sections_json    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    source_refs      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    referenced_dates JSONB NOT NULL DEFAULT '[]'::jsonb,
+    hindsight_doc    TEXT NOT NULL DEFAULT '',
+    source_watermark TIMESTAMPTZ,
+    generated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (project_id, report_date)
 );
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_reports_unique
-    ON daily_reports (report_date, scope, COALESCE(project_id, ''), COALESCE(user_id, '00000000-0000-0000-0000-000000000000'::uuid));
 
 -- 6. Move / delete / change events (#10). Requests only record them; the scheduler
 --    consumes them per project in affected_date order and clears the project's bank.

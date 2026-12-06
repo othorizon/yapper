@@ -369,7 +369,7 @@ func (s *Server) callTool(ctx context.Context, u *auth.Principal, name string, r
 		}
 		return res, false
 
-	case "get_team_daily_report":
+	case "get_project_daily_report":
 		if s.reports == nil {
 			return map[string]any{"error": "daily report service is not configured"}, true
 		}
@@ -515,15 +515,15 @@ func toolDefinitions() []map[string]any {
 			},
 		},
 		{
-			"name":        "get_team_daily_report",
-			"description": "Query pre-aggregated daily/multi-day project progress reports you can access, optionally for one project or member.",
+			"name":        "get_project_daily_report",
+			"description": "Read project daily reports you can access, for one day or a range of up to 31 days. Without project_id, returns every project you can read whose daily report is on, grouped by project. Optional member filter (me, email, name or user id). Reading never generates a report.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"date":       map[string]any{"type": "string"},
-					"start_date": map[string]any{"type": "string"},
-					"end_date":   map[string]any{"type": "string"},
-					"project_id": map[string]any{"type": "string"},
+					"project_id": map[string]any{"type": "string", "description": "Optional; omit for every project whose daily report is on."},
+					"date":       map[string]any{"type": "string", "description": "YYYY-MM-DD in the team timezone; default today."},
+					"start_date": map[string]any{"type": "string", "description": "YYYY-MM-DD; with end_date, at most 31 days."},
+					"end_date":   map[string]any{"type": "string", "description": "YYYY-MM-DD."},
 					"member":     map[string]any{"type": "string"},
 				},
 			},

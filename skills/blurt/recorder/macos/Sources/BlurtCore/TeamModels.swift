@@ -178,12 +178,29 @@ public struct TeamProject: Codable, Equatable, Identifiable, Sendable {
     public let visibility: String // "public" | "invite_only" | "private"
     public let permission: TeamPermission
     public let openItems: Int
+    /// The owner's switch for the project daily report; off when the server leaves it out.
+    public let dailyReportEnabled: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, key, name, description, visibility, permission
         case ownerID = "owner_id"
         case ownerName = "owner_name"
         case openItems = "open_items"
+        case dailyReportEnabled = "daily_report_enabled"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        ownerID = try c.decode(String.self, forKey: .ownerID)
+        ownerName = try c.decodeIfPresent(String.self, forKey: .ownerName)
+        key = try c.decode(String.self, forKey: .key)
+        name = try c.decode(String.self, forKey: .name)
+        description = try c.decode(String.self, forKey: .description)
+        visibility = try c.decode(String.self, forKey: .visibility)
+        permission = try c.decode(TeamPermission.self, forKey: .permission)
+        openItems = try c.decode(Int.self, forKey: .openItems)
+        dailyReportEnabled = try c.decodeIfPresent(Bool.self, forKey: .dailyReportEnabled) ?? false
     }
 }
 

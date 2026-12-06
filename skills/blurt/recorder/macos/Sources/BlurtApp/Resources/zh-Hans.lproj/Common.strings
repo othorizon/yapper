@@ -154,6 +154,8 @@
 "team.visibility.private.detail" = "只有你可以查看。";
 "team.visibility.confirm.title" = "要更改「%@」的可见性吗？";
 "team.visibility.confirm.change" = "更改";
+"team.daily_report.title" = "项目日报";
+"team.daily_report.detail" = "每天整理该项目的听写和事项。";
 "team.sync.syncing" = "同步中…";
 "team.sync.syncing.tip" = "正在上传到云端。";
 "team.sync.failed" = "同步失败";

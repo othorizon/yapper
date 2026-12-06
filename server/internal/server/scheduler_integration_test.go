@@ -126,6 +126,9 @@ func TestSchedulerTickDrivesDailyReportsAtGivenTime(t *testing.T) {
 		t.Fatalf("create project failed: %d %v", code, proj)
 	}
 	projID := proj["project"].(map[string]any)["id"].(string)
+	if code, resp := doJSON("PATCH", "/api/v1/projects/"+projID, token, map[string]any{"daily_report_enabled": true}); code != 200 {
+		t.Fatalf("turn on daily report: %d %v", code, resp)
+	}
 	if code, resp := doJSON("PUT", "/api/v1/projects/"+projID+"/shares", token, map[string]any{"target_user_id": bobID, "permission": "read"}); code != 200 {
 		t.Fatalf("share project failed: %d %v", code, resp)
 	}
@@ -142,16 +145,22 @@ func TestSchedulerTickDrivesDailyReportsAtGivenTime(t *testing.T) {
 	}
 	projBank := "project_" + projID
 
+	// reportOf returns the project's report for date ({"status": "none"} when there is none).
 	reportOf := func(date string) map[string]any {
-		code, resp := doJSON("GET", "/api/v1/reports/daily?date="+date, token, nil)
+		code, resp := doJSON("GET", "/api/v1/reports/daily?date="+date+"&project_id="+projID, token, nil)
 		if code != 200 {
 			t.Fatalf("GET report %s failed: %d %v", date, code, resp)
 		}
-		return resp["report"].(map[string]any)
+		for _, p := range resp["report"].(map[string]any)["projects"].([]any) {
+			for _, d := range p.(map[string]any)["days"].([]any) {
+				return d.(map[string]any)
+			}
+		}
+		return map[string]any{"status": "none"}
 	}
 
-	if st := reportOf(day)["status"]; st != "empty" {
-		t.Fatalf("no round has run yet, want empty report, got %v", st)
+	if st := reportOf(day)["status"]; st != "none" {
+		t.Fatalf("no round has run yet, want no report, got %v", st)
 	}
 
 	// A round during the day writes the day's report without finalizing it.

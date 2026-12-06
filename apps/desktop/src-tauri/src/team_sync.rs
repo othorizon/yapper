@@ -1401,24 +1401,32 @@ async fn run_pull_inner(app: &AppHandle, sweep_local: bool) -> Result<(), String
     }
 }
 
+/// The local registry row (projects.py sync-cloud) of a project from the server, with its id.
+fn cloud_project_row(p: &Value) -> Option<(String, Value)> {
+    let id = p["id"].as_str().filter(|s| !s.is_empty())?.to_string();
+    let row = json!({
+        "id": id,
+        "name": p["name"].as_str().unwrap_or(""),
+        "key": p["key"].as_str().unwrap_or(""),
+        "description": p["description"].as_str().unwrap_or(""),
+        "permission": p["permission"].as_str().unwrap_or("owner"),
+        "visibility": p["visibility"].as_str().unwrap_or("private"),
+        "daily_report_enabled": p["daily_report_enabled"].as_bool().unwrap_or(false),
+        "owner_id": p["owner_id"].as_str().unwrap_or(""),
+        "owner_name": p["owner_name"].as_str().unwrap_or(""),
+    });
+    Some((id, row))
+}
+
 async fn pull_projects_inner(app: &AppHandle) -> Result<(), String> {
     let remote = team_cloud::list_projects().await.map_err(|e| e.message)?;
     let mut by_id = HashMap::new();
     let mut payload = Vec::new();
     for p in remote {
-        let Some(id) = p["id"].as_str().filter(|s| !s.is_empty()).map(String::from) else {
+        let Some((id, row)) = cloud_project_row(&p) else {
             continue;
         };
-        payload.push(json!({
-            "id": id,
-            "name": p["name"].as_str().unwrap_or(""),
-            "key": p["key"].as_str().unwrap_or(""),
-            "description": p["description"].as_str().unwrap_or(""),
-            "permission": p["permission"].as_str().unwrap_or("owner"),
-            "visibility": p["visibility"].as_str().unwrap_or("private"),
-            "owner_id": p["owner_id"].as_str().unwrap_or(""),
-            "owner_name": p["owner_name"].as_str().unwrap_or(""),
-        }));
+        payload.push(row);
         by_id.insert(id, p);
     }
     {
@@ -1777,6 +1785,17 @@ pub async fn team_sync_set_project_visibility(
     }
 }
 
+/// Turns a cloud project's daily report on or off (owner only), then refreshes the local projects.
+#[tauri::command]
+pub async fn team_sync_set_project_daily_report(app: AppHandle, id: String, enabled: bool) -> Result<Value, String> {
+    let p = team_cloud::set_project_daily_report(&id, enabled)
+        .await
+        .map_err(|e| e.message)?;
+    pull_projects_inner(&app).await?;
+    notify_changed(Some(&app));
+    Ok(json!({ "project": p }))
+}
+
 #[tauri::command]
 pub async fn team_sync_delete_project(app: AppHandle, id: String) -> Result<Value, String> {
     team_cloud::delete_project(&id).await.map_err(|e| e.message)?;
@@ -1967,6 +1986,24 @@ pub async fn organize_cards_cloud(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_project_rows_carry_the_daily_report_switch() {
+        let (id, row) = cloud_project_row(&json!({
+            "id": "p1", "name": "Checkout", "key": "CHK", "permission": "owner",
+            "visibility": "invite_only", "daily_report_enabled": true, "owner_id": "u1", "owner_name": "Alice",
+        }))
+        .unwrap();
+        assert_eq!(id, "p1");
+        assert_eq!(row["daily_report_enabled"], json!(true));
+        assert_eq!(row["visibility"], json!("invite_only"));
+
+        // Off unless the server says on.
+        let (_, off) = cloud_project_row(&json!({ "id": "p2", "name": "Mobile" })).unwrap();
+        assert_eq!(off["daily_report_enabled"], json!(false));
+
+        assert!(cloud_project_row(&json!({ "name": "no id" })).is_none());
+    }
 
     fn sample_rec(status: &str, dirty: bool, ver: Option<i64>, err: Option<&str>) -> ItemRecord {
         ItemRecord {

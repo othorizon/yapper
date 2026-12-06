@@ -452,6 +452,9 @@ func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
 
 	_, sharedProj := doJSON("POST", "/api/v1/projects", aliceToken, map[string]any{"name": "YapperCore", "key": "CORE", "visibility": "invite_only"})
 	sharedProjID := sharedProj["project"].(map[string]any)["id"].(string)
+	if code, resp := doJSON("PATCH", "/api/v1/projects/"+sharedProjID, aliceToken, map[string]any{"daily_report_enabled": true}); code != 200 {
+		t.Fatalf("turn on daily report: %d %v", code, resp)
+	}
 	_, _ = doJSON("PUT", "/api/v1/projects/"+sharedProjID+"/shares", aliceToken, map[string]any{
 		"target_user_id": bobID,
 		"permission":     "read",
@@ -538,7 +541,7 @@ func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
 		t.Fatalf("expected personal save_memory_note to succeed, got %v", saveMine)
 	}
 
-	// 6. Daily report generation, finalization, HTTP query & MCP get_team_daily_report.
+	// 6. Project daily report generation, finalization, HTTP query & MCP get_project_daily_report.
 	// The items above landed today; run the scheduler round at 02:30 tomorrow
 	// (team timezone) so it finalizes today's report, instead of waiting.
 	// Dictations are Unassigned, so they never reach a report.
@@ -558,13 +561,17 @@ func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("GET /api/v1/reports/daily failed: %d %v", code, rptHTTP)
 	}
-	rptMD := rptHTTP["report"].(map[string]any)["content_md"].(string)
+	rptProjects := rptHTTP["report"].(map[string]any)["projects"].([]any)
+	if len(rptProjects) != 1 {
+		t.Fatalf("Bob should see exactly the shared project's report, got %v", rptProjects)
+	}
+	rptMD := rptProjects[0].(map[string]any)["days"].([]any)[0].(map[string]any)["content_md"].(string)
 	if !strings.Contains(rptMD, "Upgrade pgvector index") || strings.Contains(rptMD, "16MB") || strings.Contains(rptMD, "Private M&A") {
 		t.Fatalf("unexpected Bob daily report content:\n%s", rptMD)
 	}
-	_, rptMCP := callMCP(bobMCPToken, "get_team_daily_report", map[string]any{"date": today})
+	_, rptMCP := callMCP(bobMCPToken, "get_project_daily_report", map[string]any{"date": today})
 	if rptMCP["result"].(map[string]any)["isError"] != false {
-		t.Fatalf("MCP get_team_daily_report failed: %v", rptMCP)
+		t.Fatalf("MCP get_project_daily_report failed: %v", rptMCP)
 	}
 
 	// 7. The per-take team switch is gone; Delete is idempotent (OSS cleanup + tombstone).

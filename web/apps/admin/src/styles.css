@@ -954,6 +954,32 @@ select {
   margin-top: 14px;
 }
 
+.report-project {
+  margin-top: 16px;
+}
+
+.report-day + .report-day {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.report-summary {
+  margin: 10px 0 0;
+  line-height: 1.6;
+}
+
+.report-details {
+  margin-top: 14px;
+}
+
+.report-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+
 .report-section-block h4 {
   margin: 0 0 6px;
   font-size: 14px;

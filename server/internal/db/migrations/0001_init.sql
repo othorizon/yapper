@@ -108,6 +108,8 @@ CREATE TABLE IF NOT EXISTS projects (
     description TEXT NOT NULL DEFAULT '',
     -- Chosen by the owner. project_shares only take effect while invite_only.
     visibility  TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('public', 'invite_only', 'private')),
+    -- Owner-only switch: generate a daily report for this project (any visibility).
+    daily_report_enabled BOOLEAN NOT NULL DEFAULT false,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at  TIMESTAMPTZ

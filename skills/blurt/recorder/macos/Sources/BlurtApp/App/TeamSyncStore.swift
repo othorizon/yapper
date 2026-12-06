@@ -713,6 +713,7 @@ final class TeamSyncStore: ObservableObject {
                 "description": p.description,
                 "permission": p.permission.rawValue,
                 "visibility": p.visibility,
+                "daily_report_enabled": p.dailyReportEnabled,
                 "owner_id": p.ownerID,
                 "owner_name": p.ownerName ?? "",
             ])
@@ -890,6 +891,16 @@ final class TeamSyncStore: ObservableObject {
     func visibility(of projectID: String) -> ProjectVisibility? {
         let raw = projectsByID[projectID]?.visibility ?? ProjectStore.shared.project(id: projectID)?.visibility
         return raw.flatMap(ProjectVisibility.init(rawValue:))
+    }
+
+    /// Turns a cloud project's daily report on or off (owner only); refreshes the project list.
+    func setProjectDailyReport(id: String, enabled: Bool) async throws {
+        _ = try await TeamAPI.setProjectDailyReport(projectID: id, enabled: enabled)
+        try await pullProjectsNow()
+    }
+
+    func dailyReportEnabled(of projectID: String) -> Bool {
+        projectsByID[projectID]?.dailyReportEnabled ?? false
     }
 
     func renameProject(id: String, to name: String) async throws {
