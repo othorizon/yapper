@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -119,10 +118,7 @@ func testWAVBytes() []byte {
 }
 
 func TestEndToEndTeamServer(t *testing.T) {
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://blurt:blurt_dev_password@127.0.0.1:54329/blurt_team?sslmode=disable"
-	}
+	dbURL := testDatabaseURL(t)
 	ctx := context.Background()
 	pool, err := db.Connect(ctx, dbURL)
 	if err != nil {
@@ -296,7 +292,9 @@ func TestEndToEndTeamServer(t *testing.T) {
 			{"role": "system", "content": []map[string]any{{"type": "text", "text": "context-echo-test"}}},
 			{"role": "user", "content": []map[string]any{{"type": "input_audio", "input_audio": map[string]string{"data": wavB64}}}},
 		},
-	}, map[string]string{"X-Blurt-Take-Id": takeID, "X-Blurt-Source-Type": "dictation", "X-Blurt-ASR-Echo-Retry": "server"})
+	}, map[string]string{"X-Blurt-Take-Id": takeID, "X-Blurt-Source-Type": "dictation", "X-Blurt-ASR-Echo-Retry": "server",
+		// Legacy team-pool headers are ignored: the take stays Unassigned.
+		"X-Blurt-Team-Eligible": "true", "X-Blurt-Team-Exclude-Reason": "app_excluded"})
 	if resp.StatusCode != 200 || resp.Header.Get("X-Blurt-ASR-Context-Retried") != "1" {
 		t.Fatalf("ASR proxy failed: %d %v", resp.StatusCode, asrOut)
 	}
@@ -330,6 +328,12 @@ func TestEndToEndTeamServer(t *testing.T) {
 	}
 	if foundAsset["raw_text"] != "嗯 我们 明天 下午 三点 开会" || foundAsset["duration_ms"] != float64(2000) {
 		t.Fatalf("expected only final words and one WAV duration, got %v", foundAsset)
+	}
+	if foundAsset["project_memory_status"] != "unassigned" || foundAsset["project_id"] != nil {
+		t.Fatalf("expected proxied take Unassigned, got %v", foundAsset)
+	}
+	if _, ok := foundAsset["team_memory_status"]; ok {
+		t.Fatalf("proxied take still carries team_memory_status: %v", foundAsset)
 	}
 	var charges, seconds int
 	if err := pool.QueryRow(ctx, "SELECT count(*), sum(asr_seconds) FROM usage_ledger WHERE take_id=$1 AND job_type='asr'", takeID).Scan(&charges, &seconds); err != nil || charges != 1 || seconds != 3 {
@@ -394,7 +398,7 @@ func TestEndToEndTeamServer(t *testing.T) {
 	}
 
 	// 5. Two-Level ACL on Projects & Items + Optimistic Lock + Shared Attachment Download
-	resp, projResp := doJSON("POST", "/api/v1/projects", adminJWT, map[string]any{"name": "Checkout", "key": "CHK"}, nil)
+	resp, projResp := doJSON("POST", "/api/v1/projects", adminJWT, map[string]any{"name": "Checkout", "key": "CHK", "visibility": "invite_only"}, nil)
 	if resp.StatusCode != 201 {
 		t.Fatalf("create project failed: %d %v", resp.StatusCode, projResp)
 	}

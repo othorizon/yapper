@@ -75,10 +75,12 @@ public enum Capability: String, CaseIterable, Sendable {
     public static let whileRecording: Set<HotkeyCenter.Action> = [.pause, .pen, .finish]
 
     /// The shortcuts that are off with their capabilities (HotkeyCenter.disabled). While a recording runs ⌥A marks a
-    /// moment in it, so Snap stays for its length even with Cards off.
+    /// moment in it, so Snap stays for its length even with Cards off. The current project is where dictations go too
+    /// (docs/design/hindsight-memory.md §4.3), so switching it stays while Dictation is on.
     public static func disabledHotkeys(off: Set<Capability>, recording: Bool) -> Set<HotkeyCenter.Action> {
         var out = Set(off.flatMap(\.hotkeys))
         if recording, !off.contains(.recording) { out.remove(.snap) }
+        if !off.contains(.dictation) { out.remove(.project) }
         return out
     }
 
@@ -90,7 +92,11 @@ public enum Capability: String, CaseIterable, Sendable {
         !disabledHotkeys(off: off, recording: recording).contains(a)
     }
 
-    /// Projects exist for items: with Recording off nothing is filed anywhere, so no project chip, switcher or
-    /// "Unassigned" shows on any surface.
+    /// Projects exist for items: with Recording off nothing is filed as items, so Organize, item filing and the Inbox
+    /// don't show.
     public static var projectsShown: Bool { Capability.recording.isOn }
+
+    /// The current project (the island chip, the switcher, the menu bar's Project submenu) is where dictations go too
+    /// (docs/design/hindsight-memory.md §4.3): shown while either Recording & Items or Dictation is on.
+    public static var currentProjectShown: Bool { Capability.recording.isOn || Capability.dictation.isOn }
 }

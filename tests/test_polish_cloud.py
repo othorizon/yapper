@@ -85,6 +85,16 @@ def test_openai_and_anthropic_requests(api):
     assert seen["body"]["system"] == "s" and [m["role"] for m in seen["body"]["messages"]] == ["user"]
 
 
+def test_a_team_polish_names_the_takes_project_and_app(api):
+    # the take's project (the current project when it started) reaches the Team Server as a header; none = Unassigned
+    c = dict(cloud(api), take_id="d-1", app_name="Cursor", project_id="01PROJ")
+    C.complete(C.settings(c), [{"role": "user", "content": "u"}], 5, 50)
+    h = api.seen[-1]["headers"]
+    assert (h["x-blurt-take-id"], h["x-blurt-app-name"], h["x-blurt-project-id"]) == ("d-1", "Cursor", "01PROJ")
+    C.complete(C.settings(dict(cloud(api), take_id="d-2")), [{"role": "user", "content": "u"}], 5, 50)
+    assert "x-blurt-project-id" not in api.seen[-1]["headers"]
+
+
 def test_subscription_addresses_build_the_right_url():
     # a coding plan used as a Custom Model: OpenCode Go (OpenAI-compatible) and MiniMax's Anthropic-compatible address
     def url(base, protocol):

@@ -1,24 +1,15 @@
 import { Fragment, useEffect, useState } from 'react';
-import { api, type TeamMember, type UsageLedgerRow, type VoiceAssetRow } from './api';
+import { api, type ProjectRow, type TeamMember, type UsageLedgerRow, type VoiceAssetRow } from './api';
 
 const PAGE_SIZES = [20, 50, 100];
 
-const TEAM_STATUS_LABELS: Record<string, string> = {
-  pending: '待纳入团队动态',
-  processing: '汇总中',
-  included: '已纳入团队动态',
-  excluded: '未纳入团队动态',
-  filtered_non_work: '非工作内容',
-  failed: '汇总失败',
-};
-
-const EXCLUDE_REASON_LABELS: Record<string, string> = {
-  user_disabled: '成员已关闭「将听写纳入团队动态」',
-  setting_off: '成员已关闭「将听写纳入团队动态」',
-  excluded_app: '来自排除的 App',
-  app_excluded: '来自排除的 App',
-  manual_exclude: '成员手动排除',
-  pre_feature: '「团队动态」上线前的记录',
+const PROJECT_STATUS_LABELS: Record<string, string> = {
+  unassigned: '未归类',
+  pending: '待处理',
+  processing: '处理中',
+  included: '已计入项目日报',
+  filtered_non_work: '未计入项目日报',
+  failed: '处理失败',
 };
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -33,7 +24,7 @@ const JOB_LABELS: Record<string, string> = {
   translate: '翻译',
   vision: '图片识别',
   organize: '整理',
-  memory: '团队动态汇总',
+  memory: '项目记忆',
   vocab: '词库提取',
   report: '日报汇总',
 };
@@ -95,7 +86,13 @@ function PaginationBar({
   );
 }
 
-export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
+export function AdminAssetsSection({
+  members,
+  projects = [],
+}: {
+  members: TeamMember[];
+  projects?: ProjectRow[];
+}) {
   // Independent state for Voice Assets table
   const [assets, setAssets] = useState<VoiceAssetRow[]>([]);
   const [assetsTotal, setAssetsTotal] = useState(0);
@@ -104,11 +101,13 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
   const [assetsLoading, setAssetsLoading] = useState(false);
   const [assetsErr, setAssetsErr] = useState('');
   const [assetUserId, setAssetUserId] = useState('');
+  const [assetProjectId, setAssetProjectId] = useState('');
   const [assetSource, setAssetSource] = useState('');
-  const [assetTeamStatus, setAssetTeamStatus] = useState('');
+  const [assetProjectStatus, setAssetProjectStatus] = useState('');
   const [assetQueryInput, setAssetQueryInput] = useState('');
   const [assetQuery, setAssetQuery] = useState('');
   const [expandedAssetId, setExpandedAssetId] = useState<string | null>(null);
+  const [downloadingTakeId, setDownloadingTakeId] = useState('');
 
   // Independent state for Usage Ledger table
   const [ledger, setLedger] = useState<UsageLedgerRow[]>([]);
@@ -149,8 +148,9 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
         page: assetsPage,
         page_size: assetsPageSize,
         user_id: assetUserId || undefined,
+        project_id: assetProjectId || undefined,
         source_type: assetSource || undefined,
-        team_memory_status: assetTeamStatus || undefined,
+        project_memory_status: assetProjectStatus || undefined,
         q: assetQuery || undefined,
       })
       .then((res) => {
@@ -168,7 +168,20 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
     return () => {
       cancelled = true;
     };
-  }, [assetsPage, assetsPageSize, assetUserId, assetSource, assetTeamStatus, assetQuery]);
+  }, [assetsPage, assetsPageSize, assetUserId, assetProjectId, assetSource, assetProjectStatus, assetQuery]);
+
+  async function handleDownloadAudio(takeId: string) {
+    setDownloadingTakeId(takeId);
+    setAssetsErr('');
+    try {
+      const res = await api.adminVoiceAssetAudioURL(takeId);
+      window.open(res.download_url, '_blank', 'noopener,noreferrer');
+    } catch (e) {
+      setAssetsErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDownloadingTakeId('');
+    }
+  }
 
   // Fetch Usage Ledger independently
   useEffect(() => {
@@ -223,6 +236,22 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
               ))}
             </select>
             <select
+              aria-label="按项目筛选"
+              value={assetProjectId}
+              onChange={(e) => {
+                setAssetProjectId(e.target.value);
+                setAssetsPage(1);
+              }}
+            >
+              <option value="">全部项目</option>
+              <option value="unassigned">未归类</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.key})
+                </option>
+              ))}
+            </select>
+            <select
               value={assetSource}
               onChange={(e) => {
                 setAssetSource(e.target.value);
@@ -235,17 +264,17 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
               <option value="recording">录屏</option>
             </select>
             <select
-              value={assetTeamStatus}
+              value={assetProjectStatus}
               onChange={(e) => {
-                setAssetTeamStatus(e.target.value);
+                setAssetProjectStatus(e.target.value);
                 setAssetsPage(1);
               }}
             >
               <option value="">全部状态</option>
-              <option value="pending">待纳入团队动态</option>
-              <option value="included">已纳入团队动态</option>
-              <option value="excluded">未纳入团队动态</option>
-              <option value="filtered_non_work">非工作内容</option>
+              <option value="unassigned">未归类</option>
+              <option value="pending">待处理</option>
+              <option value="included">已计入项目日报</option>
+              <option value="filtered_non_work">未计入项目日报</option>
             </select>
             <input
               type="search"
@@ -264,7 +293,7 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
               <th>成员</th>
               <th>来源 / App</th>
               <th>文本</th>
-              <th>团队动态</th>
+              <th>项目</th>
               <th></th>
             </tr>
           </thead>
@@ -272,7 +301,7 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
             {assets.length === 0 && (
               <tr>
                 <td colSpan={6} className="muted">
-                  {assetsLoading ? '加载中…' : '暂无记录'}
+                  {assetsLoading ? '正在加载…' : '暂无记录'}
                 </td>
               </tr>
             )}
@@ -295,8 +324,9 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
                       <div className="clamp-2">{displayText}</div>
                     </td>
                     <td>
+                      <div>{v.project_name || '未归类'}</div>
                       <span className="badge">
-                        {TEAM_STATUS_LABELS[v.team_memory_status || ''] || v.team_memory_status || '—'}
+                        {PROJECT_STATUS_LABELS[v.project_memory_status || ''] || v.project_memory_status || '—'}
                       </span>
                     </td>
                     <td>
@@ -324,23 +354,36 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
                             <div className="muted small">最终文字</div>
                             <div className="detail-text">{v.corrected_text || v.polished_text || '—'}</div>
                           </div>
-                          {v.team_summary && (
+                          {v.project_summary && (
                             <div>
-                              <div className="muted small">团队动态摘要</div>
-                              <div className="detail-text">{v.team_summary}</div>
+                              <div className="muted small">计入项目日报的内容</div>
+                              <div className="detail-text">{v.project_summary}</div>
                             </div>
                           )}
-                          {(v.app_name || v.team_exclude_reason || v.audio_path) && (
-                            <div className="muted small">
-                              {[
-                                v.app_name ? `App：${v.app_name}` : '',
-                                v.team_exclude_reason
-                                  ? `未纳入原因：${EXCLUDE_REASON_LABELS[v.team_exclude_reason] || v.team_exclude_reason}`
-                                  : '',
-                                v.audio_path ? '已保存录音' : '',
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
+                          {(v.app_name || v.project_name || v.audio_path || v.audio_file_id) && (
+                            <div className="row-actions">
+                              <span className="muted small">
+                                {[
+                                  v.project_name ? `项目：${v.project_name}` : '未归类',
+                                  v.app_name ? `App：${v.app_name}` : '',
+                                  v.audio_path || v.audio_file_id ? '已保存录音' : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </span>
+                              {(v.audio_path || v.audio_file_id) && (
+                                <button
+                                  type="button"
+                                  className="btn-secondary small"
+                                  disabled={downloadingTakeId === v.take_id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleDownloadAudio(v.take_id);
+                                  }}
+                                >
+                                  {downloadingTakeId === v.take_id ? '正在下载…' : '下载录音'}
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>
@@ -423,7 +466,7 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
             {ledger.length === 0 && (
               <tr>
                 <td colSpan={6} className="muted">
-                  {ledgerLoading ? '加载中…' : '暂无记录'}
+                  {ledgerLoading ? '正在加载…' : '暂无记录'}
                 </td>
               </tr>
             )}

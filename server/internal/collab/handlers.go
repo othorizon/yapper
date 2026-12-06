@@ -22,6 +22,8 @@ func (s *Service) RegisterRoutes(r chi.Router) {
 	r.Get("/api/v1/projects/{id}/shares", s.handleListProjectShares)
 	r.Put("/api/v1/projects/{id}/shares", s.handleUpsertProjectShare)
 	r.Delete("/api/v1/projects/{id}/shares/{targetUserID}", s.handleRemoveProjectShare)
+	r.Get("/api/v1/projects/{id}/notes", s.handleListProjectNotes)
+	r.Delete("/api/v1/projects/{id}/notes/{note_id}", s.handleDeleteProjectNote)
 
 	r.Get("/api/v1/items", s.handleListItems)
 	r.Post("/api/v1/items", s.handleCreateItem)
@@ -34,6 +36,22 @@ func (s *Service) RegisterRoutes(r chi.Router) {
 	r.Delete("/api/v1/items/{id}/shares/{targetUserID}", s.handleRemoveItemShare)
 
 	r.Post("/api/v1/handoff", s.handleCreateHandoff)
+}
+
+// RegisterAdminRoutes mounts admin-console project and note read endpoints
+// (caller must wrap with auth.RequireAdmin).
+func (s *Service) RegisterAdminRoutes(r chi.Router) {
+	r.Get("/api/v1/admin/projects", s.handleAdminListProjects)
+	r.Get("/api/v1/admin/projects/{id}/notes", s.handleAdminListProjectNotes)
+}
+
+func (s *Service) handleAdminListProjects(w http.ResponseWriter, r *http.Request) {
+	list, err := s.ListAllProjects(r.Context())
+	if err != nil {
+		writeCollabErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "projects": list})
 }
 
 func (s *Service) handleListProjects(w http.ResponseWriter, r *http.Request) {
@@ -314,7 +332,15 @@ func (s *Service) handleCreateHandoff(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeCollabErr(w http.ResponseWriter, err error) {
+	var confirm *ConfirmRequiredError
 	switch {
+	case errors.As(err, &confirm):
+		httpx.WriteJSON(w, http.StatusConflict, map[string]any{
+			"ok":       false,
+			"code":     "confirm_required",
+			"error":    err.Error(),
+			"affected": confirm.Affected,
+		})
 	case errors.Is(err, ErrNotFound):
 		httpx.WriteError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, ErrForbidden):

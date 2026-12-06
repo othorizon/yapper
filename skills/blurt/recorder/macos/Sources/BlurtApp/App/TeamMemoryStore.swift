@@ -1,9 +1,7 @@
-// TeamMemoryStore: local cache and cloud sync for Hindsight memory privacy preferences,
-// multi-device dictation history (with tombstone propagation & idempotent cloud delete),
+// TeamMemoryStore: multi-device dictation history (with tombstone propagation & idempotent cloud delete),
 // and two-tier conflict-free vocabulary sync.
 import Foundation
 import BlurtCore
-import os
 
 @MainActor
 public final class TeamMemoryStore: ObservableObject {
@@ -16,20 +14,12 @@ public final class TeamMemoryStore: ObservableObject {
         case timeout(String)
     }
 
-    @Published public var prefs: TeamMemoryPrefs
     @Published public var cloudAssets: [TeamVoiceAsset]
     @Published public var isSyncingHistory = false
-    @Published public var isSyncingPrefs = false
     @Published public var isSyncingVocab = false
-
-    nonisolated private static let cachedPrefs = OSAllocatedUnfairLock(initialState: loadPrefsFromDisk())
 
     nonisolated private static var dictationDir: URL {
         BlurtPaths.home.appendingPathComponent("dictation", isDirectory: true)
-    }
-
-    nonisolated private static var prefsURL: URL {
-        dictationDir.appendingPathComponent("memory_prefs.json")
     }
 
     private static var cloudHistoryURL: URL {
@@ -37,33 +27,7 @@ public final class TeamMemoryStore: ObservableObject {
     }
 
     private init() {
-        self.prefs = Self.currentPrefsSnapshot()
         self.cloudAssets = Self.loadCloudAssetsFromDisk()
-    }
-
-    // MARK: - Non-isolated synchronous privacy evaluation (safe on dictation background queues)
-
-    nonisolated public static func currentPrefsSnapshot() -> TeamMemoryPrefs {
-        cachedPrefs.withLock { $0 }
-    }
-
-    nonisolated public static func evaluateDictation(bundle: String?, appName: String?) -> (eligible: Bool, reason: String?) {
-        currentPrefsSnapshot().evaluateDictation(bundle: bundle, appName: appName)
-    }
-
-    nonisolated private static func loadPrefsFromDisk() -> TeamMemoryPrefs {
-        guard let data = try? Data(contentsOf: prefsURL),
-              let decoded = try? JSONDecoder().decode(TeamMemoryPrefs.self, from: data) else {
-            return TeamMemoryPrefs()
-        }
-        return decoded
-    }
-
-    private static func savePrefsToDisk(_ prefs: TeamMemoryPrefs) {
-        cachedPrefs.withLock { $0 = prefs }
-        guard let data = try? JSONEncoder().encode(prefs) else { return }
-        try? FileManager.default.createDirectory(at: dictationDir, withIntermediateDirectories: true)
-        try? data.write(to: prefsURL, options: .atomic)
     }
 
     private static func loadCloudAssetsFromDisk() -> [TeamVoiceAsset] {
@@ -82,60 +46,6 @@ public final class TeamMemoryStore: ObservableObject {
 
     public var isSignedIn: Bool {
         TeamAuthStore.currentCredentials() != nil
-    }
-
-    // MARK: - Privacy preferences
-
-    public func refreshPrefs() async {
-        guard isSignedIn else { return }
-        isSyncingPrefs = true
-        defer { isSyncingPrefs = false }
-        do {
-            let remote = try await TeamAPI.getMemoryPrefs()
-            prefs = remote
-            Self.savePrefsToDisk(remote)
-        } catch {
-            // Keep cached preferences on offline/transient failures.
-        }
-    }
-
-    @discardableResult
-    public func updatePrefs(shareDictationToTeam: Bool, excludedApps: [TeamExcludedApp]) async -> Bool {
-        let next = TeamMemoryPrefs(shareDictationToTeam: shareDictationToTeam, excludedApps: excludedApps, updatedAt: prefs.updatedAt)
-        prefs = next
-        Self.savePrefsToDisk(next)
-        guard isSignedIn else { return true }
-        isSyncingPrefs = true
-        defer { isSyncingPrefs = false }
-        do {
-            let saved = try await TeamAPI.updateMemoryPrefs(shareDictationToTeam: shareDictationToTeam, excludedApps: excludedApps)
-            prefs = saved
-            Self.savePrefsToDisk(saved)
-            return true
-        } catch {
-            return false
-        }
-    }
-
-    @discardableResult
-    public func excludeApp(id: String, name: String) async -> Bool {
-        let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let key = trimmedID.isEmpty ? trimmedName : trimmedID
-        guard !key.isEmpty else { return false }
-        let display = trimmedName.isEmpty ? key : trimmedName
-        if prefs.excludedApps.contains(where: { $0.id.caseInsensitiveCompare(key) == .orderedSame }) {
-            return true
-        }
-        var apps = prefs.excludedApps
-        apps.append(TeamExcludedApp(id: key, name: display))
-        return await updatePrefs(shareDictationToTeam: prefs.shareDictationToTeam, excludedApps: apps)
-    }
-
-    @discardableResult
-    public func removeExcludedApp(id: String) async -> Bool {
-        let apps = prefs.excludedApps.filter { $0.id.caseInsensitiveCompare(id) != .orderedSame }
-        return await updatePrefs(shareDictationToTeam: prefs.shareDictationToTeam, excludedApps: apps)
     }
 
     // MARK: - Cloud dictation history sync & delete
@@ -168,6 +78,21 @@ public final class TeamMemoryStore: ObservableObject {
         } catch {
             // Keep cached cloud assets if offline.
         }
+    }
+
+    /// Moves one of my dictations into a project, or to Unassigned (nil), and keeps the cached cloud row in step so the
+    /// history shows where it went at once. Throws what the server said (403: no write access to that project).
+    public func moveDictation(takeID: String, projectID: String?) async throws {
+        let asset = try await TeamAPI.moveVoiceAsset(takeID: takeID, projectID: projectID)
+        if let asset {
+            if let i = cloudAssets.firstIndex(where: { $0.takeID == takeID }) {
+                cloudAssets[i] = asset
+            } else {
+                cloudAssets.append(asset)
+            }
+            Self.saveCloudAssetsToDisk(cloudAssets)
+        }
+        DictationHistoryWindow.shared.reloadIfOpen()
     }
 
     /// Commits a delayed delete after the 5-second Undo window naturally expires.
@@ -203,24 +128,6 @@ public final class TeamMemoryStore: ObservableObject {
             }
         } catch {
             return .timeout(error.localizedDescription)
-        }
-    }
-
-    @discardableResult
-    public func setTeamVisibility(takeID: String, eligible: Bool) async -> Bool {
-        guard isSignedIn else { return false }
-        do {
-            let updated = try await TeamAPI.setVoiceAssetTeamVisibility(takeID: takeID, teamEligible: eligible)
-            if let idx = cloudAssets.firstIndex(where: { $0.takeID == takeID }) {
-                cloudAssets[idx] = updated
-            } else {
-                cloudAssets.insert(updated, at: 0)
-            }
-            Self.saveCloudAssetsToDisk(cloudAssets)
-            DictationHistoryWindow.shared.reloadIfOpen()
-            return true
-        } catch {
-            return false
         }
     }
 

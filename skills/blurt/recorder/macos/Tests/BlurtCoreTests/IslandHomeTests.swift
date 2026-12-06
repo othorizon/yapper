@@ -18,9 +18,9 @@ final class IslandHomeTests: XCTestCase {
         XCTAssertEqual(busy.hints, [], "the keys are said only when nothing is going on")
     }
 
-    func testRecordingOffLeavesNoProjectNoOrganizeNoInbox() {
+    func testRecordingOffLeavesNoOrganizeNoInboxAndKeepsProjectWhileDictationIsOn() {
         let r = IslandHome.rows(off: [.recording], jobs: 2, cards: 3, review: 8)
-        XCTAssertFalse(r.projectChip)
+        XCTAssertTrue(r.projectChip, "dictations still go to the current project")
         XCTAssertEqual(r.buttons, [.snap, .voice])
         XCTAssertEqual(r.jobs, 0)
         XCTAssertEqual(r.cards, 3, "the cards still hang")
@@ -29,7 +29,11 @@ final class IslandHomeTests: XCTestCase {
         // items waiting and jobs listed from before don't keep the keys' line away
         let idle = IslandHome.rows(off: [.recording], jobs: 1, cards: 0, review: 8)
         XCTAssertTrue(idle.isIdle)
-        XCTAssertEqual(idle.hints, [.snap, .voice])
+        XCTAssertEqual(idle.hints, [.snap, .voice, .project])
+        // with Dictation off too, there is no project chip or switcher hint
+        let bothOff = IslandHome.rows(off: [.recording, .dictation], jobs: 1, cards: 0, review: 8)
+        XCTAssertFalse(bothOff.projectChip)
+        XCTAssertEqual(bothOff.hints, [.snap, .voice])
     }
 
     func testCardsOffLeavesNoSnapNoVoiceNoCards() {
@@ -49,8 +53,8 @@ final class IslandHomeTests: XCTestCase {
         XCTAssertEqual(IslandHome.rows(off: [.dictation, .screenText, .phone], jobs: 1, cards: 2, review: 3), all)
     }
 
-    func testWithNeitherRecordingNorCardsTheIslandDoesNotOpen() {
-        for off: Set<Capability> in [[.recording, .cards], [.recording, .cards, .screenText, .phone], Set(Capability.allCases)] {
+    func testWithNeitherRecordingNorCardsNorDictationTheIslandDoesNotOpen() {
+        for off: Set<Capability> in [[.recording, .cards, .dictation], [.recording, .cards, .dictation, .screenText, .phone], Set(Capability.allCases)] {
             XCTAssertFalse(IslandHome.opens(off: off), "\(off)")
             let r = IslandHome.rows(off: off, jobs: 3, cards: 4, review: 5)
             XCTAssertFalse(r.projectChip)
@@ -60,6 +64,7 @@ final class IslandHomeTests: XCTestCase {
         }
         XCTAssertTrue(IslandHome.opens(off: []))
         XCTAssertTrue(IslandHome.opens(off: [.recording]))
+        XCTAssertTrue(IslandHome.opens(off: [.recording, .cards]))
         XCTAssertTrue(IslandHome.opens(off: [.cards]))
         XCTAssertTrue(IslandHome.opens(off: [.dictation, .screenText, .phone]))
     }

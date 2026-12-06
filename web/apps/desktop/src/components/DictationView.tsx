@@ -14,7 +14,7 @@
 // Accessibility banner. The recording has no player here, as on the Mac: Show Recording is in ⋯.
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@blurt/icons';
-import { api, fileSrc, inTauri, listen, type DictationEntry, type DictationHistory, type MemoryPrefs } from '../api';
+import { api, fileSrc, inTauri, listen, type DictationEntry, type DictationHistory } from '../api';
 import * as D from '../dictation';
 import { i18n, plural, t } from '../i18n';
 import { isImeKey } from '../ime';
@@ -136,9 +136,11 @@ export function openWordsTab() {
   window.dispatchEvent(new Event('blurt:words'));
 }
 
-export function DictationView({ project, onShowItem, onSettings, onToast, teamManaged = false }: {
+export function DictationView({ project, projects = [], onShowItem, onSettings, onToast, teamManaged = false }: {
   /** the current project (items go there), "auto" or null: Unassigned */
   project: string | null;
+  /** the Team Cloud projects I can add to: where Move to Project… can put a dictation */
+  projects?: { id: string; name: string }[];
   onShowItem: (uid: string) => void;
   onSettings: () => void;
   onToast: (msg: string) => void;
@@ -185,9 +187,10 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
   const [undo, setUndo] = useState<Undo | null>(null);
   const [pendingDeleteIds, setPendingDeleteIds] = useState<Set<string>>(new Set());
   const [deleteError, setDeleteError] = useState<{ ids: string[]; kind: string } | null>(null);
-  const [memPrefs, setMemPrefs] = useState<MemoryPrefs | null>(null);
   const [audioUrl, setAudioUrl] = useState<{ id: string; url: string } | null>(null);
   const [menu, setMenu] = useState<MenuAt | null>(null);
+  // Move to Project…: a second small menu where the first one was, listing Unassigned and the projects I can add to
+  const [moveAt, setMoveAt] = useState<{ x: number; y: number; id: string } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   // a shorter period (or Don't keep) that would delete saved dictations asks first (the Mac's chooseRetention)
   const [askKeep, setAskKeep] = useState<{ days: number; n: number } | null>(null);
@@ -200,7 +203,6 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
   const syncCloud = useCallback(() => {
     if (!teamManaged) return;
     api.dictationHistorySync().then(() => reload(), () => {});
-    api.memoryPrefsGet().then((r) => setMemPrefs(r.prefs), () => {});
   }, [teamManaged, reload]);
   useEffect(() => {
     reload();
@@ -344,35 +346,6 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
       setUndo(null);
       void commitCloudDelete(ids);
     }, 5000);
-  };
-
-  const setTeamVisibility = async (e: DictationEntry, teamEligible: boolean) => {
-    try {
-      await api.dictationSetTeamVisibility(e.id, teamEligible);
-      await reload();
-      onToast(teamEligible ? t('dictation_page.team.restored') : t('dictation_page.team.made_private'));
-    } catch (err) {
-      onToast(String(err));
-    }
-  };
-
-  const excludeEntryApp = async (e: DictationEntry) => {
-    const id = (e.bundle || e.app || '').trim();
-    const name = (appLabel(e) || id).trim();
-    if (!id) return;
-    const cur = memPrefs?.excluded_apps ?? [];
-    if (cur.some((a) => a.id.toLowerCase() === id.toLowerCase())) return;
-    const plat = navigator.userAgent.toLowerCase().includes('win') ? 'windows' : 'linux';
-    try {
-      const r = await api.memoryPrefsUpdate({
-        share_dictation_to_team: memPrefs?.share_dictation_to_team ?? true,
-        excluded_apps: [...cur, { platform: plat, id, name }],
-      });
-      setMemPrefs(r.prefs);
-      onToast(t('dictation_page.team.app_excluded', { app: name }));
-    } catch (err) {
-      onToast(String(err));
-    }
   };
 
   const playAudio = async (e: DictationEntry) => {
@@ -602,19 +575,38 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
           ) : (
             <MenuItem label={t('dictation_page.make_item')} keys="Ctrl+Enter" disabled={failed || working.has(e.id)} onClick={() => makeItem(e)} />
           ))}
+        {teamManaged && !failed && menu && (
+          <MenuItem label={t('dictation_page.move')} onClick={() => { const at = { x: menu.x, y: menu.y, id: e.id }; setTimeout(() => setMoveAt(at)); }} />
+        )}
         {e.audio_path && <MenuItem label={t('dictation_page.reveal_audio')} onClick={() => api.reveal(e.audio_path!)} />}
-        {teamManaged && e.team_memory_status === 'pending' && (
-          <MenuItem label={t('dictation_page.team.make_private')} onClick={() => void setTeamVisibility(e, false)} />
-        )}
-        {teamManaged && e.team_memory_status === 'included' && (
-          <MenuItem label={t('dictation_page.team.remove')} onClick={() => void setTeamVisibility(e, false)} />
-        )}
-        {teamManaged && (e.bundle || e.app) && !memPrefs?.excluded_apps?.some((a) => a.id.toLowerCase() === (e.bundle || e.app || '').toLowerCase()) && (
-          <MenuItem label={t('dictation_page.team.exclude_app', { app: appLabel(e) || e.app || '' })} onClick={() => void excludeEntryApp(e)} />
-        )}
         <MenuItem label={t('dictation_page.settings')} onClick={onSettings} />
         <div className="dict-sep" />
         <MenuItem label={t('dictation_page.delete')} keys="Del" danger onClick={() => remove([e])} />
+      </>
+    );
+  };
+
+  const moveTo = async (id: string, projectId: string | null) => {
+    try {
+      await api.dictationMove(id, projectId);
+      reload();
+    } catch (err) {
+      console.warn('move dictation failed', err);
+      onToast(t('dictation_page.move.failed'));
+    }
+  };
+
+  const moveMenu = () => {
+    const e = moveAt && entries.find((x) => x.id === moveAt.id);
+    if (!e) return null;
+    const here = e.project_id || null;
+    return (
+      <>
+        <MenuItem label={t('team.projects.inbox')} checked={!here} onClick={() => here && moveTo(e.id, null)} />
+        {projects.length > 0 && <div className="dict-sep" />}
+        {projects.map((p) => (
+          <MenuItem key={p.id} label={p.name} checked={here === p.id} onClick={() => here !== p.id && moveTo(e.id, p.id)} />
+        ))}
       </>
     );
   };
@@ -1008,33 +1000,6 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
           <audio controls autoPlay src={audioUrl.url} style={{ width: '100%', marginTop: 8, height: 34 }} />
         )}
 
-        {!isEditing && teamManaged && e.team_memory_status && (
-          <div className="dict-team-box" style={{ marginTop: 10 }}>
-            <div className="dict-team-row">
-              <span className="dim small">
-                {e.team_memory_status === 'included'
-                  ? t('dictation_page.team.status.included')
-                  : e.team_memory_status === 'pending' || e.team_memory_status === 'processing'
-                    ? t('dictation_page.team.status.pending')
-                    : t('dictation_page.team.status.private')}
-              </span>
-              {e.team_memory_status === 'pending' && (
-                <button className="link small" onClick={() => void setTeamVisibility(e, false)}>
-                  {t('dictation_page.team.make_private')}
-                </button>
-              )}
-              {e.team_memory_status === 'included' && (
-                <button className="link small" onClick={() => void setTeamVisibility(e, false)}>
-                  {t('dictation_page.team.remove')}
-                </button>
-              )}
-            </div>
-            {e.team_memory_status === 'included' && e.team_summary && (
-              <p className="dim small" style={{ margin: '4px 0 0' }}>{e.team_summary}</p>
-            )}
-          </div>
-        )}
-
         {!isEditing && (
           <dl className="dict-info" aria-label={t('dictation_page.details')}>
             {e.asr_model && (
@@ -1052,6 +1017,17 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
             {language && <><dt>{t('dictation_page.info.language')}</dt><dd>{language}</dd></>}
             {!!e.terms_applied?.length && <><dt>{t('dictation_page.info.terms')}</dt><dd>{i18n().formatList(e.terms_applied)}</dd></>}
             {e.context_used === true && <><dt>{t('dictation_page.info.context')}</dt><dd>{t('dictation_page.info.context.value')}</dd></>}
+            {teamManaged && (
+              <>
+                <dt>{t('dictation_page.info.project')}</dt>
+                <dd>
+                  {(e.project_id && e.project_name) || t('team.projects.inbox')}
+                  {e.project_id && e.project_memory_status === 'filtered_non_work' && (
+                    <span className="dim"> · {t('dictation_page.info.not_in_report')}</span>
+                  )}
+                </dd>
+              </>
+            )}
           </dl>
         )}
       </div>
@@ -1070,6 +1046,7 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
       {menu && menuEntries.length > 0 && (
         <Menu at={menu} onClose={() => setMenu(null)}>{entryMenu(menuEntries, !menu.detail)}</Menu>
       )}
+      {moveAt && <Menu at={moveAt} onClose={() => setMoveAt(null)}>{moveMenu()}</Menu>}
       {confirmClear && (
         <div className="overlay" onClick={() => setConfirmClear(false)}>
           <div className="sheet dict-confirm" role="alertdialog" aria-modal="true" onClick={(e) => e.stopPropagation()}

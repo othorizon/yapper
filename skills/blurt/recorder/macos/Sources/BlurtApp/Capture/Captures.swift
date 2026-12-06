@@ -101,6 +101,7 @@ final class Snapper {
             return pick(take: r)
         }
         guard !app.busy else { return }
+        ProjectRouting.shared.syncFront()
         pick()
     }
 
@@ -190,7 +191,7 @@ final class Snapper {
     /// Where a capture goes now: the current project, or the inbox (as a card) when the user picked none — or when
     /// the current project's folder can't be found (moved, renamed): nothing is written there (MissingFolder).
     /// With Recording & Items off there are no projects: always the inbox store, as a card.
-    var target: Project { Capability.projectsShown ? ProjectStore.shared.captureTarget : ProjectStore.shared.inbox }
+    var target: Project { Capability.projectsShown ? ProjectRouting.shared.captureTarget : ProjectStore.shared.inbox }
 
     /// The store's open shots batch: the newest `-shots` session still collecting and under 12 h old, else a new one.
     /// Kept by the store's path, not the project's id: a project relocated with Locate… keeps its id but has a new
@@ -426,9 +427,10 @@ final class Snapper {
     private func transcribeWhole(_ s: Shot, _ wav: URL, key: ObjectIdentifier, take: Int) {
         let fail = Snapper.testFailWords()
         let takeID = Self.voiceTakeID(for: s)
+        let projectID = ProjectRouting.shared.dictationProjectID
         DispatchQueue.global(qos: .userInitiated).async {
             if let d = Snapper.testWordsDelay { Thread.sleep(forTimeInterval: d) }
-            let r = fail ? nil : Snapper.testWords.map { ["ok": true, "text": $0] } ?? VoiceInput.transcribePiece(wav, prior: "", takeID: takeID, sourceType: "voice_memo")
+            let r = fail ? nil : Snapper.testWords.map { ["ok": true, "text": $0] } ?? VoiceInput.transcribePiece(wav, prior: "", takeID: takeID, sourceType: "voice_memo", projectID: projectID)
             let text = (r?["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let why = r == nil && !fail ? VoiceInput.lastPieceFailure : nil
             DispatchQueue.main.async { self.wordsArrived(s, text, key: key, take: take, via: "whole", why: why) }
@@ -483,7 +485,8 @@ final class Snapper {
         let vocab = DictationVocabulary.shared.payload()
         let t0 = CACurrentMediaTime()
         // nothing here could structure it: no cloud model, no local polish model downloaded
-        let cloud = DictationCloud.payload(takeID: Self.voiceTakeID(for: s), sourceType: "voice_memo", stage: "final")
+        let cloud = DictationCloud.payload(takeID: Self.voiceTakeID(for: s), sourceType: "voice_memo", stage: "final",
+                                           projectID: ProjectRouting.shared.dictationProjectID)
         let signedOut = TeamAuthStore.requiresTeam && cloud?["provider"] as? String != "team"
         let noModel = signedOut || (cloud == nil && Dictation.shared.polishModel == nil)
         s.transcription = .pending

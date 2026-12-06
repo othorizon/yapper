@@ -434,3 +434,4 @@
 "capture.rec.split_badge" = "拆分";
 "capture.text.translate_team_auth" = "团队登录已过期 · 已复制原文";
 "capture.text.translate_team_quota" = "你的模型额度已用完 · 已复制原文";
+"capture.project.unavailable" = "项目不可用，已改用「未归类」。";

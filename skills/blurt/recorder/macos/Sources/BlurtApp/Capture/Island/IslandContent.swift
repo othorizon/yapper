@@ -646,7 +646,7 @@ final class IslandContent: NSView {
     static let chipX: CGFloat = IslandLayout.textColumn - 13
 
     private func chip(_ w: CGFloat) -> IslandButton {
-        let p = ProjectStore.shared.current
+        let p = ProjectStore.shared.current.flatMap { $0.canEdit ? $0 : nil }
         // one name for nothing chosen: "Unassigned" / 未归类 (the one term everywhere), dimmed
         let name = p?.name ?? Loc.t("capture.island.no_project", table: "Capture")
         // the current project's folder is gone: captures hang as cards meanwhile (Snapper.target) — the chip says so,
@@ -964,7 +964,7 @@ final class IslandContent: NSView {
         if (NSApp.delegate as? App)?.resident == true {      // a recording started from the chat has its session already
             // where the take goes: the project, changeable (the switcher) — a rare change mid-take, so not on the row
             menu.addItem(.separator())
-            let p = ProjectStore.shared.current
+            let p = ProjectStore.shared.current.flatMap { $0.canEdit ? $0 : nil }
             let goes = Loc.t("capture.rec.menu_goes_to", table: "Capture", p?.name ?? Loc.t("project.inbox"))
             let item = ClosureMenuItem(goes) { [weak self] in self?.island?.showSwitcher() }
             // no image: the title names the place, and the only image in the menu pushed its title 22 pt right of
@@ -1171,9 +1171,10 @@ final class IslandContent: NSView {
                           subtitle: Loc.t(n > 1 ? "capture.drawer.hang_many" : "capture.drawer.hang_one", table: "Capture", e.summary),
                           height: 44), .hang)
         }
-        guard takes.projects else { return y + 8 }
-        // what is checked: the current project (nil = none), or where the thing being re-filed went
-        let checkedID: String? = pick.map { $0.current } ?? (store.currentID ?? "inbox")
+        guard d == .switcher ? Capability.currentProjectShown : takes.projects else { return y + 8 }
+        // what is checked: the current writable project (nil = none), or where the thing being re-filed went
+        let curWritableID = store.current.flatMap { $0.canEdit ? $0.id : nil }
+        let checkedID: String? = pick.map { $0.current } ?? (curWritableID ?? "inbox")
         // the rows every project picker shows (ProjectPick.choices): recent writable projects, then Unassigned last
         let writableProjects = store.projects.filter(\.canEdit)
         let choices = ProjectPick.choices(writableProjects, query: query, unassigned: Loc.t("project.inbox"))
@@ -1319,7 +1320,9 @@ final class IslandContent: NSView {
     static func newProject() {
         MainWindowController.shared.showNewProject { p in
             Task {
-                try? await ProjectStore.shared.use(p.id)
+                if (try? await ProjectStore.shared.use(p.id)) != nil {
+                    await MainActor.run { ProjectRouting.shared.picked(p.id) }
+                }
                 await MainActor.run { Island.shared.projectChanged() }
             }
         }

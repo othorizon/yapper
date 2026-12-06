@@ -8,15 +8,26 @@ import {
   type ItemRow,
   type MCPTokenInfo,
   type ProjectRow,
+  type ProjectVisibility,
   type ProviderSettings,
   type ShareEntry,
   type TeamMember,
   type UserRow,
 } from './api';
 import { AdminAssetsSection } from './AdminAssetsSection';
+import { AdminProjectsSection } from './AdminProjectsSection';
 import { AdminVocabSection } from './AdminVocabSection';
 import { ClientDownloadsSection, LoginDownloadCard, useLatestClientRelease } from './ClientDownloads';
 import { DailyReportsSection } from './DailyReportsSection';
+import { ProjectNotesCard } from './ProjectNotesCard';
+import { liveSelection } from './projectSelection';
+import {
+  ProjectDailyReportSwitch,
+  ProjectOverviewSwitch,
+  ProjectVisibilityPicker,
+  VISIBILITY_OPTIONS,
+  visibilityLabel,
+} from './ProjectVisibility';
 
 type Tab =
   | 'overview'
@@ -24,6 +35,7 @@ type Tab =
   | 'reports'
   | 'mcp'
   | 'downloads'
+  | 'admin-projects'
   | 'admin-users'
   | 'admin-provider'
   | 'admin-assets'
@@ -48,6 +60,7 @@ export default function App() {
   const [itemScope, setItemScope] = useState<'all' | 'mine' | 'shared'>('all');
   const [selectedProject, setSelectedProject] = useState<string>('');
   const [newProjName, setNewProjName] = useState('');
+  const [newProjVisibility, setNewProjVisibility] = useState<ProjectVisibility>('private');
   const [newItemTitle, setNewItemTitle] = useState('');
   const [newItemBody, setNewItemBody] = useState('');
   const [shareTarget, setShareTarget] = useState<{ kind: 'project' | 'item'; id: string; title: string } | null>(null);
@@ -63,6 +76,7 @@ export default function App() {
 
   // Admin data
   const [adminUsers, setAdminUsers] = useState<UserRow[]>([]);
+  const [adminProjects, setAdminProjects] = useState<ProjectRow[]>([]);
   const [providerCfg, setProviderCfg] = useState<ProviderSettings | null>(null);
   const [providerKeyInput, setProviderKeyInput] = useState('');
   const [notice, setNotice] = useState('');
@@ -101,12 +115,17 @@ export default function App() {
       });
     } else if (tab === 'mcp') {
       void refreshMCP();
+    } else if (tab === 'admin-projects' && boot.user.role === 'admin') {
+      void api.teamMembers().then((r) => setMembers(r.members));
     } else if (tab === 'admin-users' && boot.user.role === 'admin') {
       void api.adminListUsers().then((r) => setAdminUsers(r.users));
     } else if (tab === 'admin-provider' && boot.user.role === 'admin') {
       void api.adminGetProvider().then((r) => setProviderCfg(r.provider));
     } else if (tab === 'admin-assets' && boot.user.role === 'admin') {
-      void api.teamMembers().then((r) => setMembers(r.members));
+      void Promise.all([api.teamMembers(), api.adminListProjects()]).then(([mr, pr]) => {
+        setMembers(mr.members);
+        setAdminProjects(pr.projects);
+      });
     }
   }, [boot, tab, itemScope, selectedProject]);
 
@@ -119,6 +138,9 @@ export default function App() {
     setProjects(pr.projects);
     setItems(ir.items);
     setMembers(mr.members);
+    // The selected project was deleted (or is no longer visible): show Unassigned.
+    const next = liveSelection(selectedProject, pr.projects, 'inbox');
+    if (next !== selectedProject) setSelectedProject(next);
   }
 
   async function refreshMCP() {
@@ -156,8 +178,14 @@ export default function App() {
     await refreshItems();
   }
 
+  // The project whose settings are open; members only matter while it is invite-only.
+  const settingsProject = shareTarget?.kind === 'project' ? projects.find((p) => p.id === shareTarget.id) : undefined;
+  const showMembers = shareTarget?.kind === 'item' || settingsProject?.visibility === 'invite_only';
+  const activeProject =
+    selectedProject && selectedProject !== 'inbox' ? projects.find((p) => p.id === selectedProject) : undefined;
+
   if (loading) {
-    return <div className="center-shell">加载中…</div>;
+    return <div className="center-shell">正在加载…</div>;
   }
 
   if (!boot) {
@@ -239,7 +267,7 @@ export default function App() {
             项目与事项
           </button>
           <button className={tab === 'reports' ? 'active' : ''} onClick={() => setTab('reports')}>
-            团队日报
+            日报与全景
           </button>
           <button className={tab === 'mcp' ? 'active' : ''} onClick={() => setTab('mcp')}>
             MCP 访问
@@ -253,7 +281,10 @@ export default function App() {
           </button>
           {isAdmin && (
             <>
-              <div className="nav-section">团队管理</div>
+              <div className="nav-section">管理后台</div>
+              <button className={tab === 'admin-projects' ? 'active' : ''} onClick={() => setTab('admin-projects')}>
+                全部项目
+              </button>
               <button className={tab === 'admin-users' ? 'active' : ''} onClick={() => setTab('admin-users')}>
                 成员与额度
               </button>
@@ -376,8 +407,9 @@ export default function App() {
                     >
                       <span>
                         <strong>{p.key}</strong> {p.name}
+                        <em className="badge">{visibilityLabel(p.visibility)}</em>
                         {p.permission !== 'owner' && (
-                          <em className="badge">{p.permission === 'write' ? '可编辑' : '只读'}</em>
+                          <em className="badge">{p.permission === 'write' ? '可编辑' : '可查看'}</em>
                         )}
                       </span>
                       {p.permission === 'owner' && (
@@ -388,7 +420,7 @@ export default function App() {
                             void openShareModal('project', p.id, p.name);
                           }}
                         >
-                          分享
+                          设置
                         </button>
                       )}
                     </li>
@@ -399,7 +431,7 @@ export default function App() {
                   onSubmit={async (e) => {
                     e.preventDefault();
                     if (!newProjName.trim()) return;
-                    await api.createProject(newProjName.trim(), '', '');
+                    await api.createProject(newProjName.trim(), '', '', newProjVisibility);
                     setNewProjName('');
                     await refreshItems();
                   }}
@@ -409,92 +441,111 @@ export default function App() {
                     value={newProjName}
                     onChange={(e) => setNewProjName(e.target.value)}
                   />
+                  <select
+                    value={newProjVisibility}
+                    onChange={(e) => setNewProjVisibility(e.target.value as ProjectVisibility)}
+                  >
+                    {VISIBILITY_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
                   <button className="btn-secondary" type="submit">
                     新建
                   </button>
                 </form>
               </div>
 
-              <div className="card">
-                <h3>待办事项</h3>
-                <form
-                  className="stack-form"
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (!newItemTitle.trim()) return;
-                    await api.createItem({
-                      project_id: selectedProject && selectedProject !== 'inbox' ? selectedProject : undefined,
-                      title: newItemTitle.trim(),
-                      kind: 'task',
-                      body_md: newItemBody.trim(),
-                    });
-                    setNewItemTitle('');
-                    setNewItemBody('');
-                    await refreshItems();
-                  }}
-                >
-                  <input
-                    placeholder="添加待办标题…"
-                    value={newItemTitle}
-                    onChange={(e) => setNewItemTitle(e.target.value)}
-                  />
-                  <div className="inline-form">
+              <div className="stack-col">
+                <div className="card">
+                  <h3>待办事项</h3>
+                  <form
+                    className="stack-form"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!newItemTitle.trim()) return;
+                      await api.createItem({
+                        project_id: selectedProject && selectedProject !== 'inbox' ? selectedProject : undefined,
+                        title: newItemTitle.trim(),
+                        kind: 'task',
+                        body_md: newItemBody.trim(),
+                      });
+                      setNewItemTitle('');
+                      setNewItemBody('');
+                      await refreshItems();
+                    }}
+                  >
                     <input
-                      placeholder="补充说明（可选）"
-                      value={newItemBody}
-                      onChange={(e) => setNewItemBody(e.target.value)}
+                      placeholder="添加待办标题…"
+                      value={newItemTitle}
+                      onChange={(e) => setNewItemTitle(e.target.value)}
                     />
-                    <button className="btn-primary" type="submit">
-                      创建
-                    </button>
-                  </div>
-                </form>
+                    <div className="inline-form">
+                      <input
+                        placeholder="补充说明（可选）"
+                        value={newItemBody}
+                        onChange={(e) => setNewItemBody(e.target.value)}
+                      />
+                      <button className="btn-primary" type="submit">
+                        创建
+                      </button>
+                    </div>
+                  </form>
 
-                <ul className="item-list">
-                  {items.map((it) => (
-                    <li key={it.id} className="item-row">
-                      <div>
-                        <div className="item-title">
-                          <code>{it.item_code}</code> {it.title}
-                          <span className="badge">{it.state}</span>
-                          {it.permission !== 'owner' && (
-                            <span className="badge">{it.permission === 'write' ? '协作可编辑' : '只读'}</span>
+                  <ul className="item-list">
+                    {items.map((it) => (
+                      <li key={it.id} className="item-row">
+                        <div>
+                          <div className="item-title">
+                            <code>{it.item_code}</code> {it.title}
+                            <span className="badge">{it.state}</span>
+                            {it.permission !== 'owner' && (
+                              <span className="badge">{it.permission === 'write' ? '可编辑' : '可查看'}</span>
+                            )}
+                          </div>
+                          {it.body_md && <div className="muted small">{it.body_md}</div>}
+                        </div>
+                        <div className="row-actions">
+                          {it.permission !== 'read' && it.state !== 'done' && (
+                            <button
+                              className="btn-secondary small"
+                              onClick={async () => {
+                                await api.updateItem(it.id, { state: 'done', expected_version: it.version });
+                                await refreshItems();
+                              }}
+                            >
+                              标记完成
+                            </button>
+                          )}
+                          {it.permission === 'owner' && (
+                            <button
+                              className="btn-ghost small"
+                              onClick={() => void openShareModal('item', it.id, it.title)}
+                            >
+                              共享
+                            </button>
                           )}
                         </div>
-                        {it.body_md && <div className="muted small">{it.body_md}</div>}
-                      </div>
-                      <div className="row-actions">
-                        {it.permission !== 'read' && it.state !== 'done' && (
-                          <button
-                            className="btn-secondary small"
-                            onClick={async () => {
-                              await api.updateItem(it.id, { state: 'done', expected_version: it.version });
-                              await refreshItems();
-                            }}
-                          >
-                            标记完成
-                          </button>
-                        )}
-                        {it.permission === 'owner' && (
-                          <button
-                            className="btn-ghost small"
-                            onClick={() => void openShareModal('item', it.id, it.title)}
-                          >
-                            分享
-                          </button>
-                        )}
-                      </div>
-                    </li>
-                  ))}
-                  {items.length === 0 && <li className="muted">暂无事项</li>}
-                </ul>
+                      </li>
+                    ))}
+                    {items.length === 0 && <li className="muted">暂无事项</li>}
+                  </ul>
+                </div>
+
+                {activeProject && <ProjectNotesCard project={activeProject} currentUserId={boot.user.id} />}
               </div>
             </div>
 
             {shareTarget && (
               <div className="modal-backdrop" onClick={() => setShareTarget(null)}>
                 <div className="modal" onClick={(e) => e.stopPropagation()}>
-                  <h3>分享：{shareTarget.title}</h3>
+                  <h3>{shareTarget.kind === 'project' ? shareTarget.title : `共享：${shareTarget.title}`}</h3>
+                  {settingsProject && <ProjectVisibilityPicker project={settingsProject} onChanged={refreshItems} />}
+                  {settingsProject && <ProjectDailyReportSwitch project={settingsProject} onChanged={refreshItems} />}
+                  {settingsProject && <ProjectOverviewSwitch project={settingsProject} onChanged={refreshItems} />}
+                  {showMembers && settingsProject && <div className="card-label">成员</div>}
+                  {showMembers && (
                   <div className="inline-form">
                     <select value={shareUserId} onChange={(e) => setShareUserId(e.target.value)}>
                       <option value="">选择成员…</option>
@@ -507,26 +558,31 @@ export default function App() {
                         ))}
                     </select>
                     <select value={sharePerm} onChange={(e) => setSharePerm(e.target.value as 'read' | 'write')}>
-                      <option value="read">只读</option>
-                      <option value="write">读写</option>
+                      <option value="read">可查看</option>
+                      <option value="write">可编辑</option>
                     </select>
                     <button className="btn-primary" onClick={() => void addShare()}>
                       添加
                     </button>
                   </div>
+                  )}
+                  {showMembers && (
                   <ul className="share-list">
                     {shares.map((s) => (
                       <li key={s.target_user_id}>
                         <span>
-                          {s.display_name || s.email} <em className="badge">{s.permission === 'write' ? '读写' : '只读'}</em>
+                          {s.display_name || s.email} <em className="badge">{s.permission === 'write' ? '可编辑' : '可查看'}</em>
                         </span>
                         <button className="btn-ghost small" onClick={() => void removeShare(s.target_user_id)}>
                           移除
                         </button>
                       </li>
                     ))}
-                    {shares.length === 0 && <li className="muted small">当前为私有，未分享给任何人。</li>}
+                    {shares.length === 0 && (
+                      <li className="muted small">{settingsProject ? '还没有邀请成员。' : '还没有共享给其他人。'}</li>
+                    )}
                   </ul>
+                  )}
                   <button className="btn-secondary" onClick={() => setShareTarget(null)}>
                     关闭
                   </button>
@@ -733,7 +789,9 @@ export default function App() {
 
         {tab === 'reports' && <DailyReportsSection projects={projects} members={members} />}
 
-        {tab === 'admin-assets' && isAdmin && <AdminAssetsSection members={members} />}
+        {tab === 'admin-projects' && isAdmin && <AdminProjectsSection members={members} onNotice={setNotice} />}
+
+        {tab === 'admin-assets' && isAdmin && <AdminAssetsSection members={members} projects={adminProjects} />}
 
         {tab === 'admin-vocab' && isAdmin && <AdminVocabSection onNotice={setNotice} />}
       </main>

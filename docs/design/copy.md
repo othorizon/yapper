@@ -32,7 +32,7 @@ How Apple and Figma do it:
 - **States** use the standard words: 已就绪, 使用中, 已连接, 未设置, 未经测试 (Ready, In Use, Connected, Not set, Not tested).
 - **Descriptions** are one short sentence of common words: 系统自带，无需下载。 完成后自动启用。
 - **Errors** say the problem, then the action: 无法直连。请在电脑上设置自建中转。
-- **Privacy & storage** state the plain fact of where data goes (never vague reassurance): 听写、截图、语音备注和录屏会保存到团队云存储。
+- **Privacy & storage** state the plain fact of where data goes (never vague reassurance): 听写、截图、语音备注和录屏会保存到团队云存储，团队管理员可以查看。
 
 **Terms:**
 
@@ -117,10 +117,12 @@ release (`python3 tools/copy-check.py v<last release>`), and the founder reads t
 | One dictation (the thing in History; "take" stays inside the Dictation Lab) | 听写 | dictation |
 | Brand slogan (untranslated in both languages) | You yap. We type. | You yap. We type. |
 | Team Cloud workspace & sign-in (team-cloud.md) | 团队空间 · 服务器地址 · 登录团队账号 · 在浏览器中登录 · 请在浏览器中完成登录 · 退出登录 | Team Workspace · Server Address · Sign In to Your Team · Continue in Browser · Finish in your browser… · Sign Out |
-| Team Cloud archival notice | 听写、截图、语音备注和录屏会保存到团队云存储。 | Dictations, snaps, voice notes and recordings are saved to your team’s cloud storage. |
+| Team Cloud archival notice | 听写、截图、语音备注和录屏会保存到团队云存储，团队管理员可以查看。 | Dictations, snaps, voice notes and recordings are saved to your team’s cloud storage, where your team admin can see them. |
 | Cloud storage & sync states | 云存储 · 云同步 · 立即同步 · 同步中… · 同步失败 · 重新同步 | Cloud Storage · Cloud Sync · Sync Now · Syncing… · Sync failed · Retry Sync |
 | Copy instruction blocked by cloud sync | 正在同步到云端，完成后可复制。 · 云端同步失败，请重新同步后再复制。 | Syncing to the cloud. You can copy once it finishes. · Cloud sync failed. Sync again before copying. |
-| Cloud item scopes & sharing | 全部 · 我的 · 共享给我 · 共享项目 · 共享 · 已共享 · 来自 %@ | All · Mine · Shared with Me · Shared Projects · Share · Shared · Shared by %@ |
+| Cloud item scopes & sharing | 全部 · 我的 · 共享给我 · 共享 · 已共享 · 来自 %@ | All · Mine · Shared with Me · Share · Shared · Shared by %@ |
+| Project visibility (owner's choice, GLOSSARY.md) and its confirmation; proposed in #7, pending the copy judge | 可见性 · 公开 · 邀请制 · 私有 · 要更改「%@」的可见性吗？ · 已有 %d 条内容将对更多人可见。 · 更改 · 还没有邀请成员。 | Visibility · Public · Invite Only · Private · Change who can see “%@”? · %d existing entries will be visible to more people. · Change · No one invited yet. |
+| Sidebar group of projects other members own that you can see (was 共享项目 · Shared Projects); proposed in #7, pending the copy judge | 其他成员的项目 | Teammates’ Projects |
 | Sharing permissions & read-only banner | 可查看 · 可编辑 · 共享给你 · 仅可查看 | Can View · Can Edit · Shared with you · View only |
 | Account, quota & MCP settings | 账号 · 用量与额度 · MCP 访问 · 新建 MCP 令牌 · 服务地址 | Account · Usage & Quota · MCP Access · New MCP Token · Endpoint |
 | Recording split toggle & default | 拆成多条事项 · 拆分 · 默认拆成多条事项 | Split into multiple items · Split · Split into multiple items by default |

@@ -406,7 +406,6 @@ public final class TeamAuthStore: ObservableObject {
         setCredentials(creds, boot: boot)
         OSSStore.shared.scheduleSync(delay: 2)
         Task { @MainActor in
-            await TeamMemoryStore.shared.refreshPrefs()
             await TeamMemoryStore.shared.syncVocab()
         }
         return creds

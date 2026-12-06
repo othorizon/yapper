@@ -45,9 +45,11 @@ home = Path(os.environ["YAPPER_HOME"])
 if sys.argv[1] == "locate":
     print(sys.prefix)
     sys.exit()
-if not (Path(sys.executable).parent.parent / "pyvenv.cfg").exists():
-    # Interpreters that can still start without the file reproduce the reported
-    # Windows launcher diagnostic. Others fail before reaching this code.
+if (Path(sys.prefix) / "test-fault").exists() or (Path(sys.executable).parent.parent / "test-fault").exists():
+    # Reproduces the reported Windows launcher diagnostic without deleting
+    # pyvenv.cfg, because newer uv versions (0.13+) probe the Windows venv
+    # launcher and silently recreate a cached script environment when
+    # pyvenv.cfg is missing.
     sys.stderr.buffer.write(b"failed to locate pyvenv.cfg: \xff\n")
     sys.exit(1)
 if sys.argv[1] == "--help":
@@ -83,7 +85,7 @@ runpy.run_path(str(production), run_name="__main__")
     );
     let broken = PathBuf::from(String::from_utf8(locate.stdout).unwrap().trim());
     assert!(broken.starts_with(home.join("uv-cache")));
-    fs::rename(broken.join("pyvenv.cfg"), broken.join("test-backup.cfg")).unwrap();
+    fs::write(broken.join("test-fault"), "").unwrap();
 
     let runner = Runner {
         scripts: Some(home.to_owned()),
@@ -137,7 +139,8 @@ runpy.run_path(str(production), run_name="__main__")
             .count(),
         1
     );
-    assert!(broken.join("test-backup.cfg").is_file());
+    assert!(broken.join("test-fault").is_file());
+    assert!(broken.join("pyvenv.cfg").is_file());
     assert!(home.join("run/polish-venv/pyvenv.cfg").is_file());
     server::call(
         server::POLISH,

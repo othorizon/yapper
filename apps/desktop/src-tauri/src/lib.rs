@@ -27,6 +27,7 @@ pub mod location;
 pub mod onboarding;
 pub mod paths;
 pub mod projects;
+pub mod project_rules; // the current project follows the app in front (hindsight-memory.md §4.2)
 pub mod recordings;
 pub mod remote; // Blurt on the phone: this computer as its host (crates/blurt-remote)
 pub mod screen_text;
@@ -360,6 +361,7 @@ fn projects_add(app: AppHandle, state: tauri::State<'_, AppState>, path: String)
 #[tauri::command(async)]
 fn projects_use(app: AppHandle, state: tauri::State<'_, AppState>, id: String) -> R<Value> {
     let r = projects::use_project(&state.runner(), &id)?;
+    project_rules::picked(&id);
     island::refresh(&app);
     Ok(r)
 }
@@ -1461,6 +1463,7 @@ pub fn run() {
                     eprintln!("blurt: dictation key not available: {e}");
                 }
             }
+            project_rules::watch(handle.clone()); // the app in front picks the current project (Settings → Dictation)
             viewer::start(&handle); // the computers this one drives: nothing connects until a window opens
             remote::start(&handle); // Blurt on the phone: idle until a code shows or a phone is paired (and off with Phone off)
             #[cfg(windows)]
@@ -1485,7 +1488,6 @@ pub fn run() {
                 if team_auth::is_signed_in() && !team_auth::gate_bypassed() {
                     let h = w.app_handle().clone();
                     tauri::async_runtime::spawn(async move {
-                        let _ = team_cloud::memory_prefs_get().await;
                         let _ = dictation::commands::dictation_words_sync(h).await;
                     });
                 }
@@ -1541,8 +1543,8 @@ pub fn run() {
             dictation::history::dictation_history_edit,
             dictation::history::dictation_history_sync,
             dictation::history::dictation_history_commit_delete,
-            dictation::history::dictation_history_set_team_visibility,
             dictation::history::dictation_history_audio_url,
+            dictation::history::dictation_history_move,
             dictation::history::dictation_history_item,
             dictation::history::dictation_retry,
             onboarding::onboarding_get,
@@ -1719,6 +1721,9 @@ pub fn run() {
             team_sync::team_sync_retry_all,
             team_sync::team_sync_create_project,
             team_sync::team_sync_update_project,
+            team_sync::team_sync_set_project_visibility,
+            team_sync::team_sync_set_project_daily_report,
+            team_sync::team_sync_set_project_overview,
             team_sync::team_sync_delete_project,
             team_sync::team_presign_file,
             team_cloud::team_members_list,
@@ -1742,10 +1747,7 @@ pub fn run() {
             team_cloud::team_mcp_tokens_create,
             team_cloud::team_mcp_tokens_revoke,
             team_cloud::team_voice_finalize,
-            team_cloud::team_memory_prefs_get,
-            team_cloud::team_memory_prefs_update,
             team_cloud::team_voice_audio_url,
-            team_cloud::team_voice_set_visibility,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Blurt");

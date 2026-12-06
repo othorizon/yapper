@@ -772,19 +772,20 @@ fn plan(app: &AppHandle) -> Vec<Node> {
         }
         rows.push(Node::Sep);
 
-        // the current project: where new captures go — Unassigned first, then the projects (recently used first).
-        // Projects are where items are filed: with Recording off there are none, and no section here
-        if recording {
+        // the current project: where new captures and dictations go — Unassigned first, then the projects this member
+        // can write to (recently used first). With neither Recording nor Dictation on there is nothing to file: no section
+        if recording || dictation {
             // (the Mac's menu: a greyed "Project" heading, then the row with the project's name and its submenu; in the
             // submenu Unassigned is the first choice of one checked group, then the two actions)
             let reg = Registry::load();
-            let current = reg.current_project().and_then(|p| p["name"].as_str()).map(str::to_owned);
+            let writable = |p: &Value| p["permission"].as_str() != Some("read");
+            let current = reg.current_project().filter(|p| writable(p)).and_then(|p| p["name"].as_str()).map(str::to_owned);
             let mut sub = vec![Node::Check { id: "project:".into(), text: l10n::t("tray.project.inbox"), checked: current.is_none() }];
-            let mut projects = reg.projects.clone();
+            let mut projects: Vec<Value> = reg.projects.iter().filter(|p| writable(p)).cloned().collect();
             projects.sort_by(|a, b| b["last_used"].as_str().unwrap_or("").cmp(a["last_used"].as_str().unwrap_or("")));
             for p in projects.iter().take(12) {
                 let id = p["id"].as_str().unwrap_or("");
-                let on = reg.current.as_deref() == Some(id);
+                let on = current.is_some() && reg.current.as_deref() == Some(id);
                 sub.push(Node::Check { id: format!("project:{id}"), text: p["name"].as_str().unwrap_or(id).to_string(), checked: on });
             }
             sub.push(Node::Sep);
@@ -912,6 +913,7 @@ fn chose(app: &AppHandle, id: &str) {
             std::thread::spawn(move || {
                 let runner = h.state::<AppState>().runner();
                 if crate::projects::use_project(&runner, &pid).is_ok() {
+                    crate::project_rules::picked(&pid);
                     island::refresh(&h);
                     let _ = h.emit("projects://changed", json!({}));
                 }

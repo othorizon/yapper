@@ -452,7 +452,8 @@ final class VoiceInput {
 
     /// One piece of a voice note → its words: the warm server (`note`, the voice-note model), else the CLI (which
     /// asks the server itself, or loads the model). Blocking: off the main thread.
-    static func transcribePiece(_ wav: URL, prior: String, takeID: String? = nil, sourceType: String? = "voice_memo") -> [String: Any]? {
+    static func transcribePiece(_ wav: URL, prior: String, takeID: String? = nil, sourceType: String? = "voice_memo",
+                                projectID: String? = nil) -> [String: Any]? {
         // no local model: macOS's recogniser, in this process (first-minute-speech.md)
         if AppleSpeech.forNotes {
             let r = AppleSpeech.transcribe(wav, language: "auto", purpose: "note")
@@ -464,6 +465,7 @@ final class VoiceInput {
         if !prior.isEmpty { req["prior"] = String(prior.suffix(200)) }
         if let takeID, !takeID.isEmpty { req["take_id"] = takeID }
         if let sourceType, !sourceType.isEmpty { req["source_type"] = sourceType }
+        if let projectID, !projectID.isEmpty { req["project_id"] = projectID }
         let until = Date().addingTimeInterval(15)
         while !WarmServer.running("asr-serve") && Date() < until && serverStarting { usleep(50_000) }
         var code: String?
@@ -478,6 +480,7 @@ final class VoiceInput {
                 var args = ["note", wav.path, "--language", "auto"]
                 if let takeID, !takeID.isEmpty { args += ["--take-id", takeID] }
                 if let sourceType, !sourceType.isEmpty { args += ["--source-type", sourceType] }
+                if let projectID, !projectID.isEmpty { args += ["--project-id", projectID] }
                 out = try await ScriptRunner.shared.json("transcribe.py", args, timeout: 120)
             } catch ScriptError.failed(_, let stdout, _) {
                 out = Scripts.json(stdout)      // a non-zero exit still printed its {"ok": false, "code": …} line
@@ -706,10 +709,14 @@ final class VoiceNoteStream {
     var count: Int { queued }
 
     private let takeID: String
+    /// the note's server project: the current project as the note starts (nil = Unassigned)
+    private let projectID: String?
 
     init(id: String, takeID: String? = nil, interim: Bool = false, rehear: Bool = true) {
         self.id = id
         self.takeID = takeID ?? id
+        ProjectRouting.shared.syncFront()
+        self.projectID = ProjectRouting.shared.dictationProjectID
         self.rehear = rehear
         live = DictationLiveDecode(sampleRate: NoteVoice.rate, off: interim ? nil : .setting)
         dir = BlurtPaths.home.appendingPathComponent("tmp/voice", isDirectory: true)
@@ -773,7 +780,7 @@ final class VoiceNoteStream {
             let wgaps = windowLast.map { $0 < gaps.count ? gaps[$0] : nil }
             let t0 = CACurrentMediaTime()
             let r = VoiceInput.transcribePiece(url, prior: DictationStitch.joinPieces(windowTexts, pauses: wgaps),
-                                               takeID: takeID, sourceType: "voice_memo")
+                                               takeID: takeID, sourceType: "voice_memo", projectID: projectID)
             try? FileManager.default.removeItem(at: url)
             let again = (r?["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             // nothing back, or an answer that lost what the pieces heard (a language half of a mixed window): the
@@ -801,7 +808,7 @@ final class VoiceNoteStream {
         let gaps = { () -> [Double?] in self.lock.lock(); defer { self.lock.unlock() }; return self.pauses }
         let prior = DictationStitch.joinPieces(texts, pauses: gaps())
         let t0 = CACurrentMediaTime()
-        let r = VoiceInput.transcribePiece(url, prior: prior, takeID: takeID, sourceType: "voice_memo")
+        let r = VoiceInput.transcribePiece(url, prior: prior, takeID: takeID, sourceType: "voice_memo", projectID: projectID)
         try? FileManager.default.removeItem(at: url)
         if r == nil { failed = true }
         var text = (r?["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

@@ -68,6 +68,9 @@ export interface BootstrapData {
   };
 }
 
+/** Who can see a project, chosen by its owner. Invitations only count while invite_only. */
+export type ProjectVisibility = 'public' | 'invite_only' | 'private';
+
 export interface ProjectRow {
   id: string;
   owner_id: string;
@@ -75,8 +78,12 @@ export interface ProjectRow {
   key: string;
   name: string;
   description: string;
-  visibility: 'private' | 'shared';
-  permission: 'owner' | 'write' | 'read';
+  visibility: ProjectVisibility;
+  permission: 'owner' | 'write' | 'read' | 'admin';
+  /** The owner's switch for the project daily report. */
+  daily_report_enabled: boolean;
+  /** The owner's switch for the standing project overview. */
+  overview_enabled: boolean;
   open_items: number;
 }
 
@@ -107,6 +114,19 @@ export interface ShareEntry {
   permission: 'read' | 'write';
 }
 
+export interface ProjectNoteRow {
+  id: string;
+  project_id: string;
+  author_id?: string | null;
+  author_name: string;
+  title: string;
+  content: string;
+  hindsight_doc_id: string;
+  can_delete: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface MCPTokenInfo {
   id: string;
   name: string;
@@ -134,6 +154,7 @@ export interface VoiceAssetRow {
   timestamp: string;
   source_type: string;
   audio_path: string;
+  audio_file_id?: string | null;
   raw_text: string;
   polished_text: string;
   corrected_text?: string;
@@ -142,9 +163,10 @@ export interface VoiceAssetRow {
   app_name?: string;
   app_bundle?: string;
   personal_memory_status?: string;
-  team_memory_status?: string;
-  team_exclude_reason?: string;
-  team_summary?: string;
+  project_id?: string | null;
+  project_name?: string;
+  project_memory_status?: string;
+  project_summary?: string;
 }
 
 export interface UsageLedgerRow {
@@ -174,9 +196,10 @@ export interface VoiceAssetQuery {
   page?: number;
   page_size?: number;
   user_id?: string;
+  project_id?: string;
   source_type?: string;
   personal_memory_status?: string;
-  team_memory_status?: string;
+  project_memory_status?: string;
   q?: string;
   from?: string;
   to?: string;
@@ -192,34 +215,90 @@ export interface UsageLedgerQuery {
   to?: string;
 }
 
-export interface ReportEntry {
+/** One line of progress. A linked thread joins records the records themselves tie together. */
+export interface ProgressEntry {
+  kind: 'standalone' | 'linked_thread';
   text: string;
-  author_id?: string;
-  author_name?: string;
-  project_id?: string;
-  project_name?: string;
-  source_ref?: string;
-  timestamp?: string;
+  evidence_reason?: string;
+  source_refs: string[];
+  author_ids: string[];
+  author_names: string[];
+  time?: string;
+  /** What earlier reports say this progress continues; `text` is today's progress only. */
+  history_context?: string;
+  /** Earlier report dates (YYYY-MM-DD, ascending) the history comes from. */
+  referenced_report_dates?: string[];
 }
 
-export interface ReportSections {
-  completed: ReportEntry[];
-  in_progress: ReportEntry[];
-  decisions: ReportEntry[];
-  risks: ReportEntry[];
-  activity: ReportEntry[];
+/** One dictation (its filtered work content) or item the report was built from. */
+export interface DetailRecord {
+  ref: string;
+  type: 'voice' | 'item';
+  time: string;
+  at: string;
+  author_id: string;
+  author_name: string;
+  text: string;
+  app_name?: string;
+  item_code?: string;
+  state?: string;
+}
+
+export interface MemberActivity {
+  author_id: string;
+  author_name: string;
+  records: number;
+}
+
+export interface DayReport {
+  report_date: string;
+  status: 'updating' | 'finalized';
+  summary: string;
+  highlights: ProgressEntry[];
+  content_md: string;
+  sections: { records: DetailRecord[]; members: MemberActivity[] };
+  /** Earlier report dates this report cites, ascending. */
+  referenced_dates: string[];
+  generated_at: string;
+}
+
+export interface ProjectReports {
+  project_id: string;
+  project_name: string;
+  permission: 'owner' | 'write' | 'read' | 'admin';
+  days: DayReport[];
 }
 
 export interface DailyReportData {
   start_date: string;
   end_date: string;
   timezone: string;
-  status: string;
   project_id?: string;
   member?: string;
-  content_md: string;
-  sections: ReportSections;
-  generated_at: string;
+  projects: ProjectReports[];
+}
+
+export interface ProjectOverviewRow {
+  project_id: string;
+  project_name: string;
+  permission: 'owner' | 'write' | 'read' | 'admin';
+  content: string;
+  last_refreshed_at?: string;
+  last_full_rebuild_at?: string;
+  last_refresh_mode?: '' | 'delta' | 'full' | 'clear';
+  needs_full_rebuild?: boolean;
+  dirty_dates?: string[];
+  degraded?: boolean;
+  degraded_reason?: '' | 'disabled' | 'unreachable';
+  notice?: string;
+}
+
+export interface ProjectOverviewData {
+  project_id?: string;
+  degraded?: boolean;
+  degraded_reason?: '' | 'disabled' | 'unreachable';
+  notice?: string;
+  projects: ProjectOverviewRow[];
 }
 
 export interface TeamVocabRow {
@@ -248,6 +327,29 @@ export function buildQueryString(params?: Record<string, string | number | undef
   return str ? `?${str}` : '';
 }
 
+/** An HTTP error from the team server, keeping its code and body. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: string,
+    readonly body: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+/**
+ * When a project change would let more people see existing content, the server answers
+ * 409 confirm_required with the number of entries affected. Returns that number, or null.
+ */
+export function confirmRequiredCount(err: unknown): number | null {
+  if (!(err instanceof ApiError) || err.code !== 'confirm_required') return null;
+  const n = Number(err.body.affected);
+  return Number.isFinite(n) ? n : 0;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: 'include',
@@ -259,7 +361,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+    throw new ApiError(data.error || `HTTP ${res.status}`, res.status, String(data.code ?? ''), data);
   }
   return data as T;
 }
@@ -276,10 +378,26 @@ export const api = {
   teamMembers: () => request<{ members: TeamMember[] }>('/api/v1/team/members'),
 
   listProjects: () => request<{ projects: ProjectRow[] }>('/api/v1/projects'),
-  createProject: (name: string, key: string, description: string) =>
+  createProject: (name: string, key: string, description: string, visibility: ProjectVisibility = 'private') =>
     request<{ project: ProjectRow }>('/api/v1/projects', {
       method: 'POST',
-      body: JSON.stringify({ name, key, description }),
+      body: JSON.stringify({ name, key, description, visibility }),
+    }),
+  /** Owner only. Widening the visibility throws until resent with confirm: true (see confirmRequiredCount). */
+  updateProject: (
+    id: string,
+    patch: {
+      name?: string;
+      description?: string;
+      visibility?: ProjectVisibility;
+      daily_report_enabled?: boolean;
+      overview_enabled?: boolean;
+      confirm?: boolean;
+    },
+  ) =>
+    request<{ project: ProjectRow }>(`/api/v1/projects/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
     }),
   listProjectShares: (id: string) => request<{ shares: ShareEntry[] }>(`/api/v1/projects/${id}/shares`),
   upsertProjectShare: (id: string, target_user_id: string, permission: 'read' | 'write') =>
@@ -289,6 +407,13 @@ export const api = {
     }),
   removeProjectShare: (id: string, targetUserID: string) =>
     request<{ ok: boolean }>(`/api/v1/projects/${id}/shares/${targetUserID}`, { method: 'DELETE' }),
+  listProjectNotes: (projectId: string) =>
+    request<{ notes: ProjectNoteRow[] }>(`/api/v1/projects/${encodeURIComponent(projectId)}/notes`),
+  deleteProjectNote: (projectId: string, noteId: string) =>
+    request<{ ok: boolean }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/notes/${encodeURIComponent(noteId)}`,
+      { method: 'DELETE' },
+    ),
 
   listItems: (params?: { scope?: string; project_id?: string }) => {
     const qs = new URLSearchParams();
@@ -337,6 +462,37 @@ export const api = {
     request<{ assets: VoiceAssetRow[]; total: number; page: number; page_size: number }>(
       `/api/v1/admin/assets/voice${buildQueryString(params as Record<string, string | number | undefined>)}`,
     ),
+  adminVoiceAssetAudioURL: (takeId: string) =>
+    request<{ ok: boolean; take_id: string; download_url: string; expires_in_seconds: number }>(
+      `/api/v1/admin/assets/voice/${encodeURIComponent(takeId)}/audio-url`,
+    ),
+  adminListProjects: () => request<{ projects: ProjectRow[] }>('/api/v1/admin/projects'),
+  adminListProjectNotes: (projectId: string) =>
+    request<{ notes: ProjectNoteRow[] }>(`/api/v1/admin/projects/${encodeURIComponent(projectId)}/notes`),
+  adminGetDailyReport: (params?: {
+    date?: string;
+    start_date?: string;
+    end_date?: string;
+    project_id?: string;
+    member?: string;
+  }) =>
+    request<{ report: DailyReportData }>(
+      `/api/v1/admin/reports/daily${buildQueryString(params)}`,
+    ),
+  adminRefreshDailyReport: (payload?: { date?: string; project_id?: string; member?: string }) =>
+    request<{ report: DailyReportData; refreshed_project_ids?: string[] }>('/api/v1/admin/reports/daily/refresh', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
+  adminGetProjectOverview: (params?: { project_id?: string }) =>
+    request<{ overview: ProjectOverviewData }>(
+      `/api/v1/admin/reports/overview${buildQueryString(params)}`,
+    ),
+  adminRefreshProjectOverview: (payload?: { project_id?: string }) =>
+    request<{ overview: ProjectOverviewData; refreshed_project_ids?: string[] }>('/api/v1/admin/reports/overview/refresh', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
 
   getDailyReport: (params?: { date?: string; start_date?: string; end_date?: string; project_id?: string; member?: string }) =>
     request<{ report: DailyReportData }>(
@@ -344,6 +500,15 @@ export const api = {
     ),
   refreshDailyReport: (payload?: { date?: string; project_id?: string; member?: string }) =>
     request<{ report: DailyReportData }>('/api/v1/reports/daily/refresh', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
+  getProjectOverview: (params?: { project_id?: string }) =>
+    request<{ overview: ProjectOverviewData }>(
+      `/api/v1/reports/overview${buildQueryString(params)}`,
+    ),
+  refreshProjectOverview: (payload?: { project_id?: string }) =>
+    request<{ overview: ProjectOverviewData }>('/api/v1/reports/overview/refresh', {
       method: 'POST',
       body: JSON.stringify(payload ?? {}),
     }),

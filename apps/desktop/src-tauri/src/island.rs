@@ -337,9 +337,11 @@ pub fn state(app: &AppHandle) -> Value {
     let reg = Registry::load();
     let summary = st.index().summary().unwrap_or_else(|_| json!({}));
     let cap = st.capture.state();
-    // capabilities.rs: with Recording off there are no items, jobs or projects here (no counts, no chip, no switcher)
+    // capabilities.rs: with Recording off there are no items or jobs here; with Dictation off too, no chip or switcher
     let off = crate::capabilities::off_now();
     let recording_on = !off.contains(&crate::capabilities::Capability::Recording);
+    // the current project (the chip, the switcher) is where dictations go too: shown while either is on
+    let projects_on = recording_on || (cfg!(dict) && !off.contains(&crate::capabilities::Capability::Dictation));
     let active = if recording_on { jobs::list(true, 40) } else { vec![] };
     let short = |p: &Value| {
         let is_cloud = p["cloud"].as_bool().unwrap_or(false);
@@ -355,9 +357,9 @@ pub fn state(app: &AppHandle) -> Value {
         .collect();
     let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
     json!({"op": "state", "state": {
-        "project": if recording_on { reg.current_project().filter(writable).map(short) } else { None },
+        "project": if projects_on { reg.current_project().filter(writable).map(short) } else { None },
         // every writable project, a missing folder's too (said so, dimmed; choosing it asks where it is now: MissingFolder)
-        "projects": if recording_on { reg.projects.iter().filter(writable).map(short).collect::<Vec<_>>() } else { vec![] },
+        "projects": if projects_on { reg.projects.iter().filter(writable).map(short).collect::<Vec<_>>() } else { vec![] },
         "toReview": if recording_on { summary["inbox"].as_i64().unwrap_or(0) } else { 0 }, // K3 "needs you": new + to verify
         // the capabilities that are off: their buttons and hints don't show
         "off": crate::capabilities::ids(&off),
@@ -750,8 +752,9 @@ pub fn on_action(app: &AppHandle, v: &Value) {
             let id = v["id"].as_str().unwrap_or("auto").to_string();
             let (app, runner) = (app.clone(), st.runner());
             std::thread::spawn(move || {
-                if let Err(e) = projects::use_project(&runner, &id) {
-                    eprintln!("blurt: projects.py use: {e}");
+                match projects::use_project(&runner, &id) {
+                    Ok(_) => crate::project_rules::picked(&id),
+                    Err(e) => eprintln!("blurt: projects.py use: {e}"),
                 }
                 refresh(&app);
             });

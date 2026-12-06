@@ -175,7 +175,7 @@ export function AdminVocabSection({ onNotice }: { onNotice: (msg: string) => voi
             {terms.length === 0 && (
               <tr>
                 <td colSpan={6} className="muted">
-                  {loading ? '加载中…' : '暂无团队词条'}
+                  {loading ? '正在加载…' : '暂无团队词条'}
                 </td>
               </tr>
             )}

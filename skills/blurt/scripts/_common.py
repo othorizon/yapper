@@ -690,8 +690,17 @@ def to_epoch(v) -> float | None:
 # One lock file per thing that has several writers (a store, a session's batch, projects.json), shared across
 # processes (flock / msvcrt) and threads. Re-entrant within a thread, so a write that holds a store's lock can call
 # helpers that take it again.
+_THREAD_LOCKS_GUARD = threading.Lock()
 _THREAD_LOCKS: dict[str, threading.Lock] = {}
 _HELD = threading.local()
+
+
+def _lock_unsupported(err: OSError) -> bool:
+    import errno
+    return err.errno in {
+        getattr(errno, name, None)
+        for name in ("ENOSYS", "EOPNOTSUPP", "ENOTSUP", "ENOLCK")
+    } - {None}
 
 
 @contextmanager
@@ -711,13 +720,15 @@ def file_lock(path: Path, timeout: float | None = None):
         finally:
             held[key] -= 1
         return
-    tl = _THREAD_LOCKS.setdefault(key, threading.Lock())
+    with _THREAD_LOCKS_GUARD:
+        tl = _THREAD_LOCKS.setdefault(key, threading.Lock())
     if not tl.acquire(timeout=timeout):
         raise TimeoutError(f"{path} is locked")
     try:
         fh = open(path, "a+b")
         try:
             deadline = time.monotonic() + timeout
+            os_locked = False
             while True:
                 try:
                     if IS_WIN:
@@ -727,8 +738,14 @@ def file_lock(path: Path, timeout: float | None = None):
                     else:
                         import fcntl
                         fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    os_locked = True
                     break
-                except OSError:
+                except ImportError:
+                    # Neither fcntl nor msvcrt available: fall back to the in-process thread lock.
+                    break
+                except OSError as err:
+                    if _lock_unsupported(err):
+                        break
                     if time.monotonic() > deadline:
                         raise TimeoutError(f"{path} is locked by another process")
                     time.sleep(0.02)
@@ -737,13 +754,17 @@ def file_lock(path: Path, timeout: float | None = None):
                 yield
             finally:
                 held.pop(key, None)
-                if IS_WIN:
-                    import msvcrt
-                    fh.seek(0)
-                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                if os_locked:
+                    try:
+                        if IS_WIN:
+                            import msvcrt
+                            fh.seek(0)
+                            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                        else:
+                            import fcntl
+                            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
         finally:
             fh.close()
     finally:

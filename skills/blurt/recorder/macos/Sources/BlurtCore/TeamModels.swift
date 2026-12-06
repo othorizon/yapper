@@ -129,6 +129,45 @@ public struct TeamMember: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// Who can see a cloud project, chosen by its owner. Invitations only count while invite-only.
+public enum ProjectVisibility: String, CaseIterable, Codable, Sendable {
+    case `public`
+    case inviteOnly = "invite_only"
+    case `private`
+
+    /// Whether the project's member list (invitations) decides who can see it.
+    public var usesInvitations: Bool { self == .inviteOnly }
+}
+
+/// The server's answer to `PATCH /api/v1/projects/{id}` with a new visibility. Widening it
+/// (more people could see existing entries) answers 409 `confirm_required` with the number
+/// affected until the owner resends with `confirm: true`.
+public enum TeamVisibilityChange: Equatable, Sendable {
+    case changed
+    case confirmRequired(affected: Int)
+
+    /// Any other non-2xx answer.
+    public struct Failure: Error, Equatable, LocalizedError {
+        public let status: Int
+        public let code: String
+        public let message: String
+        public init(status: Int, code: String, message: String) {
+            self.status = status; self.code = code; self.message = message
+        }
+        public var errorDescription: String? { message }
+    }
+
+    public static func parse(status: Int, body: Data) throws -> TeamVisibilityChange {
+        if (200...299).contains(status) { return .changed }
+        let obj = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+        let code = obj["code"] as? String ?? "server_error"
+        if status == 409 && code == "confirm_required" {
+            return .confirmRequired(affected: (obj["affected"] as? NSNumber)?.intValue ?? 0)
+        }
+        throw Failure(status: status, code: code, message: obj["error"] as? String ?? "Request failed (HTTP \(status))")
+    }
+}
+
 public struct TeamProject: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let ownerID: String
@@ -136,15 +175,36 @@ public struct TeamProject: Codable, Equatable, Identifiable, Sendable {
     public let key: String
     public let name: String
     public let description: String
-    public let visibility: String
+    public let visibility: String // "public" | "invite_only" | "private"
     public let permission: TeamPermission
     public let openItems: Int
+    /// The owner's switch for the project daily report; off when the server leaves it out.
+    public let dailyReportEnabled: Bool
+    /// The owner's switch for the standing project overview; off when the server leaves it out.
+    public let overviewEnabled: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, key, name, description, visibility, permission
         case ownerID = "owner_id"
         case ownerName = "owner_name"
         case openItems = "open_items"
+        case dailyReportEnabled = "daily_report_enabled"
+        case overviewEnabled = "overview_enabled"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        ownerID = try c.decode(String.self, forKey: .ownerID)
+        ownerName = try c.decodeIfPresent(String.self, forKey: .ownerName)
+        key = try c.decode(String.self, forKey: .key)
+        name = try c.decode(String.self, forKey: .name)
+        description = try c.decode(String.self, forKey: .description)
+        visibility = try c.decode(String.self, forKey: .visibility)
+        permission = try c.decode(TeamPermission.self, forKey: .permission)
+        openItems = try c.decode(Int.self, forKey: .openItems)
+        dailyReportEnabled = try c.decodeIfPresent(Bool.self, forKey: .dailyReportEnabled) ?? false
+        overviewEnabled = try c.decodeIfPresent(Bool.self, forKey: .overviewEnabled) ?? false
     }
 }
 
@@ -411,62 +471,7 @@ public enum TeamSyncRules {
     }
 }
 
-// MARK: - Hindsight Memory Privacy, Cloud Voice Assets & Two-Tier Vocabulary
-
-public struct TeamExcludedApp: Codable, Equatable, Hashable, Identifiable, Sendable {
-    public let id: String
-    public let name: String
-
-    public init(id: String, name: String) {
-        self.id = id
-        self.name = name
-    }
-}
-
-public struct TeamMemoryPrefs: Codable, Equatable, Sendable {
-    public var shareDictationToTeam: Bool
-    public var excludedApps: [TeamExcludedApp]
-    public var updatedAt: String?
-
-    enum CodingKeys: String, CodingKey {
-        case shareDictationToTeam = "share_dictation_to_team"
-        case excludedApps = "excluded_apps"
-        case updatedAt = "updated_at"
-    }
-
-    public init(shareDictationToTeam: Bool = true, excludedApps: [TeamExcludedApp] = [], updatedAt: String? = nil) {
-        self.shareDictationToTeam = shareDictationToTeam
-        self.excludedApps = excludedApps
-        self.updatedAt = updatedAt
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        shareDictationToTeam = try c.decodeIfPresent(Bool.self, forKey: .shareDictationToTeam) ?? true
-        excludedApps = try c.decodeIfPresent([TeamExcludedApp].self, forKey: .excludedApps) ?? []
-        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
-    }
-
-    /// Evaluates whether a dictation in the given front app may enter the team public pool.
-    public func evaluateDictation(bundle: String?, appName: String?) -> (eligible: Bool, reason: String?) {
-        if !shareDictationToTeam {
-            return (false, "user_disabled")
-        }
-        let b = (bundle ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let n = (appName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        for app in excludedApps {
-            let aid = app.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let aname = app.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !b.isEmpty && !aid.isEmpty && b == aid {
-                return (false, "excluded_app")
-            }
-            if !n.isEmpty && ((!aname.isEmpty && n == aname) || (!aid.isEmpty && n == aid)) {
-                return (false, "excluded_app")
-            }
-        }
-        return (true, nil)
-    }
-}
+// MARK: - Cloud Voice Assets & Two-Tier Vocabulary
 
 public struct TeamVoiceAsset: Codable, Equatable, Identifiable, Sendable {
     public let id: String
@@ -483,9 +488,12 @@ public struct TeamVoiceAsset: Codable, Equatable, Identifiable, Sendable {
     public let polishModel: String
     public let appName: String
     public let appBundle: String
-    public let teamMemoryStatus: String
-    public let teamExcludeReason: String?
-    public let teamSummary: String?
+    /// nil: Unassigned
+    public let projectID: String?
+    /// its name ("" when Unassigned or the project is gone)
+    public let projectName: String
+    public let projectMemoryStatus: String
+    public let projectSummary: String?
     public let deletedAt: String?
     public let updatedAt: String?
 
@@ -503,9 +511,10 @@ public struct TeamVoiceAsset: Codable, Equatable, Identifiable, Sendable {
         case polishModel = "polish_model"
         case appName = "app_name"
         case appBundle = "app_bundle"
-        case teamMemoryStatus = "team_memory_status"
-        case teamExcludeReason = "team_exclude_reason"
-        case teamSummary = "team_summary"
+        case projectID = "project_id"
+        case projectName = "project_name"
+        case projectMemoryStatus = "project_memory_status"
+        case projectSummary = "project_summary"
         case deletedAt = "deleted_at"
         case updatedAt = "updated_at"
     }
@@ -526,9 +535,10 @@ public struct TeamVoiceAsset: Codable, Equatable, Identifiable, Sendable {
         polishModel = try c.decodeIfPresent(String.self, forKey: .polishModel) ?? ""
         appName = try c.decodeIfPresent(String.self, forKey: .appName) ?? ""
         appBundle = try c.decodeIfPresent(String.self, forKey: .appBundle) ?? ""
-        teamMemoryStatus = try c.decodeIfPresent(String.self, forKey: .teamMemoryStatus) ?? "pending"
-        teamExcludeReason = try c.decodeIfPresent(String.self, forKey: .teamExcludeReason)
-        teamSummary = try c.decodeIfPresent(String.self, forKey: .teamSummary)
+        projectID = try c.decodeIfPresent(String.self, forKey: .projectID)
+        projectName = try c.decodeIfPresent(String.self, forKey: .projectName) ?? ""
+        projectMemoryStatus = try c.decodeIfPresent(String.self, forKey: .projectMemoryStatus) ?? "unassigned"
+        projectSummary = try c.decodeIfPresent(String.self, forKey: .projectSummary)
         deletedAt = try c.decodeIfPresent(String.self, forKey: .deletedAt)
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
     }
