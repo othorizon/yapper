@@ -1347,6 +1347,46 @@ func (s *Service) fallbackRecallPG(ctx context.Context, userID uuid.UUID, query,
 			})
 		}
 	}
+	if (scope == "project" || scope == "all") && s.collab != nil {
+		pids := []string{projectID}
+		if projectID == "" {
+			var err error
+			if pids, err = s.collab.ListAccessibleProjectIDs(ctx, userID); err != nil {
+				return nil, err
+			}
+		}
+		if len(pids) > 0 {
+			rows, err := s.pool.Query(ctx, `
+				SELECT project_id, hindsight_doc_id, title, content, updated_at
+				FROM memory_notes
+				WHERE project_id = ANY($1) AND deleted_at IS NULL
+				  AND ($2::uuid IS NULL OR author_id = $2)
+				  AND (title ILIKE $3 OR content ILIKE $3)
+				ORDER BY updated_at DESC LIMIT $4
+			`, pids, memberUID, pattern, limit)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				var pid, docID, title, content string
+				var ts time.Time
+				if rows.Scan(&pid, &docID, &title, &content, &ts) == nil {
+					txt := strings.TrimSpace(content)
+					if t := strings.TrimSpace(title); t != "" {
+						txt = t + "\n\n" + txt
+					}
+					out = append(out, RecallFact{
+						DocumentID: docID,
+						Text:       txt,
+						Type:       "note",
+						OccurredAt: ts.UTC().Format(time.RFC3339),
+						Bank:       ProjectBankID(pid),
+					})
+				}
+			}
+			rows.Close()
+		}
+	}
 	if len(out) > limit {
 		out = out[:limit]
 	}
@@ -1361,7 +1401,8 @@ type SaveNoteParams struct {
 	Title     string `json:"title,omitempty"`
 }
 
-// SaveMemoryNote writes a curated note to either the caller's personal bank or the bank of a project they can write to.
+// SaveMemoryNote writes a curated note to either the caller's personal bank or
+// (with write access) both memory_notes and the project's bank.
 func (s *Service) SaveMemoryNote(ctx context.Context, userID uuid.UUID, p SaveNoteParams) (map[string]any, error) {
 	content := strings.TrimSpace(p.Content)
 	if content == "" {
@@ -1375,55 +1416,108 @@ func (s *Service) SaveMemoryNote(ctx context.Context, userID uuid.UUID, p SaveNo
 		return nil, fmt.Errorf("scope must be mine or project")
 	}
 
-	bankID := UserBankID(userID)
-	tags := []string{"source:note"}
-	projectID := strings.TrimSpace(p.ProjectID)
-	if scope == "project" {
-		if projectID == "" {
-			return nil, fmt.Errorf("project_id is required when scope=project")
-		}
-		if s.collab != nil {
-			acc, err := s.collab.ResolveProjectAccess(ctx, userID, projectID)
-			if err != nil || !acc.CanWrite() {
-				return nil, collab.ErrForbidden
-			}
-		}
-		bankID = ProjectBankID(projectID)
-		tags = []string{"project:" + projectID, "author:" + userID.String(), "source:note"}
+	title := strings.TrimSpace(p.Title)
+	fullText := content
+	if title != "" {
+		fullText = title + "\n\n" + content
 	}
 
-	docID := "note_" + httpx.NewULID()
-	fullText := content
-	if t := strings.TrimSpace(p.Title); t != "" {
-		fullText = t + "\n\n" + content
-	}
-	if !s.Enabled() {
+	if scope == "mine" {
+		bankID := UserBankID(userID)
+		tags := []string{"source:note"}
+		docID := "note_" + httpx.NewULID()
+		if !s.Enabled() {
+			return map[string]any{
+				"ok":          false,
+				"degraded":    true,
+				"document_id": docID,
+				"message":     "Hindsight memory engine is not configured on server.",
+			}, nil
+		}
+		if err := s.client.UpsertDocument(ctx, bankID, DocumentItem{
+			DocumentID: docID,
+			Content:    fullText,
+			Timestamp:  time.Now().UTC().Format(time.RFC3339),
+			Tags:       tags,
+			Metadata: map[string]any{
+				"author_id": userID.String(),
+				"title":     title,
+			},
+		}); err != nil {
+			return nil, err
+		}
 		return map[string]any{
-			"ok":          false,
-			"degraded":    true,
+			"ok":          true,
+			"bank_id":     bankID,
 			"document_id": docID,
-			"message":     "Hindsight memory engine is not configured on server.",
+			"tags":        tags,
 		}, nil
 	}
-	if err := s.client.UpsertDocument(ctx, bankID, DocumentItem{
-		DocumentID: docID,
-		Content:    fullText,
-		Timestamp:  time.Now().UTC().Format(time.RFC3339),
-		Tags:       tags,
-		Metadata: map[string]any{
-			"author_id":  userID.String(),
-			"project_id": projectID,
-			"title":      strings.TrimSpace(p.Title),
-		},
-	}); err != nil {
+
+	projectID := strings.TrimSpace(p.ProjectID)
+	if projectID == "" {
+		return nil, fmt.Errorf("project_id is required when scope=project")
+	}
+	if s.collab != nil {
+		acc, err := s.collab.ResolveProjectAccess(ctx, userID, projectID)
+		if err != nil || !acc.CanWrite() {
+			return nil, collab.ErrForbidden
+		}
+	}
+
+	noteID := httpx.NewULID()
+	docID := "note_" + noteID
+	bankID := ProjectBankID(projectID)
+	tags := []string{"project:" + projectID, "author:" + userID.String(), "source:note"}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var createdAt time.Time
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO memory_notes (id, project_id, author_id, title, content, hindsight_doc_id)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		RETURNING created_at
+	`, noteID, projectID, userID, title, content, docID).Scan(&createdAt); err != nil {
+		return nil, err
+	}
+
+	if s.Enabled() {
+		if err := s.client.UpsertDocument(ctx, bankID, DocumentItem{
+			DocumentID: docID,
+			Content:    fullText,
+			Timestamp:  createdAt.UTC().Format(time.RFC3339),
+			Tags:       tags,
+			Metadata: map[string]any{
+				"note_id":    noteID,
+				"author_id":  userID.String(),
+				"project_id": projectID,
+				"title":      title,
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+
+	res := map[string]any{
 		"ok":          true,
+		"note_id":     noteID,
+		"project_id":  projectID,
 		"bank_id":     bankID,
 		"document_id": docID,
 		"tags":        tags,
-	}, nil
+	}
+	if !s.Enabled() {
+		res["degraded"] = true
+		res["message"] = "Saved to project notes; Hindsight memory engine is not configured on server."
+	}
+	return res, nil
 }
 
 func formatEpisodeContent(author string, rows []pendingAssetRow) string {

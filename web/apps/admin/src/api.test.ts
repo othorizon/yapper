@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, buildMCPClientConfig, buildQueryString, confirmRequiredCount, formatQuotaPercent } from './api';
+import { canDeleteProjectNote } from './ProjectNotesCard';
 
 describe('admin portal helpers', () => {
   it('formats Streamable HTTP MCP client config', () => {
@@ -70,5 +71,56 @@ describe('project visibility calls', () => {
     expect(confirmRequiredCount(err)).toBeNull();
     expect((err as Error).message).toBe('item version conflict');
     expect(confirmRequiredCount(new Error('boom'))).toBeNull();
+  });
+});
+
+describe('project notes calls', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function stubFetch(status: number, body: unknown) {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(body), { status }));
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  it('lists notes for a project', async () => {
+    const fetchMock = stubFetch(200, {
+      ok: true,
+      notes: [
+        {
+          id: 'n1',
+          project_id: 'p1',
+          author_id: 'u1',
+          author_name: 'Alice',
+          title: 'ADR',
+          content: 'Keep HNSW',
+          hindsight_doc_id: 'note_n1',
+          can_delete: true,
+          created_at: '2026-12-06T00:00:00Z',
+          updated_at: '2026-12-06T00:00:00Z',
+        },
+      ],
+    });
+    const res = await api.listProjectNotes('p1');
+    expect(res.notes).toHaveLength(1);
+    expect(res.notes[0].id).toBe('n1');
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit | undefined];
+    expect(url).toBe('/api/v1/projects/p1/notes');
+    expect(init?.method).toBeUndefined();
+  });
+
+  it('deletes a project note', async () => {
+    const fetchMock = stubFetch(200, { ok: true });
+    const res = await api.deleteProjectNote('p1', 'n1');
+    expect(res.ok).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('/api/v1/projects/p1/notes/n1');
+    expect(init.method).toBe('DELETE');
+  });
+
+  it('shows delete only to the note author or project owner', () => {
+    expect(canDeleteProjectNote({ author_id: 'u1', can_delete: true }, { permission: 'read' }, 'u1')).toBe(true);
+    expect(canDeleteProjectNote({ author_id: 'u2', can_delete: false }, { permission: 'write' }, 'u1')).toBe(false);
+    expect(canDeleteProjectNote({ author_id: 'u2', can_delete: true }, { permission: 'owner' }, 'u1')).toBe(true);
   });
 });

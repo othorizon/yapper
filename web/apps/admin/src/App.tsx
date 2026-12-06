@@ -18,6 +18,7 @@ import { AdminAssetsSection } from './AdminAssetsSection';
 import { AdminVocabSection } from './AdminVocabSection';
 import { ClientDownloadsSection, LoginDownloadCard, useLatestClientRelease } from './ClientDownloads';
 import { DailyReportsSection } from './DailyReportsSection';
+import { ProjectNotesCard } from './ProjectNotesCard';
 import { ProjectVisibilityPicker, VISIBILITY_OPTIONS, visibilityLabel } from './ProjectVisibility';
 
 type Tab =
@@ -162,6 +163,8 @@ export default function App() {
   // The project whose settings are open; members only matter while it is invite-only.
   const settingsProject = shareTarget?.kind === 'project' ? projects.find((p) => p.id === shareTarget.id) : undefined;
   const showMembers = shareTarget?.kind === 'item' || settingsProject?.visibility === 'invite_only';
+  const activeProject =
+    selectedProject && selectedProject !== 'inbox' ? projects.find((p) => p.id === selectedProject) : undefined;
 
   if (loading) {
     return <div className="center-shell">加载中…</div>;
@@ -433,79 +436,83 @@ export default function App() {
                 </form>
               </div>
 
-              <div className="card">
-                <h3>待办事项</h3>
-                <form
-                  className="stack-form"
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (!newItemTitle.trim()) return;
-                    await api.createItem({
-                      project_id: selectedProject && selectedProject !== 'inbox' ? selectedProject : undefined,
-                      title: newItemTitle.trim(),
-                      kind: 'task',
-                      body_md: newItemBody.trim(),
-                    });
-                    setNewItemTitle('');
-                    setNewItemBody('');
-                    await refreshItems();
-                  }}
-                >
-                  <input
-                    placeholder="添加待办标题…"
-                    value={newItemTitle}
-                    onChange={(e) => setNewItemTitle(e.target.value)}
-                  />
-                  <div className="inline-form">
+              <div className="stack-col">
+                <div className="card">
+                  <h3>待办事项</h3>
+                  <form
+                    className="stack-form"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!newItemTitle.trim()) return;
+                      await api.createItem({
+                        project_id: selectedProject && selectedProject !== 'inbox' ? selectedProject : undefined,
+                        title: newItemTitle.trim(),
+                        kind: 'task',
+                        body_md: newItemBody.trim(),
+                      });
+                      setNewItemTitle('');
+                      setNewItemBody('');
+                      await refreshItems();
+                    }}
+                  >
                     <input
-                      placeholder="补充说明（可选）"
-                      value={newItemBody}
-                      onChange={(e) => setNewItemBody(e.target.value)}
+                      placeholder="添加待办标题…"
+                      value={newItemTitle}
+                      onChange={(e) => setNewItemTitle(e.target.value)}
                     />
-                    <button className="btn-primary" type="submit">
-                      创建
-                    </button>
-                  </div>
-                </form>
+                    <div className="inline-form">
+                      <input
+                        placeholder="补充说明（可选）"
+                        value={newItemBody}
+                        onChange={(e) => setNewItemBody(e.target.value)}
+                      />
+                      <button className="btn-primary" type="submit">
+                        创建
+                      </button>
+                    </div>
+                  </form>
 
-                <ul className="item-list">
-                  {items.map((it) => (
-                    <li key={it.id} className="item-row">
-                      <div>
-                        <div className="item-title">
-                          <code>{it.item_code}</code> {it.title}
-                          <span className="badge">{it.state}</span>
-                          {it.permission !== 'owner' && (
-                            <span className="badge">{it.permission === 'write' ? '协作可编辑' : '只读'}</span>
+                  <ul className="item-list">
+                    {items.map((it) => (
+                      <li key={it.id} className="item-row">
+                        <div>
+                          <div className="item-title">
+                            <code>{it.item_code}</code> {it.title}
+                            <span className="badge">{it.state}</span>
+                            {it.permission !== 'owner' && (
+                              <span className="badge">{it.permission === 'write' ? '协作可编辑' : '只读'}</span>
+                            )}
+                          </div>
+                          {it.body_md && <div className="muted small">{it.body_md}</div>}
+                        </div>
+                        <div className="row-actions">
+                          {it.permission !== 'read' && it.state !== 'done' && (
+                            <button
+                              className="btn-secondary small"
+                              onClick={async () => {
+                                await api.updateItem(it.id, { state: 'done', expected_version: it.version });
+                                await refreshItems();
+                              }}
+                            >
+                              标记完成
+                            </button>
+                          )}
+                          {it.permission === 'owner' && (
+                            <button
+                              className="btn-ghost small"
+                              onClick={() => void openShareModal('item', it.id, it.title)}
+                            >
+                              分享
+                            </button>
                           )}
                         </div>
-                        {it.body_md && <div className="muted small">{it.body_md}</div>}
-                      </div>
-                      <div className="row-actions">
-                        {it.permission !== 'read' && it.state !== 'done' && (
-                          <button
-                            className="btn-secondary small"
-                            onClick={async () => {
-                              await api.updateItem(it.id, { state: 'done', expected_version: it.version });
-                              await refreshItems();
-                            }}
-                          >
-                            标记完成
-                          </button>
-                        )}
-                        {it.permission === 'owner' && (
-                          <button
-                            className="btn-ghost small"
-                            onClick={() => void openShareModal('item', it.id, it.title)}
-                          >
-                            分享
-                          </button>
-                        )}
-                      </div>
-                    </li>
-                  ))}
-                  {items.length === 0 && <li className="muted">暂无事项</li>}
-                </ul>
+                      </li>
+                    ))}
+                    {items.length === 0 && <li className="muted">暂无事项</li>}
+                  </ul>
+                </div>
+
+                {activeProject && <ProjectNotesCard project={activeProject} currentUserId={boot.user.id} />}
               </div>
             </div>
 

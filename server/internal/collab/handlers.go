@@ -22,6 +22,8 @@ func (s *Service) RegisterRoutes(r chi.Router) {
 	r.Get("/api/v1/projects/{id}/shares", s.handleListProjectShares)
 	r.Put("/api/v1/projects/{id}/shares", s.handleUpsertProjectShare)
 	r.Delete("/api/v1/projects/{id}/shares/{targetUserID}", s.handleRemoveProjectShare)
+	r.Get("/api/v1/projects/{id}/notes", s.handleListProjectNotes)
+	r.Delete("/api/v1/projects/{id}/notes/{note_id}", s.handleDeleteProjectNote)
 
 	r.Get("/api/v1/items", s.handleListItems)
 	r.Post("/api/v1/items", s.handleCreateItem)
