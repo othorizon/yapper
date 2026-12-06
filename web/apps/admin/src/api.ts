@@ -112,6 +112,19 @@ export interface ShareEntry {
   permission: 'read' | 'write';
 }
 
+export interface ProjectNoteRow {
+  id: string;
+  project_id: string;
+  author_id?: string | null;
+  author_name: string;
+  title: string;
+  content: string;
+  hindsight_doc_id: string;
+  can_delete: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface MCPTokenInfo {
   id: string;
   name: string;
@@ -359,6 +372,13 @@ export const api = {
     }),
   removeProjectShare: (id: string, targetUserID: string) =>
     request<{ ok: boolean }>(`/api/v1/projects/${id}/shares/${targetUserID}`, { method: 'DELETE' }),
+  listProjectNotes: (projectId: string) =>
+    request<{ notes: ProjectNoteRow[] }>(`/api/v1/projects/${encodeURIComponent(projectId)}/notes`),
+  deleteProjectNote: (projectId: string, noteId: string) =>
+    request<{ ok: boolean }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/notes/${encodeURIComponent(noteId)}`,
+      { method: 'DELETE' },
+    ),
 
   listItems: (params?: { scope?: string; project_id?: string }) => {
     const qs = new URLSearchParams();

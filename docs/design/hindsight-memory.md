@@ -30,7 +30,7 @@
 
 可见性只改变"谁能看"，不改变数据归属，也不触发记忆、日报或全景的重算：
 
-- **扩大可见范围**（私有/邀请制 → 公开，私有 → 邀请制）：允许，但 owner 确认前先看到"已有 N 条内容将对更多人可见"（N = 项目内听写、事项、笔记、日报的条数）。N 为 0 时客户端直接带 `confirm: true` 重发，不弹确认。N 由 `collab.countProjectContent` 计算：事项、日报，以及项目里将被或已被读者看到的听写（`project_memory_status` 为 `pending` / `processing` / `included`；被过滤的听写读者看不到，不计）。项目笔记有了 `memory_notes` 后由 #13 加进来。
+- **扩大可见范围**（私有/邀请制 → 公开，私有 → 邀请制）：允许，但 owner 确认前先看到"已有 N 条内容将对更多人可见"（N = 项目内听写、事项、笔记、日报的条数）。N 为 0 时客户端直接带 `confirm: true` 重发，不弹确认。N 由 `collab.countProjectContent` 计算：事项、日报、未删除的项目笔记（`memory_notes`），以及项目里将被或已被读者看到的听写（`project_memory_status` 为 `pending` / `processing` / `included`；被过滤的听写读者看不到，不计）。
 - 新建项目时可直接选可见性（默认私有），不需要确认：新项目里还没有内容。
 - 成员侧权限只有一处规则：`collab.resolveProjectPermission`（Go）与 `collab.projectPermissionSQL`（SQL，供 `ListProjects`、`ListItems`、`ListAccessibleProjectIDs` 使用）。新查询需要按项目权限过滤时用这两个，不要再写一遍。
 - **缩小可见范围**（含移除受邀人）：内容留在原项目，不自动挪走。失去访问权的作者仍能在自己的听写历史/事项列表里看到这条记录，并可随时把它移到「未归类」（§3.3）。
@@ -318,15 +318,15 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
 
 ### 6.3 项目笔记（`memory_notes`）
 
-- 只能由 Agent 通过 MCP `save_memory_note(scope="project")` 写入（需项目写权限），同时落库 `memory_notes` 并写入 `project_{pid}`。
-- Web 项目页有只读的笔记列表；**笔记作者或项目 owner** 可以删除（删除记事件，见 §3.3）。这一期不提供网页新建或编辑。
+- 只能由 Agent 通过 MCP `save_memory_note(scope="project")` 写入（需项目写权限，不认 `role = 'admin'`），在事务里落库 `memory_notes`（`hindsight_doc_id = "note_" + id`），Hindsight 启用时同步写入 `project_{pid}`（写入失败则回滚，不留孤立行）；未配置 Hindsight 时仍落库 `memory_notes` 并返回 `ok: true, degraded: true`。`scope="mine"` 只写个人库 `user_{uid}`，不进 `memory_notes`。
+- Web 项目页有只读的笔记列表（`GET /api/v1/projects/{id}/notes`，按 `CanRead()` 过滤，无管理员旁路）；**笔记作者（即使之后失去项目权限）或项目 owner** 可以删除（`DELETE /api/v1/projects/{id}/notes/{note_id}`，同事务软删除并记 `subject = note, event = delete` 事件，下一轮从项目库移除，见 §3.3）。这一期不提供网页新建或编辑。
 
 ### 6.4 MCP 工具（`server/internal/mcp/server.go`）
 
 `/mcp` 端点，个人长效令牌（`Authorization: Bearer blt_mcp_...`）。**所有工具按调用者的成员权限执行，管理员没有例外。**
 
 1. **`list_projects`**：调用者可访问的项目，含 `visibility`、`permission`、`daily_report_enabled`、`overview_enabled`。
-2. **`recall_memory`**：`scope` 为 `mine` | `project` | `all`（默认）。`project` 传 `project_id` 时校验 `CanRead()` 后查该库；不传时并行检索所有可访问项目库 + 定向分享事项。支持 `mode="facts" | "reflect"`、`member`、`start_date` / `end_date`、`limit`。未配置 Hindsight 时退回 PostgreSQL 文本检索（返回 `degraded: true`），范围相同：`mine` = 本人听写与事项，`project` = 可读项目里的事项 + 分享给本人的事项。
+2. **`recall_memory`**：`scope` 为 `mine` | `project` | `all`（默认）。`project` 传 `project_id` 时校验 `CanRead()` 后查该库；不传时并行检索所有可访问项目库 + 定向分享事项。支持 `mode="facts" | "reflect"`、`member`、`start_date` / `end_date`、`limit`。未配置 Hindsight 时退回 PostgreSQL 文本检索（返回 `degraded: true`），范围相同：`mine` = 本人听写与事项，`project` = 可读项目里的事项与项目笔记 + 分享给本人的事项。
 3. **`get_project_daily_report`**：`project_id`（可选）、`date`、`start_date` / `end_date`（≤ 31 天）、`member`；不传 `project_id` 时返回所有可访问且已开启日报的项目。
 4. **`get_project_overview`**：`project_id`（可选）；不传时返回所有可访问且已开启全景的项目。
 5. **`save_memory_note`**：`scope="mine"` 写 `user_{uid}`；`scope="project"` 校验写权限后写项目笔记。
