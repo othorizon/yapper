@@ -1289,6 +1289,7 @@
   "st.win.about.updates.checking": "正在检查…",
   "st.win.about.updates.failed": "无法检查更新。",
   "st.win.about.updates.latest": "已是最新版本",
+  "st.win.about.updates.signed_out": "登录后检查更新",
   "st.win.capture.action.pen.help": "拖动即可在录屏上画。按住 Shift 画方框，按住 Alt 画椭圆，按 Esc 退出画笔。",
   "st.win.cloud.get_key": "获取 Key…",
   "st.win.cloud.key": "API Key",

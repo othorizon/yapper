@@ -642,10 +642,10 @@ export const api = {
     inTauri
       ? tauriInvoke<string>('save_temp_image', new Uint8Array(await f.arrayBuffer()), { headers: { 'x-name': f.name || 'pasted.png' } })
       : `/tmp/blurt-new-item/${f.name || 'pasted.png'}`,
-  updateCheck: () => invoke<{ configured: boolean; available?: boolean; version?: string }>('update_check'),
+  updateCheck: () => invoke<{ configured: boolean; signed_in?: boolean; supported?: boolean; available?: boolean; version?: string }>('update_check'),
   // Settings' backends (src-tauri/src/housekeeping.rs; docs/design/windows-parity/settings.md)
   updateInstall: () => invoke<void>('update_install'),
-  updateState: () => invoke<{ configured: boolean; pending: string | null }>('update_state'),
+  updateState: () => invoke<{ configured: boolean; signed_in?: boolean; supported?: boolean; pending: string | null }>('update_state'),
   appContract: () => invoke<{ skill: number | null; app: number; mismatch: 'skill_older' | 'app_older' | null }>('app_contract'),
   appContractHelp: () => invoke<void>('app_contract_help'),
   storageScan: () => invoke<StorageScan>('storage_scan'),
