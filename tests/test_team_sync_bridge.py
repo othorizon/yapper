@@ -62,7 +62,7 @@ class TeamSyncBridgeTests(unittest.TestCase):
                 "prune": True,
                 "projects": [
                     {"id": on_id, "name": "Checkout", "key": "CHK", "permission": "owner",
-                     "visibility": "private", "daily_report_enabled": True},
+                     "visibility": "private", "daily_report_enabled": True, "overview_enabled": True},
                     {"id": off_id, "name": "Mobile", "key": "MOB", "permission": "owner", "visibility": "public"},
                 ],
             },
@@ -71,10 +71,13 @@ class TeamSyncBridgeTests(unittest.TestCase):
         by_id = {p["id"]: p for p in out["projects"]}
         self.assertIs(by_id[on_id]["daily_report_enabled"], True)
         self.assertIs(by_id[off_id]["daily_report_enabled"], False)
+        self.assertIs(by_id[on_id]["overview_enabled"], True)
+        self.assertIs(by_id[off_id]["overview_enabled"], False)
 
         rc, listed = run_script("projects.py", "list", env=self.env)
         self.assertEqual(rc, 0, listed)
         self.assertIs({p["id"]: p for p in listed["projects"]}[on_id]["daily_report_enabled"], True)
+        self.assertIs({p["id"]: p for p in listed["projects"]}[on_id]["overview_enabled"], True)
 
     def test_projects_sync_cloud_and_items_cloud_mirror_with_readonly_guard(self):
         proj_id = "01JPRJ00000000000000000001"

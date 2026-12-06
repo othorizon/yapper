@@ -322,7 +322,13 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
    4. 否则满足任一条件就做全量重建（`{"mode": "full"}`）：`needs_full_rebuild = true`（有移出或删除）；距 `last_full_rebuild_at` 满 7 天（或从未全量重建）。都不满足则增量（`{"mode": "delta"}`）；
    5. 全量重建或清空成功后，清零 `needs_full_rebuild`、`dirty_dates`，重置 `last_full_rebuild_at = now()`。
 3. **手动刷新**：与日报相同（成员入口仅 owner；管理后台的管理员可刷新任何项目），同样先消费事件；手动刷新不受"没有变化就跳过"限制。
-4. **没有 Hindsight 时**：全景完全依托 Hindsight，不另建 PostgreSQL 版本。接口返回 `degraded: true` 与说明，Web 显示不可用，日报不受影响。
+4. **没有 Hindsight 时**：全景完全依托 Hindsight，不另建 PostgreSQL 版本。接口返回 `degraded: true`、`degraded_reason`（`"disabled"` 或 `"unreachable"`）与 `notice`，Web 显示不可用，日报不受影响。
+5. **实现（#14，`server/internal/reports/overview.go`）**：
+   - 开关在 Web 项目设置、Windows/Linux 与 Mac 的项目「共享」面板里由 owner 切换（`PATCH /api/v1/projects/{id}` 的 `overview_enabled`，也可在创建项目时传入）。开启时创建 `mental_model_states` 行并向 `POST /v1/default/banks/project_{pid}/mental-models` 发送 `{"id": "overview", "tags": ["project:{pid}"], "trigger": {"mode": "delta", "refresh_after_consolidation": false}}`（409 幂等；若当时连不上 Hindsight 则记录 `last_error`，开关仍保存，下次刷新若遇 404 自动补建）。
+   - `ProcessPendingEvents` 在标记事件 `processed` 的同一事务里把带 `requires_overview_rebuild = true` 的日期并入 `mental_model_states.dirty_dates` 并置 `needs_full_rebuild = true`。
+   - 每日刷新作为 `scheduler.Tick(ctx, now)` 里定稿之后的一步（每天一次，重启后按 `last_refreshed_at >= 当日定稿时刻` 跳过已刷新的项目；失败时不推进当日完成标记，下一轮重试）。`source_watermark` 取该项目有效 `included` 听写、未丢弃事项、已定稿日报与有效项目笔记的最大 `updated_at`。
+   - `GET /api/v1/reports/overview` 与 MCP `get_project_overview` 只读，返回 `{project_id?, degraded?, degraded_reason?, notice?, projects: [{project_id, project_name, permission, content, last_refreshed_at?, last_full_rebuild_at?, last_refresh_mode?, needs_full_rebuild?, dirty_dates?, degraded?, degraded_reason?, notice?}]}`；指定未开启全景的项目返回 `409 overview_off`。
+   - 定稿日报写入项目记忆库失败时（#11 遗留问题），`hindsight_doc` 保持为空，后续轮次看到定稿行且 `hindsight_doc = ''` 会直接重试写入 `project_{pid}`，不再重复调模型。
 
 ### 6.3 项目笔记（`memory_notes`）
 
@@ -545,5 +551,5 @@ CREATE TABLE IF NOT EXISTS mental_model_states (
 - 事项已按 §3.2 第 4 条进入项目库与 `shared_items`（#9），`recall_memory` 已是 `mine` | `project` | `all`。删除项目时把事项重同步到 `shared_items`、清掉项目库由 #15 补上；在那之前，被删项目里事项的 `item_*` 文档留在已不可检索的项目库里（检索只查可访问的项目）。
 - 团队日报与 `get_team_daily_report` 已由 #11 删除，换成项目日报（§6.1）；下一轮按内容时间更新今日日报、定稿昨日日报。
 - 删除听写时保留 `project_id` 与 `project_memory_status`，`project_summary` / `project_doc_id` 清空，并记一条 `delete` 事件；项目库里的文档在下一轮由事件消费者撤回（#10），个人库里的文档仍在删除时立即撤回。
-- 事件消费者（#10）更新记忆库，并重算受影响日期的日报、按引用级联下游（#12，§6.1）；它返回的"需要全景全量重建"标记由全景（#14）接上。
+- 事件消费者（#10）更新记忆库、重算受影响日期的日报并按引用级联下游（#12，§6.1），同时在同一事务里为全景写上 `needs_full_rebuild` 与 `dirty_dates`；全景每日刷新、手动刷新、Web 卡片与 MCP `get_project_overview` 已由 #14 接上（§6.2）。
 - 三个 PR 依次合入 `dev`：① 服务端 + MCP → ② Web → ③ macOS 与 Windows/Linux 客户端；每个阶段用 `dev-build.yml` 出测试包。三个都合入后，`dev` → `main` 统一发 **1.5.0**。

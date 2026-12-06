@@ -224,6 +224,7 @@ export default function App() {
     title: string;
     visibility?: ProjectRow['visibility'];
     dailyReport?: boolean;
+    overview?: boolean;
   } | null>(null);
   const [deleteProjectTarget, setDeleteProjectTarget] = useState<ProjectRow | null>(null);
   const onboardingChecked = useRef(false);
@@ -1269,6 +1270,7 @@ export default function App() {
             title: p.name,
             visibility: p.cloud ? p.visibility ?? 'private' : undefined,
             dailyReport: p.cloud ? p.daily_report_enabled ?? false : undefined,
+            overview: p.cloud ? p.overview_enabled ?? false : undefined,
           }) },
       isOwner && { label: t('main.project.rename'), icon: <Icon name="pencil" size={14} />, keys: 'F2', run: () => setRenamingProject(p.id) },
       isOwner && { label: t('main.project.settings'), icon: <Icon name="sliders" size={14} />, keys: 'Ctrl+I', run: () => setSettingsFor(p) },
@@ -2343,6 +2345,7 @@ export default function App() {
           title={shareTarget.title}
           visibility={shareTarget.visibility}
           dailyReport={shareTarget.dailyReport}
+          overview={shareTarget.overview}
           currentUserId={teamSession?.bootstrap?.user.id}
           onClose={() => setShareTarget(null)}
           onChanged={() => void teamApi.syncNow().catch(() => {})}

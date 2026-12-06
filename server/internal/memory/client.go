@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,12 @@ import (
 	"strings"
 	"time"
 )
+
+// ErrMentalModelNotFound is returned when a mental model (or its bank) does not exist in Hindsight.
+var ErrMentalModelNotFound = errors.New("hindsight mental model not found")
+
+// ErrUnavailable wraps transport and server errors talking to the Hindsight Sidecar.
+var ErrUnavailable = errors.New("hindsight unavailable")
 
 // DocumentItem represents one document retained into a Hindsight memory bank.
 type DocumentItem struct {
@@ -65,6 +72,33 @@ type ReflectResponse struct {
 	BasedOn []RecallFact `json:"based_on,omitempty"`
 }
 
+// MentalModelTrigger configures how Hindsight refreshes a mental model.
+type MentalModelTrigger struct {
+	Mode                      string `json:"mode,omitempty"` // "delta" | "full"
+	RefreshAfterConsolidation bool   `json:"refresh_after_consolidation"`
+}
+
+// CreateMentalModelRequest creates a mental model in a Hindsight bank.
+type CreateMentalModelRequest struct {
+	ID          string             `json:"id"`
+	Name        string             `json:"name"`
+	SourceQuery string             `json:"source_query"`
+	Tags        []string           `json:"tags,omitempty"`
+	MaxTokens   int                `json:"max_tokens,omitempty"`
+	Trigger     MentalModelTrigger `json:"trigger"`
+}
+
+// MentalModel is the state and synthesized content of a Hindsight mental model.
+type MentalModel struct {
+	ID              string   `json:"id"`
+	BankID          string   `json:"bank_id,omitempty"`
+	Name            string   `json:"name,omitempty"`
+	SourceQuery     string   `json:"source_query,omitempty"`
+	Tags            []string `json:"tags,omitempty"`
+	Content         string   `json:"content"`
+	LastRefreshedAt string   `json:"last_refreshed_at,omitempty"`
+}
+
 // Client abstracts the Hindsight Sidecar HTTP API so unit & integration tests can mock it deterministically.
 type Client interface {
 	Enabled() bool
@@ -72,6 +106,10 @@ type Client interface {
 	DeleteDocument(ctx context.Context, bankID, documentID string) error
 	Recall(ctx context.Context, bankID string, req RecallRequest) (*RecallResponse, error)
 	Reflect(ctx context.Context, bankID string, req ReflectRequest) (*ReflectResponse, error)
+	CreateMentalModel(ctx context.Context, bankID string, req CreateMentalModelRequest) error
+	GetMentalModel(ctx context.Context, bankID, modelID string) (*MentalModel, error)
+	RefreshMentalModel(ctx context.Context, bankID, modelID, mode string) (*MentalModel, error)
+	ClearMentalModel(ctx context.Context, bankID, modelID string) error
 }
 
 // HTTPClient talks to a Hindsight Sidecar container over internal HTTP.
@@ -137,12 +175,12 @@ func (c *HTTPClient) UpsertDocument(ctx context.Context, bankID string, doc Docu
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
-		return fmt.Errorf("hindsight upsert HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return fmt.Errorf("%w: hindsight upsert HTTP %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return nil
 }
@@ -159,14 +197,14 @@ func (c *HTTPClient) DeleteDocument(ctx context.Context, bankID, documentID stri
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound || (resp.StatusCode >= 200 && resp.StatusCode < 300) {
 		return nil
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
-	return fmt.Errorf("hindsight delete HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	return fmt.Errorf("%w: hindsight delete HTTP %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(body)))
 }
 
 // A bank has no memories before its first write. Other 404s are still errors.
@@ -380,4 +418,129 @@ func (c *HTTPClient) Reflect(ctx context.Context, bankID string, in ReflectReque
 		Answer:  ans,
 		BasedOn: basedOn,
 	}, nil
+}
+
+// CreateMentalModel creates a mental model in bankID. 409 Conflict (already exists) is treated as success.
+func (c *HTTPClient) CreateMentalModel(ctx context.Context, bankID string, in CreateMentalModelRequest) error {
+	if !c.Enabled() {
+		return nil
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	endpoint := fmt.Sprintf("%s/v1/default/banks/%s/mental-models", c.baseURL, url.PathEscape(bankID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict || (resp.StatusCode >= 200 && resp.StatusCode < 300) {
+		return nil
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
+	return fmt.Errorf("%w: hindsight create mental model HTTP %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(body)))
+}
+
+// GetMentalModel reads a mental model from bankID. Returns ErrMentalModelNotFound on 404.
+func (c *HTTPClient) GetMentalModel(ctx context.Context, bankID, modelID string) (*MentalModel, error) {
+	if !c.Enabled() {
+		return nil, nil
+	}
+	endpoint := fmt.Sprintf("%s/v1/default/banks/%s/mental-models/%s", c.baseURL, url.PathEscape(bankID), url.PathEscape(modelID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, ErrMentalModelNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("%w: hindsight get mental model HTTP %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var out MentalModel
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	out.Content = strings.TrimSpace(out.Content)
+	return &out, nil
+}
+
+// RefreshMentalModel refreshes modelID in bankID using mode ("delta" or "full"). Returns ErrMentalModelNotFound on 404.
+func (c *HTTPClient) RefreshMentalModel(ctx context.Context, bankID, modelID, mode string) (*MentalModel, error) {
+	if !c.Enabled() {
+		return nil, nil
+	}
+	payload := map[string]any{}
+	if strings.TrimSpace(mode) != "" {
+		payload["mode"] = strings.TrimSpace(mode)
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := fmt.Sprintf("%s/v1/default/banks/%s/mental-models/%s/refresh", c.baseURL, url.PathEscape(bankID), url.PathEscape(modelID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, ErrMentalModelNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("%w: hindsight refresh mental model HTTP %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var out MentalModel
+	if len(bytes.TrimSpace(raw)) > 0 {
+		_ = json.Unmarshal(raw, &out)
+		out.Content = strings.TrimSpace(out.Content)
+	}
+	return &out, nil
+}
+
+// ClearMentalModel clears modelID's content in bankID (404 treated as already cleared).
+func (c *HTTPClient) ClearMentalModel(ctx context.Context, bankID, modelID string) error {
+	if !c.Enabled() {
+		return nil
+	}
+	endpoint := fmt.Sprintf("%s/v1/default/banks/%s/mental-models/%s/clear", c.baseURL, url.PathEscape(bankID), url.PathEscape(modelID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader([]byte(`{}`)))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound || (resp.StatusCode >= 200 && resp.StatusCode < 300) {
+		return nil
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
+	return fmt.Errorf("%w: hindsight clear mental model HTTP %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(body)))
 }

@@ -180,6 +180,8 @@ public struct TeamProject: Codable, Equatable, Identifiable, Sendable {
     public let openItems: Int
     /// The owner's switch for the project daily report; off when the server leaves it out.
     public let dailyReportEnabled: Bool
+    /// The owner's switch for the standing project overview; off when the server leaves it out.
+    public let overviewEnabled: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, key, name, description, visibility, permission
@@ -187,6 +189,7 @@ public struct TeamProject: Codable, Equatable, Identifiable, Sendable {
         case ownerName = "owner_name"
         case openItems = "open_items"
         case dailyReportEnabled = "daily_report_enabled"
+        case overviewEnabled = "overview_enabled"
     }
 
     public init(from decoder: Decoder) throws {
@@ -201,6 +204,7 @@ public struct TeamProject: Codable, Equatable, Identifiable, Sendable {
         permission = try c.decode(TeamPermission.self, forKey: .permission)
         openItems = try c.decode(Int.self, forKey: .openItems)
         dailyReportEnabled = try c.decodeIfPresent(Bool.self, forKey: .dailyReportEnabled) ?? false
+        overviewEnabled = try c.decodeIfPresent(Bool.self, forKey: .overviewEnabled) ?? false
     }
 }
 

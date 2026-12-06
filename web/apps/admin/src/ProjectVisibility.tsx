@@ -108,3 +108,39 @@ export function ProjectDailyReportSwitch({ project, onChanged }: { project: Proj
     </div>
   );
 }
+
+/** The owner's switch for the standing project overview (any visibility). */
+export function ProjectOverviewSwitch({ project, onChanged }: { project: ProjectRow; onChanged: () => Promise<void> }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  async function toggle(on: boolean) {
+    setSaving(true);
+    setError('');
+    try {
+      await api.updateProject(project.id, { overview_enabled: on });
+      await onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="visibility-choices">
+      <label className="visibility-choice">
+        <input
+          type="checkbox"
+          checked={project.overview_enabled}
+          disabled={saving}
+          onChange={(e) => void toggle(e.target.checked)}
+        />
+        <span>
+          <strong>项目全景</strong> <span className="muted small">持续整理项目的进展、决策和风险。</span>
+        </span>
+      </label>
+      {error && <div className="alert-error">{error}</div>}
+    </div>
+  );
+}

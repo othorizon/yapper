@@ -1,0 +1,624 @@
+package reports
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/blurt/team-server/internal/collab"
+	"github.com/blurt/team-server/internal/memory"
+)
+
+const (
+	// OverviewModelID is the Hindsight mental model ID maintained inside project_{pid}.
+	OverviewModelID = "overview"
+
+	// OverviewFullRebuildInterval is how long a delta overview runs before a changed
+	// project does a periodic full rebuild to clear drift (design §6.2).
+	OverviewFullRebuildInterval = 7 * 24 * time.Hour
+
+	overviewDisabledNotice    = "Hindsight memory engine is not configured; project overview is unavailable."
+	overviewUnreachableNotice = "Hindsight memory engine is unreachable; project overview is temporarily unavailable."
+)
+
+// ErrOverviewOff is returned when the caller asks for a project whose overview is off.
+var ErrOverviewOff = errors.New("project overview is off for this project")
+
+// ErrOverviewDegraded marks an overview refresh that could not talk to Hindsight.
+var ErrOverviewDegraded = errors.New("project overview memory engine degraded")
+
+// ProjectOverview is one project's standing overview and its refresh state.
+type ProjectOverview struct {
+	ProjectID         string     `json:"project_id"`
+	ProjectName       string     `json:"project_name"`
+	Permission        string     `json:"permission"` // "owner" | "write" | "read"
+	Content           string     `json:"content"`
+	LastRefreshedAt   *time.Time `json:"last_refreshed_at,omitempty"`
+	LastFullRebuildAt *time.Time `json:"last_full_rebuild_at,omitempty"`
+	LastRefreshMode   string     `json:"last_refresh_mode,omitempty"` // "" | "delta" | "full" | "clear"
+	NeedsFullRebuild  bool       `json:"needs_full_rebuild,omitempty"`
+	DirtyDates        []string   `json:"dirty_dates,omitempty"`
+	Degraded          bool       `json:"degraded,omitempty"`
+	DegradedReason    string     `json:"degraded_reason,omitempty"` // "" | "disabled" | "unreachable"
+	Notice            string     `json:"notice,omitempty"`
+}
+
+// OverviewQueryResponse is returned by GET /api/v1/reports/overview,
+// POST /api/v1/reports/overview/refresh, and MCP get_project_overview.
+type OverviewQueryResponse struct {
+	ProjectID      string            `json:"project_id,omitempty"`
+	Degraded       bool              `json:"degraded,omitempty"`
+	DegradedReason string            `json:"degraded_reason,omitempty"` // "" | "disabled" | "unreachable"
+	Notice         string            `json:"notice,omitempty"`
+	Projects       []ProjectOverview `json:"projects"`
+}
+
+type overviewProject struct {
+	ID   string
+	Name string
+}
+
+type overviewState struct {
+	LastRefreshedAt   *time.Time
+	LastFullRebuildAt *time.Time
+	LastRefreshMode   string
+	SourceWatermark   *time.Time
+	NeedsFullRebuild  bool
+	DirtyDates        []string
+	LastError         string
+}
+
+type overviewSignals struct {
+	HasContent bool
+	Watermark  *time.Time
+}
+
+func overviewMentalModelRequest(projectID, projectName string) memory.CreateMentalModelRequest {
+	name := "项目全景"
+	if strings.TrimSpace(projectName) != "" {
+		name = strings.TrimSpace(projectName) + " · 项目全景"
+	}
+	return memory.CreateMentalModelRequest{
+		ID:          OverviewModelID,
+		Name:        name,
+		SourceQuery: overviewSourceQuery(projectName),
+		Tags:        []string{"project:" + projectID},
+		MaxTokens:   2048,
+		Trigger: memory.MentalModelTrigger{
+			Mode:                      "delta",
+			RefreshAfterConsolidation: false,
+		},
+	}
+}
+
+func overviewSourceQuery(projectName string) string {
+	var head string
+	if strings.TrimSpace(projectName) != "" {
+		head = fmt.Sprintf("维护项目「%s」的项目全景。", strings.TrimSpace(projectName))
+	} else {
+		head = "维护该项目的项目全景。"
+	}
+	return head + `只根据该项目记忆库中明确记录的事实、工单号 [item_code]、PR/模块名、项目笔记与定稿日报，整理三个部分：
+1. 持续推进的事项与最新状态
+2. 已确认的决策
+3. 尚未解除的风险与阻塞
+
+规则：
+- 只有新记录明确表明状态变化、新决策或风险解除时，才更新对应条目；
+- 一次性的零散动态留在日报里，不要写入项目全景；
+- 不要推断或编造记录中未出现的结论、起因或计划；
+- 保留工单号、PR/模块名和成员姓名。`
+}
+
+// EnsureOverview makes sure projectID has a mental_model_states row and, when
+// Hindsight is enabled, creates the "overview" mental model in project_{pid}
+// (delta mode, refresh_after_consolidation=false). Errors are logged and recorded
+// in mental_model_states.last_error so toggling the switch still succeeds when
+// Hindsight is temporarily unreachable.
+func (s *Service) EnsureOverview(ctx context.Context, projectID, projectName string) {
+	if strings.TrimSpace(projectID) == "" {
+		return
+	}
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO mental_model_states (project_id, model_id, updated_at)
+		VALUES ($1, $2, now())
+		ON CONFLICT (project_id) DO NOTHING
+	`, projectID, OverviewModelID); err != nil {
+		s.logger.Warn("ensure mental_model_states row failed", "project_id", projectID, "err", err)
+		return
+	}
+	if s.memory == nil || !s.memory.Enabled() {
+		return
+	}
+	if err := s.memory.Client().CreateMentalModel(ctx, memory.ProjectBankID(projectID), overviewMentalModelRequest(projectID, projectName)); err != nil {
+		s.logger.Warn("create hindsight overview mental model failed", "project_id", projectID, "err", err)
+		s.recordOverviewError(ctx, projectID, err)
+		return
+	}
+	s.recordOverviewError(ctx, projectID, nil)
+}
+
+// markOverviewNeedsRebuildTx marks projectID's overview for a full rebuild and
+// merges dirtyDates (sorted, deduplicated) inside an open transaction.
+func markOverviewNeedsRebuildTx(ctx context.Context, tx pgx.Tx, projectID string, dirtyDates []string) error {
+	var existingBuf []byte
+	err := tx.QueryRow(ctx, `
+		SELECT dirty_dates FROM mental_model_states WHERE project_id = $1 FOR UPDATE
+	`, projectID).Scan(&existingBuf)
+	var merged []string
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if len(existingBuf) > 0 {
+		_ = json.Unmarshal(existingBuf, &merged)
+	}
+	for _, d := range dirtyDates {
+		d = strings.TrimSpace(d)
+		if d != "" && !slices.Contains(merged, d) {
+			merged = append(merged, d)
+		}
+	}
+	slices.Sort(merged)
+	if merged == nil {
+		merged = []string{}
+	}
+	mergedJSON, _ := json.Marshal(merged)
+	_, err = tx.Exec(ctx, `
+		INSERT INTO mental_model_states (project_id, model_id, needs_full_rebuild, dirty_dates, updated_at)
+		VALUES ($1, $2, true, $3, now())
+		ON CONFLICT (project_id) DO UPDATE SET
+			needs_full_rebuild = true,
+			dirty_dates = EXCLUDED.dirty_dates,
+			updated_at = now()
+	`, projectID, OverviewModelID, mergedJSON)
+	return err
+}
+
+// QueryOverview reads standing project overviews userID can access. With projectID
+// it requires read access and overview_enabled; without, it returns every readable
+// project whose overview is on. Strictly read-only: never triggers a refresh.
+func (s *Service) QueryOverview(ctx context.Context, userID uuid.UUID, projectID string) (*OverviewQueryResponse, error) {
+	projectID = strings.TrimSpace(projectID)
+	projects, err := s.collab.ListProjects(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	var targets []collab.Project
+	for _, pr := range projects {
+		if projectID != "" && pr.ID != projectID {
+			continue
+		}
+		if projectID != "" && !pr.OverviewEnabled {
+			return nil, ErrOverviewOff
+		}
+		if pr.OverviewEnabled {
+			targets = append(targets, pr)
+		}
+	}
+	if projectID != "" && len(targets) == 0 {
+		return nil, collab.ErrForbidden
+	}
+
+	out := &OverviewQueryResponse{
+		ProjectID: projectID,
+		Projects:  make([]ProjectOverview, 0, len(targets)),
+	}
+	if len(targets) == 0 {
+		if s.memory == nil || !s.memory.Enabled() {
+			out.Degraded = true
+			out.DegradedReason = "disabled"
+			out.Notice = overviewDisabledNotice
+		}
+		return out, nil
+	}
+
+	ids := make([]string, len(targets))
+	for i, pr := range targets {
+		ids[i] = pr.ID
+	}
+	states, err := s.loadOverviewStates(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+
+	if s.memory == nil || !s.memory.Enabled() {
+		out.Degraded = true
+		out.DegradedReason = "disabled"
+		out.Notice = overviewDisabledNotice
+		for _, pr := range targets {
+			st := states[pr.ID]
+			out.Projects = append(out.Projects, ProjectOverview{
+				ProjectID:         pr.ID,
+				ProjectName:       pr.Name,
+				Permission:        pr.Permission,
+				LastRefreshedAt:   st.LastRefreshedAt,
+				LastFullRebuildAt: st.LastFullRebuildAt,
+				LastRefreshMode:   st.LastRefreshMode,
+				NeedsFullRebuild:  st.NeedsFullRebuild,
+				DirtyDates:        st.DirtyDates,
+				Degraded:          true,
+				DegradedReason:    "disabled",
+				Notice:            overviewDisabledNotice,
+			})
+		}
+		return out, nil
+	}
+
+	for _, pr := range targets {
+		st := states[pr.ID]
+		po := ProjectOverview{
+			ProjectID:         pr.ID,
+			ProjectName:       pr.Name,
+			Permission:        pr.Permission,
+			LastRefreshedAt:   st.LastRefreshedAt,
+			LastFullRebuildAt: st.LastFullRebuildAt,
+			LastRefreshMode:   st.LastRefreshMode,
+			NeedsFullRebuild:  st.NeedsFullRebuild,
+			DirtyDates:        st.DirtyDates,
+		}
+		mm, err := s.memory.Client().GetMentalModel(ctx, memory.ProjectBankID(pr.ID), OverviewModelID)
+		switch {
+		case err == nil && mm != nil:
+			po.Content = mm.Content
+		case errors.Is(err, memory.ErrMentalModelNotFound):
+			// Not created or refreshed yet; not degraded.
+		case err != nil:
+			po.Degraded = true
+			po.DegradedReason = "unreachable"
+			po.Notice = overviewUnreachableNotice
+			out.Degraded = true
+			out.DegradedReason = "unreachable"
+			out.Notice = overviewUnreachableNotice
+		}
+		out.Projects = append(out.Projects, po)
+	}
+	return out, nil
+}
+
+// RefreshDailyOverviews is the scheduler's daily overview step (run after 02:00
+// report finalization). Every overview-enabled project has its pending events
+// consumed first, is skipped if nothing changed since its last refresh (even after
+// 7 days), is cleared when all four content kinds are empty, does a full rebuild
+// when needs_full_rebuild is set or 7 days have passed since last_full_rebuild_at,
+// and otherwise does a delta refresh.
+func (s *Service) RefreshDailyOverviews(ctx context.Context, now time.Time) error {
+	if s.memory == nil || !s.memory.Enabled() {
+		return nil
+	}
+	list, err := s.overviewEnabledProjects(ctx, nil)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, p := range list {
+		if _, err := s.ProcessPendingEvents(ctx, p.ID, now); err != nil {
+			s.logger.Warn("consume events before daily overview failed", "project", p.ID, "err", err)
+			errs = append(errs, fmt.Errorf("project %s: %w", p.ID, err))
+			continue
+		}
+		if err := s.refreshOneOverview(ctx, p, now, false); err != nil {
+			s.logger.Warn("daily project overview refresh failed", "project", p.ID, "err", err)
+			errs = append(errs, fmt.Errorf("project %s: %w", p.ID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// RefreshOverview is a member's manual overview refresh (project owner only).
+// With projectID the caller must own it and its overview must be on; without, it
+// refreshes every project the caller owns whose overview is on (or returns
+// ErrNotOwner if there is none). Pending events are consumed first; the
+// no-change skip rule does not apply.
+func (s *Service) RefreshOverview(ctx context.Context, userID uuid.UUID, projectID string, now time.Time) ([]string, error) {
+	var targets []overviewProject
+	projectID = strings.TrimSpace(projectID)
+	if projectID != "" {
+		acc, err := s.collab.ResolveProjectAccess(ctx, userID, projectID)
+		if err != nil || !acc.IsOwner() {
+			return nil, fmt.Errorf("%w: only the project owner can refresh its overview", ErrNotOwner)
+		}
+		var p overviewProject
+		var on bool
+		if err := s.pool.QueryRow(ctx, `
+			SELECT id, name, overview_enabled FROM projects WHERE id = $1 AND deleted_at IS NULL
+		`, projectID).Scan(&p.ID, &p.Name, &on); err != nil {
+			return nil, err
+		}
+		if !on {
+			return nil, ErrOverviewOff
+		}
+		targets = []overviewProject{p}
+	} else {
+		list, err := s.overviewEnabledProjects(ctx, &userID)
+		if err != nil {
+			return nil, err
+		}
+		if len(list) == 0 {
+			return nil, fmt.Errorf("%w: no owned project has overview enabled", ErrNotOwner)
+		}
+		targets = list
+	}
+
+	if s.memory == nil || !s.memory.Enabled() {
+		// Still consume pending events (updates daily reports in DB) before reporting degraded.
+		for _, p := range targets {
+			_, _ = s.ProcessPendingEvents(ctx, p.ID, now)
+		}
+		return nil, ErrOverviewDegraded
+	}
+
+	ids := make([]string, 0, len(targets))
+	var errs []error
+	for _, p := range targets {
+		if _, err := s.ProcessPendingEvents(ctx, p.ID, now); err != nil {
+			if errors.Is(err, memory.ErrUnavailable) {
+				errs = append(errs, fmt.Errorf("project %s: %w: %v", p.ID, ErrOverviewDegraded, err))
+			} else {
+				errs = append(errs, fmt.Errorf("project %s: %w", p.ID, err))
+			}
+			continue
+		}
+		if err := s.refreshOneOverview(ctx, p, now, true); err != nil {
+			errs = append(errs, fmt.Errorf("project %s: %w", p.ID, err))
+			continue
+		}
+		ids = append(ids, p.ID)
+	}
+	return ids, errors.Join(errs...)
+}
+
+func (s *Service) refreshOneOverview(ctx context.Context, p overviewProject, now time.Time, force bool) error {
+	if s.memory == nil || !s.memory.Enabled() {
+		if force {
+			return ErrOverviewDegraded
+		}
+		return nil
+	}
+	state, err := s.loadOverviewState(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	if !force && state.LastRefreshedAt != nil && !state.LastRefreshedAt.Before(s.finalizeBoundary(now)) {
+		return nil
+	}
+
+	sig, err := s.collectOverviewSignals(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+
+	if !force {
+		unchanged := !state.NeedsFullRebuild && sameTimePtr(state.SourceWatermark, sig.Watermark)
+		if unchanged {
+			return nil
+		}
+	}
+
+	bank := memory.ProjectBankID(p.ID)
+	if !sig.HasContent {
+		if err := s.memory.Client().ClearMentalModel(ctx, bank, OverviewModelID); err != nil {
+			s.recordOverviewError(ctx, p.ID, err)
+			return fmt.Errorf("%w: %v", ErrOverviewDegraded, err)
+		}
+		return s.saveOverviewSuccess(ctx, p.ID, now, "clear", nil, true)
+	}
+
+	mode := "delta"
+	if state.NeedsFullRebuild || state.LastFullRebuildAt == nil || !now.Before(state.LastFullRebuildAt.Add(OverviewFullRebuildInterval)) {
+		mode = "full"
+	}
+
+	_, err = s.memory.Client().RefreshMentalModel(ctx, bank, OverviewModelID, mode)
+	if errors.Is(err, memory.ErrMentalModelNotFound) {
+		if createErr := s.memory.Client().CreateMentalModel(ctx, bank, overviewMentalModelRequest(p.ID, p.Name)); createErr != nil {
+			s.recordOverviewError(ctx, p.ID, createErr)
+			return fmt.Errorf("%w: %v", ErrOverviewDegraded, createErr)
+		}
+		_, err = s.memory.Client().RefreshMentalModel(ctx, bank, OverviewModelID, mode)
+	}
+	if err != nil {
+		s.recordOverviewError(ctx, p.ID, err)
+		return fmt.Errorf("%w: %v", ErrOverviewDegraded, err)
+	}
+	return s.saveOverviewSuccess(ctx, p.ID, now, mode, sig.Watermark, mode == "full")
+}
+
+// finalizeBoundary is today's finalize timestamp (YYYY-MM-DD <finalizeHour>:00:00 in team timezone).
+func (s *Service) finalizeBoundary(now time.Time) time.Time {
+	local := now.In(s.loc)
+	return time.Date(local.Year(), local.Month(), local.Day(), s.finalizeHour, 0, 0, 0, s.loc)
+}
+
+// collectOverviewSignals checks the four content kinds for projectID:
+//  1. included dictations (voice_assets: deleted_at IS NULL, project_memory_status = 'included', project_summary <> '')
+//  2. active items (items: deleted_at IS NULL, state <> 'discarded')
+//  3. non-empty daily reports (count: content_md <> ''; watermark: status = 'finalized' AND content_md <> '')
+//  4. active project notes (memory_notes: deleted_at IS NULL)
+func (s *Service) collectOverviewSignals(ctx context.Context, projectID string) (overviewSignals, error) {
+	var (
+		voiceCount, itemCount, reportCount, noteCount int64
+		voiceMax, itemMax, reportMax, noteMax         *time.Time
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT
+			(SELECT count(*) FROM voice_assets
+			 WHERE project_id = $1 AND deleted_at IS NULL
+			   AND project_memory_status = 'included' AND project_summary <> ''),
+			(SELECT max(updated_at) FROM voice_assets
+			 WHERE project_id = $1 AND deleted_at IS NULL
+			   AND project_memory_status = 'included' AND project_summary <> ''),
+			(SELECT count(*) FROM items
+			 WHERE project_id = $1 AND deleted_at IS NULL AND state <> 'discarded'),
+			(SELECT max(updated_at) FROM items
+			 WHERE project_id = $1 AND deleted_at IS NULL AND state <> 'discarded'),
+			(SELECT count(*) FROM daily_reports
+			 WHERE project_id = $1 AND content_md <> ''),
+			(SELECT max(updated_at) FROM daily_reports
+			 WHERE project_id = $1 AND status = 'finalized' AND content_md <> ''),
+			(SELECT count(*) FROM memory_notes
+			 WHERE project_id = $1 AND deleted_at IS NULL),
+			(SELECT max(updated_at) FROM memory_notes
+			 WHERE project_id = $1 AND deleted_at IS NULL)
+	`, projectID).Scan(
+		&voiceCount, &voiceMax,
+		&itemCount, &itemMax,
+		&reportCount, &reportMax,
+		&noteCount, &noteMax,
+	)
+	if err != nil {
+		return overviewSignals{}, err
+	}
+	return overviewSignals{
+		HasContent: voiceCount+itemCount+reportCount+noteCount > 0,
+		Watermark:  maxTimePtr(voiceMax, itemMax, reportMax, noteMax),
+	}, nil
+}
+
+func (s *Service) saveOverviewSuccess(ctx context.Context, projectID string, now time.Time, mode string, watermark *time.Time, resetFull bool) error {
+	nowUTC := now.UTC()
+	if resetFull {
+		_, err := s.pool.Exec(ctx, `
+			INSERT INTO mental_model_states (
+				project_id, model_id, last_refreshed_at, last_full_rebuild_at,
+				last_refresh_mode, source_watermark, needs_full_rebuild, dirty_dates,
+				last_error, updated_at
+			) VALUES ($1, $2, $3, $3, $4, $5, false, '[]'::jsonb, '', now())
+			ON CONFLICT (project_id) DO UPDATE SET
+				last_refreshed_at = EXCLUDED.last_refreshed_at,
+				last_full_rebuild_at = EXCLUDED.last_full_rebuild_at,
+				last_refresh_mode = EXCLUDED.last_refresh_mode,
+				source_watermark = EXCLUDED.source_watermark,
+				needs_full_rebuild = false,
+				dirty_dates = '[]'::jsonb,
+				last_error = '',
+				updated_at = now()
+		`, projectID, OverviewModelID, nowUTC, mode, watermark)
+		return err
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO mental_model_states (
+			project_id, model_id, last_refreshed_at, last_refresh_mode,
+			source_watermark, needs_full_rebuild, last_error, updated_at
+		) VALUES ($1, $2, $3, $4, $5, false, '', now())
+		ON CONFLICT (project_id) DO UPDATE SET
+			last_refreshed_at = EXCLUDED.last_refreshed_at,
+			last_refresh_mode = EXCLUDED.last_refresh_mode,
+			source_watermark = EXCLUDED.source_watermark,
+			last_error = '',
+			updated_at = now()
+	`, projectID, OverviewModelID, nowUTC, mode, watermark)
+	return err
+}
+
+func (s *Service) recordOverviewError(ctx context.Context, projectID string, refreshErr error) {
+	msg := ""
+	if refreshErr != nil {
+		msg = refreshErr.Error()
+		if len(msg) > 500 {
+			msg = msg[:500]
+		}
+	}
+	_, _ = s.pool.Exec(ctx, `
+		INSERT INTO mental_model_states (project_id, model_id, last_error, updated_at)
+		VALUES ($1, $2, $3, now())
+		ON CONFLICT (project_id) DO UPDATE SET
+			last_error = EXCLUDED.last_error,
+			updated_at = now()
+	`, projectID, OverviewModelID, msg)
+}
+
+func (s *Service) overviewEnabledProjects(ctx context.Context, ownerID *uuid.UUID) ([]overviewProject, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, name FROM projects
+		WHERE deleted_at IS NULL AND overview_enabled
+		  AND ($1::uuid IS NULL OR owner_id = $1)
+		ORDER BY created_at ASC
+	`, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []overviewProject
+	for rows.Next() {
+		var p overviewProject
+		if err := rows.Scan(&p.ID, &p.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) loadOverviewState(ctx context.Context, projectID string) (overviewState, error) {
+	m, err := s.loadOverviewStates(ctx, []string{projectID})
+	if err != nil {
+		return overviewState{}, err
+	}
+	return m[projectID], nil
+}
+
+func (s *Service) loadOverviewStates(ctx context.Context, projectIDs []string) (map[string]overviewState, error) {
+	out := make(map[string]overviewState, len(projectIDs))
+	if len(projectIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT project_id, last_refreshed_at, last_full_rebuild_at, last_refresh_mode,
+		       source_watermark, needs_full_rebuild, dirty_dates, last_error
+		FROM mental_model_states
+		WHERE project_id = ANY($1)
+	`, projectIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			pid      string
+			st       overviewState
+			dirtyBuf []byte
+		)
+		if err := rows.Scan(
+			&pid, &st.LastRefreshedAt, &st.LastFullRebuildAt, &st.LastRefreshMode,
+			&st.SourceWatermark, &st.NeedsFullRebuild, &dirtyBuf, &st.LastError,
+		); err != nil {
+			return nil, err
+		}
+		if len(dirtyBuf) > 0 {
+			_ = json.Unmarshal(dirtyBuf, &st.DirtyDates)
+		}
+		out[pid] = st
+	}
+	return out, rows.Err()
+}
+
+func maxTimePtr(times ...*time.Time) *time.Time {
+	var best *time.Time
+	for _, t := range times {
+		if t == nil {
+			continue
+		}
+		if best == nil || t.After(*best) {
+			cp := *t
+			best = &cp
+		}
+	}
+	return best
+}
+
+func sameTimePtr(a, b *time.Time) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Equal(*b)
+}

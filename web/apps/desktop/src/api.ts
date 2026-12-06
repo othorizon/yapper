@@ -126,6 +126,8 @@ export interface ProjectRow {
   visibility?: 'public' | 'invite_only' | 'private';
   /** A cloud project's daily report switch (its owner turns it on). */
   daily_report_enabled?: boolean;
+  /** A cloud project's standing overview switch (its owner turns it on). */
+  overview_enabled?: boolean;
   owner_id?: string;
   owner_name?: string;
   /** K3 counts over items that aren't discarded: open = new … in progress; inbox = new + to verify */

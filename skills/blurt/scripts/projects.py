@@ -578,6 +578,7 @@ def cmd_sync_cloud(payload: dict) -> dict:
                 "permission": str(raw.get("permission") or "owner"),
                 "visibility": str(raw.get("visibility") or "private"),
                 "daily_report_enabled": bool(raw.get("daily_report_enabled", False)),
+                "overview_enabled": bool(raw.get("overview_enabled", False)),
                 "owner_id": str(raw.get("owner_id") or ""),
                 "owner_name": str(raw.get("owner_name") or ""),
             }

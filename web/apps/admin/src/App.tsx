@@ -19,7 +19,13 @@ import { AdminVocabSection } from './AdminVocabSection';
 import { ClientDownloadsSection, LoginDownloadCard, useLatestClientRelease } from './ClientDownloads';
 import { DailyReportsSection } from './DailyReportsSection';
 import { ProjectNotesCard } from './ProjectNotesCard';
-import { ProjectDailyReportSwitch, ProjectVisibilityPicker, VISIBILITY_OPTIONS, visibilityLabel } from './ProjectVisibility';
+import {
+  ProjectDailyReportSwitch,
+  ProjectOverviewSwitch,
+  ProjectVisibilityPicker,
+  VISIBILITY_OPTIONS,
+  visibilityLabel,
+} from './ProjectVisibility';
 
 type Tab =
   | 'overview'
@@ -249,7 +255,7 @@ export default function App() {
             项目与事项
           </button>
           <button className={tab === 'reports' ? 'active' : ''} onClick={() => setTab('reports')}>
-            项目日报
+            日报与全景
           </button>
           <button className={tab === 'mcp' ? 'active' : ''} onClick={() => setTab('mcp')}>
             MCP 访问
@@ -522,6 +528,7 @@ export default function App() {
                   <h3>{shareTarget.kind === 'project' ? shareTarget.title : `分享：${shareTarget.title}`}</h3>
                   {settingsProject && <ProjectVisibilityPicker project={settingsProject} onChanged={refreshItems} />}
                   {settingsProject && <ProjectDailyReportSwitch project={settingsProject} onChanged={refreshItems} />}
+                  {settingsProject && <ProjectOverviewSwitch project={settingsProject} onChanged={refreshItems} />}
                   {showMembers && settingsProject && <div className="card-label">成员</div>}
                   {showMembers && (
                   <div className="inline-form">

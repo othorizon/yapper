@@ -82,6 +82,8 @@ export interface ProjectRow {
   permission: 'owner' | 'write' | 'read';
   /** The owner's switch for the project daily report. */
   daily_report_enabled: boolean;
+  /** The owner's switch for the standing project overview. */
+  overview_enabled: boolean;
   open_items: number;
 }
 
@@ -273,6 +275,29 @@ export interface DailyReportData {
   projects: ProjectReports[];
 }
 
+export interface ProjectOverviewRow {
+  project_id: string;
+  project_name: string;
+  permission: 'owner' | 'write' | 'read';
+  content: string;
+  last_refreshed_at?: string;
+  last_full_rebuild_at?: string;
+  last_refresh_mode?: '' | 'delta' | 'full' | 'clear';
+  needs_full_rebuild?: boolean;
+  dirty_dates?: string[];
+  degraded?: boolean;
+  degraded_reason?: '' | 'disabled' | 'unreachable';
+  notice?: string;
+}
+
+export interface ProjectOverviewData {
+  project_id?: string;
+  degraded?: boolean;
+  degraded_reason?: '' | 'disabled' | 'unreachable';
+  notice?: string;
+  projects: ProjectOverviewRow[];
+}
+
 export interface TeamVocabRow {
   id: string;
   scope: 'team' | 'user';
@@ -363,6 +388,7 @@ export const api = {
       description?: string;
       visibility?: ProjectVisibility;
       daily_report_enabled?: boolean;
+      overview_enabled?: boolean;
       confirm?: boolean;
     },
   ) =>
@@ -440,6 +466,15 @@ export const api = {
     ),
   refreshDailyReport: (payload?: { date?: string; project_id?: string; member?: string }) =>
     request<{ report: DailyReportData }>('/api/v1/reports/daily/refresh', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
+  getProjectOverview: (params?: { project_id?: string }) =>
+    request<{ overview: ProjectOverviewData }>(
+      `/api/v1/reports/overview${buildQueryString(params)}`,
+    ),
+  refreshProjectOverview: (payload?: { project_id?: string }) =>
+    request<{ overview: ProjectOverviewData }>('/api/v1/reports/overview/refresh', {
       method: 'POST',
       body: JSON.stringify(payload ?? {}),
     }),

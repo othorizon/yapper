@@ -714,6 +714,7 @@ final class TeamSyncStore: ObservableObject {
                 "permission": p.permission.rawValue,
                 "visibility": p.visibility,
                 "daily_report_enabled": p.dailyReportEnabled,
+                "overview_enabled": p.overviewEnabled,
                 "owner_id": p.ownerID,
                 "owner_name": p.ownerName ?? "",
             ])
@@ -903,6 +904,16 @@ final class TeamSyncStore: ObservableObject {
 
     func dailyReportEnabled(of projectID: String) -> Bool {
         projectsByID[projectID]?.dailyReportEnabled ?? false
+    }
+
+    /// Turns a cloud project's standing overview on or off (owner only); refreshes the project list.
+    func setProjectOverview(id: String, enabled: Bool) async throws {
+        _ = try await TeamAPI.setProjectOverview(projectID: id, enabled: enabled)
+        try await pullProjectsNow()
+    }
+
+    func overviewEnabled(of projectID: String) -> Bool {
+        projectsByID[projectID]?.overviewEnabled ?? false
     }
 
     func renameProject(id: String, to name: String) async throws {
