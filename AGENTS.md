@@ -24,6 +24,10 @@
 
 ## Agent skills
 
+### Test sandboxes
+
+For Windows, macOS, or iOS Simulator testing, see the [sandbox guide](.private/sandboxes.md).
+
 ### Issue tracker
 
 Issues live in GitHub Issues for othorizon/yapper, managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
