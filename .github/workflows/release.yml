@@ -69,6 +69,7 @@ jobs:
       build_num: ${{ needs.meta.outputs.build_num }}
       sign_mode: ${{ steps.meta.outputs.sign_mode }}
       sparkle_signed: ${{ steps.sparkle-key.outputs.signed }}
+      identity_ok: ${{ steps.identity.outputs.match }}
     env:
       HAS_DEVID: ${{ secrets.YAPPER_APPLE_CERT_P12 != '' && secrets.YAPPER_SIGN_IDENTITY != '' }}
       HAS_LOCAL_SIGN: ${{ secrets.YAPPER_LOCAL_SIGNING_P12 != '' && secrets.YAPPER_LOCAL_SIGNING_PASS != '' }}
@@ -180,6 +181,38 @@ jobs:
       - name: Clean up Sparkle update signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/sparkle-ed-key"
+
+      # macOS keys microphone, screen recording and accessibility grants to the app's designated requirement. An app
+      # signed by any other identity (an ephemeral self-signed one when the signing secrets are missing, or a switch to
+      # Developer ID) would wipe them for every user who installs it, so a mismatch fails the job and nothing is released.
+      - name: Check the app's designated requirement
+        id: identity
+        env:
+          SIGN_MODE: ${{ steps.meta.outputs.sign_mode }}
+        run: |
+          set -euo pipefail
+          norm() { tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//' | tr '[:upper:]' '[:lower:]'; }
+          EXPECTED=$( (grep -v '^[[:space:]]*#' scripts/macos-release/expected-requirement.txt || true) | norm)
+          shopt -s nullglob
+          dmgs=(dist/macos/*.dmg)
+          if [ "${#dmgs[@]}" -ne 1 ]; then
+            echo "match=false" >> "$GITHUB_OUTPUT"
+            echo "::error::Expected one DMG in dist/macos, found ${#dmgs[@]}."
+            exit 1
+          fi
+          MNT=$(mktemp -d "$RUNNER_TEMP/yapper-dmg.XXXXXXXX")
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$MNT" "${dmgs[0]}" >/dev/null
+          trap 'hdiutil detach "$MNT" -quiet || hdiutil detach "$MNT" -force -quiet || true' EXIT
+          GOT=$( (codesign -d -r- "$MNT/Yapper.app" 2>&1 || true) | sed -n 's/^designated => //p' | norm)
+          echo "Expected: $EXPECTED"
+          echo "Got:      $GOT"
+          if [ -n "$EXPECTED" ] && [ "$GOT" = "$EXPECTED" ]; then
+            echo "match=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "match=false" >> "$GITHUB_OUTPUT"
+            echo "::error::Yapper.app's designated requirement doesn't match scripts/macos-release/expected-requirement.txt (sign_mode=$SIGN_MODE). Installing it would reset every user's macOS permissions, so it is not released. Restore the expected signing secrets, or change that file on purpose (docs/release/workflow.md)."
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -376,28 +409,34 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # releases-publish reads, merges and rewrites <channel>/latest.json: one publish per channel at a time
+    concurrency:
+      group: releases-publish-stable
+      cancel-in-progress: false
     steps:
       - name: Check update publishing secrets
         id: prereq
         env:
-          RELEASES_OSS_REGION: ${{ secrets.RELEASES_OSS_REGION }}
           RELEASES_OSS_ENDPOINT: ${{ secrets.RELEASES_OSS_ENDPOINT }}
           RELEASES_OSS_BUCKET: ${{ secrets.RELEASES_OSS_BUCKET }}
           RELEASES_OSS_ACCESS_KEY_ID: ${{ secrets.RELEASES_OSS_ACCESS_KEY_ID }}
           RELEASES_OSS_ACCESS_KEY_SECRET: ${{ secrets.RELEASES_OSS_ACCESS_KEY_SECRET }}
+          RELEASES_OSS_PREFIX: ${{ secrets.RELEASES_OSS_PREFIX }}
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           MACOS_SIGNED: ${{ needs.macos.outputs.sparkle_signed }}
+          MACOS_IDENTITY_OK: ${{ needs.macos.outputs.identity_ok }}
           WINDOWS_SIGNED: ${{ needs.windows.outputs.tauri_signed }}
         run: |
           set +x
+          # RELEASES_OSS_REGION is optional: releases-publish derives it from the endpoint
           MISSING=()
           for var in \
-            RELEASES_OSS_REGION \
             RELEASES_OSS_ENDPOINT \
             RELEASES_OSS_BUCKET \
             RELEASES_OSS_ACCESS_KEY_ID \
             RELEASES_OSS_ACCESS_KEY_SECRET \
+            RELEASES_OSS_PREFIX \
             SPARKLE_ED_PRIVATE_KEY \
             TAURI_SIGNING_PRIVATE_KEY; do
             if [ -z "${!var}" ]; then
@@ -413,6 +452,10 @@ jobs:
             echo "::warning::Skipping OSS update publish because platform artifacts were built without update signatures (macos=$MACOS_SIGNED, windows=$WINDOWS_SIGNED)."
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+          if [ "$MACOS_IDENTITY_OK" != "true" ]; then
+            echo "::error::The macOS app's designated requirement wasn't confirmed against scripts/macos-release/expected-requirement.txt; refusing to publish updates."
+            exit 1
           fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
@@ -441,6 +484,10 @@ jobs:
           rm -f "$RUNNER_TEMP/release-notes.txt"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             TAG_NAME="${GITHUB_REF#refs/tags/}"
+            # actions/checkout stores a pushed annotated tag as a lightweight one (actions/checkout#290): fetch the tag
+            # object itself so its message is readable
+            git fetch --force --no-tags --depth=1 origin "refs/tags/$TAG_NAME:refs/tags/$TAG_NAME" ||
+              echo "::warning::Couldn't fetch tag $TAG_NAME; publishing without release notes."
             if [ "$(git cat-file -t "refs/tags/$TAG_NAME" 2>/dev/null || true)" = "tag" ]; then
               python3 - "$TAG_NAME" "$RUNNER_TEMP/release-notes.txt" <<'PY'
           import subprocess, sys

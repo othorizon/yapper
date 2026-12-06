@@ -68,6 +68,7 @@ jobs:
     timeout-minutes: 35
     outputs:
       sparkle_signed: ${{ steps.sparkle-key.outputs.signed }}
+      identity_ok: ${{ steps.identity.outputs.match }}
     env:
       HAS_DEVID: ${{ secrets.YAPPER_APPLE_CERT_P12 != '' && secrets.YAPPER_SIGN_IDENTITY != '' }}
       HAS_LOCAL_SIGN: ${{ secrets.YAPPER_LOCAL_SIGNING_P12 != '' && secrets.YAPPER_LOCAL_SIGNING_PASS != '' }}
@@ -183,6 +184,45 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/sparkle-ed-key"
 
+      # macOS keys microphone, screen recording and accessibility grants to the app's designated requirement. An app
+      # signed by any other identity (an ephemeral self-signed one when the signing secrets are missing, or a switch to
+      # Developer ID) would wipe them for every user who installs it as an update. On a mismatch this fails when
+      # publishing, and otherwise keeps the DMG for manual testing but drops its .sparkle-sig so it can't be published.
+      - name: Check the app's designated requirement
+        id: identity
+        env:
+          SIGN_MODE: ${{ steps.meta.outputs.sign_mode }}
+          PUBLISH_UPDATES: ${{ inputs.publish_updates }}
+        run: |
+          set -euo pipefail
+          norm() { tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//' | tr '[:upper:]' '[:lower:]'; }
+          EXPECTED=$( (grep -v '^[[:space:]]*#' scripts/macos-release/expected-requirement.txt || true) | norm)
+          shopt -s nullglob
+          dmgs=(dist/macos/*.dmg)
+          GOT=""
+          if [ "${#dmgs[@]}" -eq 1 ]; then
+            MNT=$(mktemp -d "$RUNNER_TEMP/yapper-dmg.XXXXXXXX")
+            hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$MNT" "${dmgs[0]}" >/dev/null
+            trap 'hdiutil detach "$MNT" -quiet || hdiutil detach "$MNT" -force -quiet || true' EXIT
+            GOT=$( (codesign -d -r- "$MNT/Yapper.app" 2>&1 || true) | sed -n 's/^designated => //p' | norm)
+          else
+            echo "::warning::Expected one DMG in dist/macos, found ${#dmgs[@]}."
+          fi
+          echo "Expected: $EXPECTED"
+          echo "Got:      $GOT"
+          if [ -n "$EXPECTED" ] && [ "$GOT" = "$EXPECTED" ]; then
+            echo "match=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "match=false" >> "$GITHUB_OUTPUT"
+          MSG="Yapper.app's designated requirement doesn't match scripts/macos-release/expected-requirement.txt (sign_mode=$SIGN_MODE). Installing it as an update would reset every user's macOS permissions."
+          if [ "$PUBLISH_UPDATES" = "true" ]; then
+            echo "::error::$MSG Not publishing. Restore the expected signing secrets, or change that file on purpose (docs/release/workflow.md)."
+            exit 1
+          fi
+          rm -f dist/macos/*.sparkle-sig
+          echo "::warning::$MSG Removed the .sparkle-sig sidecar so this build can't be published as an update."
+
       - uses: actions/upload-artifact@v4
         with:
           name: Yapper-macOS-dev-${{ needs.meta.outputs.short_sha }}
@@ -208,6 +248,24 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      - name: Stamp Windows version
+        env:
+          YAPPER_VERSION: ${{ needs.meta.outputs.version }}
+          YAPPER_BUILD_NUMBER: ${{ needs.meta.outputs.build_num }}
+        run: |
+          echo "Building Yapper Windows dev $YAPPER_VERSION ($YAPPER_BUILD_NUMBER, channel=dev)"
+          python3 - "$YAPPER_VERSION" <<'PY'
+          import json, re, sys
+          ver = sys.argv[1].lstrip("v")
+          conf_p = "apps/desktop/src-tauri/tauri.conf.json"
+          conf = json.loads(open(conf_p, encoding="utf-8").read())
+          conf["version"] = ver
+          open(conf_p, "w", encoding="utf-8").write(json.dumps(conf, ensure_ascii=False, indent=2) + "\n")
+          cargo_p = "apps/desktop/src-tauri/Cargo.toml"
+          cargo = open(cargo_p, encoding="utf-8").read()
+          cargo = re.sub(r'(\[package\][\s\S]*?^version\s*=\s*)"[^"]+"', rf'\1"{ver}"', cargo, count=1, flags=re.M)
+          open(cargo_p, "w", encoding="utf-8").write(cargo)
+          PY
       - uses: pnpm/action-setup@v4
         with:
           version: 10.22.0
@@ -304,27 +362,33 @@ jobs:
       (needs.macos.result == 'success' || needs.windows.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # releases-publish reads, merges and rewrites <channel>/latest.json: one publish per channel at a time
+    concurrency:
+      group: releases-publish-dev
+      cancel-in-progress: false
     steps:
       - name: Validate update publishing secrets
         env:
           TARGET_PLATFORM: ${{ inputs.platform }}
           MACOS_SIGNED: ${{ needs.macos.outputs.sparkle_signed }}
+          MACOS_IDENTITY_OK: ${{ needs.macos.outputs.identity_ok }}
           WINDOWS_SIGNED: ${{ needs.windows.outputs.tauri_signed }}
-          RELEASES_OSS_REGION: ${{ secrets.RELEASES_OSS_REGION }}
           RELEASES_OSS_ENDPOINT: ${{ secrets.RELEASES_OSS_ENDPOINT }}
           RELEASES_OSS_BUCKET: ${{ secrets.RELEASES_OSS_BUCKET }}
           RELEASES_OSS_ACCESS_KEY_ID: ${{ secrets.RELEASES_OSS_ACCESS_KEY_ID }}
           RELEASES_OSS_ACCESS_KEY_SECRET: ${{ secrets.RELEASES_OSS_ACCESS_KEY_SECRET }}
+          RELEASES_OSS_PREFIX: ${{ secrets.RELEASES_OSS_PREFIX }}
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           set +x
+          # RELEASES_OSS_REGION is optional: releases-publish derives it from the endpoint
           REQUIRED=(
-            RELEASES_OSS_REGION
             RELEASES_OSS_ENDPOINT
             RELEASES_OSS_BUCKET
             RELEASES_OSS_ACCESS_KEY_ID
             RELEASES_OSS_ACCESS_KEY_SECRET
+            RELEASES_OSS_PREFIX
           )
           if [ "$TARGET_PLATFORM" = "macos" ] || [ "$TARGET_PLATFORM" = "all" ]; then
             REQUIRED+=(SPARKLE_ED_PRIVATE_KEY)
@@ -344,6 +408,10 @@ jobs:
           fi
           if { [ "$TARGET_PLATFORM" = "macos" ] || [ "$TARGET_PLATFORM" = "all" ]; } && [ "$MACOS_SIGNED" != "true" ]; then
             echo "::error::macOS artifact was built without a Sparkle signature."
+            exit 1
+          fi
+          if { [ "$TARGET_PLATFORM" = "macos" ] || [ "$TARGET_PLATFORM" = "all" ]; } && [ "$MACOS_IDENTITY_OK" != "true" ]; then
+            echo "::error::The macOS app's designated requirement wasn't confirmed against scripts/macos-release/expected-requirement.txt."
             exit 1
           fi
           if { [ "$TARGET_PLATFORM" = "windows" ] || [ "$TARGET_PLATFORM" = "all" ]; } && [ "$WINDOWS_SIGNED" != "true" ]; then

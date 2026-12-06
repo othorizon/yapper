@@ -36,6 +36,8 @@ Or run it in GitHub Actions UI: **Actions → Dev Build → Run workflow → Bra
 - When `publish_updates=true`, the `publish-updates` job publishes the built platform(s) to the `dev` channel in OSS via `server/cmd/releases-publish`. Single-platform runs update only that platform's pointer in `dev/latest.json`. If required signing or OSS secrets are missing, the publish job fails.
 - **Testing a dev-channel auto-update**: install a `dev`-channel build from workflow artifacts (or an earlier published `dev` build), sign in to the team server, then run `dev-build.yml` again with `-f publish_updates=true` (at least one minute later so the UTC `YYYYMMDDHHMM` build number is higher) and trigger Check for Updates in the app.
 - Uses the repository's configured macOS signing secrets (`YAPPER_APPLE_CERT_P12` or `YAPPER_LOCAL_SIGNING_P12`) when present so macOS permissions (Screen Recording, Microphone, Accessibility) persist across test installs.
+- Checks the built app's designated requirement against [`scripts/macos-release/expected-requirement.txt`](../../scripts/macos-release/expected-requirement.txt) (see [Pinned macOS signing identity](#pinned-macos-signing-identity)). On a mismatch the run fails when `publish_updates=true`; otherwise it warns and drops the `.sparkle-sig` sidecar, so the DMG is still downloadable for manual testing but can't be published as an update.
+- Dev-channel publishes run one at a time (concurrency group `releases-publish-dev`), and stable publishes likewise (`releases-publish-stable`), so two runs never rewrite `latest.json` at once. GitHub keeps only one waiting job per group: if a third run arrives, the older waiting one is cancelled and must be re-run.
 - Never creates a GitHub Release, never tags the repo, and never pushes Docker images.
 
 > Note: GitHub Actions requires `dev-build.yml` to exist on the default branch (`main`) before `workflow_dispatch` can invoke it on `dev`.
@@ -65,6 +67,7 @@ This builds (with one shared UTC `YYYYMMDDHHMM` build number per run, channel `s
 - Windows NSIS (`.exe`) + MSI (`.msi`) + `.sha256` to GitHub Releases
 - Server Docker image to `ghcr.io/<owner>/yapper-server`
 - Signed desktop update archives and manifests (`release.json`, `latest.json`) to the `stable` channel in OSS via `server/cmd/releases-publish` (when the update signing and OSS secrets are configured; if any are missing, `publish-updates` logs a warning and skips without failing the GitHub Release). Annotated tag messages (`git tag -a v1.3.0 -m "..."`) are forwarded as `--notes-file`.
+- If the macOS app's designated requirement doesn't match [`scripts/macos-release/expected-requirement.txt`](../../scripts/macos-release/expected-requirement.txt), the macOS job fails, so neither the GitHub Release nor the update is published.
 
 ### Rollback (No Downgrades)
 
@@ -78,6 +81,14 @@ Configure in **Settings → Secrets and variables → Actions**:
 - **Persistent local signing (Option 1)**: `YAPPER_LOCAL_SIGNING_P12` (base64 `.p12`), `YAPPER_LOCAL_SIGNING_PASS`.
 - **Apple Developer ID + Notarization (Option 2)**: `YAPPER_APPLE_CERT_P12`, `YAPPER_APPLE_CERT_PASSWORD`, `YAPPER_SIGN_IDENTITY`, `YAPPER_TEAM_ID`, plus `NOTARY_APPLE_ID`, `NOTARY_TEAM_ID`, `NOTARY_PASSWORD`.
 
+### Pinned macOS signing identity
+
+macOS keys each user's Microphone, Screen Recording and Accessibility grants to the app's **designated requirement**, which comes from the signing certificate. An update signed by a different identity silently wipes those grants for everyone who installs it. That can happen by accident: if both the Developer ID and the `YAPPER_LOCAL_SIGNING_*` secrets are unavailable, `sign.sh` creates a brand-new self-signed certificate for that run.
+
+So the expected requirement is pinned in [`scripts/macos-release/expected-requirement.txt`](../../scripts/macos-release/expected-requirement.txt) (currently the persistent local identity, `CN=Yapper Local Code Signing`, SHA-1 `48B0A5D5…D3E1`). After `build.sh`, both `release.yml` and `dev-build.yml` mount the DMG read-only and compare `codesign -d -r-` of `Yapper.app` with that line (whitespace and case ignored). The result is the macOS job's `identity_ok` output, and `publish-updates` requires it to be `true`.
+
+**Changing the signing identity is a deliberate, reviewed edit to that file**, never a side effect of changing secrets. Before doing it (for example moving to Developer ID), accept that every existing user will have to grant the permissions again after the update, and say so in the release notes. Then update the file in the same PR as the secrets change; read the new line from `codesign -d -r- Yapper.app` on a build signed with the new identity.
+
 ### Desktop Auto-Update Signing
 Public keys are committed in the repo (`SUPublicEDKey` in `skills/blurt/recorder/macos/Info.plist` for macOS; `plugins.updater.pubkey` in `apps/desktop/src-tauri/tauri.conf.json` for Windows). Keep the matching private keys in GitHub Actions secrets:
 - `SPARKLE_ED_PRIVATE_KEY`: base64-encoded Ed25519 private seed passed via a temporary `0600` file (`SPARKLE_ED_KEY_FILE`) to `scripts/macos-release/build.sh` so Sparkle's `sign_update` writes `<dmg>.sparkle-sig`.
@@ -88,9 +99,9 @@ When a signing secret is absent, the platform build still succeeds without a `.s
 
 ### OSS Release Publishing
 Used by `server/cmd/releases-publish` in `release.yml` (`stable`) and `dev-build.yml` (`dev` when `publish_updates=true`):
-- `RELEASES_OSS_REGION`: OSS region (for example `cn-hangzhou`).
+- `RELEASES_OSS_REGION` (optional): OSS region (for example `cn-hangzhou`); derived from the endpoint when empty.
 - `RELEASES_OSS_ENDPOINT`: OSS endpoint URL (for example `https://oss-cn-hangzhou.aliyuncs.com`).
 - `RELEASES_OSS_BUCKET`: OSS bucket storing release archives and JSON manifests.
 - `RELEASES_OSS_ACCESS_KEY_ID`: AccessKey ID with read/write access to the releases prefix.
 - `RELEASES_OSS_ACCESS_KEY_SECRET`: AccessKey Secret paired with `RELEASES_OSS_ACCESS_KEY_ID`.
-- `RELEASES_OSS_PREFIX`: full key prefix matching `OSS_RELEASES_PREFIX` on the team server (for example `releases` or `<OSS_PREFIX>/releases`).
+- `RELEASES_OSS_PREFIX` (required): full key prefix matching `OSS_RELEASES_PREFIX` on the team server (for example `releases` or `<OSS_PREFIX>/releases`).
