@@ -21,6 +21,7 @@ import (
 	"github.com/blurt/team-server/internal/organize"
 	"github.com/blurt/team-server/internal/projectevents"
 	"github.com/blurt/team-server/internal/proxy"
+	"github.com/blurt/team-server/internal/releases"
 	"github.com/blurt/team-server/internal/reports"
 	"github.com/blurt/team-server/internal/scheduler"
 	"github.com/blurt/team-server/internal/storage"
@@ -45,6 +46,7 @@ type App struct {
 	// Scheduler runs timed jobs; Tick runs one round at a given time.
 	Scheduler *scheduler.Scheduler
 	Vocab     *vocab.Service
+	Releases  *releases.Service
 	MCP       *mcp.Server
 	Router    chi.Router
 }
@@ -99,6 +101,14 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 	assetPipe.SetEventRecorder(events)
 	collabSvc.SetEventRecorder(events)
 
+	// Desktop app updates (docs/design/updates.md)
+	releaseSvc := releases.NewService(ossStore, authSvc, releases.Options{
+		Prefix:        cfg.OSSReleasesPrefix,
+		PublicBaseURL: cfg.PublicBaseURL,
+		PresignTTL:    cfg.OSSPresignTTL,
+		JWTSigningKey: cfg.JWTSigningKey,
+	}, logger)
+
 	mcpSrv := mcp.NewServer(collabSvc, storeSvc)
 	mcpSrv.SetMemoryAndReports(memSvc, reportSvc)
 
@@ -122,6 +132,10 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 	// Public OIDC & auth endpoints
 	authSvc.RegisterPublicRoutes(r)
 
+	// Release downloads authenticate themselves: a signed ticket (Sparkle may download
+	// after the access token expired) or the usual Bearer/cookie.
+	releaseSvc.RegisterDownloadRoute(r)
+
 	// Authenticated member API routes (JWT Bearer or Web Session Cookie)
 	r.Group(func(pr chi.Router) {
 		pr.Use(authSvc.RequireUser)
@@ -134,6 +148,7 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 		orgSvc.RegisterRoutes(pr)
 		reportSvc.RegisterRoutes(pr)
 		vocabSvc.RegisterMemberRoutes(pr)
+		releaseSvc.RegisterRoutes(pr)
 
 		// Admin-only routes
 		pr.Group(func(ar chi.Router) {
@@ -175,6 +190,7 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 		Reports:   reportSvc,
 		Scheduler: sched,
 		Vocab:     vocabSvc,
+		Releases:  releaseSvc,
 		MCP:       mcpSrv,
 		Router:    r,
 	}

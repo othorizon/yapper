@@ -86,6 +86,8 @@ docker run -d --name yapper-server -p 8080:8080 \
 ```
 
 > 在你的 OIDC 服务中将回调地址配置为 `https://yapper.yourcompany.com/auth/callback`。本地开发无需 OIDC 时，可设置 `DEV_LOCAL_AUTH_ENABLED=true`。
+>
+> 桌面端更新从同一个 bucket 的 `<OSS_PREFIX>/releases` 读取（`OSS_PREFIX` 为空时是 `releases`）。要换前缀，设置 `OSS_RELEASES_PREFIX`。详见 [docs/design/updates.md](docs/design/updates.md)。
 
 ### 2. 本地开发启动服务端
 

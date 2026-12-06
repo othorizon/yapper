@@ -35,36 +35,62 @@ func HandoffFromContext(ctx context.Context) (*HandoffPrincipal, bool) {
 	return hp, ok && hp != nil
 }
 
+// AuthError says why a request failed user authentication, as RequireUser reports it.
+type AuthError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *AuthError) Error() string { return e.Message }
+
+// Write sends the error as the standard JSON error body.
+func (e *AuthError) Write(w http.ResponseWriter) {
+	httpx.WriteError(w, e.Status, e.Code, e.Message)
+}
+
+// AuthenticateUser resolves the Bearer JWT or HttpOnly web session cookie on r to an
+// active user. It is RequireUser without the middleware, for handlers that accept
+// another credential as well (e.g. a release download ticket).
+func (s *Service) AuthenticateUser(r *http.Request) (*Principal, *AuthError) {
+	raw := extractBearer(r)
+	if raw == "" {
+		if c, err := r.Cookie(WebSessionCookieName); err == nil {
+			raw = strings.TrimSpace(c.Value)
+		}
+	}
+	if raw == "" {
+		return nil, &AuthError{http.StatusUnauthorized, "unauthorized", "authentication required"}
+	}
+	claims, err := ParseAccessToken(s.cfg, raw)
+	if err != nil {
+		return nil, &AuthError{http.StatusUnauthorized, "auth_expired", err.Error()}
+	}
+	uid, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		return nil, &AuthError{http.StatusUnauthorized, "unauthorized", "invalid user id in token"}
+	}
+	return s.ActiveUser(r.Context(), uid)
+}
+
+// ActiveUser loads a user and checks that the account is still active.
+func (s *Service) ActiveUser(ctx context.Context, uid uuid.UUID) (*Principal, *AuthError) {
+	u, err := s.GetUserByID(ctx, uid)
+	if err != nil {
+		return nil, &AuthError{http.StatusUnauthorized, "unauthorized", "user not found"}
+	}
+	if u.Status != "active" {
+		return nil, &AuthError{http.StatusForbidden, "account_disabled", "user account is disabled"}
+	}
+	return u, nil
+}
+
 // RequireUser authenticates via Bearer JWT or HttpOnly web session cookie.
 func (s *Service) RequireUser(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw := extractBearer(r)
-		if raw == "" {
-			if c, err := r.Cookie(WebSessionCookieName); err == nil {
-				raw = strings.TrimSpace(c.Value)
-			}
-		}
-		if raw == "" {
-			httpx.WriteError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
-			return
-		}
-		claims, err := ParseAccessToken(s.cfg, raw)
-		if err != nil {
-			httpx.WriteError(w, http.StatusUnauthorized, "auth_expired", err.Error())
-			return
-		}
-		uid, err := uuid.Parse(claims.Subject)
-		if err != nil {
-			httpx.WriteError(w, http.StatusUnauthorized, "unauthorized", "invalid user id in token")
-			return
-		}
-		u, err := s.GetUserByID(r.Context(), uid)
-		if err != nil {
-			httpx.WriteError(w, http.StatusUnauthorized, "unauthorized", "user not found")
-			return
-		}
-		if u.Status != "active" {
-			httpx.WriteError(w, http.StatusForbidden, "account_disabled", "user account is disabled")
+		u, aerr := s.AuthenticateUser(r)
+		if aerr != nil {
+			aerr.Write(w)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), u)))

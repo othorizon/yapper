@@ -86,6 +86,8 @@ docker run -d --name yapper-server -p 8080:8080 \
 ```
 
 > Configure your OIDC provider's callback URL as `https://yapper.yourcompany.com/auth/callback`. For local development without OIDC, set `DEV_LOCAL_AUTH_ENABLED=true`.
+>
+> Desktop app updates are read from `<OSS_PREFIX>/releases` in the same bucket (`releases` when `OSS_PREFIX` is empty). Set `OSS_RELEASES_PREFIX` to use another prefix. See [docs/design/updates.md](docs/design/updates.md).
 
 ### 2. Local Server Development
 
