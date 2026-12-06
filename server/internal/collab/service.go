@@ -15,6 +15,7 @@ import (
 
 	"github.com/blurt/team-server/internal/auth"
 	"github.com/blurt/team-server/internal/httpx"
+	"github.com/blurt/team-server/internal/projectevents"
 	"github.com/blurt/team-server/internal/storage"
 )
 
@@ -105,8 +106,8 @@ type Item struct {
 }
 
 // ItemChangeHook is notified asynchronously when an item is created, updated, deleted, or its shares change.
-// leftProjectID is the project the item just moved out of ("" when it did not move out of one).
-type ItemChangeHook func(itemID string, deleted bool, leftProjectID string)
+// The bank of a project the item left is cleared by the scheduler from the recorded events.
+type ItemChangeHook func(itemID string, deleted bool)
 
 // ProjectChangeHook is notified asynchronously when who can see a project changes (visibility or invitations).
 type ProjectChangeHook func(projectID string)
@@ -120,6 +121,12 @@ type Service struct {
 	handoffTokenTTL time.Duration
 	onItemChange    ItemChangeHook
 	onProjectChange ProjectChangeHook
+	events          *projectevents.Recorder
+}
+
+// SetEventRecorder registers the recorder for item change, move and delete events.
+func (s *Service) SetEventRecorder(rec *projectevents.Recorder) {
+	s.events = rec
 }
 
 // NewService constructs a collaboration service.
@@ -146,12 +153,8 @@ func (s *Service) SetMemoryHooks(onItem ItemChangeHook, onProject ProjectChangeH
 }
 
 func (s *Service) notifyItem(itemID string, deleted bool) {
-	s.notifyItemLeaving(itemID, deleted, "")
-}
-
-func (s *Service) notifyItemLeaving(itemID string, deleted bool, leftProjectID string) {
 	if s.onItemChange != nil && itemID != "" {
-		s.onItemChange(itemID, deleted, leftProjectID)
+		s.onItemChange(itemID, deleted)
 	}
 }
 
@@ -533,11 +536,23 @@ func (s *Service) CreateItem(ctx context.Context, userID uuid.UUID, in CreateIte
 	attBytes, _ := json.Marshal(nonNilAttachments(in.Attachments))
 	srcBytes, _ := json.Marshal(nonNilMap(in.SourceMeta))
 
-	_, err := s.pool.Exec(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
 		INSERT INTO items (id, project_id, owner_id, item_code, visibility, kind, state, title, body_md, quote, severity, attachments, source_meta)
 		VALUES ($1, $2, $3, $4, 'private', $5, $6, $7, $8, $9, $10, $11, $12)
-	`, id, projID, userID, itemCode, kind, state, title, in.BodyMD, in.Quote, in.Severity, attBytes, srcBytes)
-	if err != nil {
+	`, id, projID, userID, itemCode, kind, state, title, in.BodyMD, in.Quote, in.Severity, attBytes, srcBytes); err != nil {
+		return nil, err
+	}
+	if projID != nil {
+		if err := s.events.Record(ctx, tx, itemEvent(*projID, id, projectevents.Change, time.Now())); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	s.notifyItem(id, false)
@@ -683,7 +698,34 @@ type UpdateItemInput struct {
 	SourceMeta      map[string]any   `json:"source_meta,omitempty"`
 }
 
-// UpdateItem edits an item (requires write or owner access; moving project requires owner).
+// itemEvent is a project event about item itemID.
+func itemEvent(projectID, itemID, eventType string, at time.Time) projectevents.Event {
+	return projectevents.Event{
+		ProjectID: projectID, SubjectType: projectevents.SubjectItem, SubjectID: itemID,
+		EventType: eventType, DocID: "item_" + itemID, AffectedAt: at,
+	}
+}
+
+// canMoveItem reports whether userID may move the item: its owner, or the owner
+// of the project it is in. Other writers only edit content and state.
+func (s *Service) canMoveItem(ctx context.Context, userID uuid.UUID, acc AccessLevel, it *Item) (bool, error) {
+	if acc.IsOwner() {
+		return true, nil
+	}
+	if it.ProjectID == nil {
+		return false, nil
+	}
+	pAcc, err := s.ResolveProjectAccess(ctx, userID, *it.ProjectID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return pAcc.IsOwner(), err
+}
+
+// UpdateItem edits an item (requires write or owner access). Moving it to another
+// project or Unassigned requires being the item's owner or its project's owner,
+// plus write access to the target project. Changes inside a project are recorded
+// as change events; a move as move_out / move_in.
 func (s *Service) UpdateItem(ctx context.Context, userID uuid.UUID, itemID string, in UpdateItemInput) (*Item, error) {
 	acc, err := s.ResolveItemAccess(ctx, userID, itemID)
 	if err != nil {
@@ -702,13 +744,26 @@ func (s *Service) UpdateItem(ctx context.Context, userID uuid.UUID, itemID strin
 
 	projID := cur.ProjectID
 	if in.ProjectID != nil {
-		if !acc.IsOwner() {
-			return nil, ErrForbidden
-		}
 		target := strings.TrimSpace(*in.ProjectID)
-		if target == "" || target == "inbox" {
+		if target == "inbox" {
+			target = ""
+		}
+		curID := ""
+		if cur.ProjectID != nil {
+			curID = *cur.ProjectID
+		}
+		if target != curID {
+			ok, err := s.canMoveItem(ctx, userID, acc, cur)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, ErrForbidden
+			}
+		}
+		if target == "" {
 			projID = nil
-		} else {
+		} else if target != curID {
 			pAcc, err := s.ResolveProjectAccess(ctx, userID, target)
 			if err != nil {
 				return nil, err
@@ -771,7 +826,12 @@ func (s *Service) UpdateItem(ctx context.Context, userID uuid.UUID, itemID strin
 	workBytes, _ := json.Marshal(workMeta)
 	srcBytes, _ := json.Marshal(sourceMeta)
 
-	tag, err := s.pool.Exec(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, `
 		UPDATE items
 		SET project_id = $2, kind = $3, state = $4, title = $5, body_md = $6, quote = $7,
 		    severity = $8, attachments = $9, work_meta = $10, source_meta = $11, version = version + 1, updated_at = now()
@@ -783,11 +843,29 @@ func (s *Service) UpdateItem(ctx context.Context, userID uuid.UUID, itemID strin
 	if tag.RowsAffected() == 0 {
 		return nil, ErrVersionConflict
 	}
-	leftProjectID := ""
-	if cur.ProjectID != nil && (projID == nil || *projID != *cur.ProjectID) {
-		leftProjectID = *cur.ProjectID
+	now := time.Now()
+	var events []projectevents.Event
+	moved := (cur.ProjectID == nil) != (projID == nil) || (cur.ProjectID != nil && projID != nil && *cur.ProjectID != *projID)
+	if moved {
+		// The old project's report showed the item on the day it last changed there.
+		if cur.ProjectID != nil {
+			events = append(events, itemEvent(*cur.ProjectID, itemID, projectevents.MoveOut, cur.UpdatedAt))
+		}
+		if projID != nil {
+			events = append(events, itemEvent(*projID, itemID, projectevents.MoveIn, now))
+		}
+	} else if projID != nil {
+		ev := itemEvent(*projID, itemID, projectevents.Change, now)
+		ev.ContentLeft = state == "discarded" && cur.State != "discarded"
+		events = append(events, ev)
 	}
-	s.notifyItemLeaving(itemID, state == "discarded", leftProjectID)
+	if err := s.events.Record(ctx, tx, events...); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	s.notifyItem(itemID, state == "discarded")
 	return s.GetItem(ctx, userID, itemID)
 }
 
@@ -800,11 +878,35 @@ func (s *Service) DeleteItem(ctx context.Context, userID uuid.UUID, itemID strin
 	if !acc.IsOwner() {
 		return ErrForbidden
 	}
-	_, err = s.pool.Exec(ctx, `UPDATE items SET deleted_at = now(), updated_at = now() WHERE id = $1`, itemID)
-	if err == nil {
-		s.notifyItem(itemID, true)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
 	}
-	return err
+	defer func() { _ = tx.Rollback(ctx) }()
+	var projectID *string
+	var lastChange time.Time
+	err = tx.QueryRow(ctx, `
+		UPDATE items i SET deleted_at = now(), updated_at = now()
+		FROM (SELECT id, updated_at FROM items WHERE id = $1 FOR UPDATE) prev
+		WHERE i.id = prev.id AND i.deleted_at IS NULL
+		RETURNING i.project_id, prev.updated_at
+	`, itemID).Scan(&projectID, &lastChange)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // already deleted
+	}
+	if err != nil {
+		return err
+	}
+	if projectID != nil {
+		if err := s.events.Record(ctx, tx, itemEvent(*projectID, itemID, projectevents.Delete, lastChange)); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.notifyItem(itemID, true)
+	return nil
 }
 
 // UpsertItemShare grants or updates a member's read/write share on an item (owner only).

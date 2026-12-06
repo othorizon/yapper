@@ -808,6 +808,8 @@
   "dictation_page.info.context": "Context",
   "dictation_page.info.context.value": "The text near the cursor was used",
   "dictation_page.info.project": "Project",
+  "dictation_page.move": "Move to Project…",
+  "dictation_page.move.failed": "Couldn’t move the dictation. Try again later.",
   "dictation_page.info.not_in_report": "Not in daily report",
   "dictation_page.multi.keys": "Ctrl+C Copy All    Del Delete",
   "dictation_page.clear.body": "All {n} dictations and their recordings will be deleted. You can’t undo this.",

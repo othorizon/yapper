@@ -1,6 +1,7 @@
 package assets
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -21,6 +22,7 @@ func (p *Pipeline) RegisterRoutes(r chi.Router) {
 	r.Get("/api/v1/assets/voice", p.handleList)
 	r.Post("/api/v1/assets/voice/batch-delete", p.handleBatchDelete)
 	r.Get("/api/v1/assets/voice/{take_id}/audio-url", p.handleAudioURL)
+	r.Patch("/api/v1/assets/voice/{take_id}", p.handleMove)
 	r.Delete("/api/v1/assets/voice/{take_id}", p.handleDelete)
 }
 
@@ -105,6 +107,38 @@ func (p *Pipeline) handleAudioURL(w http.ResponseWriter, r *http.Request) {
 		"download_url":       dlURL,
 		"expires_in_seconds": 600,
 	})
+}
+
+// handleMove moves one of the caller's takes: body {"project_id": "<id>" | null},
+// null meaning Unassigned.
+func (p *Pipeline) handleMove(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.FromContext(r.Context())
+	var body map[string]json.RawMessage
+	if err := httpx.DecodeJSON(r, &body, 16<<10); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	raw, ok := body["project_id"]
+	if !ok {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "project_id is required (null for Unassigned)")
+		return
+	}
+	var target *string
+	if err := json.Unmarshal(raw, &target); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "project_id must be a string or null")
+		return
+	}
+	asset, err := p.MoveToProject(r.Context(), u.UserID, chi.URLParam(r, "take_id"), target)
+	switch {
+	case errors.Is(err, ErrTakeNotFound):
+		httpx.WriteError(w, http.StatusNotFound, "not_found", "dictation not found")
+	case errors.Is(err, ErrProjectNotWritable):
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "you cannot add to that project")
+	case err != nil:
+		httpx.WriteError(w, http.StatusInternalServerError, "move_failed", err.Error())
+	default:
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "asset": asset})
+	}
 }
 
 func (p *Pipeline) handleDelete(w http.ResponseWriter, r *http.Request) {

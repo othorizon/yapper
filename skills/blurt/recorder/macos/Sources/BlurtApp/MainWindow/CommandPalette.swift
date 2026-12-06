@@ -315,7 +315,7 @@ final class CommandPalette: NSObject, NSTableViewDataSource, NSTableViewDelegate
                 }
             }
             out += [
-                e(T("main.palette.move_pick"), "folder", "M", section: .selected, pinned: true, enabled: Scripts.canWrite && !editableItems.isEmpty) {
+                e(T("main.palette.move_pick"), "folder", "M", section: .selected, pinned: true, enabled: Scripts.canWrite && items.contains(where: { c.movable($0) })) {
                     DispatchQueue.main.async { c.pickProject() }
                 },
                 e(T("main.menu.export_bundle"), "archivebox", section: .selected) { c.mExportBundle() },

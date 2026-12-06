@@ -67,10 +67,11 @@ func (s *Scheduler) SetTeamVocab(v TeamVocab) {
 }
 
 // Tick runs one round as if the current time were now:
-//  1. refresh today's daily reports (not finalized);
-//  2. once now is at or past the finalize hour in the team timezone, finalize
+//  1. consume pending move / delete / change events (see consumeProjectEvents);
+//  2. refresh today's daily reports (not finalized);
+//  3. once now is at or past the finalize hour in the team timezone, finalize
 //     yesterday's reports, once per date;
-//  3. at the same point, the nightly team vocabulary pass, once per date.
+//  4. at the same point, the nightly team vocabulary pass, once per date.
 //
 // A failing step is logged and returned; later steps still run.
 func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
@@ -78,6 +79,9 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
 	defer s.mu.Unlock()
 
 	var errs []error
+	if err := s.consumeProjectEvents(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	today := s.reports.DateOf(now)
 	if err := s.reports.GenerateDailyReport(ctx, today, false); err != nil {
 		s.logger.Warn("intraday daily report refresh failed", "date", today, "err", err)

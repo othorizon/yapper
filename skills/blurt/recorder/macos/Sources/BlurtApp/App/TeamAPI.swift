@@ -471,6 +471,18 @@ public enum TeamAPI {
         _ = try await request(method: "DELETE", path: "/api/v1/assets/voice/\(enc)", timeout: 30)
     }
 
+    private struct VoiceAssetResp: Decodable { let asset: TeamVoiceAsset? }
+
+    /// Moves one of my dictations into a project, or to Unassigned when `projectID` is nil. Only the speaker can move a
+    /// dictation; the server refuses a project I can't add to (403).
+    public static func moveVoiceAsset(takeID: String, projectID: String?) async throws -> TeamVoiceAsset? {
+        let enc = takeID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? takeID
+        let data = try await request(method: "PATCH", path: "/api/v1/assets/voice/\(enc)", body: [
+            "project_id": projectID.map { $0 as Any } ?? NSNull(),
+        ], timeout: 30)
+        return (try? JSONDecoder().decode(VoiceAssetResp.self, from: data))?.asset
+    }
+
     public static func batchDeleteVoiceAssets(takeIDs: [String]) async throws {
         _ = try await request(method: "POST", path: "/api/v1/assets/voice/batch-delete", body: [
             "take_ids": takeIDs,

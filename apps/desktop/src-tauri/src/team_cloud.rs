@@ -755,6 +755,13 @@ pub async fn voice_asset_delete(take_id: &str) -> Result<Value, ApiError> {
     request(reqwest::Method::DELETE, &path, None).await
 }
 
+/// Moves one of my dictations into a project, or to Unassigned when `project_id` is None.
+pub async fn voice_asset_move(take_id: &str, project_id: Option<&str>) -> Result<Value, ApiError> {
+    let path = format!("/api/v1/assets/voice/{}", uri_encode(take_id.trim()));
+    let pid = project_id.map(str::trim).filter(|p| !p.is_empty());
+    request(reqwest::Method::PATCH, &path, Some(json!({ "project_id": pid }))).await
+}
+
 pub async fn voice_assets_batch_delete(take_ids: &[String]) -> Result<Value, ApiError> {
     request(
         reqwest::Method::POST,

@@ -922,6 +922,11 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, any> = {})
       if (e.op === 'clear') dictations = [];
       return r({ ok: true });
     }
+    case 'dictation_history_move': {
+      const pid = (args.projectId as string | null) ?? null;
+      dictations = dictations.map((d) => (d.id === args.takeId ? { ...d, project_id: pid, project_name: pid ? pname(pid)?.name ?? '' : '', project_memory_status: pid ? 'pending' : 'unassigned', project_summary: '' } : d));
+      return r({ ok: true });
+    }
     case 'dictation_history_item': {
       await new Promise((ok) => setTimeout(ok, 1200));
       const key = `SF-${20 + Math.floor(Math.random() * 50)}`;

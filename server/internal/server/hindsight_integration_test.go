@@ -27,7 +27,9 @@ type mockHindsightServer struct {
 	deletedCalls []string
 	lastTags     []string
 	lastMatch    string
-	srv          *httptest.Server
+	// down makes every request fail with 503 (Hindsight unreachable).
+	down bool
+	srv  *httptest.Server
 }
 
 func newMockHindsightServer() *mockHindsightServer {
@@ -37,6 +39,10 @@ func newMockHindsightServer() *mockHindsightServer {
 	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
+		if m.down {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		path := strings.TrimPrefix(r.URL.Path, "/v1/default/banks/")
 		parts := strings.Split(path, "/")
 		if len(parts) < 2 {

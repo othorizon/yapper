@@ -13,6 +13,8 @@ ALTER TABLE voice_assets
         CHECK (project_memory_status IN ('unassigned', 'pending', 'processing', 'included', 'filtered_non_work', 'failed')),
     ADD COLUMN IF NOT EXISTS project_summary        TEXT NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS project_doc_id         TEXT NOT NULL DEFAULT '',
+    -- Set when the speaker moves the take; from then on client events never change its project.
+    ADD COLUMN IF NOT EXISTS project_moved_at       TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS deleted_at             TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS idx_voice_assets_personal_pending
@@ -107,3 +109,23 @@ CREATE TABLE IF NOT EXISTS daily_reports (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_reports_unique
     ON daily_reports (report_date, scope, COALESCE(project_id, ''), COALESCE(user_id, '00000000-0000-0000-0000-000000000000'::uuid));
+
+-- 6. Move / delete / change events (#10). Requests only record them; the scheduler
+--    consumes them per project in affected_date order and clears the project's bank.
+CREATE TABLE IF NOT EXISTS project_report_events (
+    id                        TEXT PRIMARY KEY,
+    project_id                TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    affected_date             DATE NOT NULL,
+    subject_type              TEXT NOT NULL CHECK (subject_type IN ('voice', 'item', 'note')),
+    subject_id                TEXT NOT NULL,
+    event_type                TEXT NOT NULL CHECK (event_type IN ('move_in', 'move_out', 'change', 'delete')),
+    doc_id                    TEXT NOT NULL DEFAULT '',
+    requires_overview_rebuild BOOLEAN NOT NULL DEFAULT false,
+    status                    TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processed')),
+    created_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
+    processed_at              TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_report_events_pending
+    ON project_report_events (project_id, affected_date ASC)
+    WHERE status = 'pending';
