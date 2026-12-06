@@ -351,7 +351,7 @@ fn translate_text(app: &AppHandle, text: &str) {
         return line(app, "capture.text.translate_needs_model", json!({}), 8000, None);
     };
     let runner = app.state::<AppState>().runner();
-    if server::ensure(&runner, server::POLISH, "polish.py", &[]).is_err() || !server::wait_ready(server::POLISH, Duration::from_secs(20)) {
+    if !server::start_polish(&runner).is_ok_and(|start| start.ready(Duration::from_secs(20))) {
         return failed(app, text, "", team_cloud);
     }
     let req = json!({"cmd": "translate", "text": text, "target": target, "cloud": c});

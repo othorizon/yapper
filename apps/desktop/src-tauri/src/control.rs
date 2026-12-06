@@ -756,9 +756,8 @@ fn verify(app: &AppHandle, o: &Value) -> Value {
     }
     let cloud_polish = cloud::payload("polish");
     let polish_on = settings::read_config().pointer("/record/dictation/polish").and_then(Value::as_str) != Some("off");
-    if polish_on && cloud_polish.is_some() {
-        let _ = server::ensure(&runner, server::POLISH, "polish.py", &[]);
-    }
+    let polish_start = cloud_polish.as_ref().filter(|_| polish_on)
+        .and_then(|_| server::start_polish(&runner).ok());
     if !server::wait_ready(server::ASR, Duration::from_secs(60)) {
         return done(false, err("asr_slow", "the recogniser didn't start"));
     }
@@ -781,8 +780,7 @@ fn verify(app: &AppHandle, o: &Value) -> Value {
     let mut text = raw.clone();
     let mut polish = json!({"where": "off"});
     let mut polish_ms = 0;
-    if let (true, Some(c)) = (polish_on, cloud_polish) {
-        server::wait_ready(server::POLISH, Duration::from_secs(60));
+    if let Some(c) = cloud_polish.filter(|_| polish_start.is_some_and(|start| start.ready(Duration::from_secs(60)))) {
         let t1 = Instant::now();
         if let Some(v) = server::call(server::POLISH, &json!({"cmd": "polish", "text": raw, "timeout": 15.0, "cloud": c}), Duration::from_secs(30), None) {
             if v["ok"] == true {
