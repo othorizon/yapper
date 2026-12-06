@@ -29,6 +29,7 @@ func (p *Pipeline) RegisterRoutes(r chi.Router) {
 // RegisterAdminRoutes mounts admin/Hindsight voice asset export endpoints.
 func (p *Pipeline) RegisterAdminRoutes(r chi.Router) {
 	r.Get("/api/v1/admin/assets/voice", p.handleAdminList)
+	r.Get("/api/v1/admin/assets/voice/{take_id}/audio-url", p.handleAdminAudioURL)
 }
 
 func (p *Pipeline) handleFinalize(w http.ResponseWriter, r *http.Request) {
@@ -181,6 +182,7 @@ func (p *Pipeline) handleAdminList(w http.ResponseWriter, r *http.Request) {
 	filter := AdminListFilter{
 		Page:                 1,
 		PageSize:             20,
+		ProjectID:            strings.TrimSpace(q.Get("project_id")),
 		SourceType:           strings.TrimSpace(q.Get("source_type")),
 		MemoryStatus:         strings.TrimSpace(q.Get("memory_status")),
 		PersonalMemoryStatus: strings.TrimSpace(q.Get("personal_memory_status")),
@@ -234,6 +236,25 @@ func (p *Pipeline) handleAdminList(w http.ResponseWriter, r *http.Request) {
 		"total":     total,
 		"page":      filter.Page,
 		"page_size": filter.PageSize,
+	})
+}
+
+func (p *Pipeline) handleAdminAudioURL(w http.ResponseWriter, r *http.Request) {
+	takeID := chi.URLParam(r, "take_id")
+	dlURL, err := p.PresignAudioURLAdmin(r.Context(), takeID, 10*time.Minute)
+	if errors.Is(err, pgx.ErrNoRows) {
+		httpx.WriteError(w, http.StatusNotFound, "not_found", "audio not found")
+		return
+	}
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "presign_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":                 true,
+		"take_id":            takeID,
+		"download_url":       dlURL,
+		"expires_in_seconds": 600,
 	})
 }
 

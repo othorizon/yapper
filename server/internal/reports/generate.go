@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/blurt/team-server/internal/collab"
 	"github.com/blurt/team-server/internal/httpx"
 	"github.com/blurt/team-server/internal/memory"
 	"github.com/blurt/team-server/internal/proxy"
@@ -104,6 +105,52 @@ func (s *Service) RefreshReports(ctx context.Context, userID uuid.UUID, projectI
 		targets = list
 	}
 
+	return s.refreshReportTargets(ctx, targets, dateStr, now)
+}
+
+// RefreshReportsAdmin is the admin console's manual refresh of dateStr (default
+// today) at now. With projectID it refreshes that project regardless of owner or
+// visibility (404 if missing, 409 if daily report is off); without, it refreshes
+// every live project whose daily report is on.
+func (s *Service) RefreshReportsAdmin(ctx context.Context, projectID, dateStr string, now time.Time) ([]string, error) {
+	dateStr = strings.TrimSpace(dateStr)
+	if dateStr == "" {
+		dateStr = s.DateOf(now)
+	}
+	if _, _, err := s.dayBounds(dateStr); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	if dateStr > s.DateOf(now) {
+		return nil, fmt.Errorf("%w: date %s is in the future", ErrInvalidInput, dateStr)
+	}
+
+	var targets []reportProject
+	projectID = strings.TrimSpace(projectID)
+	if projectID != "" {
+		var p reportProject
+		var on bool
+		err := s.pool.QueryRow(ctx, `SELECT id, name, daily_report_enabled FROM projects WHERE id = $1 AND deleted_at IS NULL`, projectID).Scan(&p.ID, &p.Name, &on)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, collab.ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !on {
+			return nil, ErrReportOff
+		}
+		targets = []reportProject{p}
+	} else {
+		list, err := s.enabledProjects(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		targets = list
+	}
+	return s.refreshReportTargets(ctx, targets, dateStr, now)
+}
+
+func (s *Service) refreshReportTargets(ctx context.Context, targets []reportProject, dateStr string, now time.Time) ([]string, error) {
 	final := s.closedAt(dateStr, now)
 	ids := make([]string, 0, len(targets))
 	var errs []error

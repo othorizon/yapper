@@ -185,11 +185,26 @@ func markOverviewNeedsRebuildTx(ctx context.Context, tx pgx.Tx, projectID string
 // it requires read access and overview_enabled; without, it returns every readable
 // project whose overview is on. Strictly read-only: never triggers a refresh.
 func (s *Service) QueryOverview(ctx context.Context, userID uuid.UUID, projectID string) (*OverviewQueryResponse, error) {
-	projectID = strings.TrimSpace(projectID)
 	projects, err := s.collab.ListProjects(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
+	return s.queryOverviewForProjects(ctx, projects, projectID, collab.ErrForbidden)
+}
+
+// QueryOverviewAdmin reads standing project overviews across all projects
+// regardless of visibility for the admin console (GET /api/v1/admin/reports/overview).
+// Strictly read-only: never triggers a refresh.
+func (s *Service) QueryOverviewAdmin(ctx context.Context, projectID string) (*OverviewQueryResponse, error) {
+	projects, err := s.collab.ListAllProjects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.queryOverviewForProjects(ctx, projects, projectID, collab.ErrNotFound)
+}
+
+func (s *Service) queryOverviewForProjects(ctx context.Context, projects []collab.Project, projectID string, missingErr error) (*OverviewQueryResponse, error) {
+	projectID = strings.TrimSpace(projectID)
 	var targets []collab.Project
 	for _, pr := range projects {
 		if projectID != "" && pr.ID != projectID {
@@ -203,7 +218,7 @@ func (s *Service) QueryOverview(ctx context.Context, userID uuid.UUID, projectID
 		}
 	}
 	if projectID != "" && len(targets) == 0 {
-		return nil, collab.ErrForbidden
+		return nil, missingErr
 	}
 
 	out := &OverviewQueryResponse{
@@ -346,6 +361,47 @@ func (s *Service) RefreshOverview(ctx context.Context, userID uuid.UUID, project
 		targets = list
 	}
 
+	return s.refreshOverviewTargets(ctx, targets, now)
+}
+
+// RefreshOverviewAdmin is the admin console's manual overview refresh. With
+// projectID it refreshes that project regardless of owner or visibility (404 if
+// missing, 409 if overview is off); without, it refreshes every live project
+// whose overview is on. Pending events are consumed first; the no-change skip
+// rule does not apply.
+func (s *Service) RefreshOverviewAdmin(ctx context.Context, projectID string, now time.Time) ([]string, error) {
+	var targets []overviewProject
+	projectID = strings.TrimSpace(projectID)
+	if projectID != "" {
+		var p overviewProject
+		var on bool
+		err := s.pool.QueryRow(ctx, `
+			SELECT id, name, overview_enabled FROM projects WHERE id = $1 AND deleted_at IS NULL
+		`, projectID).Scan(&p.ID, &p.Name, &on)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, collab.ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !on {
+			return nil, ErrOverviewOff
+		}
+		targets = []overviewProject{p}
+	} else {
+		list, err := s.overviewEnabledProjects(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		targets = list
+	}
+	return s.refreshOverviewTargets(ctx, targets, now)
+}
+
+func (s *Service) refreshOverviewTargets(ctx context.Context, targets []overviewProject, now time.Time) ([]string, error) {
+	if len(targets) == 0 {
+		return []string{}, nil
+	}
 	if s.memory == nil || !s.memory.Enabled() {
 		// Still consume pending events (updates daily reports in DB) before reporting degraded.
 		for _, p := range targets {

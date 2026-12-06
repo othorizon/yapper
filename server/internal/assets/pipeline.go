@@ -130,6 +130,7 @@ type AdminListFilter struct {
 	Page                 int
 	PageSize             int
 	UserID               *uuid.UUID
+	ProjectID            string // "" = all, "unassigned" = project_id IS NULL, else exact project_id
 	SourceType           string
 	MemoryStatus         string
 	PersonalMemoryStatus string
@@ -765,6 +766,36 @@ func (p *Pipeline) PresignAudioURL(ctx context.Context, userID uuid.UUID, takeID
 	return p.oss.PresignGet(key, ttl)
 }
 
+// PresignAudioURLAdmin generates a short-lived OSS download URL for any member's
+// non-deleted voice asset for the admin console (/api/v1/admin/assets/voice/{take_id}/audio-url).
+func (p *Pipeline) PresignAudioURLAdmin(ctx context.Context, takeID string, ttl time.Duration) (string, error) {
+	var ownerID uuid.UUID
+	var audioPath string
+	var audioFileID *string
+	err := p.pool.QueryRow(ctx, `
+		SELECT user_id, audio_path, audio_file_id
+		FROM voice_assets
+		WHERE take_id = $1 AND deleted_at IS NULL
+	`, strings.TrimSpace(takeID)).Scan(&ownerID, &audioPath, &audioFileID)
+	if err != nil {
+		return "", err
+	}
+	key := strings.TrimSpace(audioPath)
+	if key == "" && audioFileID != nil && *audioFileID != "" {
+		_ = p.pool.QueryRow(ctx, `SELECT object_key FROM user_files WHERE id = $1 AND user_id = $2`, *audioFileID, ownerID).Scan(&key)
+	}
+	if key == "" {
+		return "", pgx.ErrNoRows
+	}
+	if p.oss == nil || !p.oss.Configured() {
+		return "", errors.New("OSS storage is not configured")
+	}
+	if ttl < time.Minute {
+		ttl = 10 * time.Minute
+	}
+	return p.oss.PresignGet(key, ttl)
+}
+
 // GetByTakeID retrieves one voice asset owned by userID.
 func (p *Pipeline) GetByTakeID(ctx context.Context, userID uuid.UUID, takeID string) (*VoiceAsset, error) {
 	var a VoiceAsset
@@ -869,6 +900,14 @@ func (p *Pipeline) ListAdminPaged(ctx context.Context, f AdminListFilter) ([]Voi
 	if f.UserID != nil {
 		args = append(args, *f.UserID)
 		conds = append(conds, fmt.Sprintf("v.user_id = $%d", len(args)))
+	}
+	if pid := strings.TrimSpace(f.ProjectID); pid != "" {
+		if strings.EqualFold(pid, "unassigned") {
+			conds = append(conds, "v.project_id IS NULL")
+		} else {
+			args = append(args, pid)
+			conds = append(conds, fmt.Sprintf("v.project_id = $%d", len(args)))
+		}
 	}
 	if st := strings.TrimSpace(f.SourceType); st != "" {
 		args = append(args, normalizeSourceType(st))
