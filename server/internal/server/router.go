@@ -80,7 +80,8 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 		sched.Start()
 	}
 	vocabSvc := vocab.NewService(pool, cfg.MemoryWorkerEnabled, logger)
-	sched.SetTeamVocab(vocabSvc) // nightly team vocabulary pass (#17)
+	sched.SetTeamVocab(vocabSvc)   // nightly team vocabulary pass (#17)
+	sched.SetProjectPurger(memSvc) // retries deleted projects' memory purge (#15)
 
 	memSvc.SetVocabHook(vocabSvc.IngestCandidates)
 	assetPipe.SetRetractHook(memSvc.RetractOrReindexDoc)
@@ -91,6 +92,7 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 	})
 	collabSvc.SetMemoryHooks(memSvc.EnqueueItemSync, memSvc.EnqueueProjectSync)
 	collabSvc.SetOverviewEnabledHook(reportSvc.EnsureOverview)
+	collabSvc.SetProjectDeletedHook(memSvc.EnqueueProjectPurge)
 	// Moves and deletes are recorded as project events, dated in the team timezone;
 	// the scheduler consumes them.
 	events := projectevents.NewRecorder(reportSvc.Location())

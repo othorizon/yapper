@@ -74,6 +74,7 @@ type Service struct {
 
 	itemCh   chan itemSyncJob
 	projCh   chan string
+	purgeCh  chan string
 	stopOnce sync.Once
 	stopCh   chan struct{}
 	wg       sync.WaitGroup
@@ -113,6 +114,7 @@ func NewService(
 		windowMaxSpan: opts.WindowMaxSpan,
 		itemCh:        make(chan itemSyncJob, 256),
 		projCh:        make(chan string, 64),
+		purgeCh:       make(chan string, 64),
 		stopCh:        make(chan struct{}),
 	}
 	if opts.StartWorkers {
@@ -184,6 +186,10 @@ func (s *Service) FlushItemSyncs(ctx context.Context) error {
 			if err := s.SyncProjectItems(ctx, pid); err != nil {
 				errs = append(errs, fmt.Errorf("project %s: %w", pid, err))
 			}
+		case pid := <-s.purgeCh:
+			if err := s.PurgeProject(ctx, pid); err != nil {
+				errs = append(errs, fmt.Errorf("purge project %s: %w", pid, err))
+			}
 		default:
 			return errors.Join(errs...)
 		}
@@ -204,6 +210,117 @@ func (s *Service) EnqueueProjectSync(projectID string) {
 			_ = s.SyncProjectItems(ctx, projectID)
 		}()
 	}
+}
+
+// EnqueueProjectPurge schedules PurgeProject for a project that was just deleted.
+// If it fails (Hindsight down), PurgeDeletedProjects retries it on the next round.
+func (s *Service) EnqueueProjectPurge(projectID string) {
+	if !s.Enabled() || strings.TrimSpace(projectID) == "" {
+		return
+	}
+	select {
+	case s.purgeCh <- projectID:
+	default:
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			if err := s.PurgeProject(ctx, projectID); err != nil {
+				s.logger.Warn("purge deleted project's memory failed; the next round retries", "project_id", projectID, "err", err)
+			}
+		}()
+	}
+}
+
+// PurgeProject removes a deleted project's memory from Hindsight: it clears the
+// overview mental model, then deletes project_{pid}, or, when the Sidecar can't
+// delete banks, every document in it one by one. projects.memory_purged_at records
+// that it is done. A project that isn't deleted is never touched.
+func (s *Service) PurgeProject(ctx context.Context, projectID string) error {
+	if !s.Enabled() {
+		return nil
+	}
+	var pending bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT deleted_at IS NOT NULL AND memory_purged_at IS NULL FROM projects WHERE id = $1
+	`, projectID).Scan(&pending)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !pending) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	bank := ProjectBankID(projectID)
+	if err := s.client.ClearMentalModel(ctx, bank, "overview"); err != nil {
+		return fmt.Errorf("clear overview: %w", err)
+	}
+	if err := s.client.DeleteBank(ctx, bank); err != nil {
+		if !errors.Is(err, ErrBankDeleteUnsupported) {
+			return fmt.Errorf("delete bank: %w", err)
+		}
+		if err := s.deleteAllDocuments(ctx, bank); err != nil {
+			return fmt.Errorf("delete bank documents: %w", err)
+		}
+	}
+	_, err = s.pool.Exec(ctx, `
+		UPDATE projects SET memory_purged_at = now() WHERE id = $1 AND deleted_at IS NOT NULL AND memory_purged_at IS NULL
+	`, projectID)
+	return err
+}
+
+// deleteAllDocuments empties bankID one document at a time (the fallback when
+// the Sidecar can't delete a bank). Each pass lists from the start, since what was
+// deleted drops out of the listing.
+func (s *Service) deleteAllDocuments(ctx context.Context, bankID string) error {
+	const page, maxPasses = 500, 200
+	for pass := 0; pass < maxPasses; pass++ {
+		ids, _, err := s.client.ListDocumentIDs(ctx, bankID, page, 0)
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		for _, id := range ids {
+			if err := s.client.DeleteDocument(ctx, bankID, id); err != nil {
+				return err
+			}
+		}
+	}
+	return fmt.Errorf("%s still has documents after %d passes", bankID, maxPasses)
+}
+
+// PurgeDeletedProjects purges every deleted project whose memory isn't purged yet
+// (Hindsight was down when it was deleted). The scheduler runs it every round.
+func (s *Service) PurgeDeletedProjects(ctx context.Context) error {
+	if !s.Enabled() {
+		return nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id FROM projects WHERE deleted_at IS NOT NULL AND memory_purged_at IS NULL ORDER BY deleted_at LIMIT 50
+	`)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var errs []error
+	for _, id := range ids {
+		if err := s.PurgeProject(ctx, id); err != nil {
+			errs = append(errs, fmt.Errorf("purge project %s: %w", id, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (s *Service) episodeLoop() {
@@ -238,6 +355,12 @@ func (s *Service) itemLoop() {
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			if err := s.SyncProjectItems(ctx, pid); err != nil {
 				s.logger.Warn("sync project items to hindsight failed", "project_id", pid, "err", err)
+			}
+			cancel()
+		case pid := <-s.purgeCh:
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			if err := s.PurgeProject(ctx, pid); err != nil {
+				s.logger.Warn("purge deleted project's memory failed; the next round retries", "project_id", pid, "err", err)
 			}
 			cancel()
 		case <-s.stopCh:

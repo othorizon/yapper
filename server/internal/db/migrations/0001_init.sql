@@ -113,7 +113,10 @@ CREATE TABLE IF NOT EXISTS projects (
     overview_enabled     BOOLEAN NOT NULL DEFAULT false,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    deleted_at  TIMESTAMPTZ
+    deleted_at  TIMESTAMPTZ,
+    -- Set once a deleted project's memory bank is gone from Hindsight; until then
+    -- every scheduler round retries (docs/design/hindsight-memory.md §3.3).
+    memory_purged_at TIMESTAMPTZ
 );
 
 CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects (owner_id) WHERE deleted_at IS NULL;

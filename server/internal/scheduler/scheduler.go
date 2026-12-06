@@ -28,6 +28,11 @@ type TeamVocab interface {
 	RecomputeTeamVocab(ctx context.Context) (int64, error)
 }
 
+// ProjectPurger removes deleted projects' memory banks (memory.Service).
+type ProjectPurger interface {
+	PurgeDeletedProjects(ctx context.Context) error
+}
+
 // Scheduler runs timed jobs one round at a time.
 type Scheduler struct {
 	reports *reports.Service
@@ -35,6 +40,7 @@ type Scheduler struct {
 
 	// teamVocab, when set, runs once a night (see recomputeTeamVocab).
 	teamVocab         TeamVocab
+	purger            ProjectPurger
 	lastTeamVocabDate string
 	lastOverviewDate  string
 
@@ -66,6 +72,13 @@ func (s *Scheduler) SetTeamVocab(v TeamVocab) {
 	s.teamVocab = v
 }
 
+// SetProjectPurger attaches the deleted-project memory purge retried every round.
+func (s *Scheduler) SetProjectPurger(p ProjectPurger) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.purger = p
+}
+
 // Tick runs one round as if the current time were now:
 //  1. consume pending move / delete / change events and regenerate the reports
 //     of the dates they touched, cascading to later reports citing them (see
@@ -76,7 +89,9 @@ func (s *Scheduler) SetTeamVocab(v TeamVocab) {
 //     reports themselves, so a date is finalized once even across restarts;
 //  4. right after finalization, refresh project overviews (once per date, skipping
 //     unchanged projects, clearing empty ones, and running full or delta rebuilds);
-//  5. at the same point, the nightly team vocabulary pass, once per date.
+//  5. at the same point, the nightly team vocabulary pass, once per date;
+//  6. every round, purge the memory bank of deleted projects whose purge right
+//     after the delete failed (Hindsight down).
 //
 // A failing step is logged and returned; later steps still run.
 func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
@@ -104,6 +119,12 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
 	}
 	if err := s.recomputeTeamVocab(ctx, now); err != nil {
 		errs = append(errs, err)
+	}
+	if s.purger != nil {
+		if err := s.purger.PurgeDeletedProjects(ctx); err != nil {
+			s.logger.Warn("purge deleted projects' memory failed", "err", err)
+			errs = append(errs, fmt.Errorf("purge deleted projects: %w", err))
+		}
 	}
 	return errors.Join(errs...)
 }

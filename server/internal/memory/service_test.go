@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -162,6 +163,64 @@ func TestDisabledClientDegradesCleanly(t *testing.T) {
 	}
 	if err := c.ClearMentalModel(context.Background(), ProjectBankID("p1"), "overview"); err != nil {
 		t.Fatalf("disabled ClearMentalModel should be no-op: %v", err)
+	}
+	if err := c.DeleteBank(context.Background(), ProjectBankID("p1")); err != nil {
+		t.Fatalf("disabled DeleteBank should be no-op: %v", err)
+	}
+	if ids, total, err := c.ListDocumentIDs(context.Background(), ProjectBankID("p1"), 10, 0); err != nil || len(ids) != 0 || total != 0 {
+		t.Fatalf("disabled ListDocumentIDs should be empty, got %v %d %v", ids, total, err)
+	}
+}
+
+// TestHTTPClientBankDeletionContract: DELETE /banks/{bank} succeeds on 2xx and on
+// a missing bank, reports ErrBankDeleteUnsupported for 405/501/route 404, and
+// ErrUnavailable otherwise; GET /banks/{bank}/documents pages document ids.
+func TestHTTPClientBankDeletionContract(t *testing.T) {
+	status := map[string]int{"ok": 200, "gone": 404, "noroute": 404, "nomethod": 405, "down": 503}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/v1/default/banks/")
+		parts := strings.Split(path, "/")
+		bank := strings.TrimPrefix(parts[0], "project_")
+		if r.Method == http.MethodGet && len(parts) == 2 && parts[1] == "documents" {
+			if bank == "gone" {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprintf(w, `{"detail":"Bank '%s' not found"}`, parts[0])
+				return
+			}
+			if r.URL.Query().Get("limit") != "2" || r.URL.Query().Get("offset") != "1" {
+				t.Errorf("unexpected paging %q", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"items":[{"id":"ep_proj_1"},{"id":"item_2"}],"total":3,"limit":2,"offset":1}`))
+			return
+		}
+		if r.Method != http.MethodDelete || len(parts) != 1 {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			return
+		}
+		w.WriteHeader(status[bank])
+		switch bank {
+		case "gone":
+			fmt.Fprintf(w, `{"detail":"Bank '%s' not found"}`, parts[0])
+		case "noroute":
+			_, _ = w.Write([]byte(`{"detail":"Not Found"}`))
+		}
+	}))
+	defer srv.Close()
+	c := NewHTTPClient(srv.URL)
+	ctx := context.Background()
+
+	for bank, want := range map[string]error{"ok": nil, "gone": nil, "noroute": ErrBankDeleteUnsupported, "nomethod": ErrBankDeleteUnsupported, "down": ErrUnavailable} {
+		err := c.DeleteBank(ctx, ProjectBankID(bank))
+		if (want == nil && err != nil) || (want != nil && !errors.Is(err, want)) {
+			t.Fatalf("DeleteBank(%s): want %v, got %v", bank, want, err)
+		}
+	}
+	ids, total, err := c.ListDocumentIDs(ctx, ProjectBankID("p1"), 2, 1)
+	if err != nil || total != 3 || len(ids) != 2 || ids[0] != "ep_proj_1" || ids[1] != "item_2" {
+		t.Fatalf("ListDocumentIDs: got %v %d %v", ids, total, err)
+	}
+	if ids, total, err := c.ListDocumentIDs(ctx, ProjectBankID("gone"), 2, 1); err != nil || len(ids) != 0 || total != 0 {
+		t.Fatalf("ListDocumentIDs on a missing bank should be empty, got %v %d %v", ids, total, err)
 	}
 }
 

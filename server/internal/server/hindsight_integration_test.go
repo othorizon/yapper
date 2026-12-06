@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -45,8 +47,12 @@ type mockHindsightServer struct {
 	mmRefreshes  []mockMentalModelRefresh
 	mmClears     []mockMentalModelClear
 	deletedCalls []string
-	lastTags     []string
-	lastMatch    string
+	bankDeletes  []string
+	// bankDeleteUnsupported answers DELETE /banks/{bank} with 405, like a
+	// Hindsight without bank deletion.
+	bankDeleteUnsupported bool
+	lastTags              []string
+	lastMatch             string
 	// down makes every request fail with 503 (Hindsight unreachable).
 	down bool
 	srv  *httptest.Server
@@ -66,6 +72,25 @@ func newMockHindsightServer() *mockHindsightServer {
 		}
 		path := strings.TrimPrefix(r.URL.Path, "/v1/default/banks/")
 		parts := strings.Split(path, "/")
+		if len(parts) == 1 && parts[0] != "" && r.Method == http.MethodDelete {
+			if m.bankDeleteUnsupported {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				_, _ = w.Write([]byte(`{"detail":"Method Not Allowed"}`))
+				return
+			}
+			bank := parts[0]
+			m.bankDeletes = append(m.bankDeletes, bank)
+			if _, ok := m.docs[bank]; !ok {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = fmt.Fprintf(w, `{"detail":"Bank '%s' not found"}`, bank)
+				return
+			}
+			delete(m.docs, bank)
+			delete(m.mentalModels, bank)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true}`))
+			return
+		}
 		if len(parts) < 2 {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -85,6 +110,26 @@ func newMockHindsightServer() *mockHindsightServer {
 			}
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"success":true}`))
+
+		case r.Method == http.MethodGet && len(parts) == 2 && parts[1] == "documents":
+			ids := make([]string, 0, len(m.docs[bank]))
+			for id := range m.docs[bank] {
+				ids = append(ids, id)
+			}
+			sort.Strings(ids)
+			limit, offset := 100, 0
+			if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
+				limit = v
+			}
+			if v, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && v > 0 {
+				offset = v
+			}
+			items := []map[string]any{}
+			for i := offset; i < len(ids) && i < offset+limit; i++ {
+				items = append(items, map[string]any{"id": ids[i], "bank_id": bank})
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "total": len(ids), "limit": limit, "offset": offset})
 
 		case r.Method == http.MethodDelete && len(parts) == 3 && parts[1] == "documents":
 			docID := parts[2]
@@ -273,6 +318,27 @@ func (m *mockHindsightServer) HasDoc(bank, docID string) bool {
 	}
 	_, ok := m.docs[bank][docID]
 	return ok
+}
+
+// BankDeletes lists the banks DELETE /banks/{bank} was called for, in order.
+func (m *mockHindsightServer) BankDeletes() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.bankDeletes...)
+}
+
+// DeletedDocs lists the "bank/doc" pairs deleted one by one, in order.
+func (m *mockHindsightServer) DeletedDocs() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.deletedCalls...)
+}
+
+// SetBankDeleteUnsupported makes DELETE /banks/{bank} answer 405.
+func (m *mockHindsightServer) SetBankDeleteUnsupported(v bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.bankDeleteUnsupported = v
 }
 
 func (m *mockHindsightServer) SetDown(down bool) {
