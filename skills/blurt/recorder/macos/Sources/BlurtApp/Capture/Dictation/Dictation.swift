@@ -1142,17 +1142,19 @@ final class Dictation {
             opt.recent = DictationCloud.recent(bundle: DictationInsert.testMode ? testStyleBundle ?? front?.bundleIdentifier : front?.bundleIdentifier)
         }
         // macOS's recogniser beside the chosen one (docs/design/dictation.md §Second transcript, §Cloud recognition):
-        // cloud polish gets its transcript of the same audio as "Also heard"; a cloud recogniser gets the whole take at
-        // key-up while macOS's gives the live text — or, where macOS's can't run, the take isn't cut at all
+        // cloud polish gets its transcript of the same audio as "Also heard"; a cloud recogniser gets the whole take
+        // (or 25 s / 45 s streaming pre-uploaded chunks for long takes) while macOS's gives the live text when ready.
         let appleBeside = !AppleSpeech.forDictation && AppleSpeech.ready()
         if AppleSpeech.cloudSelected {
             // a recogniser that hears the take while it is said (Volcengine): the samples stream to it from the first
-            // one, with or without macOS's live text beside it (DictationStream §streamCloud)
+            // one, with or without macOS's live text beside it (DictationStream §streamCloud). Any other cloud
+            // recogniser (Team Cloud / DashScope) also uses wholeAtKeyUp (25s soft / 45s hard streaming pre-upload
+            // during listening, or single-shot at key-up for <25s takes), whether or not macOS's live text is ready.
             opt.streamCloud = speechModels?.selected == VolcengineSpeech.modelID
             opt.contextComing = Dictation.contextOn
             let live = opt.streaming && appleBeside
-            opt.wholeAtKeyUp = live || opt.streamCloud
-            if !live { opt.streaming = false }
+            opt.wholeAtKeyUp = true
+            opt.streaming = live
         }
         opt.second = opt.polish && opt.cloud != nil && appleBeside
         opt.voiceGate = Dictation.onlyMyVoice
@@ -1609,7 +1611,8 @@ final class Dictation {
     static func transcribe(_ wav: URL, vocab: [[String: Any]], language: String, prior: String, budget: Double,
                            hint: String = "", app: String = "", before: String = "", audioSeconds: Double,
                            voiceprint: Bool? = nil, takeID: String? = nil, sourceType: String? = nil,
-                           appName: String? = nil, appBundle: String? = nil, projectID: String? = nil) -> [String: Any] {
+                           appName: String? = nil, appBundle: String? = nil, projectID: String? = nil,
+                           stage: String? = nil) -> [String: Any] {
         if AppleSpeech.forDictation { return AppleSpeech.transcribe(wav, language: language, vocab: vocab, purpose: "dictation") }
         var req: [String: Any] = ["cmd": "note", "wav": wav.path, "language": language, "purpose": "dictation", "vocab": vocab,
                                   "no_download": true]
@@ -1623,6 +1626,7 @@ final class Dictation {
         if let appName, !appName.isEmpty { req["app_name"] = appName }
         if let appBundle, !appBundle.isEmpty { req["app_bundle"] = appBundle }
         if let projectID, !projectID.isEmpty { req["project_id"] = projectID }
+        if let stage, !stage.isEmpty { req["stage"] = stage }
         let until = Date().addingTimeInterval(budget)
         while !WarmServer.running("asr-serve") && Date() < until && VoiceInput.serverStarting { usleep(50_000) }
         var restarted = false, replaced = false
@@ -1678,6 +1682,7 @@ final class Dictation {
                 if let takeID, !takeID.isEmpty { args += ["--take-id", takeID] }
                 if let sourceType, !sourceType.isEmpty { args += ["--source-type", sourceType] }
                 if let projectID, !projectID.isEmpty { args += ["--project-id", projectID] }
+                if let stage, !stage.isEmpty { args += ["--stage", stage] }
                 out = try await ScriptRunner.shared.json("transcribe.py", args, timeout: 120)
             } catch ScriptError.failed(_, let stdout, _) {
                 let line = String(decoding: stdout, as: UTF8.self).split(separator: "\n").last { $0.hasPrefix("{") }

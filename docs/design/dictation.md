@@ -649,6 +649,18 @@ fired), keeps 呃 / 嗯 a little more often and leaves out the space between Chi
 scored). Hot words at 50 changed "Option M" to a listed "OpenAI" in one long take. Qwen3-ASR Flash stays the default
 (faster by ~0.3 s on short takes); 3.1 is listed as the most accurate.
 
+**Streaming chunked pre-upload for long cloud takes (2026-12-06).** Short dictations (< 25 s) still go to Team Server's
+unified `POST /api/v1/asr/transcribe` (multipart binary WAV) as one single-shot `stage=final` request at key-up. Once a
+take passes 25 s, both macOS (`DictationCloudChunker`) and Windows/Linux (`CloudChunker`) cut at the first ≥ 0.5 s pause
+(or force a hard cut at 45 s with 0.8 s overlap if there was no pause) and pre-upload each completed chunk concurrently
+(`stage=chunk`, up to 4 in flight, served concurrently by `transcribe.py serve`) while the user keeps talking; at key-up
+only the audible tail (> 0.2 s) remains, and chunks are stitched in index order (`DictationStitch.dropOverlap` on hard
+cuts, then `joinPieces`). `context_before` (the field text before the cursor) is sent **only on chunk 0** (and single-shot
+`final`) — never on chunks 1..N — preventing later chunks from re-echoing the pre-cursor field; subsequent chunks receive
+the completed prior transcript tail (≤ 80 chars) instead. Because `stage=chunk` skips per-chunk OSS archival on the
+server, chunked takes upload the full local WAV once via presigned `asr_audio` direct upload and pass `audio_file_id` to
+`POST /api/v1/assets/voice/finalize` (deferring local WAV cleanup until the upload finishes).
+
 ### Cloud recognition streamed while you talk: Volcengine Seed-ASR 2.0 (2026-10-31)
 
 The afternoon of the eval (dictation-eval-2026-10-31.md §2.1, §5, §6.3 B′) found one cloud recogniser with a

@@ -31,6 +31,8 @@ public struct DictationSegmenter {
     public var onDelta: Float = 10
     public var minLoudDB: Float = -62
     public var warmup = 0.25
+    /// Max rate (dB/s) the adaptive room floor rises while talking (default 2.0; lower for 45 s cloud chunks).
+    public var floorRiseDBPerSec = 2.0
 
     /// where the current piece starts (sample index)
     public private(set) var pieceStart = 0
@@ -104,7 +106,7 @@ public struct DictationSegmenter {
             let p10 = sorted[min(sorted.count - 1, sorted.count / 10)]
             // while someone talks the floor rises at most 2 dB/s (3 s of continuous speech would otherwise become
             // "the room", and the dips between syllables pauses); it follows the room freely otherwise
-            floorDB = talking ? min(p10, floorDB + Float(2 * DictationSegmenter.frameSeconds)) : p10
+            floorDB = talking ? min(p10, floorDB + Float(floorRiseDBPerSec * DictationSegmenter.frameSeconds)) : p10
         }
         let isLoud = loud(db)
         recentLoud.append(isLoud)

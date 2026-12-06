@@ -140,12 +140,12 @@ enum CloudSpeech {
         lock.lock(); defer { lock.unlock() }
         if let c = cached { return c }
         var env: [String: String] = [:]
-        // Blurt Cloud Team Edition: route ASR through Team Server Bailian proxy automatically.
+        // Yapper Team Cloud: route ASR through Team Server's unified /api/v1/asr/transcribe endpoint.
         if let team = TeamAuthStore.currentCredentials() {
+            env["YAPPER_TEAM_SERVER_URL"] = team.serverURL
+            env["YAPPER_TEAM_TOKEN"] = team.accessToken
             env["BLURT_TEAM_SERVER_URL"] = team.serverURL
             env["BLURT_TEAM_TOKEN"] = team.accessToken
-            env["DASHSCOPE_API_KEY"] = team.accessToken
-            env["DASHSCOPE_BASE_URL"] = "\(team.serverURL)/api/v1/proxy/asr"
             env["DASHSCOPE_ASR_MODEL"] = team.defaults.asr
             env["BLURT_AVAILABLE_ASR"] = dashScopeModel
             cached = env
@@ -280,6 +280,8 @@ enum CloudSpeech {
                 if let team {
                     return [
                         "BLURT_AVAILABLE_ASR": dashScopeModel,
+                        "YAPPER_TEAM_SERVER_URL": team.serverURL,
+                        "YAPPER_TEAM_TOKEN": team.accessToken,
                         "BLURT_TEAM_SERVER_URL": team.serverURL,
                         "BLURT_TEAM_TOKEN": team.accessToken,
                         "DASHSCOPE_ASR_MODEL": team.defaults.asr,

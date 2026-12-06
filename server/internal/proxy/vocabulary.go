@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"sort"
@@ -18,45 +19,63 @@ type VocabularyLookup func(context.Context, uuid.UUID, string, int, bool) ([]str
 
 func (s *Service) SetVocabularyLookup(lookup VocabularyLookup) { s.vocabulary = lookup }
 
+// lookupASRVocabulary loads cloud vocabulary terms when useCloud is true, then
+// appends any caller-supplied extra terms, deduplicating case-insensitively
+// while preserving first-seen order and casing.
+func (s *Service) lookupASRVocabulary(ctx context.Context, uid uuid.UUID, hint string, extra []string, useCloud bool) ([]string, error) {
+	var cloudTerms []string
+	if useCloud {
+		if s.vocabulary == nil {
+			return nil, errors.New("vocabulary unavailable")
+		}
+		var err error
+		cloudTerms, err = s.vocabulary(ctx, uid, hint, 64, false)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return mergeUniqueTerms(cloudTerms, extra), nil
+}
+
+func mergeUniqueTerms(groups ...[]string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, group := range groups {
+		for _, raw := range group {
+			term := strings.TrimSpace(raw)
+			if term == "" {
+				continue
+			}
+			key := strings.ToLower(term)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, term)
+		}
+	}
+	return out
+}
+
 // Only opted-in clients omit their own word hints. Unmarked clients retain their wire format.
 func (s *Service) applyVocabulary(w http.ResponseWriter, r *http.Request, uid uuid.UUID, payload map[string]any, format string) ([]string, bool) {
-	if r.Header.Get("X-Yapper-Vocabulary") != "cloud-v1" {
+	if r.Header.Get("X-Yapper-Vocabulary") != "cloud-v1" || format != "polish" {
 		return nil, true
 	}
-	container := payload
-	if format == "native" {
-		container, _ = payload["input"].(map[string]any)
-	}
-	messages, _ := container["messages"].([]any)
+	messages, _ := payload["messages"].([]any)
 	var target map[string]any
-	var hint string
-	if format == "polish" {
-		if len(messages) > 0 {
-			target, _ = messages[len(messages)-1].(map[string]any)
-		}
-		if target == nil || target["role"] != "user" {
-			return nil, true
-		}
-		hint = extractMessageContent(target["content"])
-	} else {
-		for _, raw := range messages {
-			m, _ := raw.(map[string]any)
-			if m["role"] == "system" {
-				target = m
-			}
-			// extractMessageContent ignores audio data.
-			hint += extractMessageContent(m["content"]) + "\n"
-		}
+	if len(messages) > 0 {
+		target, _ = messages[len(messages)-1].(map[string]any)
 	}
-	limit := 64
-	if format == "polish" {
-		limit = 40
+	if target == nil || target["role"] != "user" {
+		return nil, true
 	}
+	hint := extractMessageContent(target["content"])
 	if s.vocabulary == nil {
 		httpx.WriteError(w, 503, "vocab_unavailable", "vocabulary unavailable")
 		return nil, false
 	}
-	terms, err := s.vocabulary(r.Context(), uid, hint, limit, format == "polish")
+	terms, err := s.vocabulary(r.Context(), uid, hint, 40, true)
 	if err != nil {
 		httpx.WriteError(w, 503, "vocab_unavailable", "vocabulary unavailable")
 		return nil, false
@@ -64,35 +83,7 @@ func (s *Service) applyVocabulary(w http.ResponseWriter, r *http.Request, uid uu
 	if len(terms) == 0 {
 		return nil, true
 	}
-	switch format {
-	case "native":
-		params, _ := payload["parameters"].(map[string]any)
-		if params == nil {
-			params = map[string]any{}
-			payload["parameters"] = params
-		}
-		weights := make(map[string]int, len(terms))
-		for i, t := range terms {
-			weight := 50
-			if i >= 50 {
-				weight = 5
-			}
-			weights[t] = weight
-		}
-		params["vocabulary"] = weights
-	case "compatible":
-		if target == nil {
-			target = map[string]any{"role": "system"}
-			payload["messages"] = append([]any{target}, messages...)
-		}
-		text := strings.Join(terms, ", ")
-		if existing := extractMessageContent(target["content"]); existing != "" {
-			text += "\n" + existing
-		}
-		target["content"] = []any{map[string]any{"type": "text", "text": text}}
-	case "polish":
-		target["content"] = "Words: " + strings.Join(terms, ", ") + "\n" + hint
-	}
+	target["content"] = "Words: " + strings.Join(terms, ", ") + "\n" + hint
 	return terms, true
 }
 

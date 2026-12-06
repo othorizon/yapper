@@ -107,6 +107,8 @@ type FinalizeInput struct {
 	AudioFileID   *string `json:"audio_file_id,omitempty"`
 	AudioPath     *string `json:"audio_path,omitempty"`
 	DurationMS    *int    `json:"duration_ms,omitempty"`
+	ASRModel      *string `json:"asr_model,omitempty"`
+	PolishModel   *string `json:"polish_model,omitempty"`
 	AppName       *string `json:"app_name,omitempty"`
 	AppBundle     *string `json:"app_bundle,omitempty"`
 	// ProjectID is the client's current project at take start. Absent or null
@@ -404,12 +406,8 @@ func (p *Pipeline) processASR(ctx context.Context, ev ASRArchiveEvent) error {
 		ON CONFLICT (take_id) DO UPDATE SET`+projectMergeSQL(13)+`
 			audio_path = CASE WHEN EXCLUDED.audio_path <> '' THEN EXCLUDED.audio_path ELSE voice_assets.audio_path END,
 			audio_file_id = COALESCE(EXCLUDED.audio_file_id, voice_assets.audio_file_id),
-			raw_text = CASE
-				WHEN voice_assets.raw_text = '' THEN EXCLUDED.raw_text
-				WHEN EXCLUDED.raw_text = '' THEN voice_assets.raw_text
-				ELSE voice_assets.raw_text || ' ' || EXCLUDED.raw_text
-			END,
-			duration_ms = voice_assets.duration_ms + EXCLUDED.duration_ms,
+			raw_text = CASE WHEN EXCLUDED.raw_text <> '' THEN EXCLUDED.raw_text ELSE voice_assets.raw_text END,
+			duration_ms = CASE WHEN EXCLUDED.duration_ms > 0 THEN EXCLUDED.duration_ms ELSE voice_assets.duration_ms END,
 			asr_model = CASE WHEN EXCLUDED.asr_model <> '' THEN EXCLUDED.asr_model ELSE voice_assets.asr_model END,
 			app_name = CASE WHEN EXCLUDED.app_name <> '' THEN EXCLUDED.app_name ELSE voice_assets.app_name END,
 			app_bundle = CASE WHEN EXCLUDED.app_bundle <> '' THEN EXCLUDED.app_bundle ELSE voice_assets.app_bundle END,
@@ -543,6 +541,14 @@ func (p *Pipeline) Finalize(ctx context.Context, userID uuid.UUID, in FinalizeIn
 	if in.DurationMS != nil && *in.DurationMS > 0 {
 		durVal = *in.DurationMS
 	}
+	asrModel := ""
+	if in.ASRModel != nil {
+		asrModel = strings.TrimSpace(*in.ASRModel)
+	}
+	polishModel := ""
+	if in.PolishModel != nil {
+		polishModel = strings.TrimSpace(*in.PolishModel)
+	}
 
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -590,10 +596,11 @@ func (p *Pipeline) Finalize(ctx context.Context, userID uuid.UUID, in FinalizeIn
 		INSERT INTO voice_assets (
 			id, take_id, user_id, timestamp, source_type, audio_path, audio_file_id,
 			raw_text, polished_text, corrected_text, duration_ms, metadata, memory_status,
-			app_name, app_bundle, personal_memory_status, project_id, project_memory_status
+			app_name, app_bundle, personal_memory_status, project_id, project_memory_status,
+			asr_model, polish_model
 		)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', $15, $16, 'pending', $17::text,
-			CASE WHEN $17::text IS NULL THEN 'unassigned' ELSE 'pending' END)
+			CASE WHEN $17::text IS NULL THEN 'unassigned' ELSE 'pending' END, $19, $20)
 		ON CONFLICT (take_id) DO UPDATE SET
 			project_id = CASE WHEN $17::text IS NOT NULL AND voice_assets.project_moved_at IS NULL
 					AND voice_assets.project_memory_status IN ('unassigned', 'pending')
@@ -626,9 +633,11 @@ func (p *Pipeline) Finalize(ctx context.Context, userID uuid.UUID, in FinalizeIn
 			metadata = voice_assets.metadata || $12,
 			app_name = CASE WHEN $15 <> '' THEN $15 ELSE voice_assets.app_name END,
 			app_bundle = CASE WHEN $16 <> '' THEN $16 ELSE voice_assets.app_bundle END,
+			asr_model = CASE WHEN $19 <> '' THEN $19 ELSE voice_assets.asr_model END,
+			polish_model = CASE WHEN $20 <> '' THEN $20 ELSE voice_assets.polish_model END,
 			updated_at = now()
 		WHERE voice_assets.user_id = $3 AND voice_assets.deleted_at IS NULL
-	`, httpx.NewULID(), takeID, userID, ts, sourceType, audioPath, in.AudioFileID, rawVal, polVal, in.CorrectedText, durVal, metaJSON, hasRaw, hasPol, appName, appBundle, projectID, requeueProject)
+	`, httpx.NewULID(), takeID, userID, ts, sourceType, audioPath, in.AudioFileID, rawVal, polVal, in.CorrectedText, durVal, metaJSON, hasRaw, hasPol, appName, appBundle, projectID, requeueProject, asrModel, polishModel)
 	if err != nil {
 		return nil, err
 	}

@@ -35,10 +35,14 @@ def prepare(client, session, project, language, video_id, model):
         uv = uv_bin()
         if not uv:
             raise TeamError("uv is missing", "media")
-        # Set both names: transcribe.py also supports standalone speech providers.
-        env = dict(os.environ, DASHSCOPE_API_KEY=client.access_token,
-                   DASHSCOPE_BASE_URL=client.server_url + "/api/v1/proxy/asr",
-                   DASHSCOPE_ASR_MODEL=model or "qwen3-asr-flash", BLURT_SOURCE_TYPE="recording")
+        env = dict(os.environ,
+                   YAPPER_TEAM_SERVER_URL=client.server_url,
+                   YAPPER_TEAM_TOKEN=client.access_token,
+                   BLURT_TEAM_SERVER_URL=client.server_url,
+                   BLURT_TEAM_TOKEN=client.access_token,
+                   DASHSCOPE_ASR_MODEL=model or "qwen3-asr-flash",
+                   BLURT_SOURCE_TYPE="recording")
+        env.pop("DASHSCOPE_BASE_URL", None)
         run_media([uv, "run", "--quiet", "--script", str(Path(__file__).with_name("transcribe.py")),
                    "run", str(video), "--model-id", "qwen3-asr-flash"], env)
         transcript = (session / "transcript.txt").read_text(encoding="utf-8").strip()

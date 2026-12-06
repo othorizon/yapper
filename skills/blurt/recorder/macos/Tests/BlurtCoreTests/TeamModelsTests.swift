@@ -73,7 +73,7 @@ final class TeamModelsTests: XCTestCase {
           "models": {
             "provider":"dashscope",
             "proxy_base_url":"https://team.example.com/api/v1/proxy",
-            "asr_base_url":"https://team.example.com/api/v1/proxy/asr",
+            "asr_base_url":"https://team.example.com/api/v1/asr/transcribe",
             "defaults":{"asr":"qwen3-asr-flash","polish":"deepseek-v4.1-flash","translate":"deepseek-v4.1-flash","vision":"qwen3.6-flash"},
             "available":[{"id":"qwen3-asr-flash","name":"Qwen3-ASR Flash","capabilities":["asr"],"default_for":["asr"]}]
           },

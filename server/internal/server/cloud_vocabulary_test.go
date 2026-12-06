@@ -35,31 +35,51 @@ func TestCloudVocabularyAtInference(t *testing.T) {
 	if code, body := e.do("PATCH", "/api/v1/admin/vocab/team/"+teamID, admin.token, map[string]any{"term": "LookEE"}); code != 200 {
 		t.Fatal(code, body)
 	}
+	// Allow qwen-audio-3.1-asr-flash alongside the defaults so native mode can be tested.
+	if code, body := e.do("PUT", "/api/v1/admin/provider", admin.token, map[string]any{
+		"models": []map[string]any{
+			{"id": "qwen3-asr-flash", "name": "Qwen3-ASR Flash", "capabilities": []string{"asr"}, "default_for": []string{"asr"}},
+			{"id": "qwen-audio-3.1-asr-flash", "name": "Qwen-Audio 3.1 ASR Flash", "capabilities": []string{"asr"}},
+			{"id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash", "capabilities": []string{"polish", "translate"}, "default_for": []string{"polish", "translate"}},
+			{"id": "qwen3.6-flash", "name": "Qwen3.6 Flash", "capabilities": []string{"vision"}, "default_for": []string{"vision"}},
+		},
+	}); code != 200 {
+		t.Fatal(code, body)
+	}
 	call := func(user visMember, format string, marked bool) string {
 		t.Helper()
-		path := "/api/v1/proxy/asr/chat/completions"
-		body := `{"messages":[{"role":"system","content":[{"type":"text","text":"field context"}]},{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"YQ=="}}]}]}`
-		switch format {
-		case "native":
-			path = "/api/v1/proxy/asr/native"
-			body = `{"input":{"messages":[{"role":"user","content":[{"type":"input_text","text":"field context"}]}]},"parameters":{"language_hints":["zh"]}}`
-		case "polish":
-			path = "/api/v1/proxy/chat/completions"
-			body = `{"messages":[{"role":"user","content":"field context about lookee"}]}`
-		}
-		req, _ := http.NewRequest("POST", e.ts.URL+path, strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+user.token)
-		if marked {
-			req.Header.Set("X-Yapper-Vocabulary", "cloud-v1")
-		}
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer res.Body.Close()
-		if res.StatusCode != 200 {
-			msg, _ := io.ReadAll(res.Body)
-			t.Fatal(res.StatusCode, string(msg))
+		if format == "polish" {
+			body := `{"messages":[{"role":"user","content":"field context about lookee"}]}`
+			req, _ := http.NewRequest("POST", e.ts.URL+"/api/v1/proxy/chat/completions", strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+user.token)
+			if marked {
+				req.Header.Set("X-Yapper-Vocabulary", "cloud-v1")
+			}
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			if res.StatusCode != 200 {
+				msg, _ := io.ReadAll(res.Body)
+				t.Fatal(res.StatusCode, string(msg))
+			}
+		} else {
+			fields := map[string]string{
+				"context_before": "field context",
+				"stage":          "chunk",
+			}
+			if !marked {
+				fields["use_cloud_vocab"] = "false"
+			}
+			if format == "native" {
+				fields["model"] = "qwen-audio-3.1-asr-flash"
+				fields["language"] = "zh"
+			}
+			res, out := postASRTranscribe(t, e.ts.URL, user.token, testWAVBytes(), fields)
+			if res.StatusCode != 200 {
+				t.Fatal(res.StatusCode, out)
+			}
 		}
 		select {
 		case data := <-upstream:

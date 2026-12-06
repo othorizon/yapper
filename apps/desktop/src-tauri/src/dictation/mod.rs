@@ -18,6 +18,7 @@ pub mod voice_rules;
 pub mod words;
 
 pub mod cloud;
+pub mod cloud_chunker;
 pub mod commands;
 pub mod history;
 #[cfg(dict)]

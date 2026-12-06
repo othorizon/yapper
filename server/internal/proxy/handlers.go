@@ -2,12 +2,10 @@ package proxy
 
 import (
 	"bytes"
-	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -20,14 +18,10 @@ import (
 	"github.com/blurt/team-server/internal/httpx"
 )
 
-// RegisterRoutes mounts Bailian model proxy routes (authenticated users only).
+// RegisterRoutes mounts Bailian model proxy and unified ASR routes (authenticated users only).
 func (s *Service) RegisterRoutes(r chi.Router) {
 	r.Post("/api/v1/proxy/chat/completions", s.handleChatCompletions)
-	r.Post("/api/v1/proxy/asr/chat/completions", s.handleASRCompatible)
-	r.Post("/api/v1/proxy/asr/native", s.handleASRNative)
-	// Also support DashScope native URL shape when transcribe.py derives native URL from server base
-	r.Post("/api/v1/proxy/asr/api/v1/services/aigc/multimodal-generation/generation", s.handleASRNative)
-	r.Post("/api/v1/services/aigc/multimodal-generation/generation", s.handleASRNative)
+	r.Post("/api/v1/asr/transcribe", s.handleASRTranscribe)
 }
 
 // RegisterInternalRoutes mounts the internal metered OpenAI-compatible proxy for Hindsight Sidecar.
@@ -68,7 +62,7 @@ func (s *Service) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if payloadHasAudio(payload) {
-		s.proxyASRCompatible(w, r, u, rawBody, payload)
+		httpx.WriteError(w, http.StatusGone, "use_asr_transcribe", "audio must go to /api/v1/asr/transcribe")
 		return
 	}
 
@@ -191,265 +185,6 @@ func (s *Service) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
-func (s *Service) handleASRCompatible(w http.ResponseWriter, r *http.Request) {
-	u, _ := auth.FromContext(r.Context())
-	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 48<<20))
-	if err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "failed to read request body")
-		return
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(rawBody, &payload); err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "invalid JSON payload")
-		return
-	}
-	s.proxyASRCompatible(w, r, u, rawBody, payload)
-}
-
-func (s *Service) proxyASRCompatible(w http.ResponseWriter, r *http.Request, u *auth.Principal, rawBody []byte, payload map[string]any) {
-	if err := s.CheckQuota(r.Context(), u.UserID, true); err != nil {
-		writeQuotaErr(w, err)
-		return
-	}
-	prov, err := s.users.GetProviderSettings(r.Context())
-	if err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "provider_error", err.Error())
-		return
-	}
-	if prov.APIKey == "" {
-		httpx.WriteError(w, http.StatusServiceUnavailable, "provider_not_configured", ErrProviderNotConfigured.Error())
-		return
-	}
-
-	model, _ := payload["model"].(string)
-	if strings.TrimSpace(model) == "" {
-		model = prov.DefaultASR
-		payload["model"] = model
-	}
-	if !prov.IsModelAllowed(model) {
-		httpx.WriteError(w, http.StatusForbidden, "model_not_allowed", "requested ASR model is not enabled by team admin")
-		return
-	}
-
-	words, ok := s.applyVocabulary(w, r, u.UserID, payload, "compatible")
-	if !ok {
-		return
-	}
-
-	// The retry belongs to the same chunk. Only the accepted upstream response
-	// reaches the client, usage ledger and archive, including an empty transcript.
-	status, respBytes, ok := s.callASR(w, r.Context(), prov.BaseURL+"/chat/completions", prov.APIKey, payload)
-	if !ok {
-		return
-	}
-	if r.Header.Get("X-Blurt-ASR-Echo-Retry") == "server" && status >= 200 && status < 300 {
-		text, _ := parseChatResponse(respBytes)
-		if clearEchoedContext(payload, text, words) {
-			status, respBytes, ok = s.callASR(w, r.Context(), prov.BaseURL+"/chat/completions", prov.APIKey, payload)
-			if !ok {
-				return
-			}
-			w.Header().Set("X-Blurt-ASR-Context-Retried", "1")
-		}
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_, _ = w.Write(respBytes)
-
-	if status < 200 || status >= 300 {
-		return
-	}
-
-	rawText, usage := parseChatResponse(respBytes)
-	audioBytes := ExtractAudioFromPayload(rawBody)
-	durMS := ParseWAVDurationMS(audioBytes)
-	if usage.ASRSeconds == 0 && durMS > 0 {
-		usage.ASRSeconds = int64(math.Ceil(float64(durMS) / 1000.0))
-	}
-	if usage.ASRSeconds == 0 {
-		usage.ASRSeconds = 1
-	}
-
-	takeID := headerAny(r, "X-Blurt-Take-Id", "X-Yapper-Take-Id")
-	sourceType := headerAny(r, "X-Blurt-Source-Type", "X-Yapper-Source-Type")
-	appName, appBundle := extractAppHeaders(r)
-	_ = s.RecordUsage(r.Context(), u.UserID, model, "asr", takeID, usage)
-
-	if s.assets != nil {
-		s.assets.EnqueueASR(assets.ASRArchiveEvent{
-			UserID:     u.UserID,
-			TakeID:     takeID,
-			SourceType: sourceType,
-			AudioBytes: audioBytes,
-			RawText:    rawText,
-			DurationMS: durMS,
-			ASRModel:   model,
-			AppName:    appName,
-			AppBundle:  appBundle,
-			ProjectID:  projectHeader(r),
-			Timestamp:  time.Now().UTC(),
-		})
-	}
-}
-
-// The desktop sends one system context followed by one audio message.
-func clearEchoedContext(payload map[string]any, transcript string, words []string) bool {
-	if transcript == "" {
-		return false
-	}
-	messages, _ := payload["messages"].([]any)
-	if len(messages) != 2 {
-		return false
-	}
-	system, _ := messages[0].(map[string]any)
-	role, _ := system["role"].(string)
-	if role != "system" {
-		return false
-	}
-	prompt := strings.TrimSpace(extractMessageContent(system["content"]))
-	replacement := ""
-	if prompt != transcript {
-		if len(words) == 0 {
-			return false
-		}
-		field := strings.TrimSpace(strings.TrimPrefix(prompt, strings.Join(words, ", ")))
-		if echoesVocabulary(transcript, words) {
-			replacement = field
-		} else if field != transcript {
-			return false
-		}
-	}
-	if prompt == replacement {
-		return false
-	}
-	system["content"] = []map[string]string{{"type": "text", "text": replacement}}
-	return true
-}
-
-func (s *Service) callASR(w http.ResponseWriter, ctx context.Context, url, apiKey string, payload map[string]any) (int, []byte, bool) {
-	outBody, err := json.Marshal(payload)
-	if err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "encode_error", err.Error())
-		return 0, nil, false
-	}
-
-	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(outBody))
-	if err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "upstream_request_error", err.Error())
-		return 0, nil, false
-	}
-	upReq.Header.Set("Authorization", "Bearer "+apiKey)
-	upReq.Header.Set("Content-Type", "application/json")
-
-	upResp, err := s.httpClient.Do(upReq)
-	if err != nil {
-		httpx.WriteError(w, http.StatusBadGateway, "upstream_network_error", err.Error())
-		return 0, nil, false
-	}
-	defer upResp.Body.Close()
-
-	respBytes, err := io.ReadAll(io.LimitReader(upResp.Body, 16<<20))
-	if err != nil {
-		httpx.WriteError(w, http.StatusBadGateway, "upstream_read_error", err.Error())
-		return 0, nil, false
-	}
-
-	return upResp.StatusCode, respBytes, true
-}
-
-func (s *Service) handleASRNative(w http.ResponseWriter, r *http.Request) {
-	u, _ := auth.FromContext(r.Context())
-	if err := s.CheckQuota(r.Context(), u.UserID, true); err != nil {
-		writeQuotaErr(w, err)
-		return
-	}
-	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 48<<20))
-	if err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "failed to read request body")
-		return
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(rawBody, &payload); err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "invalid JSON payload")
-		return
-	}
-	prov, err := s.users.GetProviderSettings(r.Context())
-	if err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "provider_error", err.Error())
-		return
-	}
-	if prov.APIKey == "" {
-		httpx.WriteError(w, http.StatusServiceUnavailable, "provider_not_configured", ErrProviderNotConfigured.Error())
-		return
-	}
-
-	model, _ := payload["model"].(string)
-	if strings.TrimSpace(model) == "" {
-		model = prov.DefaultASR
-		payload["model"] = model
-	}
-	if !prov.IsModelAllowed(model) {
-		httpx.WriteError(w, http.StatusForbidden, "model_not_allowed", "requested ASR model is not enabled by team admin")
-		return
-	}
-	words, ok := s.applyVocabulary(w, r, u.UserID, payload, "native")
-	if !ok {
-		return
-	}
-	url := DashScopeNativeURL(prov.BaseURL)
-	status, respBytes, ok := s.callASR(w, r.Context(), url, prov.APIKey, payload)
-	if !ok {
-		return
-	}
-	if len(words) > 0 && status >= 200 && status < 300 && r.Header.Get("X-Blurt-ASR-Echo-Retry") == "server" {
-		transcript, _ := parseNativeASRResponse(respBytes)
-		if echoesVocabulary(transcript, words) {
-			delete(payload["parameters"].(map[string]any), "vocabulary")
-			status, respBytes, ok = s.callASR(w, r.Context(), url, prov.APIKey, payload)
-			if !ok {
-				return
-			}
-			w.Header().Set("X-Blurt-ASR-Context-Retried", "1")
-		}
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_, _ = w.Write(respBytes)
-	if status < 200 || status >= 300 {
-		return
-	}
-	rawText, usage := parseNativeASRResponse(respBytes)
-	audioBytes := ExtractAudioFromPayload(rawBody)
-	durMS := ParseWAVDurationMS(audioBytes)
-	if usage.ASRSeconds == 0 && durMS > 0 {
-		usage.ASRSeconds = int64(math.Ceil(float64(durMS) / 1000.0))
-	}
-	if usage.ASRSeconds == 0 {
-		usage.ASRSeconds = 1
-	}
-
-	takeID := headerAny(r, "X-Blurt-Take-Id", "X-Yapper-Take-Id")
-	sourceType := headerAny(r, "X-Blurt-Source-Type", "X-Yapper-Source-Type")
-	appName, appBundle := extractAppHeaders(r)
-	_ = s.RecordUsage(r.Context(), u.UserID, model, "asr", takeID, usage)
-
-	if s.assets != nil {
-		s.assets.EnqueueASR(assets.ASRArchiveEvent{
-			UserID:     u.UserID,
-			TakeID:     takeID,
-			SourceType: sourceType,
-			AudioBytes: audioBytes,
-			RawText:    rawText,
-			DurationMS: durMS,
-			ASRModel:   model,
-			AppName:    appName,
-			AppBundle:  appBundle,
-			ProjectID:  projectHeader(r),
-			Timestamp:  time.Now().UTC(),
-		})
-	}
-}
-
 func classifyJobType(header string, isVision bool) string {
 	switch strings.ToLower(strings.TrimSpace(header)) {
 	case "translate":
@@ -489,6 +224,10 @@ func (s *Service) handleInternalChatCompletions(w http.ResponseWriter, r *http.R
 	var payload map[string]any
 	if err := json.Unmarshal(rawBody, &payload); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "invalid JSON payload")
+		return
+	}
+	if payloadHasAudio(payload) {
+		httpx.WriteError(w, http.StatusGone, "use_asr_transcribe", "audio must go to /api/v1/asr/transcribe")
 		return
 	}
 	prov, err := s.users.GetProviderSettings(r.Context())

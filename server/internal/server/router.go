@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -174,8 +175,16 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 		collabSvc.RegisterAgentRoutes(ar)
 	})
 
-	// Embedded Admin & Member Web Portal (SPA)
-	r.Handle("/*", webui.SPAHandler())
+	// Embedded Admin & Member Web Portal (SPA); unmatched /api/* routes return JSON 404.
+	// Using NotFound preserves chi's 405 Method Not Allowed on real /api/* endpoints.
+	spa := webui.SPAHandler()
+	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
+			httpx.WriteError(w, http.StatusNotFound, "not_found", "endpoint not found")
+			return
+		}
+		spa.ServeHTTP(w, r)
+	})
 
 	return &App{
 		Config:    cfg,

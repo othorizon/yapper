@@ -360,10 +360,11 @@ pub fn speech_env() -> Vec<(&'static str, String)> {
     if let Some((server_url, token, defaults, _)) = crate::team_auth::current_credentials() {
         let asr_model = team_model_for("asr", &defaults);
         return vec![
-            ("BLURT_TEAM_SERVER_URL", server_url.clone()),
+            ("YAPPER_TEAM_SERVER_URL", server_url.clone()),
+            ("YAPPER_TEAM_TOKEN", token.clone()),
+            ("BLURT_TEAM_SERVER_URL", server_url),
             ("BLURT_TEAM_TOKEN", token.clone()),
             ("DASHSCOPE_API_KEY", token),
-            ("DASHSCOPE_BASE_URL", format!("{server_url}/api/v1/proxy/asr")),
             ("DASHSCOPE_ASR_MODEL", asr_model.clone()),
             ("BLURT_AVAILABLE_ASR", asr_model),
         ];

@@ -213,6 +213,8 @@ final class DictationStream {
         var translated: String?
         /// what the translation did, for the history (nil: the take wasn't translated)
         var translation: DictationTranslateRecord?
+        /// true when cloud ASR ran across multiple chunks (`stage=chunk`): full WAV must be uploaded to OSS on finalize
+        var chunked = false
         var empty: Bool { raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
@@ -270,10 +272,24 @@ final class DictationStream {
     private let polishQ = DispatchQueue(label: "blurt.dictation.polish", qos: .userInitiated)
     /// macOS's recogniser for the second transcript, beside the speech model's queue
     private let secondQ = DispatchQueue(label: "blurt.dictation.second", qos: .userInitiated)
+    /// One streaming cloud ASR chunk pre-uploaded while the user talks (`wholeAtKeyUp && !streamCloud`).
+    private final class CloudChunk {
+        let spec: DictationCloudChunker.ChunkSpec
+        var answer: [String: Any]?
+        init(spec: DictationCloudChunker.ChunkSpec) { self.spec = spec }
+    }
+
     /// a cloud recogniser's whole take at key-up (`wholeAtKeyUp`): its answer and when it was asked — lock
     private var cloudAnswer: [String: Any]?
     private var cloudAsked: CFTimeInterval = 0
     private let cloudDone = DispatchGroup()
+    /// 25 s soft / 45 s hard streaming cloud pre-upload (`wholeAtKeyUp && !streamCloud`)
+    private var cloudChunker = DictationCloudChunker(sampleRate: NoteVoice.rate)      // main thread
+    private var cloudChunks: [CloudChunk] = []                                        // lock
+    private var cloudChunkFailed = false                                              // lock
+    private let cloudChunkQ = DispatchQueue(label: "blurt.dictation.cloudchunk", qos: .userInitiated, attributes: .concurrent)
+    private let cloudSem = DispatchSemaphore(value: 4)
+    private let cloudChunksDone = DispatchGroup()
     private var cancelled = false
     /// Esc while polishing (skipPolish): no more polish windows; the result is handed over once (`delivered`), through
     /// `finished` (finish's `done`) — lock
@@ -325,6 +341,15 @@ final class DictationStream {
             cs.append(x)
             // the field's text didn't come: the request goes without it rather than wait longer
             if !cloudReleased, audio.count >= Int(1.5 * NoteVoice.rate) { cloudReleased = true; cs.release() }
+        }
+        if opt.wholeAtKeyUp, !opt.streamCloud {
+            for spec in cloudChunker.feed(x) {
+                guard !lock.locked({ cloudChunkFailed }) else { break }
+                let lo = max(0, spec.start), hi = min(spec.end, audio.count)
+                if hi > lo {
+                    dispatchCloudChunk(spec, samples: Array(audio[lo..<hi]))
+                }
+            }
         }
         guard opt.streaming else { return }
         let cuts = segmenter.feed(x)
@@ -407,10 +432,97 @@ final class DictationStream {
         let ps = lock.locked { pieces }
         for p in ps { try? FileManager.default.removeItem(at: wav(p.index)) }
         for w in lock.locked({ windows }) { try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(id)-w\(w.index).wav")) }
+        for c in lock.locked({ cloudChunks }) { try? FileManager.default.removeItem(at: cloudChunkWav(c.spec.index)) }
         try? FileManager.default.removeItem(at: liveWav)
     }
 
     private func wav(_ i: Int) -> URL { dir.appendingPathComponent("\(id)-p\(i).wav") }
+    private func cloudChunkWav(_ i: Int) -> URL { dir.appendingPathComponent("\(id)-c\(i).wav") }
+
+    /// Pre-upload one 25 s / 45 s cloud ASR chunk in the background (max 4 concurrent via `cloudSem`).
+    /// `context_before` (`before`) is sent ONLY on chunk 0; subsequent chunks receive the prior transcript tail if ready.
+    private func dispatchCloudChunk(_ spec: DictationCloudChunker.ChunkSpec, samples: [Float]) {
+        let chunk = CloudChunk(spec: spec)
+        lock.locked { cloudChunks.append(chunk) }
+        let url = cloudChunkWav(spec.index)
+        cloudChunksDone.enter()
+        cloudChunkQ.async {
+            defer { self.cloudChunksDone.leave() }
+            self.cloudSem.wait()
+            defer { self.cloudSem.signal() }
+            guard !self.cancelled else { return }
+            DictationStream.writeWav(samples, to: url)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let (ctx, priorTail) = self.lock.locked { () -> (DictationContext?, String) in
+                var tail = ""
+                if spec.index > 0 {
+                    let done = self.cloudChunks
+                        .filter { $0.spec.index < spec.index }
+                        .sorted { $0.spec.index < $1.spec.index }
+                        .compactMap { ($0.answer?["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                    if !done.isEmpty {
+                        tail = String(DictationStitch.join(done).suffix(80))
+                    }
+                }
+                return (self.context, tail)
+            }
+            let t0 = CACurrentMediaTime()
+            if self.lock.locked({ self.cloudChunkFailed }) {
+                return
+            }
+            var a = Dictation.transcribe(
+                url,
+                vocab: self.opt.vocab,
+                language: self.opt.language,
+                prior: spec.index > 0 ? priorTail : "",
+                budget: 30,
+                hint: ctx?.hint ?? "",
+                app: ctx?.app ?? "",
+                before: spec.index == 0 ? (ctx?.asrBefore ?? "") : "",
+                audioSeconds: Double(samples.count) / NoteVoice.rate,
+                takeID: self.id,
+                sourceType: "dictation",
+                appName: self.opt.appName,
+                appBundle: self.opt.appBundle,
+                projectID: self.opt.projectID,
+                stage: "chunk"
+            )
+            // Retry one transient failure in-place before giving up on the chunked path.
+            if a["ok"] as? Bool != true, !self.cancelled {
+                let code = a["code"] as? String
+                if !DictationASRFailure.definite(code), code != "quota", code != "rate_limited" {
+                    a = Dictation.transcribe(
+                        url,
+                        vocab: self.opt.vocab,
+                        language: self.opt.language,
+                        prior: spec.index > 0 ? priorTail : "",
+                        budget: 30,
+                        hint: ctx?.hint ?? "",
+                        app: ctx?.app ?? "",
+                        before: spec.index == 0 ? (ctx?.asrBefore ?? "") : "",
+                        audioSeconds: Double(samples.count) / NoteVoice.rate,
+                        takeID: self.id,
+                        sourceType: "dictation",
+                        appName: self.opt.appName,
+                        appBundle: self.opt.appBundle,
+                        projectID: self.opt.projectID,
+                        stage: "chunk"
+                    )
+                }
+            }
+            self.lock.locked {
+                chunk.answer = a
+                if a["ok"] as? Bool != true {
+                    self.cloudChunkFailed = true
+                }
+            }
+            emit(["event": "dictation_cloud_chunk", "id": self.id, "index": spec.index, "hard": spec.hardStart,
+                  "ok": a["ok"] as? Bool ?? false, "code": a["code"] ?? NSNull(),
+                  "audio_s": (Double(samples.count) / NoteVoice.rate * 100).rounded() / 100,
+                  "ms": Int((CACurrentMediaTime() - t0) * 1000)])
+        }
+    }
 
     private func enqueue(start: Int, end: Int, hard: Bool, last: Bool = false, covered: Bool = false) {
         guard end > start else { return }
@@ -884,15 +996,21 @@ final class DictationStream {
         if opt.rehear, windowFirst < n, pieceStart - windowStart < Int(2 * NoteVoice.rate), !pieceHard {
             closeWindow(end: pieceStart)
         }
-        // (a streamed cloud take without macOS's recogniser has no live text to finish: nothing is cut)
-        if !(opt.streamCloud && !opt.streaming),
+        // (a cloud take without macOS's recogniser has no live text to finish: nothing is cut into local pieces)
+        if !(opt.wholeAtKeyUp && !opt.streaming),
            n == 0 || (tail > Int(0.3 * NoteVoice.rate) && (segmenter.pieceSpeech >= 3 || !opt.streaming)) {
             // heard again with the open window's other pieces: its own transcript would only be thrown away
             enqueue(start: pieceStart, end: audio.count, hard: pieceHard, last: true,
                     covered: opt.rehear && windowFirst < lock.locked { pieces.count })
         }
         if opt.rehear { closeWindow(end: lock.locked { pieces.last?.end } ?? audio.count, last: true) }
-        if opt.wholeAtKeyUp { askCloud() }
+        if opt.wholeAtKeyUp {
+            if !opt.streamCloud, cloudChunker.emitted > 0 {
+                finishCloudChunks()
+            } else {
+                askCloud()
+            }
+        }
         onStage?("asr")
         // never open-ended (DictationTakeDeadline): words not in by then → "the speech model didn't answer", the
         // recording kept for Retry; what still comes later is dropped (`delivered`), the pieces not yet started skip
@@ -918,6 +1036,102 @@ final class DictationStream {
                 if let j = translate, !r.empty, !self.lock.locked({ self.skipped }) { self.translate(&r, j) }
                 self.deliver(r)
             }
+        }
+    }
+
+    /// A long cloud take whose earlier 25 s / 45 s chunks were already pre-uploaded while talking: dispatch the tail
+    /// chunk if audible, wait for all chunks in flight, and stitch their transcripts in index order.
+    private func finishCloudChunks() {
+        if !lock.locked({ cloudChunkFailed }), let tail = cloudChunker.finish(audio: audio) {
+            let lo = max(0, tail.start), hi = min(tail.end, audio.count)
+            if hi > lo {
+                dispatchCloudChunk(tail, samples: Array(audio[lo..<hi]))
+            }
+        }
+        let samples = audio
+        let totalSamples = samples.count
+        let chunkPauses = cloudChunker.pauses
+        let chunkCount = lock.locked { cloudChunks.count }
+        let ctx = lock.locked { context }
+        lock.locked { hearingWhole = true; cloudAsked = CACurrentMediaTime() }
+        cloudDone.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { self.cloudDone.leave() }
+            self.cloudChunksDone.wait()
+            let chunks = self.lock.locked {
+                self.cloudChunks.sorted { $0.spec.index < $1.spec.index }
+            }
+            var assembled: [String: Any]
+            if let failed = chunks.first(where: { $0.answer?["ok"] as? Bool != true }) {
+                let ans = failed.answer ?? ["ok": false, "code": "error"]
+                let code = ans["code"] as? String
+                if !self.cancelled, !DictationASRFailure.definite(code), code != "quota", code != "rate_limited" {
+                    // Non-definite chunk failure: fall back once to transcribing the full recording.
+                    let url = self.dir.appendingPathComponent("\(self.id)-take.wav")
+                    DictationStream.writeWav(samples, to: url)
+                    var wholeAns = Dictation.transcribe(
+                        url,
+                        vocab: self.opt.vocab,
+                        language: self.opt.language,
+                        prior: "",
+                        budget: 30,
+                        hint: ctx?.hint ?? "",
+                        app: ctx?.app ?? "",
+                        before: ctx?.asrBefore ?? "",
+                        audioSeconds: Double(totalSamples) / NoteVoice.rate,
+                        takeID: self.id,
+                        sourceType: "dictation",
+                        appName: self.opt.appName,
+                        appBundle: self.opt.appBundle,
+                        projectID: self.opt.projectID,
+                        stage: "final"
+                    )
+                    try? FileManager.default.removeItem(at: url)
+                    if wholeAns["ok"] as? Bool == true {
+                        assembled = wholeAns
+                    } else {
+                        wholeAns["chunked"] = true
+                        assembled = wholeAns
+                    }
+                } else {
+                    assembled = ["ok": false, "code": ans["code"] ?? "error", "error": ans["error"] ?? "", "chunked": true]
+                }
+            } else {
+                let texts = chunks.map { ($0.answer?["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+                let hardStarts = chunks.map { $0.spec.hardStart }
+                let stitched = DictationCloudChunker.stitch(texts: texts, hardStarts: hardStarts, pauses: chunkPauses)
+                let first = chunks.first?.answer ?? [:]
+                let loadMS = chunks.reduce(0) { $0 + ($1.answer?["load_ms"] as? Int ?? 0) }
+                var mergedTag: [String: Any] = [:]
+                for c in chunks {
+                    if let t = c.answer?["tag"] as? [String: Any] {
+                        for (k, v) in t { mergedTag[k] = v }
+                    }
+                }
+                var terms: [String] = []
+                for c in chunks {
+                    for term in (c.answer?["terms"] as? [String] ?? []) where !terms.contains(term) {
+                        terms.append(term)
+                    }
+                }
+                assembled = [
+                    "ok": true,
+                    "text": stitched,
+                    "asr_text": stitched,
+                    "chunked": true,
+                    "load_ms": loadMS,
+                    "biased": chunks.contains { $0.answer?["biased"] as? Bool == true },
+                    "terms": terms,
+                ]
+                if let m = first["model"] as? String { assembled["model"] = m }
+                if let l = chunks.compactMap({ $0.answer?["language"] as? String }).first { assembled["language"] = l }
+                if !mergedTag.isEmpty { assembled["tag"] = mergedTag }
+            }
+            self.lock.locked { self.cloudAnswer = assembled; self.hearingWhole = false }
+            emit(["event": "dictation_cloud_take", "id": self.id, "ok": assembled["ok"] as? Bool ?? false,
+                  "code": assembled["code"] ?? NSNull(), "chunks": chunkCount, "chunked": true,
+                  "audio_s": (Double(totalSamples) / NoteVoice.rate * 100).rounded() / 100,
+                  "ms": Int((CACurrentMediaTime() - self.lock.locked { self.cloudAsked }) * 1000)])
         }
     }
 
@@ -948,7 +1162,8 @@ final class DictationStream {
                                          hint: ctx?.hint ?? "", app: ctx?.app ?? "", before: ctx?.asrBefore ?? "",
                                          audioSeconds: Double(samples.count) / NoteVoice.rate,
                                          takeID: self.id, sourceType: "dictation",
-                                         appName: self.opt.appName, appBundle: self.opt.appBundle, projectID: self.opt.projectID)
+                                         appName: self.opt.appName, appBundle: self.opt.appBundle, projectID: self.opt.projectID,
+                                         stage: "final")
                 try? FileManager.default.removeItem(at: url)
             }
             self.lock.locked { self.cloudAnswer = a; self.hearingWhole = false }
@@ -963,11 +1178,11 @@ final class DictationStream {
     /// The cloud's whole take, polished once with macOS's pieces (the live text) joined as the second transcript.
     private func cloudWhole() -> Result {
         cloudDone.wait()
-        let (ps, gaps, answer, asked) = lock.locked {
-            (pieces, pauses, cloudAnswer ?? ["ok": false, "code": "error"], cloudAsked)
+        let (ps, gaps, answer, asked, chunkCount) = lock.locked {
+            (pieces, pauses, cloudAnswer ?? ["ok": false, "code": "error"], cloudAsked, cloudChunks.count)
         }
         let heard = DictationStitch.joinPieces(ps.map(\.raw), pauses: gaps)
-        var r = whole(ps.count, second: heard.isEmpty ? nil : heard, heard: (answer, asked))
+        var r = whole(ps.isEmpty ? max(1, chunkCount) : ps.count, second: heard.isEmpty ? nil : heard, heard: (answer, asked))
         // the history keeps the cuts (what macOS heard of each piece): the Lab replays the take from them
         if r.asrError == nil, !ps.isEmpty {
             r.pieces = ps.map { var d = describe($0, gaps); d["heard_by"] = AppleSpeech.modelID; return d }
@@ -1195,7 +1410,8 @@ final class DictationStream {
                                           before: lock.locked { context }?.asrBefore ?? "",
                                           audioSeconds: DictationStream.seconds(of: wholeWav),
                                           takeID: id, sourceType: "dictation",
-                                          appName: opt.appName, appBundle: opt.appBundle, projectID: opt.projectID)
+                                          appName: opt.appName, appBundle: opt.appBundle, projectID: opt.projectID,
+                                          stage: "final")
             lock.locked { hearingWhole = false }
         }
         guard answer["ok"] as? Bool == true else {
@@ -1232,6 +1448,7 @@ final class DictationStream {
                                 "reason": pol?["reason"] ?? NSNull(), "repaired": pol?["repaired"] as? [String] ?? [],
                                 "case": pol?["case"] ?? NSNull()]])
         if let t = r["tag"] as? [String: Any] { out.tags = [t] }
+        if r["chunked"] as? Bool == true { out.chunked = true }
         out.polishCloudError = pol?["cloud_error"] as? String
         return out
     }

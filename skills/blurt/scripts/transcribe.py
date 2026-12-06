@@ -98,7 +98,7 @@ import urllib.request
 import uuid
 import wave
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -2263,6 +2263,28 @@ def dashscope_native_url(base: str) -> str:
     return b + "/api/v1/services/aigc/multimodal-generation/generation"
 
 
+def _multipart_body(fields: list[tuple[str, str]], file_part: tuple[str, str, str, bytes]) -> tuple[bytes, str]:
+    """Build a multipart/form-data request body with UTF-8 text fields and one binary file part."""
+    boundary = f"----YapperASR{uuid.uuid4().hex}"
+    b_bound = boundary.encode("ascii")
+    parts: list[bytes] = []
+    for k, v in fields:
+        parts.append(
+            b"--" + b_bound + b"\r\n"
+            + f'Content-Disposition: form-data; name="{k}"\r\n\r\n'.encode("utf-8")
+            + v.encode("utf-8") + b"\r\n"
+        )
+    fname_key, filename, content_type, data = file_part
+    parts.append(
+        b"--" + b_bound + b"\r\n"
+        + f'Content-Disposition: form-data; name="{fname_key}"; filename="{filename}"\r\n'.encode("utf-8")
+        + f"Content-Type: {content_type}\r\n\r\n".encode("utf-8")
+        + data + b"\r\n"
+    )
+    parts.append(b"--" + b_bound + b"--\r\n")
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+
+
 class DashScope:
     team_mode = False
     # A dictation goes here whole at key-up (docs/design/dictation.md §Cloud recognition): one request up to 50 s (the
@@ -2283,18 +2305,24 @@ class DashScope:
             or ""
         ).strip()
         self.team_mode = bool(team_url and team_token)
+        self.team_url = team_url if self.team_mode else ""
         self.key = team_token if self.team_mode else api_key("DASHSCOPE_API_KEY")
         if not self.key:
             raise Fail("no API key: set DASHSCOPE_API_KEY or sign in to Team Server", "auth")
         # its own variable: BLURT_ASR_BASE_URL is the OpenAI-compatible service's (both can be set in the app)
-        default_base = f"{team_url}/api/v1/proxy/asr" if self.team_mode else "https://dashscope.aliyuncs.com/compatible-mode/v1"
-        self.base = (os.environ.get("DASHSCOPE_BASE_URL") or default_base).rstrip("/")
+        if self.team_mode:
+            self.base = f"{self.team_url}/api/v1/asr/transcribe"
+        else:
+            default_base = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+            self.base = (os.environ.get("DASHSCOPE_BASE_URL") or default_base).rstrip("/")
         # the model picked in Settings (CloudSpeech: DASHSCOPE_ASR_MODEL), else the registry's
         self.model = os.environ.get("DASHSCOPE_ASR_MODEL") or args.model or "qwen3-asr-flash"
         self.args = args
         self.speed = cloud_speed()
         self.terms: list[str] = []
         self.field = ""
+        self.prior = ""
+        self.hint = ""
         self.take_id = ""
         self.source_type = ""
         self.app_name = ""
@@ -2340,6 +2368,85 @@ class DashScope:
         w = (self.args.prompt or ", ".join(self.terms)) if words else ""
         return "\n".join(t for t in (w, getattr(self, "field", "") if field else "") if t)
 
+    def transcribe_team_chunk(
+        self,
+        x,
+        *,
+        stage: str = "final",
+        take_id: str = "",
+        source_type: str = "",
+        app_name: str = "",
+        app_bundle: str = "",
+        project_id: str = "",
+        context_before: str = "",
+        context_prior: str = "",
+        context_hint: str = "",
+        language: str | None = None,
+        prompt: str | None = None,
+    ) -> tuple[str, dict]:
+        """Stateless, thread-safe multipart WAV upload to Team Server's unified POST /api/v1/asr/transcribe."""
+        raw_wav = wav_bytes(speed_up(x, self.speed))
+        eff_stage = (stage or "final").strip() or "final"
+        eff_take = (take_id or os.environ.get("BLURT_TAKE_ID") or "").strip()
+        eff_source = (source_type or os.environ.get("BLURT_SOURCE_TYPE") or "").strip()
+        eff_app = (app_name or "").strip()
+        eff_bundle = (app_bundle or "").strip()
+        eff_project = (project_id or "").strip()
+        eff_before = (context_before or "").strip()
+        eff_prior = (context_prior or "").strip()
+        eff_hint = (context_hint or "").strip()
+        eff_prompt = (prompt or "").strip()
+        eff_lang = None if language in (None, "", "auto") else str(language).strip()
+
+        fields: list[tuple[str, str]] = []
+        if self.model:
+            fields.append(("model", self.model))
+        if eff_lang:
+            fields.append(("language", eff_lang))
+        fields.append(("stage", eff_stage))
+        if eff_take:
+            fields.append(("take_id", eff_take))
+        if eff_source:
+            fields.append(("source_type", eff_source))
+        if eff_app:
+            fields.append(("app_name", eff_app))
+        if eff_bundle:
+            fields.append(("app_bundle", eff_bundle))
+        if eff_project:
+            fields.append(("project_id", eff_project))
+        if eff_before:
+            fields.append(("context_before", eff_before))
+        if eff_prior:
+            fields.append(("context_prior", eff_prior))
+        if eff_hint:
+            fields.append(("context_hint", eff_hint))
+        if eff_prompt:
+            fields.append(("prompt", eff_prompt))
+        fields.append(("use_cloud_vocab", "false" if eff_prompt else "true"))
+
+        body, content_type = _multipart_body(fields, ("audio", "audio.wav", "audio/wav", raw_wav))
+        headers = {
+            "Authorization": f"Bearer {self.key}",
+            "Content-Type": content_type,
+        }
+        url = f"{self.team_url}/api/v1/asr/transcribe"
+        data = _post(url, body, headers, retries=self.retries, timeout=self.timeout, team=True)
+        if not isinstance(data, dict) or data.get("ok") is False:
+            err_code = str(data.get("code") or "bad_response") if isinstance(data, dict) else "bad_response"
+            err_msg = str(data.get("message") or data.get("error") or json.dumps(data)[:300]) if isinstance(data, dict) else str(data)[:300]
+            raise Fail(f"Team ASR refused: {err_msg}", err_code)
+        text = data.get("text")
+        if text is None:
+            raise Fail(f"ASR API answered without a transcript: {json.dumps(data)[:300]}", "bad_response")
+        tag: dict = {}
+        if data.get("echo"):
+            tag["echo"] = True
+        if data.get("context_dump"):
+            tag["context_dump"] = True
+        if data.get("retried"):
+            tag["retried"] = True
+        return str(text).strip(), tag
+
     def transcribe(self, x):
         """The same nets as the MLX backend's decode (Qwen3Mlx.decode), for the same model family: the field's text
         before the cursor written out as the speech (13 of 95 of the founder's takes when the app sent short pieces
@@ -2347,7 +2454,28 @@ class DashScope:
         answer that repeats the field (`echoes_prior`) is asked once more with the words only, and the shorter answer is
         kept when it is clearly shorter; one that is the word list, once more with the field only. Costs a second
         request only when a net fires (`last`: echo / context_dump, the answer's `tag`; NoteEngine empties it per note,
-        not per part: a long take's parts run side by side)."""
+        not per part: a long take's parts run side by side).
+        In team_mode, all requests go to Team Server's unified POST /api/v1/asr/transcribe (protocol adaptation, cloud
+        vocabulary injection, and echo/context_dump retries run on the server)."""
+        if self.team_mode:
+            text, tag = self.transcribe_team_chunk(
+                x,
+                stage="final",
+                take_id=getattr(self, "take_id", ""),
+                source_type=getattr(self, "source_type", ""),
+                app_name=getattr(self, "app_name", ""),
+                app_bundle=getattr(self, "app_bundle", ""),
+                project_id=getattr(self, "project_id", ""),
+                context_before=getattr(self, "field", ""),
+                context_prior=getattr(self, "prior", ""),
+                context_hint=getattr(self, "hint", ""),
+                language=getattr(self.args, "language", None),
+                prompt=getattr(self.args, "prompt", None),
+            )
+            if tag:
+                self.last = {**getattr(self, "last", {}), **tag}
+            return [(0.0, len(x) / SR, text)]
+
         field = getattr(self, "field", "")
         text = self._ask(x)
         if self.terms and not self.args.prompt and dictation_vocab.context_dump(text, self.terms):
@@ -2363,6 +2491,104 @@ class DashScope:
                 text = redo
                 self.last["echo"] = True
         return [(0.0, len(x) / SR, text)]
+
+    def archive_team_multichunk(self, samples: np.ndarray, raw_text: str, meta: dict) -> None:
+        """Best-effort full-WAV OSS upload + /api/v1/assets/voice/finalize for multi-chunk
+        non-dictation audio (voice_memo / recording > 50 s) where chunks used stage="chunk"."""
+        if not self.team_mode or not raw_text.strip():
+            return
+        source_type = (meta.get("source_type") or os.environ.get("BLURT_SOURCE_TYPE") or "").strip().lower()
+        if source_type == "dictation":
+            return
+        if not source_type:
+            source_type = "voice_memo"
+        take_id = (meta.get("take_id") or os.environ.get("BLURT_TAKE_ID") or "").strip()
+        if not take_id:
+            prefix = "r" if source_type == "recording" else "v"
+            take_id = f"{prefix}-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}"
+        wav = wav_bytes(samples)
+        dur_ms = int(round(len(samples) * 1000.0 / SR))
+        sha = hashlib.sha256(wav).hexdigest()
+        auth_h = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
+        audio_file_id = None
+        try:
+            pre = _post(
+                f"{self.team_url}/api/v1/storage/presign-upload",
+                json.dumps({
+                    "category": "asr_audio",
+                    "filename": f"{take_id}.wav",
+                    "content_type": "audio/wav",
+                    "size_bytes": len(wav),
+                    "sha256": sha,
+                    "local_meta": {},
+                }).encode(),
+                auth_h,
+                retries=1,
+                timeout=30,
+                team=True,
+            )
+            fid = str(pre.get("file_id") or "").strip()
+            if fid:
+                if not pre.get("deduplicated"):
+                    mode = str(pre.get("mode") or "single")
+                    if mode == "single" and pre.get("upload_url"):
+                        put_h = dict(pre.get("headers") or {})
+                        put_h.setdefault("Content-Type", "audio/wav")
+                        put_req = urllib.request.Request(pre["upload_url"], data=wav, headers=put_h, method="PUT")
+                        with urllib.request.urlopen(put_req, timeout=60) as put_r:
+                            etag = (put_r.headers.get("ETag") or "").strip().strip('"')
+                        _post(
+                            f"{self.team_url}/api/v1/storage/commit",
+                            json.dumps({"file_id": fid, "etag": etag, "size_bytes": len(wav)}).encode(),
+                            auth_h,
+                            retries=1,
+                            timeout=30,
+                            team=True,
+                        )
+                    elif mode == "multipart" and pre.get("parts"):
+                        completed = []
+                        for p in pre["parts"]:
+                            off = int(p["offset"])
+                            sz = int(p["size"])
+                            put_req = urllib.request.Request(p["upload_url"], data=wav[off:off + sz], method="PUT")
+                            with urllib.request.urlopen(put_req, timeout=60) as put_r:
+                                etag = (put_r.headers.get("ETag") or "").strip().strip('"')
+                            completed.append({"part_number": int(p["part_number"]), "etag": etag})
+                        _post(
+                            f"{self.team_url}/api/v1/storage/commit",
+                            json.dumps({"file_id": fid, "parts": completed, "size_bytes": len(wav)}).encode(),
+                            auth_h,
+                            retries=1,
+                            timeout=30,
+                            team=True,
+                        )
+                audio_file_id = fid
+        except Exception:  # noqa: BLE001 — archival must never fail transcription
+            audio_file_id = None
+        fin_payload: dict = {
+            "take_id": take_id,
+            "source_type": source_type,
+            "raw_text": raw_text.strip(),
+            "duration_ms": dur_ms,
+            "asr_model": self.model,
+            "app_name": (meta.get("app_name") or "").strip(),
+            "app_bundle": (meta.get("app_bundle") or "").strip(),
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        if audio_file_id:
+            fin_payload["audio_file_id"] = audio_file_id
+        pid = (meta.get("project_id") or "").strip()
+        if pid:
+            fin_payload["project_id"] = pid
+        with contextlib.suppress(Exception):
+            _post(
+                f"{self.team_url}/api/v1/assets/voice/finalize",
+                json.dumps(fin_payload).encode(),
+                auth_h,
+                retries=1,
+                timeout=30,
+                team=True,
+            )
 
     def _ask(self, x, words: bool = True, field: bool = True) -> str:
         """The compatible API first; a refusal there (4xx) or a broken answer (5xx: the realtime models answer 500) is
@@ -2793,7 +3019,7 @@ class Volcengine:
 
 def _post(url: str, body: bytes, headers: dict, retries: int = 4, timeout: float = 120, *, team: bool = False) -> dict:
     """One cloud request → its JSON. Every way it can fail is a Fail with a code the app words plainly (auth, quota,
-    network, bad_response): an exception of any other kind came back from the speech server as a bare "error"."""
+    timeout, network, bad_response): an exception of any other kind came back from the speech server as a bare "error"."""
     for attempt in range(retries):
         try:
             req = urllib.request.Request(url, data=body, headers=headers, method="POST")
@@ -2806,18 +3032,42 @@ def _post(url: str, body: bytes, headers: dict, retries: int = 4, timeout: float
         except urllib.error.HTTPError as e:
             error_body = e.read(8192)
             msg = error_body.decode(errors="replace")[:500]
-            if e.code in (429, 500, 502, 503) and attempt < retries - 1:
+            err_obj = {}
+            srv_code = ""
+            if team:
+                try:
+                    parsed = json.loads(error_body)
+                    if isinstance(parsed, dict):
+                        err_obj = parsed
+                        srv_code = str(err_obj.get("code") or "").strip().lower()
+                except ValueError:
+                    pass
+            # Never retry non-transient provider auth/billing errors from the team server.
+            non_retryable = team and e.code == 503 and srv_code == "provider_error"
+            if e.code in (429, 500, 502, 503) and not non_retryable and attempt < retries - 1:
                 time.sleep(2 ** attempt * 2)
                 continue
             if team:
-                from team_client import proxy_refusal
-                code = proxy_refusal(e.code, error_body)
-                if code is not None:
-                    raise Fail(f"ASR API error {e.code}: {msg}", "quota" if code == "quota_exceeded" else code)
+                err_msg = str(err_obj.get("message") or err_obj.get("error") or msg)[:500] if err_obj else msg
+                if e.code == 401:
+                    raise Fail(f"ASR API error {e.code}: {err_msg}", "auth")
+                if e.code == 402:
+                    raise Fail(f"ASR API error {e.code}: {err_msg}", "quota")
+                if e.code == 403:
+                    raise Fail(f"ASR API error {e.code}: {err_msg}", "bad_response")
+                if e.code == 429:
+                    code = "rate_limited" if srv_code == "rate_limited" else "quota"
+                    raise Fail(f"ASR API error {e.code}: {err_msg}", code)
+                if e.code in (408, 504):
+                    raise Fail(f"ASR API error {e.code}: {err_msg}", "timeout")
+                if e.code >= 500:
+                    raise Fail(f"ASR API error {e.code}: {err_msg}", "network")
+                raise Fail(f"ASR API error {e.code}: {err_msg}", "bad_response")
             # 4xx: the service answered and refused the request (a model it doesn't serve this way, a wrong address):
             # not a connection problem (2026-11-11: qwen-audio-3.1-asr-flash on chat/completions read "can't connect")
             raise Fail(f"ASR API error {e.code}: {msg}", "auth" if e.code in (401, 403) else "quota" if e.code == 429
-                       else "network" if e.code >= 500 or e.code == 408 else "bad_response")
+                       else "timeout" if e.code in (408, 504)
+                       else "network" if e.code >= 500 else "bad_response")
         except UnicodeEncodeError:
             # a header (the key) with a character HTTP can't carry: api_key catches it first; this is the safety net
             raise Fail("the API key has characters a key can't have: paste the key again", "auth")
@@ -3201,9 +3451,107 @@ def level_up(samples: np.ndarray) -> np.ndarray:
 
 
 def transcribe_track(samples: np.ndarray, backend, name: str, workers: int, label: str | None = None,
-                     quiet: bool = False):
+                     quiet: bool = False, team_meta: dict | None = None):
     """VAD → chunks → backend. Returns ([(start, end, text, label[, language])], speech s, s that decoded to nothing).
     A backend that finds its own pauses (`no_vad`: macOS's recogniser) gets the whole audio."""
+    is_team_ds = name == "dashscope" and getattr(backend, "team_mode", False)
+    if is_team_ds:
+        meta = team_meta if team_meta is not None else {
+            "stage": None,
+            "take_id": getattr(backend, "take_id", ""),
+            "source_type": getattr(backend, "source_type", ""),
+            "app_name": getattr(backend, "app_name", ""),
+            "app_bundle": getattr(backend, "app_bundle", ""),
+            "project_id": getattr(backend, "project_id", ""),
+            "context_before": getattr(backend, "field", ""),
+            "context_prior": getattr(backend, "prior", ""),
+            "context_hint": getattr(backend, "hint", ""),
+            "language": getattr(getattr(backend, "args", None), "language", None),
+            "prompt": getattr(getattr(backend, "args", None), "prompt", None),
+        }
+        dur = len(samples) / SR
+        if dur <= backend.max_chunk:
+            if dur <= 0:
+                if team_meta is not None and (meta.get("stage") or "").strip() == "chunk":
+                    team_meta["chunked"] = True
+                return [], 0.0, 0.0
+            req_stage = (meta.get("stage") or "final").strip() or "final"
+            text, tag = backend.transcribe_team_chunk(
+                samples,
+                stage=req_stage,
+                take_id=meta.get("take_id", ""),
+                source_type=meta.get("source_type", ""),
+                app_name=meta.get("app_name", ""),
+                app_bundle=meta.get("app_bundle", ""),
+                project_id=meta.get("project_id", ""),
+                context_before=meta.get("context_before", ""),
+                context_prior=meta.get("context_prior", ""),
+                context_hint=meta.get("context_hint", ""),
+                language=meta.get("language"),
+                prompt=meta.get("prompt"),
+            )
+            text = to_user_script(text, None)
+            r = [(0.0, dur, text)]
+            if team_meta is not None:
+                if req_stage == "chunk":
+                    team_meta["chunked"] = True
+                if tag:
+                    team_meta["tag"] = dict(tag)
+            return [(0.0, dur, text, label)], dur, dur if is_blank(r) else 0.0
+
+        samples = level_up(samples)
+        segs = vad_segments(samples, max_speech=min(25, backend.max_chunk))
+        chunks = group_chunks(segs, backend.max_chunk)
+        sp = sum(e - s for s, e in chunks)
+        if not quiet:
+            print(f"audio {fmt_ts(len(samples) / SR)}{f' ({label})' if label else ''}, speech {fmt_ts(sp)} "
+                  f"in {len(chunks)} chunks → {name}", file=sys.stderr, flush=True)
+        multi = len(chunks) > 1
+        req_stage = "chunk" if multi else ((meta.get("stage") or "final").strip() or "final")
+
+        def run_chunk(item: tuple[int, tuple[float, float]]):
+            idx, (s, e) = item
+            x_chunk = samples[int(s * SR):int(e * SR)]
+            text, tag = backend.transcribe_team_chunk(
+                x_chunk,
+                stage=req_stage,
+                take_id=meta.get("take_id", ""),
+                source_type=meta.get("source_type", ""),
+                app_name=meta.get("app_name", ""),
+                app_bundle=meta.get("app_bundle", ""),
+                project_id=meta.get("project_id", ""),
+                context_before=meta.get("context_before", "") if idx == 0 else "",
+                context_prior=meta.get("context_prior", ""),
+                context_hint=meta.get("context_hint", ""),
+                language=meta.get("language"),
+                prompt=meta.get("prompt"),
+            )
+            text = to_user_script(text, None)
+            return [(s, e, text)], tag
+
+        results, blank = [], 0.0
+        merged_tag: dict = {}
+        with ThreadPoolExecutor(workers) as pool:
+            decoded = pool.map(run_chunk, enumerate(chunks))
+            for i, ((s, e), (r, tag)) in enumerate(zip(chunks, decoded)):
+                results.extend((s_, e_, t, label) for s_, e_, t in r)
+                if tag:
+                    merged_tag.update(tag)
+                if is_blank(r):
+                    blank += e - s
+                if (i + 1) % 20 == 0 and not quiet:
+                    print(f"  {i + 1}/{len(chunks)} chunks", file=sys.stderr, flush=True)
+        if team_meta is not None:
+            if multi or req_stage == "chunk":
+                team_meta["chunked"] = True
+            if merged_tag:
+                team_meta["tag"] = merged_tag
+        if multi:
+            stitched = note_text(results)[0]
+            if stitched.strip():
+                backend.archive_team_multichunk(samples, stitched, meta)
+        return results, sp, blank
+
     # …and so does a cloud service for audio it takes in one request (a dictation's or voice note's piece, which the
     # app has already cut at a pause): no VAD file needed for it either
     whole = getattr(backend, "no_vad", False) or (name in API_KEYS and len(samples) / SR <= backend.max_chunk)
@@ -3348,7 +3696,15 @@ def _run_shots_asr(session: Path, a, *, latest: dict | None = None) -> tuple[lis
         backend = make_backend(name, a, "batch")
         workers = 1 if name in LOCAL else a.concurrency
         for n, rec, wav in todo:
-            results, _, _ = transcribe_track(load_audio(wav), backend, name, workers, quiet=True)
+            tmeta = None
+            if name == "dashscope" and getattr(backend, "team_mode", False):
+                tmeta = {
+                    "stage": "final",
+                    "source_type": (os.environ.get("BLURT_SOURCE_TYPE") or "voice_memo").strip(),
+                    "language": getattr(a, "language", None),
+                    "prompt": getattr(a, "prompt", None),
+                }
+            results, _, _ = transcribe_track(load_audio(wav), backend, name, workers, quiet=True, team_meta=tmeta)
             said = " ".join(r[2] for r in sorted(results, key=lambda r: r[0]) if r[2]).strip()
             upd = {"said": said}
             if rec.get("structure"):
@@ -3433,7 +3789,15 @@ def cmd_run(a):
                 continue
             samples = load_audio(src, track)
             duration = max(duration, len(samples) / SR)
-            r, sp, bl = transcribe_track(samples, backend, name, workers, label)
+            tmeta = None
+            if name == "dashscope" and getattr(backend, "team_mode", False):
+                tmeta = {
+                    "stage": "final",
+                    "source_type": (os.environ.get("BLURT_SOURCE_TYPE") or "recording").strip(),
+                    "language": getattr(a, "language", None),
+                    "prompt": getattr(a, "prompt", None),
+                }
+            r, sp, bl = transcribe_track(samples, backend, name, workers, label, team_meta=tmeta)
             results += r
             if track == 0:
                 speech, blank = sp, bl
@@ -3858,11 +4222,21 @@ class NoteEngine:
     def __init__(self):
         self.backend = self.name = self.model_id = None
         self.last = time.time()
+        self._lock = threading.Lock()
 
     def load(self, language: str | None = None, model_id: str | None = None):
         a = argparse.Namespace(backend=None, model=None, model_id=model_id, language=language, prompt=None)
         name = resolve_backend(a, "note")
-        if self.backend is None or a.model_id != self.model_id or (language or None) != getattr(self, "language", None):
+        # Stateless team DashScope passes language per request, so a language change reuses the backend instance.
+        same_team_ds = (
+            self.backend is not None
+            and name == "dashscope"
+            and getattr(self.backend, "team_mode", False)
+            and a.model_id == self.model_id
+        )
+        if not same_team_ds and (
+            self.backend is None or a.model_id != self.model_id or (language or None) != getattr(self, "language", None)
+        ):
             if self.backend is not None and a.model_id != self.model_id and hasattr(self.backend, "close"):
                 self.backend.close()     # its model goes before the next one loads (a language change keeps it)
             elif self.backend is not None and hasattr(self.backend, "_ex"):
@@ -3886,7 +4260,8 @@ class NoteEngine:
              purpose: str | None = None, prior: str | None = None, hint: str | None = None, stop=None,
              app: str | None = None, before: str | None = None, voiceprint: bool | None = None,
              take_id: str | None = None, source_type: str | None = None,
-             app_name: str | None = None, app_bundle: str | None = None, project_id: str | None = None) -> dict:
+             app_name: str | None = None, app_bundle: str | None = None, project_id: str | None = None,
+             stage: str | None = None) -> dict:
         """vocab: None = no words; True = the file's; a list = these (strings or term dicts). The model is biased toward
         them where it can be (Whisper's prompt, Qwen3-ASR's context / hotwords); they are hints, so `text` (and
         `asr_text`, the same) is what the model wrote. A misheard name is polish's to fix: it gets the words and sees
@@ -3915,7 +4290,7 @@ class NoteEngine:
             # only my voice (issue #26): someone else's speech is silenced out of what recognition hears, a piece that
             # is all someone else answers blank right here, before the model is even loaded. An interim request (stop
             # set) judges only cuts long enough to tell. No profile, no model, the gate failing: as if it were off.
-            with no_download(True):      # a dictation never waits for the voiceprint model either
+            with self._lock, no_download(True):      # a dictation never waits for the voiceprint model either
                 try:
                     speaker, x = Voiceprint.gate(x, vp_threshold, interim=stop is not None)
                 except (Fail, ImportError, RuntimeError, ValueError):
@@ -3924,100 +4299,143 @@ class NoteEngine:
                 return {"ok": True, "text": "", "language": language, "ms": int((time.perf_counter() - t0) * 1000),
                         "model": model_id or self.model_id, "audio_seconds": round(len(x) / SR, 2), "load_ms": 0,
                         "speaker": speaker}
-        was = self.backend
-        t_load = time.perf_counter()
-        try:
-            self.load(language, model_id)
-        except Fail as e:
-            if e.code != "cpu_unsupported":
-                raise
-            # its probe just came back empty (FunAsrOnnx._probe): the next model hears this very request
-            model_id = dictation_models()["selected"] if purpose == "dictation" else None
-            self.load(language, model_id)
-        load_ms = int((time.perf_counter() - t_load) * 1000) if self.backend is not was else 0
-        if stop is not None and not getattr(self.backend, "interruptible", False):
-            if not getattr(self.backend, "quick_decode", False):
-                raise Fail(f"{self.name} can't stop a decode halfway: no interim requests", "interim_unsupported")
+        with self._lock:
+            was = self.backend
+            t_load = time.perf_counter()
+            try:
+                self.load(language, model_id)
+            except Fail as e:
+                if e.code != "cpu_unsupported":
+                    raise
+                # its probe just came back empty (FunAsrOnnx._probe): the next model hears this very request
+                model_id = dictation_models()["selected"] if purpose == "dictation" else None
+                self.load(language, model_id)
+            load_ms = int((time.perf_counter() - t_load) * 1000) if self.backend is not was else 0
+            backend, name, loaded_model_id = self.backend, self.name, self.model_id
+
+        if stop is not None and not getattr(backend, "interruptible", False):
+            if not getattr(backend, "quick_decode", False):
+                raise Fail(f"{name} can't stop a decode halfway: no interim requests", "interim_unsupported")
             if stop():
                 raise Interrupted("another request is waiting")
             stop = None     # one short pass: nothing to look at halfway
 
-        biased = bias(self.backend, vocab, prior, hint, app)
-        if prior and hasattr(self.backend, "set_prior"):
-            self.backend.set_prior(prior_tail(prior))
-        field = ""
-        if before and hasattr(self.backend, "set_field") and (n := field_context_chars(self.model_id)):
-            field = prior_tail(before, n)
-            self.backend.set_field(field)
-        retried = False
-        if stop is not None:
-            self.backend.stop_check = stop
-        # a cloud service hears a long take's parts side by side (a take at key-up: dictation-eval §5, Flash grows
-        # from 0.5 to 1.5 s with the take when sent as one request); a local model has one decoder
-        workers = CLOUD_WORKERS if self.name in API_KEYS else 1
-        if self.name in API_KEYS:
-            self.backend.last = {}
-        if hasattr(self.backend, "looped"):
-            self.backend.looped = False
-        if hasattr(self.backend, "take_id"):
-            self.backend.take_id = (take_id or "").strip()
-        if hasattr(self.backend, "source_type"):
-            self.backend.source_type = (source_type or "").strip()
-        if hasattr(self.backend, "app_name"):
-            self.backend.app_name = (app_name or app or "").strip()
-        if hasattr(self.backend, "app_bundle"):
-            self.backend.app_bundle = (app_bundle or "").strip()
-        if hasattr(self.backend, "project_id"):
-            self.backend.project_id = (project_id or "").strip()
-        try:
-            results, _speech, _blank = transcribe_track(x, self.backend, self.name, workers, quiet=True)
-            # Qwen3-ASR now and then answers nothing for a short piece that follows a whole sentence of context (a
-            # dictation's last words after a long pause: measured 2–5 of 6 takes of one synthetic clip, never when the
-            # same request was replayed). The VAD heard speech, so once more without the context: ~0.13 s, only then.
-            if (prior or field) and _speech >= 0.4 and not note_text(results)[0].strip() \
-                    and hasattr(self.backend, "set_prior"):
-                self.backend.set_prior("")
-                if field:
-                    self.backend.set_field("")
-                results, _speech, _blank = transcribe_track(x, self.backend, self.name, workers, quiet=True)
-                retried = True
-        finally:
-            if stop is not None:
-                self.backend.stop_check = None
-            if biased:
-                self.backend.set_vocab([])  # a voice note after this gets no dictation words
-            if prior and hasattr(self.backend, "set_prior"):
-                self.backend.set_prior("")
+        # Team Cloud DashScope: completely stateless & lock-free so concurrent chunks run in parallel.
+        if name == "dashscope" and getattr(backend, "team_mode", False):
+            field = ""
+            if before and (n := field_context_chars(loaded_model_id)):
+                field = prior_tail(before, n)
+            p_tail = prior_tail(prior) if prior else ""
+            team_meta = {
+                "stage": stage,
+                "take_id": (take_id or "").strip(),
+                "source_type": (source_type or "").strip(),
+                "app_name": (app_name or app or "").strip(),
+                "app_bundle": (app_bundle or "").strip(),
+                "project_id": (project_id or "").strip(),
+                "context_before": field,
+                "context_prior": p_tail,
+                "context_hint": (hint or "").strip(),
+                "language": language,
+                "prompt": getattr(getattr(backend, "args", None), "prompt", None),
+            }
+            results, _speech, _blank = transcribe_track(x, backend, name, CLOUD_WORKERS, quiet=True, team_meta=team_meta)
+            text, lang = note_text(results)
+            out = {"ok": True, "text": text, "language": lang or language,
+                   "ms": int((time.perf_counter() - t0) * 1000),
+                   "model": loaded_model_id, "audio_seconds": round(len(x) / SR, 2), "load_ms": load_ms}
+            if speaker:
+                out["speaker"] = speaker
             if field:
-                self.backend.set_field("")
-            if hasattr(self.backend, "take_id"):
-                self.backend.take_id = ""
-            if hasattr(self.backend, "source_type"):
-                self.backend.source_type = ""
-            if hasattr(self.backend, "app_name"):
-                self.backend.app_name = ""
-            if hasattr(self.backend, "app_bundle"):
-                self.backend.app_bundle = ""
-            if hasattr(self.backend, "project_id"):
-                self.backend.project_id = ""
-        text, lang = note_text(results)
-        out = {"ok": True, "text": text, "language": lang or language, "ms": int((time.perf_counter() - t0) * 1000),
-               "model": self.model_id, "audio_seconds": round(len(x) / SR, 2), "load_ms": load_ms}
-        if speaker:
-            out["speaker"] = speaker
-        if retried:
-            out["retried"] = True
-        if getattr(self.backend, "looped", False):
-            out["looped"] = True        # a repetition loop was cut out of it: words may be missing (never sent)
-        if field:
-            out["field_context"] = len(field)      # how much of it was heard (never the text)
-        tag = getattr(self.backend, "last", None)
-        if tag:
-            out["tag"] = tag      # the language tag chosen and the model's English / preferred probabilities
-        if vocab is not None:
-            out.update(asr_text=text, biased=biased)
-        self.last = time.time()
-        return out
+                out["field_context"] = len(field)
+            if team_meta.get("tag"):
+                out["tag"] = team_meta["tag"]
+            if team_meta.get("chunked") or (stage or "").strip() == "chunk":
+                out["chunked"] = True
+            if vocab is not None:
+                out.update(asr_text=text, biased=True)
+            self.last = time.time()
+            return out
+
+        with self._lock:
+            biased = bias(backend, vocab, prior, hint, app)
+            if prior and hasattr(backend, "set_prior"):
+                backend.set_prior(prior_tail(prior))
+            field = ""
+            if before and hasattr(backend, "set_field") and (n := field_context_chars(loaded_model_id)):
+                field = prior_tail(before, n)
+                backend.set_field(field)
+            retried = False
+            if stop is not None:
+                backend.stop_check = stop
+            # a cloud service hears a long take's parts side by side (a take at key-up: dictation-eval §5, Flash grows
+            # from 0.5 to 1.5 s with the take when sent as one request); a local model has one decoder
+            workers = CLOUD_WORKERS if name in API_KEYS else 1
+            if name in API_KEYS:
+                backend.last = {}
+            if hasattr(backend, "looped"):
+                backend.looped = False
+            if hasattr(backend, "take_id"):
+                backend.take_id = (take_id or "").strip()
+            if hasattr(backend, "source_type"):
+                backend.source_type = (source_type or "").strip()
+            if hasattr(backend, "app_name"):
+                backend.app_name = (app_name or app or "").strip()
+            if hasattr(backend, "app_bundle"):
+                backend.app_bundle = (app_bundle or "").strip()
+            if hasattr(backend, "project_id"):
+                backend.project_id = (project_id or "").strip()
+            try:
+                results, _speech, _blank = transcribe_track(x, backend, name, workers, quiet=True)
+                # Qwen3-ASR now and then answers nothing for a short piece that follows a whole sentence of context (a
+                # dictation's last words after a long pause: measured 2–5 of 6 takes of one synthetic clip, never when the
+                # same request was replayed). The VAD heard speech, so once more without the context: ~0.13 s, only then.
+                if (prior or field) and _speech >= 0.4 and not note_text(results)[0].strip() \
+                        and hasattr(backend, "set_prior"):
+                    backend.set_prior("")
+                    if field:
+                        backend.set_field("")
+                    results, _speech, _blank = transcribe_track(x, backend, name, workers, quiet=True)
+                    retried = True
+            finally:
+                if stop is not None:
+                    backend.stop_check = None
+                if biased:
+                    backend.set_vocab([])  # a voice note after this gets no dictation words
+                if prior and hasattr(backend, "set_prior"):
+                    backend.set_prior("")
+                if field:
+                    backend.set_field("")
+                if hasattr(backend, "take_id"):
+                    backend.take_id = ""
+                if hasattr(backend, "source_type"):
+                    backend.source_type = ""
+                if hasattr(backend, "app_name"):
+                    backend.app_name = ""
+                if hasattr(backend, "app_bundle"):
+                    backend.app_bundle = ""
+                if hasattr(backend, "project_id"):
+                    backend.project_id = ""
+            text, lang = note_text(results)
+            out = {"ok": True, "text": text, "language": lang or language, "ms": int((time.perf_counter() - t0) * 1000),
+                   "model": loaded_model_id, "audio_seconds": round(len(x) / SR, 2), "load_ms": load_ms}
+            if speaker:
+                out["speaker"] = speaker
+            if retried:
+                out["retried"] = True
+            if getattr(backend, "looped", False):
+                out["looped"] = True        # a repetition loop was cut out of it: words may be missing (never sent)
+            if field:
+                out["field_context"] = len(field)      # how much of it was heard (never the text)
+            tag = getattr(backend, "last", None)
+            if tag:
+                out["tag"] = tag      # the language tag chosen and the model's English / preferred probabilities
+            if (stage or "").strip() == "chunk":
+                out["chunked"] = True
+            if vocab is not None:
+                out.update(asr_text=text, biased=biased)
+            self.last = time.time()
+            return out
 
 
 def bias(backend, vocab, prior: str | None = None, hint: str | None = None, app: str | None = None) -> bool:
@@ -4235,18 +4653,33 @@ def _server_call(req: dict, timeout: float = 120) -> dict | None:
         return None
 
 
+_no_download_lock = threading.Lock()
+_no_download_depth = 0
+_no_download_set_by_us = False
+
+
 @contextlib.contextmanager
 def no_download(on: bool):
     """While on: a model that isn't on this Mac is an error (model_missing), never a download — a dictation never waits
-    for one (`note --no-download`, `serve --no-download` for its preload, a request's "no_download")."""
-    if not on or os.environ.get("BLURT_NO_DOWNLOAD"):
+    for one (`note --no-download`, `serve --no-download` for its preload, a request's "no_download"). Thread-safe."""
+    global _no_download_depth, _no_download_set_by_us
+    if not on:
         yield
         return
-    os.environ["BLURT_NO_DOWNLOAD"] = "1"
+    with _no_download_lock:
+        if _no_download_depth == 0:
+            _no_download_set_by_us = not bool(os.environ.get("BLURT_NO_DOWNLOAD"))
+            if _no_download_set_by_us:
+                os.environ["BLURT_NO_DOWNLOAD"] = "1"
+        _no_download_depth += 1
     try:
         yield
     finally:
-        os.environ.pop("BLURT_NO_DOWNLOAD", None)
+        with _no_download_lock:
+            _no_download_depth -= 1
+            if _no_download_depth == 0 and _no_download_set_by_us:
+                os.environ.pop("BLURT_NO_DOWNLOAD", None)
+                _no_download_set_by_us = False
 
 
 def cmd_note(a):
@@ -4257,11 +4690,12 @@ def cmd_note(a):
         raise Fail(f"{wav} not found", "not_found")
     vocab = True if a.vocab else None
     purpose = "dictation" if a.dictation else None
+    stage = getattr(a, "stage", None)
     if not a.no_server:
         r = _server_call({"cmd": "note", "wav": str(wav), "language": a.language, "model_id": a.model_id,
                           "vocab": vocab, "purpose": purpose, "no_download": bool(getattr(a, "no_download", False)),
                           "take_id": getattr(a, "take_id", None), "source_type": getattr(a, "source_type", None),
-                          "project_id": getattr(a, "project_id", None)})
+                          "project_id": getattr(a, "project_id", None), "stage": stage})
         if r is not None:
             if not r.get("ok"):
                 raise Fail(r.get("error") or "server error", r.get("code") or "error")
@@ -4269,7 +4703,7 @@ def cmd_note(a):
     throttle("note")
     emit(NoteEngine().note(wav, a.language, a.model_id, vocab, purpose,
                            take_id=getattr(a, "take_id", None), source_type=getattr(a, "source_type", None),
-                           project_id=getattr(a, "project_id", None)))
+                           project_id=getattr(a, "project_id", None), stage=stage))
 
 
 def voiceprint_verdict(wav: Path) -> dict:
@@ -4304,6 +4738,50 @@ def cmd_voiceprint(a):
         emit(Voiceprint.clear())
 
 
+def _is_team_dashscope_req(req: dict) -> bool:
+    """True when a serve `note` request targets Team Cloud DashScope (stateless HTTP, never raises NeedsRestart)."""
+    if not team_mode():
+        return False
+    mid = req.get("model_id")
+    if not mid and req.get("purpose") == "dictation":
+        mid = dictation_models().get("selected")
+    if not mid:
+        return True
+    e = entry(mid)
+    return bool(e and e.get("backend") == "dashscope")
+
+
+def _serve_team_note(conn: socket.socket, eng: NoteEngine, req: dict) -> None:
+    """Handle one cloud team_mode `note` request on its own daemon thread so concurrent chunks run in parallel."""
+    global _streams
+    with _streams_lock:
+        _streams += 1
+    try:
+        conn.settimeout(120)
+        try:
+            with no_download(bool(req.get("no_download")) or req.get("purpose") == "dictation"):
+                resp = eng.note(
+                    Path(req["wav"]), req.get("language"), req.get("model_id"), req.get("vocab"),
+                    req.get("purpose"), req.get("prior"), req.get("hint"), stop=None,
+                    app=req.get("app"), before=req.get("before"),
+                    voiceprint=req.get("voiceprint"),
+                    take_id=req.get("take_id"), source_type=req.get("source_type"),
+                    app_name=req.get("app_name"), app_bundle=req.get("app_bundle"),
+                    project_id=req.get("project_id"), stage=req.get("stage"),
+                )
+        except Fail as e:
+            resp = {"ok": False, "error": str(e), "code": e.code}
+        except Exception as e:  # noqa: BLE001 — keep serving
+            resp = {"ok": False, "error": f"{type(e).__name__}: {e}"[:300], "code": "error"}
+        with contextlib.suppress(OSError):
+            conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode())
+    finally:
+        with contextlib.suppress(OSError):
+            conn.close()
+        with _streams_lock:
+            _streams -= 1
+
+
 def cmd_serve(a):
     """One warm voice-note model per machine. Protocol: one JSON line in ({"token","cmd":"note"|"load"|"ping"|"exit",
     …}), one JSON line out. A "note" with "interim": true (dictation's live text: the piece still being said) is
@@ -4331,7 +4809,7 @@ def cmd_serve(a):
     token = uuid.uuid4().hex
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.bind(("127.0.0.1", 0))
-    srv.listen(4)
+    srv.listen(16)
     srv.settimeout(1.0)
     port = srv.getsockname()[1]
     save_json(SERVE_FILE, {"pid": os.getpid(), "port": port, "token": token, "parent": a.parent,
@@ -4373,7 +4851,7 @@ def cmd_serve(a):
         while not why:
             now = time.time()
             if streams_open():
-                last = now          # a take is streaming: never idle
+                last = now          # a take is streaming or uploading cloud chunks: never idle
             why = serve_exit_reason(eng.backend is not None, now - eng.last, now - last, uses, tier, idle,
                                     a.exit_after, a.parent)
             if why:
@@ -4411,6 +4889,9 @@ def cmd_serve(a):
                         if req.get("purpose") == "dictation" and not interim:
                             uses.append(last)
                             del uses[:-50]
+                        if not interim and _is_team_dashscope_req(req):
+                            threading.Thread(target=_serve_team_note, args=(conn.dup(), eng, req), daemon=True).start()
+                            continue
                         # an interim decode looks for a waiting connection (a final piece, anything) between steps
                         stop = (lambda: bool(_select.select([srv], [], [], 0)[0])) if interim else None
                         # a dictation (final or interim) never waits for a download, whatever the client sent
@@ -4421,7 +4902,7 @@ def cmd_serve(a):
                                             voiceprint=req.get("voiceprint"),
                                             take_id=req.get("take_id"), source_type=req.get("source_type"),
                                             app_name=req.get("app_name"), app_bundle=req.get("app_bundle"),
-                                            project_id=req.get("project_id"))
+                                            project_id=req.get("project_id"), stage=req.get("stage"))
                         if interim:
                             resp["interim"] = True
                     elif req.get("cmd") == "vp_gate":
@@ -4436,7 +4917,7 @@ def cmd_serve(a):
                     elif req.get("cmd") == "load":       # warm a model now (dictation's key went down)
                         last = time.time()
                         mid = req.get("model_id") or (dictation_models()["selected"] if req.get("purpose") == "dictation" else None)
-                        with no_download(bool(req.get("no_download")) or req.get("purpose") == "dictation"):
+                        with eng._lock, no_download(bool(req.get("no_download")) or req.get("purpose") == "dictation"):
                             eng.load(None, mid)
                         eng.last = time.time()
                         resp = {"ok": True, "model": eng.model_id}
@@ -5103,6 +5584,7 @@ def main():
     n.add_argument("--source-type", dest="source_type", help="optional source type (dictation | voice_memo) for team archival")
     n.add_argument("--project-id", dest="project_id",
                    help="optional Team Cloud project the take goes into (its current project when it started; none = Unassigned)")
+    n.add_argument("--stage", dest="stage", help="optional ASR stage (chunk | final)")
     sv = sub.add_parser("serve")
     sv.add_argument("--preload", action="store_true", help="load the voice-note model now (e.g. when recording starts)")
     sv.add_argument("--model-id", dest="model_id", metavar="ID", help="preload this model instead")

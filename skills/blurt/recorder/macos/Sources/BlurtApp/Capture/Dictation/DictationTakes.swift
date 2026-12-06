@@ -605,9 +605,12 @@ extension Dictation {
             // audio, never the text around the cursor
             let labKeep = Dictation.labKeepNext > 0
             if labKeep { Dictation.set("lab_keep_next", Dictation.labKeepNext - 1) }
-            // "Don't keep" (retention 0): no entry, so no recording either
+            // "Don't keep" (retention 0): no entry, so no recording either.
+            // For chunked team takes, defer deleting the local wav until the full-WAV archival upload finishes.
             let keep = (Dictation.keepAudio && Dictation.retentionDays > 0) || labKeep
-            if !keep { try? FileManager.default.removeItem(at: take.wav) }
+            let teamSignedIn = TeamAuthStore.currentCredentials() != nil
+            let deferWavRemoval = teamSignedIn && r.chunked
+            if !keep, !deferWavRemoval { try? FileManager.default.removeItem(at: take.wav) }
             var entry = DictationEntry(id: id, time: take.started, app: AppNames.name(for: bundle, running: app),
                                        bundle: bundle, duration: take.duration, raw: r.asrText, polished: r.polished, text: text,
                                        model: r.model, fellBack: r.fellBack, reason: r.reason,
@@ -633,7 +636,7 @@ extension Dictation {
             }
             if !r.voiceDropped.isEmpty { entry.voiceDropped = r.voiceDropped }
             DictationHistory.shared.append(entry, always: labKeep)
-            if TeamAuthStore.currentCredentials() != nil {
+            if teamSignedIn {
                 let appDisplay = AppNames.name(for: bundle, running: app) ?? ""
                 var finalizePayload: [String: Any] = [
                     "take_id": id,
@@ -649,8 +652,20 @@ extension Dictation {
                 if let pid = take.stream.opt.projectID { finalizePayload["project_id"] = pid }
                 if let m = r.asrModel, !m.isEmpty { finalizePayload["asr_model"] = m }
                 if let m = r.model, !m.isEmpty { finalizePayload["polish_model"] = m }
+                let wavURL = take.wav
+                let uploadFullWav = r.chunked
+                let shouldRemoveWav = !keep && deferWavRemoval
+                let basePayload = finalizePayload
                 Task.detached(priority: .utility) {
-                    _ = try? await TeamAPI.finalizeVoiceAsset(payload: finalizePayload)
+                    defer {
+                        if shouldRemoveWav { try? FileManager.default.removeItem(at: wavURL) }
+                    }
+                    var payload = basePayload
+                    if uploadFullWav, FileManager.default.fileExists(atPath: wavURL.path),
+                       let uploaded = try? await TeamAPI.uploadFileDirect(url: wavURL, category: "asr_audio") {
+                        payload["audio_file_id"] = uploaded.fileID
+                    }
+                    _ = try? await TeamAPI.finalizeVoiceAsset(payload: payload)
                 }
             }
             Task { @MainActor in OSSStore.shared.scheduleSync() }

@@ -85,6 +85,13 @@ func newTeamVocabEnv(t *testing.T, capture ...func([]byte)) *dictEnv {
 			content = string(b)
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "multimodal-generation") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"output": map[string]any{"text": content},
+				"usage":  map[string]any{"seconds": 1},
+			})
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []map[string]any{{"message": map[string]any{"content": content}}},
 			"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},

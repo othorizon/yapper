@@ -3,7 +3,6 @@ package server_test
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -269,16 +268,15 @@ func TestProxiedTakesCarryTheProjectHeader(t *testing.T) {
 	public := e.createProject(owner, map[string]any{"name": "Everyone", "visibility": "public"})["id"].(string)
 	private := e.createProject(owner, map[string]any{"name": "Owner Only", "visibility": "private"})["id"].(string)
 
-	wav := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(testWAVBytes())
-	asr := func(takeID, header, projectID string) {
-		code, resp := e.doWithHeaders("POST", "/api/v1/proxy/asr/chat/completions", bob.token, map[string]any{
-			"model": "qwen3-asr-flash",
-			"messages": []map[string]any{
-				{"role": "user", "content": []map[string]any{{"type": "input_audio", "input_audio": map[string]string{"data": wav}}}},
-			},
-		}, map[string]string{"X-Blurt-Take-Id": takeID, "X-Blurt-Source-Type": "dictation", header: projectID})
-		if code != 200 {
-			t.Fatalf("ASR proxy failed: %d %v", code, resp)
+	asr := func(takeID, projectID string) {
+		resp, out := postASRTranscribe(t, e.ts.URL, bob.token, testWAVBytes(), map[string]string{
+			"model":       "qwen3-asr-flash",
+			"take_id":     takeID,
+			"source_type": "dictation",
+			"project_id":  projectID,
+		})
+		if resp.StatusCode != 200 {
+			t.Fatalf("ASR transcribe failed: %d %v", resp.StatusCode, out)
 		}
 	}
 	polish := func(takeID, header, projectID string) {
@@ -291,9 +289,9 @@ func TestProxiedTakesCarryTheProjectHeader(t *testing.T) {
 		}
 	}
 
-	asr("take-asr-public", "X-Blurt-Project-Id", public)
+	asr("take-asr-public", public)
 	polish("take-polish-public", "X-Yapper-Project-Id", public)
-	asr("take-asr-private", "X-Blurt-Project-Id", private)
+	asr("take-asr-private", private)
 
 	settled := func(row map[string]any) bool { return row["polished_text"] != "" || row["raw_text"] != "" }
 	wantLanding(t, e.waitForDictation(bob, "take-asr-public", settled), public, "Everyone", "pending")

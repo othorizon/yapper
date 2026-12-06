@@ -191,7 +191,7 @@ const MOCK_BOOT: TeamBootstrap = {
   models: {
     provider: 'dashscope',
     proxy_base_url: 'http://localhost:8080/api/v1/proxy',
-    asr_base_url: 'http://localhost:8080/api/v1/proxy/asr',
+    asr_base_url: 'http://localhost:8080/api/v1/asr/transcribe',
     defaults: {
       asr: 'qwen3-asr-flash',
       polish: 'deepseek-v4.1-flash',

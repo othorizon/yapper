@@ -48,6 +48,8 @@ pub struct DictationSegmenter {
     pub on_delta: f32,
     pub min_loud_db: f32,
     pub warmup: f64,
+    /// Maximum rate (dB/s) the adaptive noise floor may rise while someone is continuously talking.
+    pub floor_rise_db_per_sec: f32,
 
     piece_start: usize,
     piece_speech: usize,
@@ -96,6 +98,7 @@ impl DictationSegmenter {
             on_delta: 10.0,
             min_loud_db: -62.0,
             warmup: 0.25,
+            floor_rise_db_per_sec: 2.0,
             piece_start: 0,
             piece_speech: 0,
             samples: 0,
@@ -229,7 +232,7 @@ impl DictationSegmenter {
             // while someone talks the floor rises at most 2 dB/s (3 s of continuous speech would otherwise become
             // "the room", and the dips between syllables pauses); it follows the room freely otherwise
             self.floor_db = if self.talking {
-                p10.min(self.floor_db + (2.0 * Self::FRAME_SECONDS) as f32)
+                p10.min(self.floor_db + (self.floor_rise_db_per_sec as f64 * Self::FRAME_SECONDS) as f32)
             } else {
                 p10
             };

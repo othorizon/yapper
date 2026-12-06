@@ -3,7 +3,6 @@ package server_test
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -277,30 +276,30 @@ func TestEndToEndTeamServer(t *testing.T) {
 	bobJWT := bobEx["tokens"].(map[string]any)["access_token"].(string)
 	bobID := uObj.UserID.String()
 
-	// 2. Verify bootstrap returns Bailian defaults
+	// 2. Verify bootstrap returns Bailian defaults and unified ASR endpoint
 	resp, boot := doJSON("GET", "/api/v1/bootstrap", bobJWT, nil, nil)
 	if resp.StatusCode != 200 {
 		t.Fatalf("bootstrap failed: %d %v", resp.StatusCode, boot)
 	}
-	defaults := boot["models"].(map[string]any)["defaults"].(map[string]any)
+	modelsMap := boot["models"].(map[string]any)
+	if modelsMap["asr_base_url"] != ts.URL+"/api/v1/asr/transcribe" {
+		t.Fatalf("unexpected asr_base_url: %v", modelsMap["asr_base_url"])
+	}
+	defaults := modelsMap["defaults"].(map[string]any)
 	if defaults["asr"] != "qwen3-asr-flash" || defaults["polish"] != "deepseek-v4.1-flash" || defaults["vision"] != "qwen3.6-flash" {
 		t.Fatalf("unexpected defaults: %v", defaults)
 	}
 
-	// 3. ASR + Polish proxy -> voice_assets archival + usage_ledger
+	// 3. Unified ASR + Polish proxy -> voice_assets archival + usage_ledger
 	takeID := "d-20261202-170000-abcd"
-	wavB64 := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(testWAVBytes())
-	resp, asrOut := doJSON("POST", "/api/v1/proxy/asr/chat/completions", bobJWT, map[string]any{
-		"model": "qwen3-asr-flash",
-		"messages": []map[string]any{
-			{"role": "system", "content": []map[string]any{{"type": "text", "text": "context-echo-test"}}},
-			{"role": "user", "content": []map[string]any{{"type": "input_audio", "input_audio": map[string]string{"data": wavB64}}}},
-		},
-	}, map[string]string{"X-Blurt-Take-Id": takeID, "X-Blurt-Source-Type": "dictation", "X-Blurt-ASR-Echo-Retry": "server",
-		// Legacy team-pool headers are ignored: the take stays Unassigned.
-		"X-Blurt-Team-Eligible": "true", "X-Blurt-Team-Exclude-Reason": "app_excluded"})
-	if resp.StatusCode != 200 || resp.Header.Get("X-Blurt-ASR-Context-Retried") != "1" {
-		t.Fatalf("ASR proxy failed: %d %v", resp.StatusCode, asrOut)
+	resp, asrOut := postASRTranscribe(t, ts.URL, bobJWT, testWAVBytes(), map[string]string{
+		"model":          "qwen3-asr-flash",
+		"take_id":        takeID,
+		"source_type":    "dictation",
+		"context_before": "context-echo-test",
+	})
+	if resp.StatusCode != 200 || asrOut["ok"] != true || asrOut["retried"] != true || asrOut["echo"] != true || asrOut["text"] != "嗯 我们 明天 下午 三点 开会" {
+		t.Fatalf("ASR transcribe failed: %d %v", resp.StatusCode, asrOut)
 	}
 
 	resp, polOut := doJSON("POST", "/api/v1/proxy/chat/completions", bobJWT, map[string]any{
