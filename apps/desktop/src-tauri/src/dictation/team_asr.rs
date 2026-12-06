@@ -64,11 +64,20 @@ pub struct Context {
     pub project_id: Option<String>,
 }
 
-/// Result of `transcribe_with_meta`, including whether the take was split into multiple chunks.
+/// Result of `transcribe_with_meta` / `transcribe_preview_with_meta`, including chunk count and ASR model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TranscribeResult {
     pub text: String,
     pub chunked: bool,
+    pub chunks: usize,
+    pub model: Option<String>,
+}
+
+fn configured_model() -> Option<String> {
+    team_auth::current_credentials()
+        .map(|(_, _, d, _)| d.asr)
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
 }
 
 /// Read the configured ASR language (`None` when unset, empty, or `"auto"`).
@@ -309,16 +318,27 @@ pub fn split_wav_chunks(wav_bytes: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Extract transcript text from the Team Server's `/api/v1/asr/transcribe` 200 OK JSON response:
+/// Extract transcript text and optional model from Team Server's `/api/v1/asr/transcribe` 200 OK JSON response:
 /// `{"ok": true, "text": "...", "model": "...", "duration_ms": ..., ...}`.
-pub fn extract_transcript(v: &Value) -> Result<String, String> {
+pub fn extract_transcript_with_model(v: &Value) -> Result<(String, Option<String>), String> {
     if v["ok"].as_bool() != Some(true) {
         return Err("bad_response".into());
     }
     let Some(s) = v["text"].as_str() else {
         return Err("bad_response".into());
     };
-    Ok(s.trim().to_string())
+    let model = v["model"]
+        .as_str()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(String::from);
+    Ok((s.trim().to_string(), model))
+}
+
+/// Extract transcript text from the Team Server's `/api/v1/asr/transcribe` 200 OK JSON response:
+/// `{"ok": true, "text": "...", "model": "...", "duration_ms": ..., ...}`.
+pub fn extract_transcript(v: &Value) -> Result<String, String> {
+    extract_transcript_with_model(v).map(|(text, _)| text)
 }
 
 /// Map an HTTP error status code from the Team Server unified ASR endpoint to `AsrFailure` error codes.
@@ -455,7 +475,7 @@ async fn post_chunk(
     ctx: &Context,
     stage: &str,
     source_type: &str,
-) -> Result<String, String> {
+) -> Result<(String, Option<String>), String> {
     let t0 = Instant::now();
     let mut creds = team_auth::ensure_access_token().await.map_err(|e| {
         app_log::error("team-asr", &format!("token unavailable: {e}"));
@@ -465,10 +485,7 @@ async fn post_chunk(
     let mut refreshed_401 = false;
     let mut retried_5xx = false;
     loop {
-        let model = team_auth::current_credentials()
-            .map(|(_, _, d, _)| d.asr)
-            .map(|m| m.trim().to_string())
-            .filter(|m| !m.is_empty());
+        let model = configured_model();
         let boundary = make_boundary();
         let body = encode_multipart(
             &boundary,
@@ -537,7 +554,7 @@ async fn post_chunk(
             app_log::error("team-asr", &format!("invalid JSON response: {e}"));
             "bad_response".to_string()
         })?;
-        let text = extract_transcript(&parsed)?;
+        let (text, resp_model) = extract_transcript_with_model(&parsed)?;
         if text.is_empty() {
             let pcm_ms = (wav_pcm_bytes(wav_bytes) as u64 * 1000) / (SR as u64 * 2);
             app_log::info(
@@ -555,7 +572,7 @@ async fn post_chunk(
                 ),
             );
         }
-        return Ok(text);
+        return Ok((text, resp_model.or(model)));
     }
 }
 
@@ -576,7 +593,9 @@ pub fn spawn_chunk(
         };
         let t0 = Instant::now();
         ensure_legacy_words_imported().await;
-        let res = post_chunk(&wav_bytes, language.as_deref(), &ctx, stage, source_type).await;
+        let res = post_chunk(&wav_bytes, language.as_deref(), &ctx, stage, source_type)
+            .await
+            .map(|(text, _)| text);
         on_done(res, t0.elapsed().as_millis() as u64);
     })
     .abort_handle()
@@ -619,14 +638,35 @@ fn plan_offline_wav(wav_bytes: &[u8]) -> OfflinePlan {
     }
 }
 
-/// Transcribe `wav` synchronously via `POST /api/v1/asr/transcribe`, returning both transcript
-/// text and whether the audio was split into multiple chunks (`chunked = true` when > 50 s).
+/// Transcribe `wav` synchronously via `POST /api/v1/asr/transcribe`, returning transcript text,
+/// chunk metadata, and resolved ASR model.
 /// Polls `give_up` so Esc cancels immediately and aborts all in-flight HTTP chunk requests.
 pub fn transcribe_with_meta(
     wav: &Path,
     purpose: Option<&str>,
     ctx: &Context,
     give_up: Option<&dyn Fn() -> bool>,
+) -> Result<TranscribeResult, String> {
+    transcribe_with_options(wav, purpose, ctx, give_up, None)
+}
+
+/// Transcribe `wav` in preview mode (`stage="preview"` for both single-chunk and multi-chunk requests)
+/// so Team Server never archives preview runs.
+pub fn transcribe_preview_with_meta(
+    wav: &Path,
+    purpose: Option<&str>,
+    ctx: &Context,
+    give_up: Option<&dyn Fn() -> bool>,
+) -> Result<TranscribeResult, String> {
+    transcribe_with_options(wav, purpose, ctx, give_up, Some("preview"))
+}
+
+fn transcribe_with_options(
+    wav: &Path,
+    purpose: Option<&str>,
+    ctx: &Context,
+    give_up: Option<&dyn Fn() -> bool>,
+    stage_override: Option<&str>,
 ) -> Result<TranscribeResult, String> {
     if give_up.is_some_and(|g| g()) {
         return Err("cancelled".into());
@@ -639,6 +679,8 @@ pub fn transcribe_with_meta(
         return Ok(TranscribeResult {
             text: String::new(),
             chunked: false,
+            chunks: 0,
+            model: configured_model(),
         });
     }
 
@@ -656,10 +698,12 @@ pub fn transcribe_with_meta(
         "voice_memo"
     }
     .to_string();
+    let is_preview = stage_override == Some("preview");
+    let stage_override_owned = stage_override.map(String::from);
 
     let timeout = Duration::from_secs(60u64.saturating_mul(total_chunks.max(1) as u64).min(180));
     let (tx, rx) = std::sync::mpsc::channel::<Result<TranscribeResult, String>>();
-    let archive_wav_bytes = if total_chunks > 1 && source_type != "dictation" {
+    let archive_wav_bytes = if !is_preview && total_chunks > 1 && source_type != "dictation" {
         wav_bytes.clone()
     } else {
         Vec::new()
@@ -675,9 +719,15 @@ pub fn transcribe_with_meta(
             OfflinePlan::Single(single_wav) => {
                 let mut req_ctx = base_ctx;
                 req_ctx.take_id = take_id;
-                let res = post_chunk(&single_wav, language.as_deref(), &req_ctx, "final", &source_type)
+                let stage = stage_override_owned.as_deref().unwrap_or("final");
+                let res = post_chunk(&single_wav, language.as_deref(), &req_ctx, stage, &source_type)
                     .await
-                    .map(|text| TranscribeResult { text, chunked: false });
+                    .map(|(text, model)| TranscribeResult {
+                        text,
+                        chunked: false,
+                        chunks: 1,
+                        model,
+                    });
                 let _ = tx.send(res);
             }
             OfflinePlan::PauseSplit {
@@ -685,20 +735,26 @@ pub fn transcribe_with_meta(
                 hard_starts,
                 pauses,
             } => {
-                let res = run_concurrent_chunks(chunks, language, base_ctx, take_id, source_type)
+                let chunk_stage = stage_override_owned.unwrap_or_else(|| "chunk".to_string());
+                let res = run_concurrent_chunks(chunks, language, base_ctx, take_id, source_type, chunk_stage)
                     .await
-                    .map(|texts| TranscribeResult {
+                    .map(|(texts, model)| TranscribeResult {
                         text: cloud_chunker::stitch_chunks(&texts, &hard_starts, &pauses),
                         chunked: true,
+                        chunks: total_chunks,
+                        model,
                     });
                 let _ = tx.send(res);
             }
             OfflinePlan::FallbackSplit(chunks) => {
-                let res = run_concurrent_chunks(chunks, language, base_ctx, take_id, source_type)
+                let chunk_stage = stage_override_owned.unwrap_or_else(|| "chunk".to_string());
+                let res = run_concurrent_chunks(chunks, language, base_ctx, take_id, source_type, chunk_stage)
                     .await
-                    .map(|texts| TranscribeResult {
+                    .map(|(texts, model)| TranscribeResult {
                         text: join_chunks(&texts),
                         chunked: true,
+                        chunks: total_chunks,
+                        model,
                     });
                 let _ = tx.send(res);
             }
@@ -719,7 +775,7 @@ pub fn transcribe_with_meta(
         match rx.recv_timeout(left.min(Duration::from_millis(150))) {
             Ok(res) => {
                 if let Ok(ref out) = res {
-                    if out.chunked && archive_source_type != "dictation" && !out.text.trim().is_empty() {
+                    if !is_preview && out.chunked && archive_source_type != "dictation" && !out.text.trim().is_empty() {
                         spawn_non_dictation_archive(
                             archive_wav_bytes,
                             archive_take_id,
@@ -801,7 +857,8 @@ async fn run_concurrent_chunks(
     base_ctx: Context,
     take_id: Option<String>,
     source_type: String,
-) -> Result<Vec<String>, String> {
+    stage: String,
+) -> Result<(Vec<String>, Option<String>), String> {
     let total = chunks.len();
     let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CHUNKS));
     let mut set = tokio::task::JoinSet::new();
@@ -810,6 +867,7 @@ async fn run_concurrent_chunks(
         let sem = sem.clone();
         let lang = language.clone();
         let src = source_type.clone();
+        let st = stage.clone();
         let mut chunk_ctx = base_ctx.clone();
         // Always send the real take_id (never append -p0/-p1).
         chunk_ctx.take_id = take_id.clone();
@@ -819,20 +877,25 @@ async fn run_concurrent_chunks(
         }
         set.spawn(async move {
             let _permit = sem.acquire_owned().await.map_err(|_| "error".to_string())?;
-            let text = post_chunk(&chunk_wav, lang.as_deref(), &chunk_ctx, "chunk", &src).await?;
-            Ok::<(usize, String), String>((idx, text))
+            let (text, model) = post_chunk(&chunk_wav, lang.as_deref(), &chunk_ctx, &st, &src).await?;
+            Ok::<(usize, String, Option<String>), String>((idx, text, model))
         });
     }
 
     let mut texts = vec![String::new(); total];
+    let mut models: Vec<Option<String>> = vec![None; total];
     while let Some(joined) = set.join_next().await {
         match joined {
-            Ok(Ok((idx, text))) => texts[idx] = text,
+            Ok(Ok((idx, text, model))) => {
+                texts[idx] = text;
+                models[idx] = model;
+            }
             Ok(Err(code)) => return Err(code),
             Err(_) => return Err("error".into()),
         }
     }
-    Ok(texts)
+    let resolved_model = models.into_iter().flatten().next().or_else(configured_model);
+    Ok((texts, resolved_model))
 }
 
 /// Thin wrapper around `transcribe_with_meta` for callers that only need the transcript text
@@ -987,9 +1050,45 @@ mod tests {
             "context_dump": false
         });
         assert_eq!(extract_transcript(&ok).unwrap(), "你好世界");
-        assert_eq!(extract_transcript(&json!({"ok": true, "text": ""})).unwrap(), "");
+        assert_eq!(
+            extract_transcript_with_model(&ok).unwrap(),
+            ("你好世界".into(), Some("qwen3-asr-flash".into()))
+        );
+        assert_eq!(
+            extract_transcript_with_model(&json!({"ok": true, "text": "", "model": "  "})).unwrap(),
+            ("".into(), None)
+        );
+        assert_eq!(
+            extract_transcript_with_model(&json!({"ok": true, "text": "ok"})).unwrap(),
+            ("ok".into(), None)
+        );
         assert!(extract_transcript(&json!({"ok": false, "code": "bad_request"})).is_err());
         assert!(extract_transcript(&json!({"choices": [{"message": {"content": "old"}}]})).is_err());
+    }
+
+    #[test]
+    fn preview_stage_is_encoded_and_tiny_wav_returns_zero_chunks() {
+        let wav = encode_f32_wav(&[0.0, 0.25, -0.25]);
+        let preview_body = encode_multipart(
+            "PREVB",
+            &wav,
+            Some("qwen3-asr-flash"),
+            None,
+            "preview",
+            "dictation",
+            &Context::default(),
+        );
+        let s = String::from_utf8_lossy(&preview_body);
+        assert!(s.contains("name=\"stage\"\r\n\r\npreview\r\n"));
+
+        let tmp = std::env::temp_dir().join(format!("yapper-team-asr-tiny-{}.wav", std::process::id()));
+        let tiny = encode_pcm_wav(&[0u8; 640], SR as u32, 1, 16);
+        std::fs::write(&tmp, &tiny).unwrap();
+        let res = transcribe_preview_with_meta(&tmp, Some("dictation"), &Context::default(), None).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(res.text, "");
+        assert!(!res.chunked);
+        assert_eq!(res.chunks, 0);
     }
 
     #[test]

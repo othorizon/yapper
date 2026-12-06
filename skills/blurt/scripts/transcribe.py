@@ -3472,8 +3472,10 @@ def transcribe_track(samples: np.ndarray, backend, name: str, workers: int, labe
         dur = len(samples) / SR
         if dur <= backend.max_chunk:
             if dur <= 0:
-                if team_meta is not None and (meta.get("stage") or "").strip() == "chunk":
-                    team_meta["chunked"] = True
+                if team_meta is not None:
+                    team_meta["chunks"] = 0
+                    if (meta.get("stage") or "").strip() == "chunk":
+                        team_meta["chunked"] = True
                 return [], 0.0, 0.0
             req_stage = (meta.get("stage") or "final").strip() or "final"
             text, tag = backend.transcribe_team_chunk(
@@ -3493,6 +3495,7 @@ def transcribe_track(samples: np.ndarray, backend, name: str, workers: int, labe
             text = to_user_script(text, None)
             r = [(0.0, dur, text)]
             if team_meta is not None:
+                team_meta["chunks"] = 1
                 if req_stage == "chunk":
                     team_meta["chunked"] = True
                 if tag:
@@ -3507,7 +3510,9 @@ def transcribe_track(samples: np.ndarray, backend, name: str, workers: int, labe
             print(f"audio {fmt_ts(len(samples) / SR)}{f' ({label})' if label else ''}, speech {fmt_ts(sp)} "
                   f"in {len(chunks)} chunks → {name}", file=sys.stderr, flush=True)
         multi = len(chunks) > 1
-        req_stage = "chunk" if multi else ((meta.get("stage") or "final").strip() or "final")
+        raw_stage = (meta.get("stage") or "final").strip() or "final"
+        is_preview = raw_stage == "preview"
+        req_stage = "preview" if is_preview else ("chunk" if multi else raw_stage)
 
         def run_chunk(item: tuple[int, tuple[float, float]]):
             idx, (s, e) = item
@@ -3542,11 +3547,12 @@ def transcribe_track(samples: np.ndarray, backend, name: str, workers: int, labe
                 if (i + 1) % 20 == 0 and not quiet:
                     print(f"  {i + 1}/{len(chunks)} chunks", file=sys.stderr, flush=True)
         if team_meta is not None:
-            if multi or req_stage == "chunk":
+            team_meta["chunks"] = len(chunks)
+            if multi or raw_stage == "chunk":
                 team_meta["chunked"] = True
             if merged_tag:
                 team_meta["tag"] = merged_tag
-        if multi:
+        if multi and not is_preview:
             stitched = note_text(results)[0]
             if stitched.strip():
                 backend.archive_team_multichunk(samples, stitched, meta)
@@ -3557,6 +3563,8 @@ def transcribe_track(samples: np.ndarray, backend, name: str, workers: int, labe
     whole = getattr(backend, "no_vad", False) or (name in API_KEYS and len(samples) / SR <= backend.max_chunk)
     if whole:
         dur = len(samples) / SR
+        if team_meta is not None:
+            team_meta["chunks"] = 1 if dur > 0 else 0
         r = decode_slice(backend, samples, 0.0, dur) if dur > 0 else []
         return [(s_, e_, t, label, *lg) for s_, e_, t, *lg in r], dur, dur if is_blank(r) else 0.0
     if getattr(backend, "whole_spans", False):
@@ -3577,6 +3585,10 @@ def transcribe_track(samples: np.ndarray, backend, name: str, workers: int, labe
         samples = level_up(samples)
         segs = vad_segments(samples, max_speech=min(25, backend.max_chunk))
         chunks = group_chunks(segs, backend.max_chunk)
+    if team_meta is not None:
+        team_meta["chunks"] = len(chunks)
+        if len(chunks) > 1:
+            team_meta["chunked"] = True
     sp = sum(e - s for s, e in chunks)
     if not quiet:
         print(f"audio {fmt_ts(len(samples) / SR)}{f' ({label})' if label else ''}, speech {fmt_ts(sp)} "
@@ -4350,6 +4362,8 @@ class NoteEngine:
                 out["field_context"] = len(field)
             if team_meta.get("tag"):
                 out["tag"] = team_meta["tag"]
+            if "chunks" in team_meta:
+                out["chunks"] = int(team_meta["chunks"])
             if team_meta.get("chunked") or (stage or "").strip() == "chunk":
                 out["chunked"] = True
             if vocab is not None:
@@ -4385,8 +4399,9 @@ class NoteEngine:
                 backend.app_bundle = (app_bundle or "").strip()
             if hasattr(backend, "project_id"):
                 backend.project_id = (project_id or "").strip()
+            track_meta: dict = {}
             try:
-                results, _speech, _blank = transcribe_track(x, backend, name, workers, quiet=True)
+                results, _speech, _blank = transcribe_track(x, backend, name, workers, quiet=True, team_meta=track_meta)
                 # Qwen3-ASR now and then answers nothing for a short piece that follows a whole sentence of context (a
                 # dictation's last words after a long pause: measured 2–5 of 6 takes of one synthetic clip, never when the
                 # same request was replayed). The VAD heard speech, so once more without the context: ~0.13 s, only then.
@@ -4395,7 +4410,8 @@ class NoteEngine:
                     backend.set_prior("")
                     if field:
                         backend.set_field("")
-                    results, _speech, _blank = transcribe_track(x, backend, name, workers, quiet=True)
+                    track_meta = {}
+                    results, _speech, _blank = transcribe_track(x, backend, name, workers, quiet=True, team_meta=track_meta)
                     retried = True
             finally:
                 if stop is not None:
@@ -4430,7 +4446,9 @@ class NoteEngine:
             tag = getattr(backend, "last", None)
             if tag:
                 out["tag"] = tag      # the language tag chosen and the model's English / preferred probabilities
-            if (stage or "").strip() == "chunk":
+            if "chunks" in track_meta:
+                out["chunks"] = int(track_meta["chunks"])
+            if track_meta.get("chunked") or (stage or "").strip() == "chunk":
                 out["chunked"] = True
             if vocab is not None:
                 out.update(asr_text=text, biased=biased)

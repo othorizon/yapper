@@ -101,9 +101,10 @@ type PolishArchiveEvent struct {
 type FinalizeInput struct {
 	TakeID        string  `json:"take_id"`
 	SourceType    string  `json:"source_type,omitempty"`
-	RawText       *string `json:"raw_text,omitempty"`
-	PolishedText  *string `json:"polished_text,omitempty"`
-	CorrectedText *string `json:"corrected_text,omitempty"`
+	RawText        *string `json:"raw_text,omitempty"`
+	PolishedText   *string `json:"polished_text,omitempty"`
+	CorrectedText  *string `json:"corrected_text,omitempty"`
+	ClearCorrected bool    `json:"clear_corrected,omitempty"`
 	AudioFileID   *string `json:"audio_file_id,omitempty"`
 	AudioPath     *string `json:"audio_path,omitempty"`
 	DurationMS    *int    `json:"duration_ms,omitempty"`
@@ -580,7 +581,7 @@ func (p *Pipeline) Finalize(ctx context.Context, userID uuid.UUID, in FinalizeIn
 		FOR UPDATE
 	`, takeID, userID).Scan(&prevPersonalStatus, &prevPersonalDoc, &prevProjectID, &prevProjectStatus, &prevProjectDoc, &prevTimestamp)
 
-	requeueProject := in.CorrectedText != nil && prevProjectID != nil && prevProjectStatus == "included"
+	requeueProject := (in.CorrectedText != nil || in.ClearCorrected) && prevProjectID != nil && prevProjectStatus == "included"
 	if requeueProject && (projectID == nil || *projectID != *prevProjectID) {
 		var live int
 		if err := tx.QueryRow(ctx, `SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, *prevProjectID).Scan(&live); err != nil {
@@ -628,7 +629,7 @@ func (p *Pipeline) Finalize(ctx context.Context, userID uuid.UUID, in FinalizeIn
 			audio_file_id = COALESCE($7, voice_assets.audio_file_id),
 			raw_text = CASE WHEN $13 THEN $8 ELSE voice_assets.raw_text END,
 			polished_text = CASE WHEN $14 THEN $9 ELSE voice_assets.polished_text END,
-			corrected_text = COALESCE($10, voice_assets.corrected_text),
+			corrected_text = CASE WHEN $21 THEN NULL ELSE COALESCE($10, voice_assets.corrected_text) END,
 			duration_ms = CASE WHEN $11 > 0 THEN $11 ELSE voice_assets.duration_ms END,
 			metadata = voice_assets.metadata || $12,
 			app_name = CASE WHEN $15 <> '' THEN $15 ELSE voice_assets.app_name END,
@@ -637,7 +638,7 @@ func (p *Pipeline) Finalize(ctx context.Context, userID uuid.UUID, in FinalizeIn
 			polish_model = CASE WHEN $20 <> '' THEN $20 ELSE voice_assets.polish_model END,
 			updated_at = now()
 		WHERE voice_assets.user_id = $3 AND voice_assets.deleted_at IS NULL
-	`, httpx.NewULID(), takeID, userID, ts, sourceType, audioPath, in.AudioFileID, rawVal, polVal, in.CorrectedText, durVal, metaJSON, hasRaw, hasPol, appName, appBundle, projectID, requeueProject, asrModel, polishModel)
+	`, httpx.NewULID(), takeID, userID, ts, sourceType, audioPath, in.AudioFileID, rawVal, polVal, in.CorrectedText, durVal, metaJSON, hasRaw, hasPol, appName, appBundle, projectID, requeueProject, asrModel, polishModel, in.ClearCorrected)
 	if err != nil {
 		return nil, err
 	}
@@ -663,8 +664,8 @@ func (p *Pipeline) Finalize(ctx context.Context, userID uuid.UUID, in FinalizeIn
 		return nil, err
 	}
 
-	// If a user corrected an already-indexed asset, re-index its episode documents asynchronously.
-	if in.CorrectedText != nil {
+	// If a user corrected or replaced an already-indexed asset, re-index its episode documents asynchronously.
+	if in.CorrectedText != nil || in.ClearCorrected {
 		if prevPersonalStatus == "indexed" && prevPersonalDoc != "" {
 			p.triggerRetract("user_"+userID.String(), prevPersonalDoc)
 		}

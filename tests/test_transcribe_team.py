@@ -389,6 +389,51 @@ class TeamUnifiedASRTests(unittest.TestCase):
                     self.assertEqual(ctx.exception.code, expected_code)
                     self.assertEqual(len(self.srv.requests), 2)
 
+    def test_preview_stage_tracks_chunks_and_skips_multichunk_archive(self):
+        args = type("A", (), {"model": None, "language": None, "prompt": None})()
+        ds = T.DashScope(args)
+
+        # Single-chunk preview (<= 50s): chunks == 1, stage == "preview", not chunked.
+        short_samples = np.ones(10 * T.SR, dtype=np.float32) * 0.1
+        meta_single = {
+            "stage": "preview",
+            "take_id": "d-preview-short",
+            "source_type": "dictation",
+            "context_before": "",
+            "context_prior": "",
+            "context_hint": "",
+            "language": None,
+            "prompt": None,
+        }
+        T.transcribe_track(short_samples, ds, "dashscope", T.CLOUD_WORKERS, quiet=True, team_meta=meta_single)
+        self.assertEqual(meta_single.get("chunks"), 1)
+        self.assertFalse(meta_single.get("chunked", False))
+        self.assertEqual(self.srv.requests[-1]["fields"]["stage"], "preview")
+
+        # Multi-chunk preview (> 50s): chunks == 2, chunked == True, stage == "preview",
+        # and archive_team_multichunk is NOT called.
+        self.srv.requests.clear()
+        long_samples = np.ones(60 * T.SR, dtype=np.float32) * 0.1
+        meta_multi = {
+            "stage": "preview",
+            "take_id": "d-preview-long",
+            "source_type": "dictation",
+            "context_before": "ctx",
+            "context_prior": "",
+            "context_hint": "",
+            "language": None,
+            "prompt": None,
+        }
+        with mock.patch.object(T, "vad_segments", return_value=[(0.0, 28.0), (30.0, 58.0)]), \
+             mock.patch.object(ds, "archive_team_multichunk") as arch:
+            T.transcribe_track(long_samples, ds, "dashscope", T.CLOUD_WORKERS, quiet=True, team_meta=meta_multi)
+        self.assertEqual(meta_multi.get("chunks"), 2)
+        self.assertTrue(meta_multi.get("chunked"))
+        arch.assert_not_called()
+        self.assertEqual(len(self.srv.requests), 2)
+        for req in self.srv.requests:
+            self.assertEqual(req["fields"]["stage"], "preview")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -88,8 +88,8 @@ enum Msg {
     /// the dictation key as Blurt's own window saw it (`forward_key`)
     Forwarded(u32, bool),
     Frame(Vec<f32>),
-    /// a job came back from the speech server: (take, slot, text or error code, ms, chunked)
-    Heard(u64, Slot, Result<String, String>, u64, bool),
+    /// a job came back from the speech server: (take, slot, text or error code, ms, chunked, chunks)
+    Heard(u64, Slot, Result<String, String>, u64, bool, usize),
     /// the field around the cursor, read at the take's start
     Context(u64, Option<Context>),
     /// the other dictation apps running now (Typeless, Wispr Flow)
@@ -312,6 +312,8 @@ struct Take {
     cloud_aborts: Vec<tokio::task::AbortHandle>,
     /// True when Team Cloud split this take across multiple chunks (live pre-upload or >50s offline split)
     cloud_chunked: bool,
+    /// Number of ASR chunks used when `whole` ran (1 for single-shot, N for offline chunked)
+    whole_chunks: usize,
     /// the segmenter heard speech in it (a cloud take with none isn't sent)
     spoke: bool,
     /// Volcengine: the take's audio streams to the speech server while it is said (`stream_take`)
@@ -447,6 +449,8 @@ struct Done {
     looped: bool,
     /// multi-chunk Team Cloud take: full WAV needs direct OSS upload before finalize_voice_asset
     chunked: bool,
+    /// number of ASR chunks used for this take (1 = whole recording, N = split into N parts)
+    asr_chunks: usize,
 }
 
 /// What became of a take the paste worker had.
@@ -1035,7 +1039,7 @@ impl Engine {
                     self.apply(out);
                 }
                 Ok(Msg::Frame(f)) => self.frame(f),
-                Ok(Msg::Heard(n, slot, r, ms, chunked)) => self.heard(n, slot, r, ms, chunked),
+                Ok(Msg::Heard(n, slot, r, ms, chunked, chunks)) => self.heard(n, slot, r, ms, chunked, chunks),
                 Ok(Msg::Context(n, c)) => {
                     if let Some(t) = self.take.as_mut().filter(|t| t.n == n) {
                         if let Some(s) = &t.stream {
@@ -1562,6 +1566,7 @@ impl Engine {
             cloud_chunks: vec![],
             cloud_aborts: vec![],
             cloud_chunked: false,
+            whole_chunks: 0,
             spoke,
             stream,
             peak: pre_peak,
@@ -1966,7 +1971,7 @@ impl Engine {
         }
     }
 
-    fn heard(&mut self, n: u64, slot: Slot, r: Result<String, String>, ms: u64, chunked: bool) {
+    fn heard(&mut self, n: u64, slot: Slot, r: Result<String, String>, ms: u64, chunked: bool, chunks: usize) {
         if dropped(n) {
             return;
         }
@@ -2051,6 +2056,7 @@ impl Engine {
                 if chunked {
                     t.cloud_chunked = true;
                 }
+                t.whole_chunks = chunks;
                 t.whole = Some(Some(r));
             }
         }
@@ -2177,6 +2183,13 @@ impl Engine {
                     while self.handed.len() > 8 {
                         self.handed.pop_front();
                     }
+                    let asr_chunks = if t.whole.as_ref().is_some_and(|w| w.is_some()) {
+                        t.whole_chunks.max(1)
+                    } else if !t.cloud_chunks.is_empty() {
+                        t.cloud_chunks.len()
+                    } else {
+                        t.texts.len().max(1)
+                    };
                     line().lock().unwrap().queued.push_back(t.id.clone());
                     let _ = self.paste.send(Done {
                         id: t.id.clone(),
@@ -2201,6 +2214,7 @@ impl Engine {
                         translate_toggles: t.translate_toggles,
                         looped: LOOPED.lock().unwrap().as_mut().is_some_and(|l| l.remove(&t.n)),
                         chunked: t.cloud_chunked,
+                        asr_chunks,
                     });
                 }
             }
@@ -2297,6 +2311,7 @@ impl Engine {
             cloud_chunks: vec![],
             cloud_aborts: vec![],
             cloud_chunked: false,
+            whole_chunks: 0,
             spoke: true,
             stream: None,
             peak: 1.0,
@@ -2796,7 +2811,7 @@ fn dispatch_cloud_chunk(t: &mut Take, spec: ChunkSpec, tx: &Sender<Msg>) {
         "chunk",
         "dictation",
         move |res, ms| {
-            let _ = tx.send(Msg::Heard(n, Slot::CloudChunk(idx), res, ms, true));
+            let _ = tx.send(Msg::Heard(n, Slot::CloudChunk(idx), res, ms, true, 1));
         },
     );
     t.cloud_aborts.push(abort);
@@ -2936,7 +2951,7 @@ fn stream_take(app: AppHandle, back: Sender<Msg>, n: u64, rx: Receiver<StreamMsg
                     _ => {}
                 }
             }
-            let _ = back.send(Msg::Heard(n, Slot::Whole, Err("stream_failed".into()), 0, false));
+            let _ = back.send(Msg::Heard(n, Slot::Whole, Err("stream_failed".into()), 0, false, 0));
             return;
         };
         let mut ok = st.send(&pending);
@@ -2954,7 +2969,7 @@ fn stream_take(app: AppHandle, back: Sender<Msg>, n: u64, rx: Receiver<StreamMsg
             }
         }
         if !ok {
-            let _ = back.send(Msg::Heard(n, Slot::Whole, Err("stream_failed".into()), 0, false));
+            let _ = back.send(Msg::Heard(n, Slot::Whole, Err("stream_failed".into()), 0, false, 0));
             return;
         }
         let t_up = Instant::now();
@@ -2966,7 +2981,7 @@ fn stream_take(app: AppHandle, back: Sender<Msg>, n: u64, rx: Receiver<StreamMsg
             None if dropped(n) => Err("cancelled".into()),
             None => Err("timeout".into()),
         };
-        let _ = back.send(Msg::Heard(n, Slot::Whole, r, t_up.elapsed().as_millis() as u64, false));
+        let _ = back.send(Msg::Heard(n, Slot::Whole, r, t_up.elapsed().as_millis() as u64, false, 1));
     });
 }
 
@@ -3017,15 +3032,15 @@ fn asr_worker(app: AppHandle, back: Sender<Msg>) -> Sender<Job> {
             let runner = app.state::<AppState>().runner();
             let give_up = move || dropped(n);
             LOOPED_NOW.with(|c| c.set(Some(n)));
-            let (r, chunked) = match recognise_with_meta(&runner, &j.wav, &j.prior, Some("dictation"), &j.before, Some(&give_up)) {
-                Ok(tr) => (Ok(tr.text), tr.chunked),
-                Err(e) => (Err(e), false),
+            let (r, chunked, chunks) = match recognise_with_meta(&runner, &j.wav, &j.prior, Some("dictation"), &j.before, Some(&give_up), None) {
+                Ok(tr) => (Ok(tr.text), tr.chunked, tr.chunks),
+                Err(e) => (Err(e), false, 0),
             };
             LOOPED_NOW.with(|c| c.set(None));
             if j.temp {
                 let _ = std::fs::remove_file(&j.wav);
             }
-            if back.send(Msg::Heard(n, j.slot, r, t0.elapsed().as_millis() as u64, chunked)).is_err() {
+            if back.send(Msg::Heard(n, j.slot, r, t0.elapsed().as_millis() as u64, chunked, chunks)).is_err() {
                 break;
             }
         }
@@ -3049,6 +3064,28 @@ pub(super) fn recognise(
     recognise_with(runner, wav, prior, purpose, &AsrCtx::default(), None)
 }
 
+/// Output of `recognise_preview` (Dictation History "Transcribe Again").
+pub(super) struct PreviewRecognition {
+    pub(super) text: String,
+    pub(super) chunks: usize,
+    pub(super) model: Option<String>,
+}
+
+/// Preview-only speech recognition (`stage="preview"`): never archives on Team Server.
+pub(super) fn recognise_preview(
+    runner: &crate::scripts::Runner,
+    wav: &std::path::Path,
+    field: &AsrCtx,
+    give_up: Option<&dyn Fn() -> bool>,
+) -> Result<PreviewRecognition, String> {
+    let tr = recognise_with_meta(runner, wav, "", Some("dictation"), field, give_up, Some("preview"))?;
+    Ok(PreviewRecognition {
+        text: tr.text,
+        chunks: tr.chunks,
+        model: tr.model,
+    })
+}
+
 /// `recognise` with the field's text before the cursor (`before`: a model with `field_context_chars` hears it; the
 /// server neither logs it nor answers it back) and a way to give up while the answer is out (Esc).
 pub(super) fn recognise_with(
@@ -3059,7 +3096,7 @@ pub(super) fn recognise_with(
     field: &AsrCtx,
     give_up: Option<&dyn Fn() -> bool>,
 ) -> Result<String, String> {
-    recognise_with_meta(runner, wav, prior, purpose, field, give_up).map(|r| r.text)
+    recognise_with_meta(runner, wav, prior, purpose, field, give_up, None).map(|r| r.text)
 }
 
 fn recognise_with_meta(
@@ -3069,6 +3106,7 @@ fn recognise_with_meta(
     purpose: Option<&str>,
     field: &AsrCtx,
     give_up: Option<&dyn Fn() -> bool>,
+    stage_override: Option<&str>,
 ) -> Result<super::team_asr::TranscribeResult, String> {
     // Team Cloud mode: call the Team Server unified ASR endpoint directly in Rust (no uv / Python / local model loading).
     if super::cloud::team_managed() {
@@ -3081,6 +3119,9 @@ fn recognise_with_meta(
             take_id: None,
             project_id: field.project_id.clone(),
         };
+        if stage_override == Some("preview") {
+            return super::team_asr::transcribe_preview_with_meta(wav, purpose, &ctx, give_up);
+        }
         return super::team_asr::transcribe_with_meta(wav, purpose, &ctx, give_up);
     }
     let cloud_selected = super::commands::MODELS
@@ -3118,6 +3159,9 @@ fn recognise_with_meta(
     if let Some(p) = purpose {
         req["purpose"] = json!(p);
     }
+    if let Some(st) = stage_override {
+        req["stage"] = json!(st);
+    }
     for (k, v) in [("before", &field.before), ("hint", &field.hint), ("app", &field.app)] {
         if !v.is_empty() {
             req[k] = json!(v);
@@ -3134,9 +3178,23 @@ fn recognise_with_meta(
                     LOOPED.lock().unwrap().get_or_insert_with(HashSet::new).insert(n);
                 }
             }
+            let text = v["text"].as_str().unwrap_or("").trim().to_string();
+            let chunks = v["chunks"]
+                .as_u64()
+                .map(|n| n as usize)
+                .unwrap_or_else(|| if text.is_empty() { 0 } else { 1 });
+            let chunked = v["chunked"].as_bool().unwrap_or(chunks > 1);
+            let model = v["model"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .or_else(current_asr_model);
             Ok(super::team_asr::TranscribeResult {
-                text: v["text"].as_str().unwrap_or("").trim().to_string(),
-                chunked: false,
+                text,
+                chunked,
+                chunks,
+                model,
             })
         }
         Some(v) => Err(v["code"].as_str().unwrap_or("error").to_string()),
@@ -4043,6 +4101,52 @@ pub(super) fn polish_text_with(
     polish_full_with(runner, raw, app.as_deref(), None, style, translate, None, take_id, source_type, None, project_id)
 }
 
+/// Preview-only polish (`stage="preview"`): never archives on Team Server, and respects the original entry's polish mode.
+pub(super) fn polish_preview(
+    runner: &crate::scripts::Runner,
+    raw: &str,
+    app: Option<&str>,
+    style_str: Option<&str>,
+    was_polish_off: bool,
+    take_id: Option<&str>,
+    give_up: Option<&dyn Fn() -> bool>,
+) -> Polished {
+    if was_polish_off || style_str == Some("verbatim") {
+        return Polished {
+            text: raw.to_string(),
+            polished: None,
+            model: None,
+            fell_back: false,
+            reason: None,
+            ms: 0,
+            variant: apps::polish_variant(app),
+            context_used: false,
+            list: false,
+            translated: false,
+            cloud_error: None,
+            translate_error: None,
+        };
+    }
+    let style = if style_str == Some("structured") {
+        Style::Structured
+    } else {
+        Style::Light
+    };
+    polish_full_with(
+        runner,
+        raw,
+        app,
+        None,
+        style,
+        false,
+        give_up,
+        take_id,
+        Some("dictation"),
+        Some("preview"),
+        None,
+    )
+}
+
 fn call_with_team_refresh(
     team_cloud: bool,
     call: impl Fn() -> Result<Option<Value>, &'static str>,
@@ -4232,8 +4336,8 @@ fn polish_full_with(
     }
     if translate && !skipped() {
         let make_tcloud = || {
-            super::cloud::payload_with_meta("translate", take_id, source_type, Some("final"))
-                .or_else(|| super::cloud::payload_with_meta("polish", take_id, source_type, Some("final")))
+            super::cloud::payload_with_meta("translate", take_id, source_type, Some(final_stage))
+                .or_else(|| super::cloud::payload_with_meta("polish", take_id, source_type, Some(final_stage)))
         };
         // the setting ("auto", "en" …; an older build's "zh-Hans" or "X|Y": its first part), and the direction from what
         // was said (screen_text::direction, the same rules as Alt+Shift+T's and the Mac's): Auto = your language → the
@@ -4291,6 +4395,7 @@ fn history(d: &Done, p: &Polished, text: &str, app: Option<&Front>, insert: &str
         "model": p.model, "fell_back": p.fell_back, "reason": p.reason, "insert": insert,
         "audio": if d.keep_audio { json!(format!("audio/{}", d.wav.file_name().and_then(|n| n.to_str()).unwrap_or(""))) } else { Value::Null },
         "asr_model": model, "asr_ms": d.asr_ms, "polish_ms": polish_ms, "total_ms": total_ms, "segments": d.pieces,
+        "asr_chunks": d.asr_chunks,
         "windows": d.windows, "style": d.style.as_str(), "send": d.send,
         "variant": p.variant, "context_used": p.context_used,
         "fitted": if fitted.is_empty() { Value::Null } else { json!(fitted) },

@@ -661,6 +661,22 @@ the completed prior transcript tail (≤ 80 chars) instead. Because `stage=chunk
 server, chunked takes upload the full local WAV once via presigned `asr_audio` direct upload and pass `audio_file_id` to
 `POST /api/v1/assets/voice/finalize` (deferring local WAV cleanup until the upload finishes).
 
+**History re-recognition with preview & chunk comparison (2026-12-06).** Both macOS (`ReRecognizeSheet` in
+`DictationPage.swift`) and Windows/Linux (`ReRecognizeModal.tsx` + `history.rs`) offer **Transcribe Again** (重新识别)
+on any non-failed dictation with kept local audio or a Team Cloud archived recording (downloaded to a temporary WAV and
+deleted on dismiss). Failed takes keep their existing one-click Retry flow. Re-recognition runs the full pipeline
+(ASR + polish/structure matching the original entry's style/verbatim mode, using current vocabulary, language, and
+models) on the whole recording — bypassing the 25 s live pre-upload chunker (Team Cloud sends a single request up to
+50 s and splits only above 50 s, reporting the exact `chunks` count). To keep preview runs from mutating local or cloud
+state before confirmation, preview ASR and polish/structure requests send `stage=preview` (which skips archival in
+`server/internal/proxy/asr.go`, `server/internal/proxy/handlers.go`, and `transcribe.py`'s `archive_team_multichunk`),
+write nothing to `history.jsonl`, and leave the clipboard untouched. The dialog compares Current Text vs New Text with
+inline diff highlights and a collapsed-by-default Details grid (unpolished transcript, `Method` whole vs split count vs
+`—` for older entries, speech model, polish). Only clicking **Replace** updates `history.jsonl` (clearing stale
+`corrected` while preserving item links) and calls `POST /api/v1/assets/voice/finalize` with `clear_corrected: true`
+(retaining the existing server `project_id`). Live takes now persist `asr_chunks` so future comparisons show the
+original chunk count alongside the re-run.
+
 ### Cloud recognition streamed while you talk: Volcengine Seed-ASR 2.0 (2026-10-31)
 
 The afternoon of the eval (dictation-eval-2026-10-31.md §2.1, §5, §6.3 B′) found one cloud recogniser with a

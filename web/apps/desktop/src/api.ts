@@ -418,6 +418,7 @@ export interface DictationEntry {
   /** the recording on disk, when it is still there (for playback and Retry) */
   audio_path?: string;
   asr_model?: string | null;
+  asr_chunks?: number | null;
   language?: string;
   style?: string;
   terms_applied?: string[];
@@ -474,6 +475,20 @@ export interface ScreenTextHistory {
   entries: ScreenTextEntry[];
   days: number;
   count: number;
+}
+
+export interface ReRecognizePreview {
+  ok?: boolean;
+  raw: string;
+  polished: string | null;
+  text: string;
+  asr_model?: string | null;
+  model?: string | null;
+  fell_back: boolean;
+  reason?: string | null;
+  asr_ms?: number;
+  polish_ms?: number;
+  asr_chunks?: number | null;
 }
 
 export interface DictationHistory {
@@ -578,6 +593,12 @@ export const api = {
   dictationItem: (id: string, project: string | null, lang: string) =>
     invoke<{ item: { id: string; uid: string; title?: string; already?: boolean } }>('dictation_history_item', { id, project, lang }),
   dictationRetry: (id: string) => invoke<{ entry: DictationEntry }>('dictation_retry', { id }),
+  dictationReRecognizePreview: (id: string, jobId: string) =>
+    invoke<ReRecognizePreview>('dictation_rerecognize_preview', { id, jobId }),
+  dictationReRecognizeCancel: (jobId: string) =>
+    invoke<{ ok: boolean }>('dictation_rerecognize_cancel', { jobId }),
+  dictationReRecognizeApply: (id: string, result: ReRecognizePreview) =>
+    invoke<{ ok: boolean; entry: DictationEntry }>('dictation_rerecognize_apply', { id, result }),
   copyText: (text: string) => invoke<void>('clipboard_write', { text }),
   cloudSummary: () => invoke<CloudSummary>('cloud_summary'),
   cloudConnect: (preset: string, key: string) =>

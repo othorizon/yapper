@@ -480,12 +480,12 @@ public struct TeamVoiceAsset: Codable, Equatable, Identifiable, Sendable {
     public let sourceType: String
     public let audioPath: String
     public let audioFileID: String?
-    public let rawText: String
-    public let polishedText: String
-    public let correctedText: String?
+    public var rawText: String
+    public var polishedText: String
+    public var correctedText: String?
     public let durationMS: Int
-    public let asrModel: String
-    public let polishModel: String
+    public var asrModel: String
+    public var polishModel: String
     public let appName: String
     public let appBundle: String
     /// nil: Unassigned

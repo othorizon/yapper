@@ -47,6 +47,7 @@ public struct DictationEntry: Identifiable, Hashable {
     public var insert: String
     public var audio: String?
     public var asrModel: String?
+    public var asrChunks: Int?
     public var language: String?
     /// set once it was turned into an item: its id ("BA-12") and uid
     public var item: String?
@@ -96,13 +97,22 @@ public struct DictationEntry: Identifiable, Hashable {
     public var projectMemoryStatus: String? = nil
     public var projectSummary: String? = nil
 
+    /// How many ASR chunks produced this entry: explicit `asrChunks` when recorded, else `pieces.count` for streamed
+    /// takes that kept their pieces, else `nil` for legacy entries.
+    public var recordedASRChunks: Int? {
+        if let c = asrChunks, c > 0 { return c }
+        if let p = pieces, !p.isEmpty { return p.count }
+        return nil
+    }
+
     public init(id: String, time: Date, app: String?, bundle: String?, duration: Double, raw: String, polished: String?,
                 text: String, model: String?, fellBack: Bool, reason: String?, insert: String, audio: String? = nil,
                 asrModel: String? = nil, language: String? = nil, termsApplied: [String]? = nil, contextUsed: Bool? = nil,
-                context: String? = nil, timing: [String: Int]? = nil, repaired: [String]? = nil, fitted: [String]? = nil) {
+                context: String? = nil, timing: [String: Int]? = nil, repaired: [String]? = nil, fitted: [String]? = nil,
+                asrChunks: Int? = nil) {
         self.id = id; self.time = time; self.app = app; self.bundle = bundle; self.duration = duration; self.raw = raw
         self.polished = polished; self.text = text; self.model = model; self.fellBack = fellBack; self.reason = reason
-        self.insert = insert; self.audio = audio; self.asrModel = asrModel; self.language = language
+        self.insert = insert; self.audio = audio; self.asrModel = asrModel; self.asrChunks = asrChunks; self.language = language
         self.termsApplied = termsApplied; self.contextUsed = contextUsed; self.context = context
         self.timing = timing; self.repaired = repaired; self.fitted = fitted
     }
@@ -126,6 +136,7 @@ public struct DictationEntry: Identifiable, Hashable {
         o["reason"] = reason ?? NSNull()
         o["audio"] = audio ?? NSNull()
         if let a = asrModel { o["asr_model"] = a }
+        if let c = asrChunks { o["asr_chunks"] = c }
         if let l = language { o["language"] = l }
         if let t = termsApplied { o["terms_applied"] = t }
         if let c = contextUsed { o["context_used"] = c }
@@ -161,6 +172,7 @@ public struct DictationEntry: Identifiable, Hashable {
         insert = o["insert"] as? String ?? "none"
         audio = o["audio"] as? String
         asrModel = o["asr_model"] as? String
+        asrChunks = o["asr_chunks"] as? Int
         language = o["language"] as? String
         termsApplied = o["terms_applied"] as? [String]
         contextUsed = o["context_used"] as? Bool
@@ -377,6 +389,16 @@ public final class DictationHistory {
     public func append(_ e: DictationEntry, always: Bool = false) {
         if keepNothing && !always && !DictationHistory.awaitsRetry(e) { return }
         appendLine(e.json)
+    }
+
+    /// Replaces an existing entry in place while preserving any linked item (`op: "item"`), since a newer entry line
+    /// with the same `id` overwrites prior lines in `load()`.
+    public func replace(_ e: DictationEntry) {
+        if keepNothing && !DictationHistory.awaitsRetry(e) { return }
+        appendLine(e.json)
+        if let i = e.item, let u = e.itemUID {
+            appendLine(["op": "item", "id": e.id, "item": i, "uid": u, "t": DictationEntry.iso.string(from: Date())])
+        }
     }
 
     /// Deletes entries. Their kept recordings move aside (audio/.deleted/) for Undo — `restoreAudio` puts them back,

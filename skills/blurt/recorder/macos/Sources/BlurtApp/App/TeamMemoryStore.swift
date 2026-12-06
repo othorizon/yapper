@@ -95,6 +95,20 @@ public final class TeamMemoryStore: ObservableObject {
         DictationHistoryWindow.shared.reloadIfOpen()
     }
 
+    /// Updates the cached cloud row after a local re-recognition replacement so `mergeCloudAssets` immediately reflects
+    /// the new text/models and does not re-overlay a stale `correctedText` before the server finalize finishes.
+    public func applyReRecognized(takeID: String, rawText: String, polishedText: String, asrModel: String?, polishModel: String?) {
+        guard let i = cloudAssets.firstIndex(where: { $0.takeID == takeID }) else { return }
+        var a = cloudAssets[i]
+        a.rawText = rawText
+        a.polishedText = polishedText
+        a.correctedText = nil
+        if let m = asrModel, !m.isEmpty { a.asrModel = m }
+        a.polishModel = polishModel ?? ""
+        cloudAssets[i] = a
+        Self.saveCloudAssetsToDisk(cloudAssets)
+    }
+
     /// Commits a delayed delete after the 5-second Undo window naturally expires.
     /// Does NOT delete local files until the server confirms deletion.
     public func commitDelete(ids: [String]) async -> DeleteOutcome {
