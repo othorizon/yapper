@@ -3851,9 +3851,7 @@ fn polish_full_with(
             ..plain
         };
     }
-    if server::ensure(runner, server::POLISH, "polish.py", &[]).is_err()
-        || !server::wait_ready(server::POLISH, Duration::from_secs(20))
-    {
+    if !server::start_polish(runner).is_ok_and(|start| start.ready(Duration::from_secs(20))) {
         return Polished {
             fell_back: true,
             reason: Some("unavailable".into()),
