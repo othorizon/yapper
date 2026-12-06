@@ -30,6 +30,17 @@ func TestCloudVocabularyAtInference(t *testing.T) {
 	if code, body := e.do("POST", "/api/v1/projects", alice.token, map[string]any{"name": "PrivateClient", "key": "PCA", "visibility": "private"}); code != 201 {
 		t.Fatal(code, body)
 	}
+	change("/api/v1/vocab/import", "POST", "Codex", "default", "active")
+	code, listed := e.do("GET", "/api/v1/vocab/words", alice.token, nil)
+	if code != http.StatusOK {
+		t.Fatal(code, listed)
+	}
+	for _, row := range listed["terms"].([]any) {
+		word := row.(map[string]any)
+		if word["source"] == "default" || word["term"] == "Codex" {
+			t.Fatalf("unexpected preset in member vocabulary: %v", word)
+		}
+	}
 	change("/api/v1/vocab/import", "POST", "OnlyAlice", "manual", "active")
 	change("/api/v1/vocab/import", "POST", "lookee", "team", "active")
 	if code, body := e.do("PATCH", "/api/v1/admin/vocab/team/"+teamID, admin.token, map[string]any{"term": "LookEE"}); code != 200 {
@@ -102,9 +113,11 @@ func TestCloudVocabularyAtInference(t *testing.T) {
 			}
 		}
 	}
-	expect(call(alice, "compatible", true), []string{"LookEE", "field context", "OnlyAlice", "PrivateClient"}, []string{"lookee"})
+	expect(call(alice, "compatible", true), []string{"LookEE", "field context", "OnlyAlice", "PrivateClient"}, []string{"lookee", "Codex", "tmux"})
 	expect(call(bob, "compatible", true), []string{"LookEE"}, []string{"OnlyAlice", "PrivateClient"})
 	expect(call(alice, "compatible", false), []string{"field context"}, []string{"LookEE", "OnlyAlice"})
+	change("/api/v1/vocab/words", "PATCH", "Codex", "manual", "active")
+	expect(call(alice, "compatible", true), []string{"Codex"}, nil)
 	change("/api/v1/vocab/words", "PATCH", "LOOKee", "manual", "active")
 	change("/api/v1/vocab/import", "POST", "lookee", "manual", "active")
 	change("/api/v1/vocab/sync", "POST", "lookee", "manual", "active")

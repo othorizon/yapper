@@ -14,15 +14,12 @@
 //   rejected    a learned word the user turned down: never suggested again
 //   removed     a seeded word the user removed: never seeded again
 //
-// Schema 2 (`migrate`, run once by `seed`): the seed is a short list of product names; a word of the older, longer seed
-// the user never touched goes (people's names among them; one they used or corrected stays as theirs), and the
-// sounds-likes the old seed shipped are dropped.
+// Local upgrades retire product defaults and keep corrections and hidden states.
 import Foundation
 
 public struct VocabTerm: Equatable, Identifiable, Hashable {
     /// manual (the user's own), learned (from a fix), auto (mined from the user's own dictations), team (shared team
-    /// vocabulary), project (the projects' names and keys), default (built in: the product names nearly every user says,
-    /// `DictationVocabulary.builtIn`) — removable
+    /// vocabulary), project (names and keys), default (legacy built-in words).
     public enum Source: String { case manual, learned, auto, team, project, builtIn = "default" }
     public enum State: String { case active, suggested, rejected, removed }
 
@@ -70,10 +67,8 @@ public final class DictationVocabulary {
     public init(url: URL? = nil) { fixedURL = url }
     public var url: URL { fixedURL ?? DictationVocabulary.defaultURL }
 
-    /// The built-in words (source `default`): the agents, editors, AI labs and models this app's users dictate about
-    /// all day, and the app's own name. Short on purpose — no people, no sounds-likes: the speech model is told the
-    /// names (docs/design/dictation.md §Custom words). Removable: a removed one is never seeded again.
-    public static let builtIn: [String] = [
+    /// Schema 1 also used the project source for these former product defaults.
+    private static let formerProductNames: Set<String> = [
         "Claude Code", "Claude", "Codex", "Cursor", "Typeless", "MCP", "GitHub", "worktree", "tmux",
         "OpenAI", "Anthropic", "ChatGPT", "DeepSeek", "Qwen", "Gemini", "Kimi", "Ollama", "blurt", "口喷鸡",
     ]
@@ -81,12 +76,7 @@ public final class DictationVocabulary {
     /// The file format this code writes; an older file is migrated once by `seed`.
     public static let schema = 2
 
-    /// What the schema-1 seed added that `builtIn` no longer has, and the sounds-likes it shipped. Migration data
-    /// only: an untouched retired word goes, a shipped sounds-like is dropped.
-    static let retiredSeed: Set<String> = [
-        "GPT", "Grok", "xAI", "Llama", "Gemma", "Mistral", "Hugging Face", "Perplexity", "Copilot", "Windsurf",
-        "Midjourney", "Sora", "MiniMax", "Nvidia", "Wispr Flow", "OpenClaw", "PR", "Sam Altman", "Dario", "Musk",
-    ]
+    /// Sounds-likes shipped in schema 1, before aliases came only from corrections.
     static let retiredSoundsLikes: [String: [String]] = [
         "Claude Code": ["cloud code", "clock code", "claude co"], "Codex": ["codec", "codecs", "kodex"],
         "blurt": ["blurred", "blurr"], "口喷鸡": ["口喷机", "口碰鸡"], "ChatGPT": ["chat gpt"],
@@ -125,13 +115,37 @@ public final class DictationVocabulary {
 
     public func legacyPayload() throws -> [[String: Any]] {
         lock.lock(); defer { lock.unlock() }
+        return try migrateLocalFile().map(\.json)
+    }
+
+    /// Called under the store lock at launch and before the first cloud import.
+    /// Edit the file directly so cleaning an already-imported copy never edits the cloud account.
+    private func migrateLocalFile() throws -> [VocabTerm] {
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
         let data = try Data(contentsOf: url)
-        guard let doc = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let terms = doc["terms"] as? [[String: Any]] else { throw CocoaError(.fileReadCorruptFile) }
-        var legacy = terms.compactMap(VocabTerm.init(json:))
-        if (doc["schema"] as? Int ?? 1) < Self.schema { Self.migrate(&legacy) }
-        return legacy.map(\.json)
+        guard var doc = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = doc["terms"] as? [[String: Any]] else { throw CocoaError(.fileReadCorruptFile) }
+        let schema = doc["schema"] as? Int ?? 1
+        guard schema <= Self.schema else { throw CocoaError(.fileReadUnknown) }
+        var changed = schema < Self.schema
+        var kept: [VocabTerm] = []
+        var updated: [[String: Any]] = []
+        for row in rows {
+            guard let word = VocabTerm(json: row) else { throw CocoaError(.fileReadCorruptFile) }
+            guard let migrated = Self.migratedLocalWord(word, schema: schema) else { changed = true; continue }
+            kept.append(migrated)
+            var out = row
+            if migrated.source != word.source { out["source"] = migrated.source.rawValue; changed = true }
+            if migrated.soundsLike != word.soundsLike { out["sounds_like"] = migrated.soundsLike; changed = true }
+            updated.append(out)
+        }
+        if changed {
+            doc["schema"] = Self.schema
+            doc["terms"] = updated
+            let result = try JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys])
+            try result.write(to: url, options: .atomic)
+        }
+        return kept
     }
 
     public func receiveCloud(_ terms: [TeamVocabTerm], acknowledged: [String: VocabTerm], account: String) {
@@ -445,27 +459,18 @@ public final class DictationVocabulary {
 
     // MARK: the seed
 
-    /// Adds the obvious words once: each project's name and key (source `project`; at most three words), then the
-    /// built-in ones (source `default`). A word the user removed stays removed; nothing already there is touched. An
-    /// older file is migrated first. Returns the words added.
+    /// Adds missing project names and keys after retiring defaults from older local files.
     @discardableResult
     public func seed(projects: [(name: String, key: String)]) -> [String] {
-        var want: [(term: String, source: VocabTerm.Source)] = []
-        for p in projects {
-            for t in [p.name, p.key] where DictationVocabulary.seedable(project: t) { want.append((t, .project)) }
-        }
-        want += DictationVocabulary.builtIn.map { (term: $0, source: VocabTerm.Source.builtIn) }
+        let want = projects.flatMap { [$0.name, $0.key] }.filter { Self.seedable(project: $0) }
         lock.lock(); defer { lock.unlock() }
-        if cloudAccount != nil { return [] }
-        let file = readFile()
-        var all = file.terms
-        if let s = file.schema, s < DictationVocabulary.schema { DictationVocabulary.migrate(&all) }
+        guard var all = try? migrateLocalFile(), cloudAccount == nil else { return [] }
         var added: [String] = []
-        for (t, source) in want where DictationVocabulary.index(all, t) == nil && !added.contains(t) {
-            all.append(VocabTerm(term: t, source: source))
+        for t in want where DictationVocabulary.index(all, t) == nil {
+            all.append(VocabTerm(term: t, source: .project))
             added.append(t)
         }
-        if all != file.terms || file.schema != DictationVocabulary.schema { write(all, schema: DictationVocabulary.schema) }
+        if !added.isEmpty { write(all, schema: Self.schema) }
         return added
     }
 
@@ -477,23 +482,24 @@ public final class DictationVocabulary {
         return t.count >= 2 && t.count <= 40 && !words.isEmpty && words.count <= 3 && cjk <= 12
     }
 
-    /// Schema 1 → 2: the old built-in words (source `project` then) become `default`; the sounds-likes the old seed
-    /// shipped go (the ones learned from the user's fixes stay). A retired seed (still source `default`) and a project
-    /// name too long to seed now go when the user never touched them; one the user did touch — used it, or taught it
-    /// a sounds-like by a correction — stays as their own word (`learned`, with its hints and hits).
-    static func migrate(_ all: inout [VocabTerm]) {
-        for i in all.indices {
-            if all[i].source == .project && builtIn.contains(all[i].term) { all[i].source = .builtIn }
-            if let old = retiredSoundsLikes[all[i].term] { all[i].soundsLike.removeAll { old.contains($0) } }
+    /// Older files may have shipped sounds-likes and product names tagged as projects.
+    /// Retain user-taught spellings and hidden states when retiring the original seed.
+    private static func migratedLocalWord(_ word: VocabTerm, schema: Int) -> VocabTerm? {
+        var t = word
+        if schema == 1 {
+            if t.source == .project && formerProductNames.contains(t.term) { t.source = .builtIn }
+            if let shipped = retiredSoundsLikes[t.term] { t.soundsLike.removeAll { shipped.contains($0) } }
+            // Preserve the schema-1 migration for overlong project names.
+            if t.source == .project && !seedable(project: t.term) {
+                guard t.state == .active, t.hits > 0 || !t.soundsLike.isEmpty else { return nil }
+                t.source = .learned
+            }
         }
-        all = all.compactMap { t in
-            let retired = (t.source == .builtIn && retiredSeed.contains(t.term)) || (t.source == .project && !seedable(project: t.term))
-            guard retired else { return t }
-            guard t.state == .active, t.hits > 0 || !t.soundsLike.isEmpty else { return nil }
-            var kept = t
-            kept.source = .learned
-            return kept
-        }
+        guard t.source == .builtIn else { return t }
+        if t.state == .removed || t.state == .rejected { return t }
+        if t.state == .active && t.soundsLike.isEmpty { return nil }
+        t.source = .learned
+        return t
     }
 
     // MARK: learning (DictationLearn decides what a fix is)

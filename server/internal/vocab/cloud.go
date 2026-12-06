@@ -15,15 +15,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var builtInWords = []string{"Claude Code", "Claude", "Codex", "Cursor", "Typeless", "MCP", "GitHub", "worktree", "tmux", "OpenAI", "Anthropic", "ChatGPT", "DeepSeek", "Qwen", "Gemini", "Kimi", "Ollama", "blurt", "口喷鸡"}
-
 // A zero limit includes hidden words for editing/undo. Model requests only see active words.
 func (s *Service) cloudWords(ctx context.Context, uid uuid.UUID, hint string, limit int, relevantOnly bool) ([]ClientTermPayload, error) {
 	rows, err := s.pool.Query(ctx, `
         WITH seeds AS (
-            SELECT unnest($2::text[]) AS term, 'default' AS source
-            UNION ALL
-            SELECT name.term,'project' FROM projects p CROSS JOIN LATERAL (VALUES (p.name),(p.key)) name(term)
+            SELECT name.term,'project' AS source FROM projects p CROSS JOIN LATERAL (VALUES (p.name),(p.key)) name(term)
             WHERE p.deleted_at IS NULL AND length(name.term) BETWEEN 2 AND 40
               AND cardinality(regexp_split_to_array(trim(both ' -_' from name.term),'[[:space:]_-]+')) <= 3
               AND length(regexp_replace(name.term,'[^㐀-鿿豈-﫿]','','g')) <= 12
@@ -46,15 +42,15 @@ func (s *Service) cloudWords(ctx context.Context, uid uuid.UUID, hint string, li
                 greatest(c.hits,o.hits,0) AS hits,coalesce(c.seen,0) AS seen,coalesce(o.restore_revision,0) AS revision
             FROM chosen c FULL JOIN (SELECT * FROM user_vocab_overrides WHERE user_id=$1) o USING(term_key)
         ), ranked AS (
-            SELECT effective.*, (strpos(lower($3),lower(term))>0 OR EXISTS (
+            SELECT effective.*, (strpos(lower($2),lower(term))>0 OR EXISTS (
                 SELECT FROM jsonb_array_elements_text(sounds_like) alias(word)
-                WHERE word<>'' AND strpos(lower($3),lower(word))>0
+                WHERE word<>'' AND strpos(lower($2),lower(word))>0
             )) AS mentioned FROM effective
         )
         SELECT term,source,state,sounds_like,hits,seen,revision FROM ranked
-        WHERE ($4::int=0 OR state='active') AND (NOT $5 OR mentioned)
+        WHERE ($3::int=0 OR state='active') AND (NOT $4 OR mentioned)
         ORDER BY mentioned DESC, CASE source WHEN 'manual' THEN 0 WHEN 'learned' THEN 1 WHEN 'team' THEN 2 WHEN 'auto' THEN 3 ELSE 4 END,
-        hits DESC, lower(term),term LIMIT nullif($4,0)`, uid, builtInWords, hint, limit, relevantOnly)
+        hits DESC, lower(term),term LIMIT nullif($3,0)`, uid, hint, limit, relevantOnly)
 	if err != nil {
 		return nil, err
 	}

@@ -1832,7 +1832,7 @@ The local test harness and standalone tools use `$BLURT_HOME/dictation/vocabular
 `scripts/dictation_vocab.py`:
 
 ```json
-{"schema": 2, "terms": [{"term": "Claude Code", "sounds_like": ["clod code"], "source": "default",
+{"schema": 2, "terms": [{"term": "Claude Code", "sounds_like": ["clod code"], "source": "learned",
                          "state": "active", "added": "2026-10-23T13:00:00+08:00", "hits": 3, "seen": 0}]}
 ```
 
@@ -1846,18 +1846,9 @@ The local test harness and standalone tools use `$BLURT_HOME/dictation/vocabular
   relevant when it is heard (`ranked` / `relevant` list it first, so the models hear about it); the seed has none.
 - The Words tab shows the user's own words (added, learned) as **你的词**, the projects' names and keys under their
   own heading **来自你的项目** with where they come from (v0.9 dogfood: "Atlas Web, AW, BA" under "Your words" left the
-  user wondering whether to delete them), and the built-in ones folded; the filter shows from 20 of the first two.
-- The seed, once per launch and when the Words tab or Settings → Dictation opens, adds what's missing: each project's
-  name and key (`project`; 2–40 characters, at most three words) and, as `default`, a short list of the products this
-  app's users dictate about (`DictationVocabulary.builtIn`, 19): Claude Code, Claude, Codex, Cursor, Typeless, MCP,
-  GitHub, worktree, tmux, OpenAI, Anthropic, ChatGPT, DeepSeek, Qwen, Gemini, Kimi, Ollama, blurt, 口喷鸡. No people's
-  names. The Words tab shows the built-in ones on one folded line; each is removable like any word.
-- **Schema 1 → 2** (`DictationVocabulary.migrate`, once, in `seed`): the longer v0.8 seed (people's names among it:
-  Sam Altman, Dario, Musk; and Grok, xAI, Llama, Midjourney, Sora …) goes where the user never touched it (still
-  `default`, never used, no sounds-like of the user's own); Claude Code, Codex, blurt and 口喷鸡 (`project` then)
-  become `default`; the sounds-likes the old seed shipped ("cloud code", "codec", "type less" …) are dropped, the
-  learned ones stay. A retired seed or a too-long project name the user did touch (used, or taught a sounds-like by a
-  correction) stays as the user's own word (`learned`, active), with its hints and hits.
+  user wondering whether to delete them). The filter shows from 20 words.
+- The local seed adds missing project names and keys (2–40 characters, at most three words). Team ASR and new local files start with zero built-in product names.
+- At launch and before importing a legacy Mac file, the app removes active product defaults from the file, including on Macs that already imported it. It keeps user-taught sounds-likes as learned words and preserves hidden entries. For schema 1 it first discards shipped sounds-likes and recognizes product defaults tagged as projects. Cloud edits continue to go through the member API.
 - Every dictation request carries the active words. What happens to them:
   1. **ASR biasing** where the model takes it: Qwen3-ASR (MLX) gets an English sentence as its `context` ("Notes
      about Claude Code, Codex, … and Whisper."), Whisper a comma list as `initial_prompt`, Qwen3-ASR (onnx)

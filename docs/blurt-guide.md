@@ -587,10 +587,7 @@ It is separate from the voice note: `⌥V` keeps what you say in Blurt, and dict
 - **Words** (the Dictation page's *Words* tab; Settings → Dictation shows a count and *Manage…*): the names and terms
   you say often — "Claude Code", "tmux", a project's name. The speech model and polish are told these words, so
   "Claude" doesn't come out as "cloud" and "option" isn't cut to "op". They are hints, not rules: nothing you say is
-  replaced by a word on the list ("a better video codec" stays a codec). Blurt adds a short built-in list of the
-  tools you likely talk about (Claude Code, Codex, Cursor, Typeless, MCP, GitHub, OpenAI, DeepSeek, Qwen…, folded into
-  one line) and your projects' names and keys (under their own heading, *From your projects*); remove any you don't
-  want. The recommended **speech model** (Qwen3-ASR on Apple silicon) listens for these words directly; with the
+  replaced by a word on the list ("a better video codec" stays a codec). Your project names and keys appear under *From your projects*. You can remove any of them. The recommended **speech model** (Qwen3-ASR on Apple silicon) listens for these words directly; with the
   others, polish uses them. The words help with spelling only: they never decide which language a sentence is typed
   in, so 「这个 feature 下周上线」 stays Chinese with English words in it.
 - **It learns from your fixes.** For a minute after a dictation, if you correct a word it typed (pool request →
@@ -1013,7 +1010,7 @@ Gemini CLI 或 Grok。装了口喷鸡 skill 的 Agent 也能在对话里整理�
   - **⌥L 更改上一条听写的风格**：轻度润色 → 结构化 → 原话（语音模型听到的原样）→ 轻度润色，刘海上可以**撤销**。只有那段文字还和输入时一模一样，才会在原处替换；你改过它的话，会按你改过的文字重排，放进剪贴板，输入框里的文字不动。文字还在输入时按下，会等它输入完：重排的就是你刚看到的那一条。较长的一条按普通段落打进去以后，模型会在后台看一下它是不是清单（输入从不等它）；是的话，刘海上会出现几秒「整理成列表」。「整理成列表」和「撤销」只属于它们那一条：开始下一段听写时就会消失，不会改到更新的文字。
   - 说出来的话不会切换风格：「帮我列个清单」「make a list」就照字面打出来，因为这往往是说给 AI Agent 的指令。
   - 「设置 → 听写」风格下的「按 App 类型」可以按 App 类别（聊天、代码和终端、邮件、笔记和文档、其他 App）选：跟随上面、轻度润色、原话、结构化，或「自动」（只有模型排成了清单才用结构化的版本）。如果你在某个 App 里总是同样地切换（三次以上），刘海上会问一次要不要把它设成这个 App 的风格；它从不自己改，学到的设置在设置页里能看到，也能恢复默认。
-- **词库**（听写页的「词库」标签；「设置 → 听写」里显示个数和「管理…」）：你常说的名字和术语，比如「Claude Code」「tmux」、项目名。识别和润色模型会参考这些词，「Claude」不会变成「cloud」，「option」也不会只剩「op」。它们只是提示，不是规则：你说的话不会被列表里的词替换（「视频 codec」还是 codec）。口喷鸡内置了一小组你可能常提到的工具名（Claude Code、Codex、Cursor、Typeless、MCP、GitHub、OpenAI、DeepSeek、Qwen 等，收在一行里），再加上你的项目名和项目代号（单独列在「来自你的项目」下）；不想要的可以移除。推荐的**语音模型**（Apple 芯片上用 Qwen3-ASR）在识别时就会照顾这些词；用其他模型时，由润色参考它们。这些词只帮着把名字写对，不会决定一句话用哪种语言打出来：「这个 feature 下周上线」还是中文。
+- **词库**（听写页的「词库」标签；「设置 → 听写」里显示个数和「管理…」）：你常说的名字和术语，比如「Claude Code」「tmux」、项目名。识别和润色模型会参考这些词，「Claude」不会变成「cloud」，「option」也不会只剩「op」。它们只是提示，不是规则：你说的话不会被列表里的词替换（「视频 codec」还是 codec）。项目名和项目代号列在「来自你的项目」下，可以逐个移除。推荐的**语音模型**（Apple 芯片上用 Qwen3-ASR）在识别时就会照顾这些词；用其他模型时，由润色参考它们。这些词只帮着把名字写对，不会决定一句话用哪种语言打出来：「这个 feature 下周上线」还是中文。
 - **它会从你的修改中学习。** 听写后一分钟内，如果你改了它打错的词（pool request → pull request），口喷鸡会注意到——等你改完再看：一分钟到了、你离开了那里、或者开始下一段听写时，拿输入的文字和输入框里最后的样子比，从不拿改到一半的词。同样的修改第二次出现时，或者只是改大小写、空格（「github」→「GitHub」）时，这个词就会加入列表，刘海上显示「记住了 pull request」，可以**撤销**。它记下的是这个词，不是替换规则，也不会把两个词连着逗号记成一个；普通单词的改动（your → you're）属于语法，不会当成新词。拿不准的会作为建议留在「词库」里，由你决定添加还是忽略。
 - **在听写页里改正一条。** 选中它，按 `E` 或 `Return`（或点「改正」），光标就在文字里，可以直接改。`⌘Return` 保存，`Esc` 取消。下面会写出发现了哪些词，并给出**加入词库**（加入后可以**撤销**）；不会自己加进去。`⌘Z` 会把原来的文字放回去，并去掉这次改正建议的词。
 - **光标附近的文字**也有帮助：开始说话时，口喷鸡会读取光标前后各约 500 个字和窗口标题，让名字和文档里的写法一致。「保留录音」打开时（默认打开），它随这条听写记录一起保存，供听写实验室和反馈使用，到期一起删除；关掉后只用于这一次听写，不会保存。从不读密码框。这项和自动学习都可以在设置里关掉。

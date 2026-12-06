@@ -441,8 +441,7 @@ final class Dictation {
                                              builtInAvailable: AudioDevices.builtInInput() != nil)
     }
 
-    /// The words every user obviously says: the agents, Blurt itself, each project's name and key (source "project",
-    /// once; a removed one stays removed). At launch and when Settings → Dictation opens.
+    /// Retire local defaults and seed project names and keys at launch and when Dictation settings open.
     func seedVocabulary() {
         let ps = ProjectStore.shared.projects.map { (name: $0.name, key: $0.key) }
         DispatchQueue.global(qos: .utility).async {
