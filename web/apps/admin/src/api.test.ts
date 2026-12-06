@@ -124,3 +124,51 @@ describe('project notes calls', () => {
     expect(canDeleteProjectNote({ author_id: 'u2', can_delete: true }, { permission: 'owner' }, 'u1')).toBe(true);
   });
 });
+
+describe('project overview calls', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function stubFetch(status: number, body: unknown) {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(body), { status }));
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  it('toggles overview_enabled via PATCH /api/v1/projects/{id}', async () => {
+    const fetchMock = stubFetch(200, { project: { id: 'p1', overview_enabled: true } });
+    const res = await api.updateProject('p1', { overview_enabled: true });
+    expect(res.project.overview_enabled).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('/api/v1/projects/p1');
+    expect(init.method).toBe('PATCH');
+    expect(JSON.parse(init.body as string)).toEqual({ overview_enabled: true });
+  });
+
+  it('reads project overview with optional project_id', async () => {
+    const fetchMock = stubFetch(200, {
+      ok: true,
+      overview: {
+        project_id: 'p1',
+        projects: [{ project_id: 'p1', project_name: 'Checkout', permission: 'owner', content: 'Ongoing', last_refresh_mode: 'full' }],
+      },
+    });
+    const res = await api.getProjectOverview({ project_id: 'p1' });
+    expect(res.overview.projects[0].last_refresh_mode).toBe('full');
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit | undefined];
+    expect(url).toBe('/api/v1/reports/overview?project_id=p1');
+    expect(init?.method).toBeUndefined();
+  });
+
+  it('refreshes project overview via POST /api/v1/reports/overview/refresh', async () => {
+    const fetchMock = stubFetch(200, {
+      ok: true,
+      overview: { degraded: true, degraded_reason: 'disabled', notice: 'disabled', projects: [] },
+    });
+    const res = await api.refreshProjectOverview({ project_id: 'p1' });
+    expect(res.overview.degraded).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('/api/v1/reports/overview/refresh');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string)).toEqual({ project_id: 'p1' });
+  });
+});

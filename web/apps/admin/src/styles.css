@@ -1007,6 +1007,23 @@ select {
   margin-top: 16px;
 }
 
+.overview-content {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.65;
+  font-size: 14px;
+  margin-top: 8px;
+}
+
+.overview-notice {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 13px;
+}
+
 .report-day + .report-day {
   margin-top: 18px;
   padding-top: 14px;
