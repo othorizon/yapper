@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -228,5 +229,48 @@ func TestOnlyItemOrProjectOwnersMoveItems(t *testing.T) {
 	tick()
 	if e.hs.HasDoc("project_"+pub, "item_"+birch) {
 		t.Fatalf("a discarded item is still in its project's bank")
+	}
+}
+
+// TestEventsAreConsumedOnceAndKeptWhenMemoryIsDown: a round that cannot reach
+// Hindsight keeps the project's events for the next round; once consumed, a
+// later round does not apply them again.
+func TestEventsAreConsumedOnceAndKeptWhenMemoryIsDown(t *testing.T) {
+	e := newDictationEnv(t)
+	owner := e.login("owner@company.com", "Owner")
+	bob := e.login("bob@company.com", "Bob")
+	gateway := e.createProject(owner, map[string]any{"name": "Gateway", "visibility": "public"})["id"].(string)
+	e.finalize(bob, "bob-gone", "PROJ-71 的回滚方案", gateway, time.Now().UTC().Add(-time.Hour))
+	e.processEpisodes()
+	if code, resp := e.do("DELETE", "/api/v1/assets/voice/bob-gone", bob.token, nil); code != 200 {
+		t.Fatalf("delete: %d %v", code, resp)
+	}
+
+	e.hs.mu.Lock()
+	e.hs.down = true
+	e.hs.mu.Unlock()
+	if err := e.app.Scheduler.Tick(context.Background(), time.Now()); err == nil {
+		t.Fatalf("a round that cannot reach Hindsight should report it")
+	}
+	e.hs.mu.Lock()
+	e.hs.down = false
+	e.hs.mu.Unlock()
+	if !e.bankMentions("project_"+gateway, "PROJ-71") {
+		t.Fatalf("setup: the bank should still hold the take while Hindsight was down")
+	}
+
+	e.tick(time.Now())
+	if e.bankMentions("project_"+gateway, "PROJ-71") {
+		t.Fatalf("the next round should consume the events the failed round kept")
+	}
+	e.hs.mu.Lock()
+	calls := len(e.hs.deletedCalls)
+	e.hs.mu.Unlock()
+	e.tick(time.Now())
+	e.hs.mu.Lock()
+	again := len(e.hs.deletedCalls)
+	e.hs.mu.Unlock()
+	if again != calls {
+		t.Fatalf("a consumed event was applied again: %d delete calls, then %d", calls, again)
 	}
 }
