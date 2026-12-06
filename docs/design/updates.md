@@ -163,6 +163,7 @@ CI (GitHub Actions secrets):
 `release.yml` publishes to `stable` on `v*` tags or `publish_release=true` after building both platforms (warning and skipping OSS publish if
 signing or OSS secrets are missing). `dev-build.yml` always builds apps on channel `dev` so dev builds never offer themselves `stable` updates,
 and publishes to `dev` only when `publish_updates=true` (failing if required secrets are missing).
+Both refuse to publish a Mac build whose designated requirement differs from `scripts/macos-release/expected-requirement.txt` ([workflow](../release/workflow.md#pinned-macos-signing-identity)).
 
 ## Clients
 
