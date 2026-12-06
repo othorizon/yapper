@@ -168,3 +168,18 @@ CREATE TABLE IF NOT EXISTS memory_notes (
 CREATE INDEX IF NOT EXISTS idx_memory_notes_project_active
     ON memory_notes (project_id, updated_at DESC)
     WHERE deleted_at IS NULL;
+
+-- 8. Project overview state (#14): tracks refresh watermark, mode, 7-day full rebuild clock,
+--    and the full-rebuild flag set when content leaves the project.
+CREATE TABLE IF NOT EXISTS mental_model_states (
+    project_id           TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    model_id             TEXT NOT NULL DEFAULT 'overview',
+    last_refreshed_at    TIMESTAMPTZ,
+    last_full_rebuild_at TIMESTAMPTZ,
+    last_refresh_mode    TEXT NOT NULL DEFAULT '' CHECK (last_refresh_mode IN ('', 'delta', 'full', 'clear')),
+    source_watermark     TIMESTAMPTZ,
+    needs_full_rebuild   BOOLEAN NOT NULL DEFAULT false,
+    dirty_dates          JSONB NOT NULL DEFAULT '[]'::jsonb,
+    last_error           TEXT NOT NULL DEFAULT '',
+    updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+);

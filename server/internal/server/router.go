@@ -90,6 +90,7 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 		return err == nil && acc.CanWrite()
 	})
 	collabSvc.SetMemoryHooks(memSvc.EnqueueItemSync, memSvc.EnqueueProjectSync)
+	collabSvc.SetOverviewEnabledHook(reportSvc.EnsureOverview)
 	// Moves and deletes are recorded as project events, dated in the team timezone;
 	// the scheduler consumes them.
 	events := projectevents.NewRecorder(reportSvc.Location())

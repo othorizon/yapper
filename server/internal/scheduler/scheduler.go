@@ -36,6 +36,7 @@ type Scheduler struct {
 	// teamVocab, when set, runs once a night (see recomputeTeamVocab).
 	teamVocab         TeamVocab
 	lastTeamVocabDate string
+	lastOverviewDate  string
 
 	// mu serializes rounds.
 	mu sync.Mutex
@@ -73,7 +74,9 @@ func (s *Scheduler) SetTeamVocab(v TeamVocab) {
 //  3. once now is at or past the finalize hour in the team timezone, finalize
 //     yesterday's reports. Whether a report is already final is read from the
 //     reports themselves, so a date is finalized once even across restarts;
-//  4. at the same point, the nightly team vocabulary pass, once per date.
+//  4. right after finalization, refresh project overviews (once per date, skipping
+//     unchanged projects, clearing empty ones, and running full or delta rebuilds);
+//  5. at the same point, the nightly team vocabulary pass, once per date.
 //
 // A failing step is logged and returned; later steps still run.
 func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
@@ -95,11 +98,32 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
 			s.logger.Warn("finalize yesterday's daily reports failed", "date", yesterday, "err", err)
 			errs = append(errs, fmt.Errorf("finalize %s: %w", yesterday, err))
 		}
+		if err := s.refreshDailyOverviews(ctx, now); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if err := s.recomputeTeamVocab(ctx, now); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// refreshDailyOverviews runs the daily project overview refresh once per date
+// after the finalize hour. Callers hold s.mu.
+func (s *Scheduler) refreshDailyOverviews(ctx context.Context, now time.Time) error {
+	if !s.reports.PastFinalizeHour(now) {
+		return nil
+	}
+	today := s.reports.DateOf(now)
+	if s.lastOverviewDate == today {
+		return nil
+	}
+	if err := s.reports.RefreshDailyOverviews(ctx, now); err != nil {
+		s.logger.Warn("daily project overview refresh failed", "date", today, "err", err)
+		return fmt.Errorf("overview %s: %w", today, err)
+	}
+	s.lastOverviewDate = today
+	return nil
 }
 
 // recomputeTeamVocab is the nightly team vocabulary step: once now is at or past

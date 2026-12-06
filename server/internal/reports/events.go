@@ -103,23 +103,46 @@ func (s *Service) ProcessPendingEvents(ctx context.Context, projectID string, no
 		}
 		ids := make([]string, len(batch))
 		res := ProjectEventResult{ProjectID: pid, Events: len(batch)}
+		var rebuildDates []string
 		for i, ev := range batch {
 			ids[i] = ev.id
 			if !slices.Contains(res.Dates, ev.date) {
 				res.Dates = append(res.Dates, ev.date)
 			}
-			res.RebuildOverview = res.RebuildOverview || ev.rebuild
+			if ev.rebuild {
+				res.RebuildOverview = true
+				if !slices.Contains(rebuildDates, ev.date) {
+					rebuildDates = append(rebuildDates, ev.date)
+				}
+			}
 		}
 		if err := s.regenerateEventDates(ctx, pid, res.Dates, now); err != nil {
 			s.logger.Warn("regenerate reports after project events failed; retrying next round", "project_id", pid, "err", err)
 			errs = append(errs, fmt.Errorf("project %s: reports: %w", pid, err))
 			continue
 		}
-		if _, err := s.pool.Exec(ctx, `
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("project %s: begin tx: %w", pid, err))
+			continue
+		}
+		if res.RebuildOverview {
+			if err := markOverviewNeedsRebuildTx(ctx, tx, pid, rebuildDates); err != nil {
+				_ = tx.Rollback(ctx)
+				errs = append(errs, fmt.Errorf("project %s: mark overview rebuild: %w", pid, err))
+				continue
+			}
+		}
+		if _, err := tx.Exec(ctx, `
 			UPDATE project_report_events SET status = 'processed', processed_at = now()
 			WHERE id = ANY($1)
 		`, ids); err != nil {
+			_ = tx.Rollback(ctx)
 			errs = append(errs, fmt.Errorf("project %s: mark processed: %w", pid, err))
+			continue
+		}
+		if err := tx.Commit(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("project %s: commit processed: %w", pid, err))
 			continue
 		}
 		results = append(results, res)

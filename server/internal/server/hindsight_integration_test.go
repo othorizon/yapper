@@ -21,9 +21,29 @@ import (
 	"github.com/blurt/team-server/internal/server"
 )
 
+type mockMentalModelCreate struct {
+	Bank string
+	Req  memory.CreateMentalModelRequest
+}
+
+type mockMentalModelRefresh struct {
+	Bank    string
+	ModelID string
+	Mode    string
+}
+
+type mockMentalModelClear struct {
+	Bank    string
+	ModelID string
+}
+
 type mockHindsightServer struct {
 	mu           sync.Mutex
 	docs         map[string]map[string]memory.DocumentItem // bank -> docID -> doc
+	mentalModels map[string]map[string]memory.MentalModel  // bank -> modelID -> model
+	mmCreates    []mockMentalModelCreate
+	mmRefreshes  []mockMentalModelRefresh
+	mmClears     []mockMentalModelClear
 	deletedCalls []string
 	lastTags     []string
 	lastMatch    string
@@ -34,7 +54,8 @@ type mockHindsightServer struct {
 
 func newMockHindsightServer() *mockHindsightServer {
 	m := &mockHindsightServer{
-		docs: map[string]map[string]memory.DocumentItem{},
+		docs:         map[string]map[string]memory.DocumentItem{},
+		mentalModels: map[string]map[string]memory.MentalModel{},
 	}
 	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
@@ -126,6 +147,71 @@ func newMockHindsightServer() *mockHindsightServer {
 				"based_on": []any{},
 			})
 
+		case r.Method == http.MethodPost && len(parts) == 2 && parts[1] == "mental-models":
+			var req memory.CreateMentalModelRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if m.mentalModels[bank] == nil {
+				m.mentalModels[bank] = map[string]memory.MentalModel{}
+			}
+			if _, exists := m.mentalModels[bank][req.ID]; exists {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"detail":"mental model already exists"}`))
+				return
+			}
+			m.mmCreates = append(m.mmCreates, mockMentalModelCreate{Bank: bank, Req: req})
+			m.mentalModels[bank][req.ID] = memory.MentalModel{
+				ID:          req.ID,
+				BankID:      bank,
+				Name:        req.Name,
+				SourceQuery: req.SourceQuery,
+				Tags:        append([]string(nil), req.Tags...),
+				Content:     "",
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"operation_id":"op_create"}`))
+
+		case r.Method == http.MethodGet && len(parts) == 3 && parts[1] == "mental-models":
+			modelID := parts[2]
+			mm, ok := m.mentalModels[bank][modelID]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"detail":"mental model not found"}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(mm)
+
+		case r.Method == http.MethodPost && len(parts) == 4 && parts[1] == "mental-models" && parts[3] == "refresh":
+			modelID := parts[2]
+			mm, ok := m.mentalModels[bank][modelID]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"detail":"mental model not found"}`))
+				return
+			}
+			var req struct {
+				Mode string `json:"mode"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			m.mmRefreshes = append(m.mmRefreshes, mockMentalModelRefresh{Bank: bank, ModelID: modelID, Mode: req.Mode})
+			mm.Content = fmt.Sprintf("Overview (%s) across %d docs in %s", req.Mode, len(m.docs[bank]), bank)
+			mm.LastRefreshedAt = time.Now().UTC().Format(time.RFC3339)
+			m.mentalModels[bank][modelID] = mm
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(mm)
+
+		case r.Method == http.MethodPost && len(parts) == 4 && parts[1] == "mental-models" && parts[3] == "clear":
+			modelID := parts[2]
+			m.mmClears = append(m.mmClears, mockMentalModelClear{Bank: bank, ModelID: modelID})
+			if m.mentalModels[bank] != nil {
+				if mm, ok := m.mentalModels[bank][modelID]; ok {
+					mm.Content = ""
+					m.mentalModels[bank][modelID] = mm
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"content":""}`))
+
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -187,6 +273,48 @@ func (m *mockHindsightServer) HasDoc(bank, docID string) bool {
 	}
 	_, ok := m.docs[bank][docID]
 	return ok
+}
+
+func (m *mockHindsightServer) SetDown(down bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.down = down
+}
+
+func (m *mockHindsightServer) MentalModelCreates(bank string) []mockMentalModelCreate {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []mockMentalModelCreate
+	for _, c := range m.mmCreates {
+		if bank == "" || c.Bank == bank {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (m *mockHindsightServer) MentalModelRefreshes(bank string) []mockMentalModelRefresh {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []mockMentalModelRefresh
+	for _, r := range m.mmRefreshes {
+		if bank == "" || r.Bank == bank {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (m *mockHindsightServer) MentalModelClears(bank string) []mockMentalModelClear {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []mockMentalModelClear
+	for _, c := range m.mmClears {
+		if bank == "" || c.Bank == bank {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {

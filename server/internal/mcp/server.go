@@ -383,6 +383,24 @@ func (s *Server) callTool(ctx context.Context, u *auth.Principal, name string, r
 		}
 		return res, false
 
+	case "get_project_overview":
+		if s.reports == nil {
+			return map[string]any{"error": "project overview service is not configured"}, true
+		}
+		var args struct {
+			ProjectID string `json:"project_id"`
+		}
+		if len(rawArgs) > 0 {
+			if err := json.Unmarshal(rawArgs, &args); err != nil {
+				return map[string]any{"error": "invalid arguments: " + err.Error()}, true
+			}
+		}
+		res, err := s.reports.QueryOverview(ctx, u.UserID, args.ProjectID)
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		return res, false
+
 	case "save_memory_note":
 		if s.memory == nil {
 			return map[string]any{"error": "memory service is not configured"}, true
@@ -406,7 +424,7 @@ func toolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "list_projects",
-			"description": "List the cloud projects the authenticated user can read, each with its visibility (public | invite_only | private) and the caller's permission (owner | write | read).",
+			"description": "List the cloud projects the authenticated user can read, each with its visibility (public | invite_only | private), daily_report_enabled, overview_enabled, and the caller's permission (owner | write | read).",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
@@ -525,6 +543,16 @@ func toolDefinitions() []map[string]any {
 					"start_date": map[string]any{"type": "string", "description": "YYYY-MM-DD; with end_date, at most 31 days."},
 					"end_date":   map[string]any{"type": "string", "description": "YYYY-MM-DD."},
 					"member":     map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			"name":        "get_project_overview",
+			"description": "Read the standing project overview (ongoing work, confirmed decisions, open risks) for a project you can access. Without project_id, returns every project you can read whose overview is on. Reading never triggers a refresh.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project_id": map[string]any{"type": "string", "description": "Optional; omit for every project whose overview is on."},
 				},
 			},
 		},

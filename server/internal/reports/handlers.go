@@ -13,10 +13,12 @@ import (
 	"github.com/blurt/team-server/internal/httpx"
 )
 
-// RegisterRoutes mounts member daily report endpoints.
+// RegisterRoutes mounts member daily report and project overview endpoints.
 func (s *Service) RegisterRoutes(r chi.Router) {
 	r.Get("/api/v1/reports/daily", s.handleGetDaily)
 	r.Post("/api/v1/reports/daily/refresh", s.handleRefreshDaily)
+	r.Get("/api/v1/reports/overview", s.handleGetOverview)
+	r.Post("/api/v1/reports/overview/refresh", s.handleRefreshOverview)
 }
 
 // handleGetDaily reads stored reports; it never generates one.
@@ -67,6 +69,48 @@ func (s *Service) handleRefreshDaily(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "report": res})
 }
 
+// handleGetOverview reads standing project overviews; it never triggers a refresh.
+func (s *Service) handleGetOverview(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.FromContext(r.Context())
+	res, err := s.QueryOverview(r.Context(), u.UserID, strings.TrimSpace(r.URL.Query().Get("project_id")))
+	if err != nil {
+		writeReportErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "overview": res})
+}
+
+// handleRefreshOverview refreshes project overviews the caller owns now, then returns them.
+func (s *Service) handleRefreshOverview(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.FromContext(r.Context())
+	var body struct {
+		ProjectID string `json:"project_id"`
+	}
+	_ = httpx.DecodeJSON(r, &body, 32<<10)
+	projectID := strings.TrimSpace(body.ProjectID)
+	_, err := s.RefreshOverview(r.Context(), u.UserID, projectID, time.Now())
+	if err != nil && !errors.Is(err, ErrOverviewDegraded) {
+		writeReportErr(w, err)
+		return
+	}
+	res, qErr := s.QueryOverview(r.Context(), u.UserID, projectID)
+	if qErr != nil {
+		writeReportErr(w, qErr)
+		return
+	}
+	if errors.Is(err, ErrOverviewDegraded) && !res.Degraded {
+		res.Degraded = true
+		if s.memory == nil || !s.memory.Enabled() {
+			res.DegradedReason = "disabled"
+			res.Notice = overviewDisabledNotice
+		} else {
+			res.DegradedReason = "unreachable"
+			res.Notice = overviewUnreachableNotice
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "overview": res})
+}
+
 func writeReportErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotOwner):
@@ -75,6 +119,8 @@ func writeReportErr(w http.ResponseWriter, err error) {
 		httpx.WriteError(w, http.StatusForbidden, "forbidden", "no read access to requested project")
 	case errors.Is(err, ErrReportOff):
 		httpx.WriteError(w, http.StatusConflict, "daily_report_off", err.Error())
+	case errors.Is(err, ErrOverviewOff):
+		httpx.WriteError(w, http.StatusConflict, "overview_off", err.Error())
 	case errors.Is(err, ErrInvalidInput):
 		httpx.WriteError(w, http.StatusBadRequest, "invalid_input", err.Error())
 	default:

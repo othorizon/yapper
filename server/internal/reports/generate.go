@@ -209,21 +209,28 @@ func (s *Service) generate(ctx context.Context, p reportProject, dateStr string,
 	}
 	if len(records) == 0 {
 		if stored != nil {
-			return true, s.removeReport(ctx, p.ID, dateStr, stored.HindsightDoc)
+			doc := stored.HindsightDoc
+			if doc == "" && stored.Status == "finalized" {
+				doc = reportDocID(dateStr)
+			}
+			return true, s.removeReport(ctx, p.ID, dateStr, doc)
 		}
 		return false, nil
 	}
 
 	unchanged := stored != nil && sameTime(stored.Watermark, watermark)
 	if unchanged && !force {
-		if !final || stored.Status == "finalized" {
+		needsMemoryWrite := s.memory != nil && s.memory.Enabled() && stored.HindsightDoc == ""
+		if !final || (stored.Status == "finalized" && !needsMemoryWrite) {
 			return false, nil
 		}
-		if _, err := s.pool.Exec(ctx, `
-			UPDATE daily_reports SET status = 'finalized', updated_at = now()
-			WHERE project_id = $1 AND report_date = $2::date
-		`, p.ID, dateStr); err != nil {
-			return false, err
+		if stored.Status != "finalized" {
+			if _, err := s.pool.Exec(ctx, `
+				UPDATE daily_reports SET status = 'finalized', updated_at = now()
+				WHERE project_id = $1 AND report_date = $2::date
+			`, p.ID, dateStr); err != nil {
+				return false, err
+			}
 		}
 		return false, s.writeMemory(ctx, p.ID, dateStr, endUTC, stored.ContentMD)
 	}
@@ -267,6 +274,7 @@ func (s *Service) generate(ctx context.Context, p reportProject, dateStr string,
 			sections_json = EXCLUDED.sections_json,
 			source_refs = EXCLUDED.source_refs,
 			referenced_dates = EXCLUDED.referenced_dates,
+			hindsight_doc = '',
 			source_watermark = EXCLUDED.source_watermark,
 			generated_at = now(),
 			updated_at = now()

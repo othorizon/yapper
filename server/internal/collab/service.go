@@ -64,10 +64,12 @@ type Project struct {
 	Visibility  string    `json:"visibility"` // "public" | "invite_only" | "private"
 	Permission  string    `json:"permission"` // "owner" | "write" | "read"
 	// DailyReportEnabled is the owner's switch for the project daily report.
-	DailyReportEnabled bool      `json:"daily_report_enabled"`
-	OpenItems          int       `json:"open_items"`
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	DailyReportEnabled bool `json:"daily_report_enabled"`
+	// OverviewEnabled is the owner's switch for the project overview (mental model).
+	OverviewEnabled bool      `json:"overview_enabled"`
+	OpenItems       int       `json:"open_items"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 // AttachmentRef links an OSS file_id (screenshot, frame, voice memo, attachment) to an item.
@@ -114,16 +116,26 @@ type ItemChangeHook func(itemID string, deleted bool)
 // ProjectChangeHook is notified asynchronously when who can see a project changes (visibility or invitations).
 type ProjectChangeHook func(projectID string)
 
+// OverviewEnabledHook is called when a project's overview switch is turned on so
+// its mental model can be created in the project's memory bank.
+type OverviewEnabledHook func(ctx context.Context, projectID, projectName string)
+
 // Service manages cloud projects, items, and two-level ACL sharing.
 type Service struct {
-	pool            *pgxpool.Pool
-	storage         *storage.Service
-	auth            *auth.Service
-	publicBaseURL   string
-	handoffTokenTTL time.Duration
-	onItemChange    ItemChangeHook
-	onProjectChange ProjectChangeHook
-	events          *projectevents.Recorder
+	pool              *pgxpool.Pool
+	storage           *storage.Service
+	auth              *auth.Service
+	publicBaseURL     string
+	handoffTokenTTL   time.Duration
+	onItemChange      ItemChangeHook
+	onProjectChange   ProjectChangeHook
+	onOverviewEnabled OverviewEnabledHook
+	events            *projectevents.Recorder
+}
+
+// SetOverviewEnabledHook registers the hook called when overview_enabled turns on.
+func (s *Service) SetOverviewEnabledHook(fn OverviewEnabledHook) {
+	s.onOverviewEnabled = fn
 }
 
 // SetEventRecorder registers the recorder for item change, move and delete events.
@@ -168,10 +180,12 @@ func (s *Service) notifyProject(projectID string) {
 
 // CreateProjectInput creates a cloud project; Visibility defaults to private.
 type CreateProjectInput struct {
-	Name        string `json:"name"`
-	Key         string `json:"key"`
-	Description string `json:"description"`
-	Visibility  string `json:"visibility,omitempty"` // "public" | "invite_only" | "private"
+	Name               string `json:"name"`
+	Key                string `json:"key"`
+	Description        string `json:"description"`
+	Visibility         string `json:"visibility,omitempty"` // "public" | "invite_only" | "private"
+	DailyReportEnabled bool   `json:"daily_report_enabled,omitempty"`
+	OverviewEnabled    bool   `json:"overview_enabled,omitempty"`
 }
 
 // CreateProject creates a new project owned by userID with the chosen visibility (private by default).
@@ -197,16 +211,19 @@ func (s *Service) CreateProject(ctx context.Context, userID uuid.UUID, in Create
 	id := httpx.NewULID()
 	var p Project
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO projects (id, owner_id, key, name, description, visibility)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		RETURNING id, owner_id, key, name, description, visibility, daily_report_enabled, created_at, updated_at
-	`, id, userID, key, name, strings.TrimSpace(in.Description), visibility).Scan(
-		&p.ID, &p.OwnerID, &p.Key, &p.Name, &p.Description, &p.Visibility, &p.DailyReportEnabled, &p.CreatedAt, &p.UpdatedAt,
+		INSERT INTO projects (id, owner_id, key, name, description, visibility, daily_report_enabled, overview_enabled)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		RETURNING id, owner_id, key, name, description, visibility, daily_report_enabled, overview_enabled, created_at, updated_at
+	`, id, userID, key, name, strings.TrimSpace(in.Description), visibility, in.DailyReportEnabled, in.OverviewEnabled).Scan(
+		&p.ID, &p.OwnerID, &p.Key, &p.Name, &p.Description, &p.Visibility, &p.DailyReportEnabled, &p.OverviewEnabled, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
 	p.Permission = AccessOwner.String()
+	if p.OverviewEnabled && s.onOverviewEnabled != nil {
+		s.onOverviewEnabled(ctx, p.ID, p.Name)
+	}
 	return &p, nil
 }
 
@@ -214,9 +231,9 @@ func (s *Service) CreateProject(ctx context.Context, userID uuid.UUID, in Create
 // and invite-only projects they were invited to.
 func (s *Service) ListProjects(ctx context.Context, userID uuid.UUID) ([]Project, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, owner_id, owner_name, key, name, description, visibility, daily_report_enabled, perm, open_items, created_at, updated_at
+		SELECT id, owner_id, owner_name, key, name, description, visibility, daily_report_enabled, overview_enabled, perm, open_items, created_at, updated_at
 		FROM (
-		  SELECT p.id, p.owner_id, u.display_name AS owner_name, p.key, p.name, p.description, p.visibility, p.daily_report_enabled,
+		  SELECT p.id, p.owner_id, u.display_name AS owner_name, p.key, p.name, p.description, p.visibility, p.daily_report_enabled, p.overview_enabled,
 		         `+projectPermissionSQL("p", "$1")+` AS perm,
 		         (SELECT count(*) FROM items i WHERE i.project_id = p.id AND i.deleted_at IS NULL AND i.state NOT IN ('done','wontfix','discarded')) AS open_items,
 		         p.created_at, p.updated_at
@@ -236,7 +253,7 @@ func (s *Service) ListProjects(ctx context.Context, userID uuid.UUID) ([]Project
 		var p Project
 		if err := rows.Scan(
 			&p.ID, &p.OwnerID, &p.OwnerName, &p.Key, &p.Name, &p.Description, &p.Visibility,
-			&p.DailyReportEnabled, &p.Permission, &p.OpenItems, &p.CreatedAt, &p.UpdatedAt,
+			&p.DailyReportEnabled, &p.OverviewEnabled, &p.Permission, &p.OpenItems, &p.CreatedAt, &p.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -263,10 +280,12 @@ type UpdateProjectInput struct {
 	Visibility  *string `json:"visibility,omitempty"` // "public" | "invite_only" | "private"
 	// DailyReportEnabled turns the project daily report on or off.
 	DailyReportEnabled *bool `json:"daily_report_enabled,omitempty"`
-	Confirm            bool  `json:"confirm,omitempty"`
+	// OverviewEnabled turns the project overview (mental model) on or off.
+	OverviewEnabled *bool `json:"overview_enabled,omitempty"`
+	Confirm         bool  `json:"confirm,omitempty"`
 }
 
-// UpdateProject updates a project's name, description, visibility or daily report switch (owner only).
+// UpdateProject updates a project's name, description, visibility or feature switches (owner only).
 func (s *Service) UpdateProject(ctx context.Context, userID uuid.UUID, projectID string, in UpdateProjectInput) (*Project, error) {
 	acc, err := s.ResolveProjectAccess(ctx, userID, projectID)
 	if err != nil {
@@ -289,7 +308,8 @@ func (s *Service) UpdateProject(ctx context.Context, userID uuid.UUID, projectID
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var current string
-	if err := tx.QueryRow(ctx, `SELECT visibility FROM projects WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, projectID).Scan(&current); err != nil {
+	var prevOverview bool
+	if err := tx.QueryRow(ctx, `SELECT visibility, overview_enabled FROM projects WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, projectID).Scan(&current, &prevOverview); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -311,11 +331,12 @@ func (s *Service) UpdateProject(ctx context.Context, userID uuid.UUID, projectID
 		    description = COALESCE($3, description),
 		    visibility = COALESCE($4, visibility),
 		    daily_report_enabled = COALESCE($5, daily_report_enabled),
+		    overview_enabled = COALESCE($6, overview_enabled),
 		    updated_at = now()
 		WHERE id = $1 AND deleted_at IS NULL
-		RETURNING id, owner_id, key, name, description, visibility, daily_report_enabled, created_at, updated_at
-	`, projectID, in.Name, in.Description, in.Visibility, in.DailyReportEnabled).Scan(
-		&p.ID, &p.OwnerID, &p.Key, &p.Name, &p.Description, &p.Visibility, &p.DailyReportEnabled, &p.CreatedAt, &p.UpdatedAt,
+		RETURNING id, owner_id, key, name, description, visibility, daily_report_enabled, overview_enabled, created_at, updated_at
+	`, projectID, in.Name, in.Description, in.Visibility, in.DailyReportEnabled, in.OverviewEnabled).Scan(
+		&p.ID, &p.OwnerID, &p.Key, &p.Name, &p.Description, &p.Visibility, &p.DailyReportEnabled, &p.OverviewEnabled, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -326,6 +347,9 @@ func (s *Service) UpdateProject(ctx context.Context, userID uuid.UUID, projectID
 	p.Permission = AccessOwner.String()
 	if visibilityChanged {
 		s.notifyProject(projectID)
+	}
+	if p.OverviewEnabled && !prevOverview && s.onOverviewEnabled != nil {
+		s.onOverviewEnabled(ctx, p.ID, p.Name)
 	}
 	return &p, nil
 }

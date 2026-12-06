@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -149,6 +150,126 @@ func TestDisabledClientDegradesCleanly(t *testing.T) {
 	}
 	if err := c.DeleteDocument(context.Background(), ProjectBankID("p1"), "d1"); err != nil {
 		t.Fatalf("disabled DeleteDocument should be no-op: %v", err)
+	}
+	if err := c.CreateMentalModel(context.Background(), ProjectBankID("p1"), CreateMentalModelRequest{ID: "overview"}); err != nil {
+		t.Fatalf("disabled CreateMentalModel should be no-op: %v", err)
+	}
+	if mm, err := c.GetMentalModel(context.Background(), ProjectBankID("p1"), "overview"); err != nil || mm != nil {
+		t.Fatalf("disabled GetMentalModel should return nil, nil; got %+v, %v", mm, err)
+	}
+	if mm, err := c.RefreshMentalModel(context.Background(), ProjectBankID("p1"), "overview", "full"); err != nil || mm != nil {
+		t.Fatalf("disabled RefreshMentalModel should return nil, nil; got %+v, %v", mm, err)
+	}
+	if err := c.ClearMentalModel(context.Background(), ProjectBankID("p1"), "overview"); err != nil {
+		t.Fatalf("disabled ClearMentalModel should be no-op: %v", err)
+	}
+}
+
+func TestHTTPClientMentalModelsContract(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		created  *CreateMentalModelRequest
+		modes    []string
+		cleared  int
+		content  string
+		conflict bool
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/default/banks/project_p1/mental-models":
+			if conflict {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"detail":"already exists"}`))
+				return
+			}
+			var req CreateMentalModelRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			created = &req
+			conflict = true
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"operation_id":"op-1"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/default/banks/project_p1/mental-models/overview":
+			if created == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(MentalModel{
+				ID:      "overview",
+				BankID:  "project_p1",
+				Name:    created.Name,
+				Content: content,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/default/banks/project_p1/mental-models/overview/refresh":
+			if created == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			var req struct {
+				Mode string `json:"mode"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			modes = append(modes, req.Mode)
+			content = "refreshed:" + req.Mode
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(MentalModel{ID: "overview", Content: content})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/default/banks/project_p1/mental-models/overview/clear":
+			cleared++
+			content = ""
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"content":""}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewHTTPClient(srv.URL)
+	ctx := context.Background()
+	bank := ProjectBankID("p1")
+
+	if _, err := c.GetMentalModel(ctx, bank, "overview"); !errors.Is(err, ErrMentalModelNotFound) {
+		t.Fatalf("expected ErrMentalModelNotFound before create, got %v", err)
+	}
+	if _, err := c.RefreshMentalModel(ctx, bank, "overview", "full"); !errors.Is(err, ErrMentalModelNotFound) {
+		t.Fatalf("expected ErrMentalModelNotFound on refresh before create, got %v", err)
+	}
+	req := CreateMentalModelRequest{
+		ID:          "overview",
+		Name:        "项目全景",
+		SourceQuery: "status?",
+		Tags:        []string{"project:p1"},
+		Trigger:     MentalModelTrigger{Mode: "delta", RefreshAfterConsolidation: false},
+	}
+	if err := c.CreateMentalModel(ctx, bank, req); err != nil {
+		t.Fatalf("CreateMentalModel failed: %v", err)
+	}
+	if err := c.CreateMentalModel(ctx, bank, req); err != nil {
+		t.Fatalf("second CreateMentalModel (409) should be idempotent, got %v", err)
+	}
+	if created == nil || created.Trigger.Mode != "delta" || created.Trigger.RefreshAfterConsolidation {
+		t.Fatalf("unexpected create payload: %+v", created)
+	}
+	if _, err := c.RefreshMentalModel(ctx, bank, "overview", "full"); err != nil {
+		t.Fatalf("RefreshMentalModel(full) failed: %v", err)
+	}
+	if _, err := c.RefreshMentalModel(ctx, bank, "overview", "delta"); err != nil {
+		t.Fatalf("RefreshMentalModel(delta) failed: %v", err)
+	}
+	mm, err := c.GetMentalModel(ctx, bank, "overview")
+	if err != nil || mm == nil || mm.Content != "refreshed:delta" {
+		t.Fatalf("unexpected GetMentalModel: %+v, %v", mm, err)
+	}
+	if err := c.ClearMentalModel(ctx, bank, "overview"); err != nil {
+		t.Fatalf("ClearMentalModel failed: %v", err)
+	}
+	if err := c.ClearMentalModel(ctx, ProjectBankID("missing"), "overview"); err != nil {
+		t.Fatalf("ClearMentalModel 404 should be idempotent, got %v", err)
+	}
+	if len(modes) != 2 || modes[0] != "full" || modes[1] != "delta" || cleared != 1 {
+		t.Fatalf("unexpected modes=%v cleared=%d", modes, cleared)
 	}
 }
 
