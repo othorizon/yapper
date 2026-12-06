@@ -172,3 +172,71 @@ describe('project overview calls', () => {
     expect(JSON.parse(init.body as string)).toEqual({ project_id: 'p1' });
   });
 });
+
+describe('admin console calls', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function stubFetch(status: number, body: unknown) {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(body), { status }));
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  it('lists all projects via GET /api/v1/admin/projects', async () => {
+    const fetchMock = stubFetch(200, {
+      ok: true,
+      projects: [{ id: 'p1', name: 'Private Vault', visibility: 'private', permission: 'admin' }],
+    });
+    const res = await api.adminListProjects();
+    expect(res.projects).toHaveLength(1);
+    expect(res.projects[0].visibility).toBe('private');
+    const [url] = fetchMock.mock.calls[0] as unknown as [string];
+    expect(url).toBe('/api/v1/admin/projects');
+  });
+
+  it('lists project notes via GET /api/v1/admin/projects/{id}/notes', async () => {
+    const fetchMock = stubFetch(200, { ok: true, notes: [{ id: 'n1', title: 'Vault ADR', can_delete: false }] });
+    const res = await api.adminListProjectNotes('p1');
+    expect(res.notes[0].can_delete).toBe(false);
+    const [url] = fetchMock.mock.calls[0] as unknown as [string];
+    expect(url).toBe('/api/v1/admin/projects/p1/notes');
+  });
+
+  it('reads and refreshes admin daily reports (single and all enabled)', async () => {
+    const fetchMock = stubFetch(200, {
+      ok: true,
+      report: { start_date: '2026-12-06', end_date: '2026-12-06', timezone: 'Asia/Shanghai', projects: [] },
+    });
+    await api.adminGetDailyReport({ start_date: '2026-12-06', end_date: '2026-12-06', project_id: 'p1' });
+    await api.adminRefreshDailyReport({ date: '2026-12-06', project_id: 'p1' });
+    await api.adminRefreshDailyReport({ date: '2026-12-06' });
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
+    expect(calls[0][0]).toBe('/api/v1/admin/reports/daily?start_date=2026-12-06&end_date=2026-12-06&project_id=p1');
+    expect(calls[1][0]).toBe('/api/v1/admin/reports/daily/refresh');
+    expect(calls[1][1].method).toBe('POST');
+    expect(JSON.parse(calls[1][1].body as string)).toEqual({ date: '2026-12-06', project_id: 'p1' });
+    expect(JSON.parse(calls[2][1].body as string)).toEqual({ date: '2026-12-06' });
+  });
+
+  it('reads and refreshes admin overviews (single and all enabled)', async () => {
+    const fetchMock = stubFetch(200, { ok: true, overview: { projects: [] } });
+    await api.adminGetProjectOverview({ project_id: 'p1' });
+    await api.adminRefreshProjectOverview({ project_id: 'p1' });
+    await api.adminRefreshProjectOverview({});
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
+    expect(calls[0][0]).toBe('/api/v1/admin/reports/overview?project_id=p1');
+    expect(calls[1][0]).toBe('/api/v1/admin/reports/overview/refresh');
+    expect(calls[1][1].method).toBe('POST');
+    expect(JSON.parse(calls[1][1].body as string)).toEqual({ project_id: 'p1' });
+    expect(JSON.parse(calls[2][1].body as string)).toEqual({});
+  });
+
+  it('filters admin voice assets by project_id and requests audio download URL', async () => {
+    const fetchMock = stubFetch(200, { ok: true, assets: [], total: 0, page: 1, page_size: 20 });
+    await api.adminVoiceAssets({ project_id: 'unassigned', page: 1, page_size: 20 });
+    await api.adminVoiceAssetAudioURL('take-1');
+    const calls = fetchMock.mock.calls as unknown as [string][];
+    expect(calls[0][0]).toBe('/api/v1/admin/assets/voice?project_id=unassigned&page=1&page_size=20');
+    expect(calls[1][0]).toBe('/api/v1/admin/assets/voice/take-1/audio-url');
+  });
+});

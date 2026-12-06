@@ -79,7 +79,7 @@ export interface ProjectRow {
   name: string;
   description: string;
   visibility: ProjectVisibility;
-  permission: 'owner' | 'write' | 'read';
+  permission: 'owner' | 'write' | 'read' | 'admin';
   /** The owner's switch for the project daily report. */
   daily_report_enabled: boolean;
   /** The owner's switch for the standing project overview. */
@@ -154,6 +154,7 @@ export interface VoiceAssetRow {
   timestamp: string;
   source_type: string;
   audio_path: string;
+  audio_file_id?: string | null;
   raw_text: string;
   polished_text: string;
   corrected_text?: string;
@@ -163,6 +164,7 @@ export interface VoiceAssetRow {
   app_bundle?: string;
   personal_memory_status?: string;
   project_id?: string | null;
+  project_name?: string;
   project_memory_status?: string;
   project_summary?: string;
 }
@@ -194,6 +196,7 @@ export interface VoiceAssetQuery {
   page?: number;
   page_size?: number;
   user_id?: string;
+  project_id?: string;
   source_type?: string;
   personal_memory_status?: string;
   project_memory_status?: string;
@@ -262,7 +265,7 @@ export interface DayReport {
 export interface ProjectReports {
   project_id: string;
   project_name: string;
-  permission: 'owner' | 'write' | 'read';
+  permission: 'owner' | 'write' | 'read' | 'admin';
   days: DayReport[];
 }
 
@@ -278,7 +281,7 @@ export interface DailyReportData {
 export interface ProjectOverviewRow {
   project_id: string;
   project_name: string;
-  permission: 'owner' | 'write' | 'read';
+  permission: 'owner' | 'write' | 'read' | 'admin';
   content: string;
   last_refreshed_at?: string;
   last_full_rebuild_at?: string;
@@ -459,6 +462,37 @@ export const api = {
     request<{ assets: VoiceAssetRow[]; total: number; page: number; page_size: number }>(
       `/api/v1/admin/assets/voice${buildQueryString(params as Record<string, string | number | undefined>)}`,
     ),
+  adminVoiceAssetAudioURL: (takeId: string) =>
+    request<{ ok: boolean; take_id: string; download_url: string; expires_in_seconds: number }>(
+      `/api/v1/admin/assets/voice/${encodeURIComponent(takeId)}/audio-url`,
+    ),
+  adminListProjects: () => request<{ projects: ProjectRow[] }>('/api/v1/admin/projects'),
+  adminListProjectNotes: (projectId: string) =>
+    request<{ notes: ProjectNoteRow[] }>(`/api/v1/admin/projects/${encodeURIComponent(projectId)}/notes`),
+  adminGetDailyReport: (params?: {
+    date?: string;
+    start_date?: string;
+    end_date?: string;
+    project_id?: string;
+    member?: string;
+  }) =>
+    request<{ report: DailyReportData }>(
+      `/api/v1/admin/reports/daily${buildQueryString(params)}`,
+    ),
+  adminRefreshDailyReport: (payload?: { date?: string; project_id?: string; member?: string }) =>
+    request<{ report: DailyReportData; refreshed_project_ids?: string[] }>('/api/v1/admin/reports/daily/refresh', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
+  adminGetProjectOverview: (params?: { project_id?: string }) =>
+    request<{ overview: ProjectOverviewData }>(
+      `/api/v1/admin/reports/overview${buildQueryString(params)}`,
+    ),
+  adminRefreshProjectOverview: (payload?: { project_id?: string }) =>
+    request<{ overview: ProjectOverviewData; refreshed_project_ids?: string[] }>('/api/v1/admin/reports/overview/refresh', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
 
   getDailyReport: (params?: { date?: string; start_date?: string; end_date?: string; project_id?: string; member?: string }) =>
     request<{ report: DailyReportData }>(

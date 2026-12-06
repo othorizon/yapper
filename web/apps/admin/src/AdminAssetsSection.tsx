@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from 'react';
-import { api, type TeamMember, type UsageLedgerRow, type VoiceAssetRow } from './api';
+import { api, type ProjectRow, type TeamMember, type UsageLedgerRow, type VoiceAssetRow } from './api';
 
 const PAGE_SIZES = [20, 50, 100];
 
@@ -24,7 +24,7 @@ const JOB_LABELS: Record<string, string> = {
   translate: '翻译',
   vision: '图片识别',
   organize: '整理',
-  memory: '团队动态汇总',
+  memory: '项目记忆',
   vocab: '词库提取',
   report: '日报汇总',
 };
@@ -86,7 +86,13 @@ function PaginationBar({
   );
 }
 
-export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
+export function AdminAssetsSection({
+  members,
+  projects = [],
+}: {
+  members: TeamMember[];
+  projects?: ProjectRow[];
+}) {
   // Independent state for Voice Assets table
   const [assets, setAssets] = useState<VoiceAssetRow[]>([]);
   const [assetsTotal, setAssetsTotal] = useState(0);
@@ -95,11 +101,13 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
   const [assetsLoading, setAssetsLoading] = useState(false);
   const [assetsErr, setAssetsErr] = useState('');
   const [assetUserId, setAssetUserId] = useState('');
+  const [assetProjectId, setAssetProjectId] = useState('');
   const [assetSource, setAssetSource] = useState('');
   const [assetProjectStatus, setAssetProjectStatus] = useState('');
   const [assetQueryInput, setAssetQueryInput] = useState('');
   const [assetQuery, setAssetQuery] = useState('');
   const [expandedAssetId, setExpandedAssetId] = useState<string | null>(null);
+  const [downloadingTakeId, setDownloadingTakeId] = useState('');
 
   // Independent state for Usage Ledger table
   const [ledger, setLedger] = useState<UsageLedgerRow[]>([]);
@@ -140,6 +148,7 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
         page: assetsPage,
         page_size: assetsPageSize,
         user_id: assetUserId || undefined,
+        project_id: assetProjectId || undefined,
         source_type: assetSource || undefined,
         project_memory_status: assetProjectStatus || undefined,
         q: assetQuery || undefined,
@@ -159,7 +168,20 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
     return () => {
       cancelled = true;
     };
-  }, [assetsPage, assetsPageSize, assetUserId, assetSource, assetProjectStatus, assetQuery]);
+  }, [assetsPage, assetsPageSize, assetUserId, assetProjectId, assetSource, assetProjectStatus, assetQuery]);
+
+  async function handleDownloadAudio(takeId: string) {
+    setDownloadingTakeId(takeId);
+    setAssetsErr('');
+    try {
+      const res = await api.adminVoiceAssetAudioURL(takeId);
+      window.open(res.download_url, '_blank', 'noopener,noreferrer');
+    } catch (e) {
+      setAssetsErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDownloadingTakeId('');
+    }
+  }
 
   // Fetch Usage Ledger independently
   useEffect(() => {
@@ -210,6 +232,22 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
               {members.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.display_name || m.email}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="按项目筛选"
+              value={assetProjectId}
+              onChange={(e) => {
+                setAssetProjectId(e.target.value);
+                setAssetsPage(1);
+              }}
+            >
+              <option value="">全部项目</option>
+              <option value="unassigned">未归类</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.key})
                 </option>
               ))}
             </select>
@@ -286,6 +324,7 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
                       <div className="clamp-2">{displayText}</div>
                     </td>
                     <td>
+                      <div>{v.project_name || '未归类'}</div>
                       <span className="badge">
                         {PROJECT_STATUS_LABELS[v.project_memory_status || ''] || v.project_memory_status || '—'}
                       </span>
@@ -321,14 +360,30 @@ export function AdminAssetsSection({ members }: { members: TeamMember[] }) {
                               <div className="detail-text">{v.project_summary}</div>
                             </div>
                           )}
-                          {(v.app_name || v.audio_path) && (
-                            <div className="muted small">
-                              {[
-                                v.app_name ? `App：${v.app_name}` : '',
-                                v.audio_path ? '已保存录音' : '',
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
+                          {(v.app_name || v.project_name || v.audio_path || v.audio_file_id) && (
+                            <div className="row-actions">
+                              <span className="muted small">
+                                {[
+                                  v.project_name ? `项目：${v.project_name}` : '未归类',
+                                  v.app_name ? `App：${v.app_name}` : '',
+                                  v.audio_path || v.audio_file_id ? '已保存录音' : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </span>
+                              {(v.audio_path || v.audio_file_id) && (
+                                <button
+                                  type="button"
+                                  className="btn-secondary small"
+                                  disabled={downloadingTakeId === v.take_id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleDownloadAudio(v.take_id);
+                                  }}
+                                >
+                                  {downloadingTakeId === v.take_id ? '获取中…' : '下载录音'}
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>

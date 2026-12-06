@@ -342,10 +342,46 @@ async function run() {
     assert.equal(ossObjects.status, 200);
     assert.ok(ossObjects.json.count >= 2, `expected >= 2 objects in Mock OSS, got ${ossObjects.json.count}`);
 
-    // Step 8: Screenshot Usage & Voice Assets tab after proxy calls
+    // Step 8: Verify Admin Console vs Member isolation (ticket #18):
+    // Member creates a private project; admin cannot see it on member API or MCP,
+    // non-admin gets 403 on /api/v1/admin/projects, and admin sees it in 全部项目.
+    const memberPrivProj = await apiJson(`${SERVER_URL}/api/v1/projects`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${memberToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Member Private Secret',
+        visibility: 'private',
+        daily_report_enabled: true,
+      }),
+    });
+    assert.equal(memberPrivProj.status, 201, `member create private project failed: ${memberPrivProj.text}`);
+
+    const adminMemberProjs = await apiJson(`${SERVER_URL}/api/v1/projects`, { headers: authHeaders });
+    assert.ok(
+      !(adminMemberProjs.json?.projects || []).some((p) => p.name === 'Member Private Secret'),
+      'admin must not see member private project on member /api/v1/projects',
+    );
+    const memberAdminDenied = await apiJson(`${SERVER_URL}/api/v1/admin/projects`, {
+      headers: { Authorization: `Bearer ${memberToken}` },
+    });
+    assert.equal(memberAdminDenied.status, 403, `expected 403 for member on /api/v1/admin/projects, got ${memberAdminDenied.status}`);
+    const adminAllProjs = await apiJson(`${SERVER_URL}/api/v1/admin/projects`, { headers: authHeaders });
+    assert.equal(adminAllProjs.status, 200, `admin /api/v1/admin/projects failed: ${adminAllProjs.text}`);
+    assert.ok(
+      (adminAllProjs.json?.projects || []).some((p) => p.name === 'Member Private Secret'),
+      'admin console /api/v1/admin/projects should list member private project',
+    );
+
+    await page.getByRole('button', { name: '全部项目' }).click();
+    await page.getByRole('heading', { name: '全部项目' }).waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByRole('cell', { name: /Member Private Secret/ }).waitFor({ state: 'visible', timeout: 10000 });
+    await snap(page, '08-admin-all-projects.png', 'Admin console — All projects (including private) with reports, overview, and notes');
+
+    // Step 9: Screenshot Usage & Voice Assets tab after proxy calls (including project filter)
     await page.getByRole('button', { name: '用量与语音记录' }).click();
+    await page.getByLabel('按项目筛选').waitFor({ state: 'visible', timeout: 10000 });
     await page.waitForTimeout(800);
-    await snap(page, '08-admin-usage-assets.png', 'Admin view — Usage ledger and archived voice assets');
+    await snap(page, '09-admin-usage-assets.png', 'Admin view — Usage ledger and archived voice assets');
 
     fs.writeFileSync(
       path.join(SCREENSHOT_DIR, 'manifest.json'),

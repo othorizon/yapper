@@ -15,6 +15,7 @@ import {
   type UserRow,
 } from './api';
 import { AdminAssetsSection } from './AdminAssetsSection';
+import { AdminProjectsSection } from './AdminProjectsSection';
 import { AdminVocabSection } from './AdminVocabSection';
 import { ClientDownloadsSection, LoginDownloadCard, useLatestClientRelease } from './ClientDownloads';
 import { DailyReportsSection } from './DailyReportsSection';
@@ -34,6 +35,7 @@ type Tab =
   | 'reports'
   | 'mcp'
   | 'downloads'
+  | 'admin-projects'
   | 'admin-users'
   | 'admin-provider'
   | 'admin-assets'
@@ -74,6 +76,7 @@ export default function App() {
 
   // Admin data
   const [adminUsers, setAdminUsers] = useState<UserRow[]>([]);
+  const [adminProjects, setAdminProjects] = useState<ProjectRow[]>([]);
   const [providerCfg, setProviderCfg] = useState<ProviderSettings | null>(null);
   const [providerKeyInput, setProviderKeyInput] = useState('');
   const [notice, setNotice] = useState('');
@@ -112,12 +115,17 @@ export default function App() {
       });
     } else if (tab === 'mcp') {
       void refreshMCP();
+    } else if (tab === 'admin-projects' && boot.user.role === 'admin') {
+      void api.teamMembers().then((r) => setMembers(r.members));
     } else if (tab === 'admin-users' && boot.user.role === 'admin') {
       void api.adminListUsers().then((r) => setAdminUsers(r.users));
     } else if (tab === 'admin-provider' && boot.user.role === 'admin') {
       void api.adminGetProvider().then((r) => setProviderCfg(r.provider));
     } else if (tab === 'admin-assets' && boot.user.role === 'admin') {
-      void api.teamMembers().then((r) => setMembers(r.members));
+      void Promise.all([api.teamMembers(), api.adminListProjects()]).then(([mr, pr]) => {
+        setMembers(mr.members);
+        setAdminProjects(pr.projects);
+      });
     }
   }, [boot, tab, itemScope, selectedProject]);
 
@@ -273,7 +281,10 @@ export default function App() {
           </button>
           {isAdmin && (
             <>
-              <div className="nav-section">团队管理</div>
+              <div className="nav-section">管理后台</div>
+              <button className={tab === 'admin-projects' ? 'active' : ''} onClick={() => setTab('admin-projects')}>
+                全部项目
+              </button>
               <button className={tab === 'admin-users' ? 'active' : ''} onClick={() => setTab('admin-users')}>
                 成员与额度
               </button>
@@ -778,7 +789,9 @@ export default function App() {
 
         {tab === 'reports' && <DailyReportsSection projects={projects} members={members} />}
 
-        {tab === 'admin-assets' && isAdmin && <AdminAssetsSection members={members} />}
+        {tab === 'admin-projects' && isAdmin && <AdminProjectsSection members={members} onNotice={setNotice} />}
+
+        {tab === 'admin-assets' && isAdmin && <AdminAssetsSection members={members} projects={adminProjects} />}
 
         {tab === 'admin-vocab' && isAdmin && <AdminVocabSection onNotice={setNotice} />}
       </main>
