@@ -110,11 +110,13 @@ CI (GitHub Actions secrets):
 - `SPARKLE_ED_PRIVATE_KEY`: base64 Ed25519 private key for Sparkle's `sign_update --ed-key-file`. The public key is committed in `Info.plist`
   (`SUPublicEDKey`).
 - `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: Tauri's minisign key. The public key is committed in `tauri.conf.json`
-  (`plugins.updater.pubkey`); `bundle.createUpdaterArtifacts` is `true`.
+  (`plugins.updater.pubkey`); `bundle.createUpdaterArtifacts` stays `false` in the committed file and CI overrides it to `true` via `--config`
+  when `TAURI_SIGNING_PRIVATE_KEY` is present.
 - The `RELEASES_OSS_*` values above.
 
-`release.yml` always publishes to `stable` after building both platforms. `dev-build.yml` publishes to `dev` only with the input
-`publish_updates=true`, and builds those apps with `YapperUpdateChannel=dev`.
+`release.yml` publishes to `stable` on `v*` tags or `publish_release=true` after building both platforms (warning and skipping OSS publish if
+signing or OSS secrets are missing). `dev-build.yml` always builds apps on channel `dev` so dev builds never offer themselves `stable` updates,
+and publishes to `dev` only when `publish_updates=true` (failing if required secrets are missing).
 
 ## Clients
 
