@@ -17,9 +17,11 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import uuid
@@ -480,19 +482,30 @@ def _secret_file_name(service: str, account: str) -> str:
     def part(text: str) -> str:
         return "".join(chr(b) if (chr(b).isascii() and (chr(b).isalnum() or chr(b) == "-")) else f"_{b:02X}"
                        for b in text.encode("utf-8"))
-    return f"{part(service)}.{part(account)}"
+    name = f"{part(service)}.{part(account)}"
+    if len(name.encode("utf-8")) > 200:
+        digest = hashlib.sha256(f"{service}\x00{account}".encode("utf-8")).hexdigest()
+        return f"h-{digest}"
+    return name
 
 
 def _read_secret_file(service: str, account: str) -> str:
-    """Read one of the Mac app's owner-only secret files; refuse symlinks and files others could have written."""
-    path = Path.home() / "Library/Application Support/dev.easyagentteam.yapper/secrets" / _secret_file_name(service, account)
+    """Read one of the Mac app's owner-only secret files; refuse symlinks, non-regular files and loose permissions."""
+    secrets_dir = Path.home() / "Library/Application Support/dev.easyagentteam.yapper/secrets"
+    dir_flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_CLOEXEC", 0))
+    file_flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                  | getattr(os, "O_CLOEXEC", 0))
+    dfd = -1
+    fd = -1
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-    except OSError:
-        return ""
-    try:
+        dfd = os.open(secrets_dir, dir_flags)
+        dst = os.fstat(dfd)
+        if not stat.S_ISDIR(dst.st_mode) or dst.st_uid != os.getuid() or dst.st_mode & 0o077:
+            return ""
+        fd = os.open(_secret_file_name(service, account), file_flags, dir_fd=dfd)
         st = os.fstat(fd)
-        if st.st_uid != os.getuid() or st.st_mode & 0o077:
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
             return ""
         with os.fdopen(fd, "rb") as fh:
             fd = -1
@@ -502,6 +515,8 @@ def _read_secret_file(service: str, account: str) -> str:
     finally:
         if fd >= 0:
             os.close(fd)
+        if dfd >= 0:
+            os.close(dfd)
 
 
 def _read_keychain_pair(slot: str) -> dict:

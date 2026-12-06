@@ -30,8 +30,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: dev-build-${{ github.ref }}-${{ inputs.platform }}
-  cancel-in-progress: true
+  group: dev-build-${{ github.ref }}-${{ inputs.platform }}${{ inputs.publish_updates && '-publish' || '' }}
+  cancel-in-progress: ${{ !inputs.publish_updates }}
 
 jobs:
   meta:

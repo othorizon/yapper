@@ -115,6 +115,10 @@ final class SecretFileTests: XCTestCase {
         let store = SecretFile(dir: dir, legacy: nil)
         XCTAssertFalse(store.writeString("v", service: "S", account: "a"))
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: real.path).isEmpty)
+        let victim = real.appendingPathComponent(SecretFile.fileName(service: "S", account: "a"))
+        try Data("keep".utf8).write(to: victim)
+        XCTAssertFalse(store.delete(service: "S", account: "a"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: victim.path))
     }
 
     func testDelete() {

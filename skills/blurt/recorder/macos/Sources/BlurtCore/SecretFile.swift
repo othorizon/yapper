@@ -224,19 +224,30 @@ public final class SecretFile {
 
     /// The folder, 0700 and ours (made so when `create`). False: missing, or not one we may use.
     func secureDir(create: Bool) -> Bool {
-        var st = stat()
-        if lstat(dir.path, &st) != 0 {
+        var dfd = open(dir.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        if dfd < 0 {
             guard errno == ENOENT, create else { return false }
             try? FileManager.default.createDirectory(at: dir.deletingLastPathComponent(), withIntermediateDirectories: true)
-            guard mkdir(dir.path, 0o700) == 0 || errno == EEXIST, lstat(dir.path, &st) == 0 else { return false }
+            guard mkdir(dir.path, 0o700) == 0 || errno == EEXIST else { return false }
+            dfd = open(dir.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard dfd >= 0 else { return false }
         }
-        guard st.st_mode & S_IFMT == S_IFDIR, st.st_uid == owner else { return false }
-        if st.st_mode & 0o077 != 0, chmod(dir.path, 0o700) != 0 { return false }
-        if !backupExcluded {
+        defer { close(dfd) }
+        var st = stat()
+        guard fstat(dfd, &st) == 0, st.st_mode & S_IFMT == S_IFDIR, st.st_uid == owner else { return false }
+        if st.st_mode & 0o077 != 0, fchmod(dfd, 0o700) != 0 { return false }
+        locksLock.lock()
+        let needExclude = !backupExcluded
+        locksLock.unlock()
+        if needExclude {
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             var u = dir
-            backupExcluded = (try? u.setResourceValues(values)) != nil
+            if (try? u.setResourceValues(values)) != nil {
+                locksLock.lock()
+                backupExcluded = true
+                locksLock.unlock()
+            }
         }
         return true
     }
@@ -280,13 +291,16 @@ public final class SecretFile {
         let synced = wrote && fsync(fd) == 0
         close(fd)
         guard synced, rename(tmp, path(name)) == 0 else { unlink(tmp); return false }
-        let dfd = open(dir.path, O_RDONLY | O_CLOEXEC)
+        let dfd = open(dir.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         if dfd >= 0 { fsync(dfd); close(dfd) }
         return true
     }
 
     func removeFile(_ name: String) -> Bool {
-        unlink(path(name)) == 0 || errno == ENOENT
+        var dst = stat()
+        if lstat(dir.path, &dst) != 0 { return errno == ENOENT }
+        guard secureDir(create: false) else { return false }
+        return unlink(path(name)) == 0 || errno == ENOENT
     }
 
     private func marked(_ name: String) -> Bool {
