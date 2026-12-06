@@ -166,7 +166,7 @@ public final class TeamMemoryStore: ObservableObject {
                     store.rejectCloudEdits(edits, account: account)
                     if (error as? TeamAPIError)?.status == 409 { vocabRequested = true }
                     NotificationCenter.default.post(name: Self.vocabSynced, object: nil)
-                    island.toast(Island.Toast(text: error.localizedDescription))
+                    island.toast(error.localizedDescription, actionTitle: nil, action: nil)
                 }
             }
         }
