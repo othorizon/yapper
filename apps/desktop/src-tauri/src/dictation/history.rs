@@ -506,6 +506,22 @@ pub async fn dictation_history_commit_delete(app: AppHandle, ids: Vec<String>) -
     Ok(json!({ "ok": true, "deleted": ids.len() }))
 }
 
+/// Moves one dictation into a server project, or to Unassigned when `project_id` is null or empty.
+/// Only my own dictations can be moved; the server refuses a project I can't add to.
+#[tauri::command]
+pub async fn dictation_history_move(app: AppHandle, take_id: String, project_id: Option<String>) -> R<Value> {
+    let res = crate::team_cloud::voice_asset_move(&take_id, project_id.as_deref())
+        .await
+        .map_err(|e| e.message)?;
+    if res["asset"].is_object() {
+        let mut cache = load_cloud_cache();
+        cache.insert(take_id.trim().to_string(), res["asset"].clone());
+        save_cloud_cache(&cache);
+    }
+    changed(&app);
+    Ok(json!({ "ok": true, "asset": res["asset"].clone() }))
+}
+
 /// Fetches a short-lived presigned playback URL for a cloud-archived dictation WAV.
 #[tauri::command]
 pub async fn dictation_history_audio_url(take_id: String) -> R<Value> {

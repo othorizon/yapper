@@ -80,6 +80,21 @@ public final class TeamMemoryStore: ObservableObject {
         }
     }
 
+    /// Moves one of my dictations into a project, or to Unassigned (nil), and keeps the cached cloud row in step so the
+    /// history shows where it went at once. Throws what the server said (403: no write access to that project).
+    public func moveDictation(takeID: String, projectID: String?) async throws {
+        let asset = try await TeamAPI.moveVoiceAsset(takeID: takeID, projectID: projectID)
+        if let asset {
+            if let i = cloudAssets.firstIndex(where: { $0.takeID == takeID }) {
+                cloudAssets[i] = asset
+            } else {
+                cloudAssets.append(asset)
+            }
+            Self.saveCloudAssetsToDisk(cloudAssets)
+        }
+        DictationHistoryWindow.shared.reloadIfOpen()
+    }
+
     /// Commits a delayed delete after the 5-second Undo window naturally expires.
     /// Does NOT delete local files until the server confirms deletion.
     public func commitDelete(ids: [String]) async -> DeleteOutcome {

@@ -136,9 +136,11 @@ export function openWordsTab() {
   window.dispatchEvent(new Event('blurt:words'));
 }
 
-export function DictationView({ project, onShowItem, onSettings, onToast, teamManaged = false }: {
+export function DictationView({ project, projects = [], onShowItem, onSettings, onToast, teamManaged = false }: {
   /** the current project (items go there), "auto" or null: Unassigned */
   project: string | null;
+  /** the Team Cloud projects I can add to: where Move to Project… can put a dictation */
+  projects?: { id: string; name: string }[];
   onShowItem: (uid: string) => void;
   onSettings: () => void;
   onToast: (msg: string) => void;
@@ -187,6 +189,8 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
   const [deleteError, setDeleteError] = useState<{ ids: string[]; kind: string } | null>(null);
   const [audioUrl, setAudioUrl] = useState<{ id: string; url: string } | null>(null);
   const [menu, setMenu] = useState<MenuAt | null>(null);
+  // Move to Project…: a second small menu where the first one was, listing Unassigned and the projects I can add to
+  const [moveAt, setMoveAt] = useState<{ x: number; y: number; id: string } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   // a shorter period (or Don't keep) that would delete saved dictations asks first (the Mac's chooseRetention)
   const [askKeep, setAskKeep] = useState<{ days: number; n: number } | null>(null);
@@ -571,10 +575,37 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
           ) : (
             <MenuItem label={t('dictation_page.make_item')} keys="Ctrl+Enter" disabled={failed || working.has(e.id)} onClick={() => makeItem(e)} />
           ))}
+        {teamManaged && !failed && menu && (
+          <MenuItem label={t('dictation_page.move')} onClick={() => { const at = { x: menu.x, y: menu.y, id: e.id }; setTimeout(() => setMoveAt(at)); }} />
+        )}
         {e.audio_path && <MenuItem label={t('dictation_page.reveal_audio')} onClick={() => api.reveal(e.audio_path!)} />}
         <MenuItem label={t('dictation_page.settings')} onClick={onSettings} />
         <div className="dict-sep" />
         <MenuItem label={t('dictation_page.delete')} keys="Del" danger onClick={() => remove([e])} />
+      </>
+    );
+  };
+
+  const moveTo = async (id: string, projectId: string | null) => {
+    try {
+      await api.dictationMove(id, projectId);
+      reload();
+    } catch (err) {
+      onToast(`${t('dictation_page.move.failed')} — ${String(err)}`);
+    }
+  };
+
+  const moveMenu = () => {
+    const e = moveAt && entries.find((x) => x.id === moveAt.id);
+    if (!e) return null;
+    const here = e.project_id || null;
+    return (
+      <>
+        <MenuItem label={t('team.projects.inbox')} checked={!here} onClick={() => here && moveTo(e.id, null)} />
+        {projects.length > 0 && <div className="dict-sep" />}
+        {projects.map((p) => (
+          <MenuItem key={p.id} label={p.name} checked={here === p.id} onClick={() => here !== p.id && moveTo(e.id, p.id)} />
+        ))}
       </>
     );
   };
@@ -1014,6 +1045,7 @@ export function DictationView({ project, onShowItem, onSettings, onToast, teamMa
       {menu && menuEntries.length > 0 && (
         <Menu at={menu} onClose={() => setMenu(null)}>{entryMenu(menuEntries, !menu.detail)}</Menu>
       )}
+      {moveAt && <Menu at={moveAt} onClose={() => setMoveAt(null)}>{moveMenu()}</Menu>}
       {confirmClear && (
         <div className="overlay" onClick={() => setConfirmClear(false)}>
           <div className="sheet dict-confirm" role="alertdialog" aria-modal="true" onClick={(e) => e.stopPropagation()}

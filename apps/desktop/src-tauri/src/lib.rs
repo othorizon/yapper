@@ -1541,6 +1541,7 @@ pub fn run() {
             dictation::history::dictation_history_sync,
             dictation::history::dictation_history_commit_delete,
             dictation::history::dictation_history_audio_url,
+            dictation::history::dictation_history_move,
             dictation::history::dictation_history_item,
             dictation::history::dictation_retry,
             onboarding::onboarding_get,

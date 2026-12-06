@@ -566,6 +566,9 @@ export const api = {
       'dictation_history_commit_delete',
       { ids },
     ),
+  /** moves my dictation into a server project, or to Unassigned with null (Team Cloud only) */
+  dictationMove: (takeId: string, projectId: string | null) =>
+    invoke<{ ok: boolean }>('dictation_history_move', { takeId, projectId }),
   dictationAudioUrl: (takeId: string) =>
     invoke<{ ok: boolean; download_url: string; expires_in_seconds: number }>('dictation_history_audio_url', { takeId }),
   dictationItem: (id: string, project: string | null, lang: string) =>

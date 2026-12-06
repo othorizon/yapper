@@ -267,6 +267,24 @@ final class DictationHistoryModel: ObservableObject {
     /// ⌘Z — or the island's "Deleted · Undo" — puts them back. When signed in to Team Cloud, deletion is delayed
     /// for 5 seconds while local files stay intact; Undo or quitting the app cancels the delete with zero cloud calls.
     /// After 5 seconds, the server delete runs first and local files are only removed after confirmation.
+    /// Move to Project: into a Team Cloud project I can add to, or Unassigned (nil). Only my own dictations are here.
+    func move(_ e: DictationEntry, to projectID: String?) {
+        guard e.projectID != projectID else { return }
+        Task { @MainActor in
+            do {
+                try await TeamMemoryStore.shared.moveDictation(takeID: e.id, projectID: projectID)
+                self.error = nil
+            } catch {
+                self.error = T("main.dictation.move.failed") + " — " + error.localizedDescription
+            }
+        }
+    }
+
+    /// The projects Move to Project lists: Team Cloud projects I can add to, in the sidebar's order.
+    static var moveTargets: [Project] {
+        ProjectStore.shared.ordered.filter { $0.isCloud && $0.canEdit }
+    }
+
     func delete(_ es: [DictationEntry], undo: UndoManager? = nil) {
         guard !es.isEmpty else { return }
         let undo = DictationHistoryWindow.shared.undoManager ?? undo     // the main window's: what ⌘Z in its Edit menu reaches
@@ -1503,6 +1521,17 @@ struct DictationEntryMenu: View {
         if let a = e.audio, FileManager.default.fileExists(atPath: DictationHistory.shared.resolve(a).path) {
             Button(T("main.dictation.reveal_audio")) {
                 NSWorkspace.shared.activateFileViewerSelecting([DictationHistory.shared.resolve(a)])
+            }
+        }
+        if !failed, TeamAuthStore.currentCredentials() != nil {
+            // Move to Project: Unassigned, then the projects I can add to; where it is now is ticked
+            Menu(T("main.menu.move_to")) {
+                Toggle(T("team.projects.inbox"), isOn: Binding(get: { e.projectID == nil }, set: { _ in m.move(e, to: nil) }))
+                let targets = DictationHistoryModel.moveTargets
+                if !targets.isEmpty { Divider() }
+                ForEach(targets) { p in
+                    Toggle(p.name, isOn: Binding(get: { e.projectID == p.id }, set: { _ in m.move(e, to: p.id) }))
+                }
             }
         }
         Button(T("main.dictation.settings")) { m.openSettings() }

@@ -128,6 +128,15 @@ final class TeamSyncStore: ObservableObject {
         permission(for: uid).canEdit
     }
 
+    /// Moving a team item to another project or Unassigned takes its owner or the owner of the project it is in;
+    /// other writers only edit it (docs/design/hindsight-memory.md §1.3). A local-only item is mine to move.
+    func canMove(item uid: String, inProject projectID: String) -> Bool {
+        guard canEdit(item: uid) else { return false }
+        if permission(for: uid) == .owner { return true }
+        guard projectID != "inbox" else { return false }
+        return projectsByID[projectID]?.permission == .owner || ProjectStore.shared.project(id: projectID)?.isOwner == true
+    }
+
     func canManageShares(item uid: String) -> Bool {
         guard let rec = records[uid] else { return false }
         return rec.permission.canManageShares && rec.cloudVersion != nil
