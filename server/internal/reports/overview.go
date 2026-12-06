@@ -24,8 +24,8 @@ const (
 	// project does a periodic full rebuild to clear drift (design §6.2).
 	OverviewFullRebuildInterval = 7 * 24 * time.Hour
 
-	overviewDisabledNotice    = "Hindsight memory engine is not configured; project overview is unavailable."
-	overviewUnreachableNotice = "Hindsight memory engine is unreachable; project overview is temporarily unavailable."
+	overviewDisabledNotice    = "Project overview is not enabled."
+	overviewUnreachableNotice = "Project overview is temporarily unavailable."
 )
 
 // ErrOverviewOff is returned when the caller asks for a project whose overview is off.

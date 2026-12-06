@@ -185,7 +185,7 @@ export default function App() {
     selectedProject && selectedProject !== 'inbox' ? projects.find((p) => p.id === selectedProject) : undefined;
 
   if (loading) {
-    return <div className="center-shell">加载中…</div>;
+    return <div className="center-shell">正在加载…</div>;
   }
 
   if (!boot) {
@@ -409,7 +409,7 @@ export default function App() {
                         <strong>{p.key}</strong> {p.name}
                         <em className="badge">{visibilityLabel(p.visibility)}</em>
                         {p.permission !== 'owner' && (
-                          <em className="badge">{p.permission === 'write' ? '可编辑' : '只读'}</em>
+                          <em className="badge">{p.permission === 'write' ? '可编辑' : '可查看'}</em>
                         )}
                       </span>
                       {p.permission === 'owner' && (
@@ -501,7 +501,7 @@ export default function App() {
                             <code>{it.item_code}</code> {it.title}
                             <span className="badge">{it.state}</span>
                             {it.permission !== 'owner' && (
-                              <span className="badge">{it.permission === 'write' ? '协作可编辑' : '只读'}</span>
+                              <span className="badge">{it.permission === 'write' ? '可编辑' : '可查看'}</span>
                             )}
                           </div>
                           {it.body_md && <div className="muted small">{it.body_md}</div>}

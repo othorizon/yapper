@@ -3,7 +3,7 @@ import { api, confirmRequiredCount, type ProjectRow, type ProjectVisibility } fr
 
 export const VISIBILITY_OPTIONS: { value: ProjectVisibility; label: string; detail: string }[] = [
   { value: 'public', label: '公开', detail: '团队所有成员都可以查看和编辑。' },
-  { value: 'invite_only', label: '邀请制', detail: '只有你邀请的成员可以查看。' },
+  { value: 'invite_only', label: '邀请制', detail: '只有你邀请的成员可以查看或编辑。' },
   { value: 'private', label: '私有', detail: '只有你可以查看。' },
 ];
 

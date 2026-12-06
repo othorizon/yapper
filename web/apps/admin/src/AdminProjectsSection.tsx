@@ -46,7 +46,7 @@ function AdminProjectNotesCard({ project }: { project: ProjectRow }) {
       </div>
       {error && <div className="alert-error">{error}</div>}
       {loading ? (
-        <p className="muted small">加载中…</p>
+        <p className="muted small">正在加载…</p>
       ) : notes.length === 0 ? (
         <p className="muted small">暂无项目笔记。</p>
       ) : (
@@ -283,7 +283,7 @@ export function AdminProjectsSection({
           )}
         </div>
         {loading && projects.length === 0 ? (
-          <p className="muted small">加载中…</p>
+          <p className="muted small">正在加载…</p>
         ) : projects.length === 0 ? (
           <p className="muted small">暂无项目。</p>
         ) : (
@@ -293,8 +293,8 @@ export function AdminProjectsSection({
                 <th>项目</th>
                 <th>所有者</th>
                 <th>可见性</th>
-                <th>功能开关</th>
-                <th>待办</th>
+                <th>日报与全景</th>
+                <th>事项</th>
                 <th></th>
               </tr>
             </thead>
@@ -363,7 +363,7 @@ export function AdminProjectsSection({
 
       {!loading && projects.length > 0 && overviewItems.length === 0 && reportGroups.length === 0 && (
         <p className="muted mt">
-          {selectedProject ? '该项目未开启项目日报和项目全景。' : '暂无开启项目日报或项目全景的项目。'}
+          {selectedProject ? '未开启日报和全景。' : '暂无开启日报或全景的项目。'}
         </p>
       )}
     </section>

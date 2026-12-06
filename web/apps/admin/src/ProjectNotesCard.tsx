@@ -65,7 +65,7 @@ export function ProjectNotesCard({
       <h3>项目笔记</h3>
       {error && <div className="alert-error">{error}</div>}
       {loading ? (
-        <p className="muted small">加载中…</p>
+        <p className="muted small">正在加载…</p>
       ) : notes.length === 0 ? (
         <p className="muted small">暂无项目笔记。</p>
       ) : (
@@ -88,7 +88,7 @@ export function ProjectNotesCard({
                       disabled={deletingId === note.id}
                       onClick={() => void handleDelete(note.id)}
                     >
-                      {deletingId === note.id ? '删除中…' : '删除'}
+                      {deletingId === note.id ? '正在删除…' : '删除'}
                     </button>
                   </div>
                 )}

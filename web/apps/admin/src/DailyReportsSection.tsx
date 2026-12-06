@@ -24,17 +24,11 @@ const STATUS_TEXT: Record<string, string> = {
   finalized: '已定稿',
 };
 
-const REFRESH_MODE_TEXT: Record<string, string> = {
-  delta: '增量更新',
-  full: '全量重建',
-  clear: '已清空',
-};
-
 export function degradedOverviewMessage(reason?: string): string {
   if (reason === 'unreachable') {
-    return '无法连接记忆引擎，暂时无法获取项目全景。';
+    return '暂时无法获取项目全景，请稍后再试。';
   }
-  return '记忆引擎未启用，暂时无法生成项目全景。';
+  return '项目全景未启用。';
 }
 
 function formatOverviewTime(iso?: string): string {
@@ -57,7 +51,6 @@ export function ProjectOverviewCard({
   busy: boolean;
   onRefresh: (projectId: string) => void;
 }) {
-  const modeLabel = item.last_refresh_mode ? REFRESH_MODE_TEXT[item.last_refresh_mode] || item.last_refresh_mode : '尚未生成';
   const updatedText = formatOverviewTime(item.last_refreshed_at);
   const allowRefresh = canRefresh ?? item.permission === 'owner';
 
@@ -67,7 +60,6 @@ export function ProjectOverviewCard({
         <div className="report-status-line">
           <h3>{item.project_name}</h3>
           <span className="badge">项目全景</span>
-          <span className="badge">{modeLabel}</span>
           {updatedText && <span className="muted small">更新于 {updatedText}</span>}
         </div>
         {allowRefresh && (
@@ -86,7 +78,7 @@ export function ProjectOverviewCard({
       ) : item.content ? (
         <div className="overview-content">{item.content}</div>
       ) : (
-        <p className="muted small">暂无项目全景内容。</p>
+        <p className="muted small">{updatedText ? '暂无内容。' : '尚未生成。'}</p>
       )}
     </div>
   );
@@ -383,7 +375,7 @@ export function DailyReportsSection({ projects, members }: { projects: ProjectRo
       {loading && !report && !overview ? (
         <p className="muted mt">正在加载…</p>
       ) : selectableProjects.length === 0 ? (
-        <p className="muted mt">还没有开启项目日报或项目全景的项目。项目 owner 可以在项目设置里打开。</p>
+        <p className="muted mt">还没有开启日报或全景的项目。项目所有者可在项目设置中开启。</p>
       ) : (
         <>
           {overviewItems.map((item) => (

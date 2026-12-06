@@ -8,7 +8,7 @@ const PROJECT_STATUS_LABELS: Record<string, string> = {
   pending: '待处理',
   processing: '处理中',
   included: '已计入项目',
-  filtered_non_work: '未计入项目日报',
+  filtered_non_work: '未计入项目',
   failed: '处理失败',
 };
 
@@ -274,7 +274,7 @@ export function AdminAssetsSection({
               <option value="unassigned">未归类</option>
               <option value="pending">待处理</option>
               <option value="included">已计入项目</option>
-              <option value="filtered_non_work">未计入项目日报</option>
+              <option value="filtered_non_work">未计入项目</option>
             </select>
             <input
               type="search"
@@ -301,7 +301,7 @@ export function AdminAssetsSection({
             {assets.length === 0 && (
               <tr>
                 <td colSpan={6} className="muted">
-                  {assetsLoading ? '加载中…' : '暂无记录'}
+                  {assetsLoading ? '正在加载…' : '暂无记录'}
                 </td>
               </tr>
             )}
@@ -381,7 +381,7 @@ export function AdminAssetsSection({
                                     void handleDownloadAudio(v.take_id);
                                   }}
                                 >
-                                  {downloadingTakeId === v.take_id ? '获取中…' : '下载录音'}
+                                  {downloadingTakeId === v.take_id ? '正在下载…' : '下载录音'}
                                 </button>
                               )}
                             </div>
@@ -466,7 +466,7 @@ export function AdminAssetsSection({
             {ledger.length === 0 && (
               <tr>
                 <td colSpan={6} className="muted">
-                  {ledgerLoading ? '加载中…' : '暂无记录'}
+                  {ledgerLoading ? '正在加载…' : '暂无记录'}
                 </td>
               </tr>
             )}

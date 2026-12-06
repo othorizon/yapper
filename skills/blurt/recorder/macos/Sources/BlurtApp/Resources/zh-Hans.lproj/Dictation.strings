@@ -824,12 +824,12 @@
 
 /* 当前项目规则 */
 "dictation.projects.section" = "项目";
-"dictation.projects.remember_last" = "使用该 App 上次选择的项目";
+"dictation.projects.remember_last" = "使用每个 App 上次选择的项目";
 "dictation.projects.remember_last.detail" = "切换到某个 App 时，改用上次在该 App 中选择的项目。";
-"dictation.projects.by_app" = "按应用指定项目";
+"dictation.projects.by_app" = "按 App 指定项目";
 "dictation.projects.by_app.detail" = "切换到这些 App 时，始终使用指定的项目。";
-"dictation.projects.add_app" = "添加应用…";
+"dictation.projects.add_app" = "添加 App…";
 "dictation.projects.add" = "添加";
-"dictation.projects.other_app" = "其他应用…";
+"dictation.projects.other_app" = "其他 App…";
 "dictation.projects.remove_app" = "移除";
 "dictation.projects.unavailable" = "项目已不可用";
