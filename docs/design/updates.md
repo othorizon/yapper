@@ -36,7 +36,8 @@ How the Mac app and the Windows app learn about a new version, download it and i
 
 ## OSS layout
 
-Prefix `R` = env `OSS_RELEASES_PREFIX` on the server, default `<OSS_PREFIX>/releases` (or `releases` when `OSS_PREFIX` is empty).
+Prefix `R` = env `OSS_RELEASES_PREFIX` on the server, default `<OSS_PREFIX>/releases` (or `releases` when `OSS_PREFIX` is empty). Leading
+and trailing slashes are trimmed.
 
 ```text
 R/<channel>/latest.json
@@ -67,9 +68,13 @@ R/<channel>/builds/<build>/<file>        # Yapper-1.3.0-202612061200-universal.d
 }
 ```
 
-Rules: `file` is a bare file name (no `/`, no `..`); `build` matches `^[0-9]{12}$`; `channel` is `stable` or `dev`. The server serves only
-files listed in a `release.json`. Publish order: artifact files → `release.json` → read-modify-write `latest.json` (only the platforms this run
-published). Concurrent publishes to one channel are not supported.
+Rules: `file` is a bare file name (no `/`, `\`, `..`, `"` or control characters; at most 255 bytes); `build` matches `^[0-9]{12}$`;
+`channel` is `stable` or `dev`; `version` is semver `MAJOR.MINOR.PATCH[-pre][+meta]` (the Tauri updater parses it); `sha256` is 64 lowercase
+hex characters; `platform`/`arch`/`kind` are `macos`/`arm64|x86_64|universal`/`dmg` or `windows`/`x86_64`/`nsis|msi`. A `dmg` needs
+`sparkle_signature` and an `nsis` needs `tauri_signature`; an `msi` has none. A build has at most one artifact per platform + arch + kind.
+`commit` and `notes` may be omitted. The server serves only files listed in a `release.json`. Publish order: artifact files → `release.json` →
+read-modify-write `latest.json` (only the platforms this run published). Concurrent publishes to one channel are not supported.
+Both manifests are defined once, in `server/internal/releases/manifest.go`; the publisher and the server share that code.
 
 ## Server endpoints
 
@@ -83,8 +88,30 @@ All in package `server/internal/releases`. Manifests are cached in memory for 60
 | `GET /api/v1/releases/download/{channel}/{build}/{file}` | user **or** `?t=` ticket | `302` to a presigned OSS GET (TTL `OSS_PRESIGN_TTL_SECONDS`) with `response-content-disposition: attachment; filename="<file>"`. `404` when the file isn't listed in that build's `release.json`. A valid ticket wins even if a stale `Authorization` header is also sent. |
 
 **Ticket:** `t = <exp unix>.<user uuid>.<base64url HMAC-SHA256>`, MAC over `"yapper-release-download\n" + exp + "\n" + uid + "\n" + channel + "\n" + build + "\n" + file`,
-key derived from the server's JWT secret (HKDF or HMAC with a fixed label). Valid for 7 days, bound to the exact file. Minted only by the
-authenticated appcast and tauri endpoints.
+key = HMAC-SHA256(`JWT_SIGNING_KEY`, `"yapper-release-download-key-v1"`). base64url has no padding. Valid for 7 days, bound to the exact file.
+Minted only by the authenticated appcast and tauri endpoints. On download the ticket's user must still exist and be active. Rotating
+`JWT_SIGNING_KEY` invalidates outstanding tickets; the next check mints new ones.
+
+**Details the clients and the web page rely on** (`server/internal/releases`):
+
+- `channel` defaults to `stable` when omitted; anything else but `stable`/`dev` is `400 invalid_channel`.
+- `arch` is required by the appcast and defaults to `x86_64` for tauri. Values other than `arm64`, `x86_64`, `universal` are
+  `400 invalid_arch`.
+- Nothing published (no `latest.json`, the platform missing from it, or OSS not configured on the server): `latest` answers
+  `{"channel":"stable","platforms":{}}`, the appcast is a valid feed with no `<item>`, tauri answers `204`, download answers `404`.
+- `latest`: `notes` is always present (`""` when there are none). A platform appears only when its build lists at least one artifact for it.
+  Signatures are not included.
+- Appcast: `Content-Type: application/xml; charset=utf-8`. The prefixed `sparkle:` names are written literally and declared on `<rss>`.
+  Notes go in `<description sparkle:format="plain-text">` (omitted when empty); `<pubDate>` is RFC 1123 with a numeric zone.
+- Tauri also answers `204` when the newer build has no `nsis` artifact for `arch`. The appcast does not fall back to an older build when the
+  latest one has no artifact for `arch`.
+- All answers carry `Cache-Control: no-store`; they hold per-user tickets.
+- Download checks credentials before anything else, so a caller without them gets `401` whether or not the file exists. Error codes:
+  no credentials `401 unauthorized`; a ticket that is invalid, expired or for another file, with no valid session either,
+  `401 invalid_ticket`; an expired Bearer/cookie with no ticket `401 auth_expired`; a disabled user `403 account_disabled`; unknown
+  channel, build or file `404 not_found`. Errors use the server's usual body `{"ok":false,"code":"…","error":"…"}`.
+- Manifest read failures (other than "not found") answer `500 releases_unavailable`. Missing manifests are cached for 60 s like present ones,
+  so a new publish shows up within a minute.
 
 **Never send a Bearer token to OSS.** reqwest drops `Authorization` on a cross-host redirect. Sparkle attaches `httpHeaders` to downloads too,
 so the Mac client removes `Authorization` from the download request (the ticket already authorizes it); OSS rejects a request that carries both a
@@ -99,11 +126,23 @@ go run ./cmd/releases-publish --channel stable --version 1.3.0 --build 202612061
     [--notes-file notes.txt] [--dry-run] <dir>
 ```
 
-It scans `<dir>`: `*.dmg` → macOS (arch from the `-universal`/`-arm64`/`-x86_64` suffix; signature from `<file>.sparkle-sig`), `*-setup.exe`
-→ Windows NSIS (arch `x64` → `x86_64`; signature from `<file>.sig`), `*.msi` → Windows MSI. It computes size and sha256, uploads, writes
-`release.json`, then updates `latest.json`. A DMG without `.sparkle-sig` or a setup.exe without `.sig` is an error. Credentials come from env:
-`RELEASES_OSS_REGION`, `RELEASES_OSS_ENDPOINT`, `RELEASES_OSS_BUCKET`, `RELEASES_OSS_ACCESS_KEY_ID`, `RELEASES_OSS_ACCESS_KEY_SECRET`,
-`RELEASES_OSS_PREFIX` (the full `R`).
+It scans `<dir>` (not recursively): `*.dmg` → macOS (arch from the `-universal`/`-arm64`/`-x86_64` suffix; signature from
+`<file>.sparkle-sig`), `*-setup.exe` → Windows NSIS (arch `x64` → `x86_64`; signature from `<file>.sig`), `*.msi` → Windows MSI. Other files
+are skipped with a note on stderr. It computes size and sha256, uploads, writes `release.json`, then updates `latest.json`. A DMG without
+`.sparkle-sig` or a setup.exe without `.sig` is an error. Credentials come from env: `RELEASES_OSS_REGION`, `RELEASES_OSS_ENDPOINT`,
+`RELEASES_OSS_BUCKET`, `RELEASES_OSS_ACCESS_KEY_ID`, `RELEASES_OSS_ACCESS_KEY_SECRET`, `RELEASES_OSS_PREFIX` (the full `R`).
+
+- Signature sidecars are trimmed of whitespace. `.sparkle-sig` holds the bare base64 signature (`sign_update -p`); sign_update's default
+  output `sparkle:edSignature="…" length="…"` is accepted too. `.sig` is Tauri's file as written.
+- `--version`, `--build`, `--channel` and `--commit` are required and validated with the manifest rules above.
+- `RELEASES_OSS_REGION` may be empty (derived from the endpoint). `RELEASES_OSS_PREFIX` is required and must equal the server's
+  `OSS_RELEASES_PREFIX` (or its default).
+- `--dry-run` prints the upload list, `release.json` and `latest.json` and uploads nothing. With credentials it reads the current
+  `latest.json` to show the real merge; without them it assumes nothing is published.
+- `latest.json` never moves backwards: if it already points a platform of this run at a higher build, the run fails before uploading
+  anything. The same build again (a re-run) is fine and overwrites its files.
+- Files over 32 MiB are uploaded in 16 MiB parts; each request is retried 3 times; a failed multipart upload is aborted. Exit code is
+  non-zero on any failure (`2` for bad usage), and `latest.json` is untouched unless every earlier step succeeded.
 
 CI (GitHub Actions secrets):
 
