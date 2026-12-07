@@ -586,6 +586,19 @@ pub fn spawn_chunk(
     source_type: &'static str,
     on_done: impl FnOnce(Result<String, String>, u64) + Send + 'static,
 ) -> tokio::task::AbortHandle {
+    spawn_chunk_meta(wav_bytes, language, ctx, stage, source_type, move |res, ms| {
+        on_done(res.map(|(text, _)| text), ms);
+    })
+}
+
+pub fn spawn_chunk_meta(
+    wav_bytes: Vec<u8>,
+    language: Option<String>,
+    ctx: Context,
+    stage: &'static str,
+    source_type: &'static str,
+    on_done: impl FnOnce(Result<(String, Option<String>), String>, u64) + Send + 'static,
+) -> tokio::task::AbortHandle {
     rt().spawn(async move {
         let Ok(_permit) = chunk_semaphore().acquire().await else {
             on_done(Err("error".into()), 0);
@@ -593,9 +606,7 @@ pub fn spawn_chunk(
         };
         let t0 = Instant::now();
         ensure_legacy_words_imported().await;
-        let res = post_chunk(&wav_bytes, language.as_deref(), &ctx, stage, source_type)
-            .await
-            .map(|(text, _)| text);
+        let res = post_chunk(&wav_bytes, language.as_deref(), &ctx, stage, source_type).await;
         on_done(res, t0.elapsed().as_millis() as u64);
     })
     .abort_handle()

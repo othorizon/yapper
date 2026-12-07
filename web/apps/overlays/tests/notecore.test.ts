@@ -54,16 +54,36 @@ describe('NoteKeys', () => {
     expect(noteAction({ k: 'ctrlReturn' }, st({ mode: 'recording', canCopy: true }))).toEqual({ a: 'newLine' });
     expect(noteAction({ k: 'ctrlReturn' }, st({ canCopy: true, composing: true }))).toEqual({ a: 'pass' });
   });
-  it('Tab takes the grey words, else opens the places', () => {
+  it('Tab is dedicated to transcribing spoken voice and never opens places', () => {
     expect(noteAction({ k: 'tab' }, st({ voice: 'words' }))).toEqual({ a: 'takeWords', newLine: false });
-    expect(noteAction({ k: 'tab' }, st({ voice: 'listening' }))).toEqual({ a: 'openPlaces' });
-    expect(noteAction({ k: 'tab' }, st({ voice: 'words', typed: 'typed over' }))).toEqual({ a: 'openPlaces' });
+    expect(noteAction({ k: 'tab' }, st({ voice: 'listening' }))).toEqual({ a: 'ignore' });
+    expect(noteAction({ k: 'tab' }, st({ voice: 'words', typed: 'typed over' }))).toEqual({ a: 'ignore' });
     expect(noteAction({ k: 'tab' }, st({ mode: 'edit', voice: 'words' }))).toEqual({ a: 'takeWords', newLine: false });
+    expect(noteAction({ k: 'tab' }, st({ mode: 'edit', typed: 'a note' }))).toEqual({ a: 'ignore' });
     expect(noteAction({ k: 'tab' }, st({ mode: 'recording' }))).toEqual({ a: 'pass' });
   });
-  it('⇧↩ breaks the line; over grey words takes them first; on an empty fresh note does nothing', () => {
+  it('Ctrl+K toggles the project picker (except in recording mode)', () => {
+    expect(noteAction({ k: 'ctrlK' }, st({ voice: 'listening' }))).toEqual({ a: 'openPlaces' });
+    expect(noteAction({ k: 'ctrlK' }, st({ voice: 'words' }))).toEqual({ a: 'openPlaces' });
+    expect(noteAction({ k: 'ctrlK' }, st({ transcribing: true }))).toEqual({ a: 'openPlaces' });
+    expect(noteAction({ k: 'ctrlK' }, st({ picking: true }))).toEqual({ a: 'closePlaces' });
+    expect(noteAction({ k: 'ctrlK' }, st({ pickingKind: true }))).toEqual({ a: 'openPlaces' });
+    expect(noteAction({ k: 'ctrlK' }, st({ mode: 'edit' }))).toEqual({ a: 'openPlaces' });
+    expect(noteAction({ k: 'ctrlK' }, st({ mode: 'recording' }))).toEqual({ a: 'ignore' });
+    expect(noteAction({ k: 'ctrlK' }, st({ composing: true }))).toEqual({ a: 'pass' });
+  });
+  it('while transcribing in-bubble, race-prone shortcuts are ignored while Ctrl+K and Ctrl+1–4 still work', () => {
+    const s = st({ canCopy: true, transcribing: true });
+    for (const k of ['return', 'shiftReturn', 'tab', 'escape', 'ctrlReturn', 'typing'] as const) {
+      expect(noteAction({ k }, s)).toEqual({ a: 'ignore' });
+    }
+    expect(noteAction({ k: 'ctrlK' }, s)).toEqual({ a: 'openPlaces' });
+    expect(noteAction({ k: 'command', d: 1 }, s)).toEqual({ a: 'setKind', kind: 'issue' });
+  });
+  it('⇧↩ breaks the line when the field has text; on an empty fresh note does nothing', () => {
     expect(noteAction({ k: 'shiftReturn' }, st({ typed: 'a' }))).toEqual({ a: 'newLine' });
-    expect(noteAction({ k: 'shiftReturn' }, st({ voice: 'words' }))).toEqual({ a: 'takeWords', newLine: true });
+    expect(noteAction({ k: 'shiftReturn' }, st({ hasText: true }))).toEqual({ a: 'newLine' });
+    expect(noteAction({ k: 'shiftReturn' }, st({ voice: 'words' }))).toEqual({ a: 'ignore' });
     expect(noteAction({ k: 'shiftReturn' }, st())).toEqual({ a: 'ignore' });
     expect(noteAction({ k: 'shiftReturn' }, st({ mode: 'edit' }))).toEqual({ a: 'newLine' });
   });

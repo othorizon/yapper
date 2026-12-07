@@ -317,6 +317,9 @@ pub fn run(app: &AppHandle, session: &Path, project: Option<&str>, hold: bool) -
         .join("pieces");
     let _ = std::fs::create_dir_all(&tmp);
     let tag = format!("v-{}-{}", std::process::id(), started.elapsed().as_nanos() ^ 0x5eed);
+    let mut cloud_memo = team_cloud.then(|| {
+        super::engine::StreamingCloudMemo::new(tag.clone(), memo_ctx.clone(), server_project.clone())
+    });
     let queue = |note: &Note, slot: Slot, s: usize, e: usize, first: usize| {
         let name = match slot {
             Slot::Piece(i) => format!("{tag}-{i}.wav"),
@@ -368,6 +371,9 @@ pub fn run(app: &AppHandle, session: &Path, project: Option<&str>, hold: bool) -
                 if team_cloud {
                     for _cut in note.seg.feed(&f) {
                         heard = true;
+                    }
+                    if let Some(cm) = cloud_memo.as_mut() {
+                        cm.feed(&f, &note.audio);
                     }
                 } else {
                     for cut in note.seg.feed(&f) {
@@ -500,15 +506,28 @@ pub fn run(app: &AppHandle, session: &Path, project: Option<&str>, hold: bool) -
             clear();
             return End::NoMic;
         }
-        super::engine::transcribe_and_polish_voice_memo(
-            &runner,
-            &wav,
-            duration,
-            &tag,
-            &memo_ctx,
-            structured,
-            server_project.as_deref(),
-        )
+        if let Some(cm) = cloud_memo {
+            cm.finish(
+                &runner,
+                &note.audio,
+                &wav,
+                duration,
+                structured,
+                server_project.as_deref(),
+                None,
+                None,
+            )
+        } else {
+            super::engine::transcribe_and_polish_voice_memo(
+                &runner,
+                &wav,
+                duration,
+                &tag,
+                &memo_ctx,
+                structured,
+                server_project.as_deref(),
+            )
+        }
     } else {
         // the last piece — heard only in the open window when there is one
         let (start, end) = (note.next_start, note.audio.len());

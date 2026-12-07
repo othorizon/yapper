@@ -33,7 +33,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::{AtomicBool, Ordering, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -4142,11 +4142,47 @@ pub(super) fn polish_and_finalize_voice_memo(
     chunked: bool,
     asr_model: Option<String>,
 ) -> VoiceMemoResult {
+    polish_and_finalize_voice_memo_with_cancel(
+        runner,
+        raw,
+        wav_for_archive,
+        duration,
+        take_id,
+        ctx,
+        force_structured,
+        project_id,
+        chunked,
+        asr_model,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn polish_and_finalize_voice_memo_with_cancel(
+    runner: &crate::scripts::Runner,
+    raw: &str,
+    wav_for_archive: Option<&Path>,
+    duration: f64,
+    take_id: &str,
+    ctx: &VoiceMemoContext,
+    force_structured: bool,
+    project_id: Option<&str>,
+    chunked: bool,
+    asr_model: Option<String>,
+    cancel: Option<&std::sync::Arc<AtomicBool>>,
+    deadline: Option<Instant>,
+) -> VoiceMemoResult {
     let raw_trimmed = raw.trim();
-    if raw_trimmed.is_empty() {
+    let give_up = || {
+        cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+            || deadline.is_some_and(|d| Instant::now() >= d)
+    };
+    if raw_trimmed.is_empty() || give_up() {
         return VoiceMemoResult::default();
     }
     let style = if force_structured { Style::Structured } else { ctx.style };
+    let has_guard = cancel.is_some() || deadline.is_some();
     let p = polish_full_with(
         runner,
         raw_trimmed,
@@ -4154,12 +4190,15 @@ pub(super) fn polish_and_finalize_voice_memo(
         None,
         style,
         false, // auto-translate stays off for screenshot & voice notes
-        None,
+        has_guard.then_some(&give_up as &dyn Fn() -> bool),
         Some(take_id),
         Some("voice_memo"),
         None,
         project_id,
     );
+    if give_up() {
+        return VoiceMemoResult::default();
+    }
     let final_text = if p.text.trim().is_empty() {
         raw_trimmed.to_string()
     } else {
@@ -4201,6 +4240,29 @@ pub(super) fn transcribe_and_polish_voice_memo(
     force_structured: bool,
     project_id: Option<&str>,
 ) -> VoiceMemoResult {
+    transcribe_and_polish_voice_memo_with_stage(runner, wav, duration, take_id, ctx, force_structured, project_id, None, None, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn transcribe_and_polish_voice_memo_with_stage(
+    runner: &crate::scripts::Runner,
+    wav: &Path,
+    duration: f64,
+    take_id: &str,
+    ctx: &VoiceMemoContext,
+    force_structured: bool,
+    project_id: Option<&str>,
+    on_stage: Option<&dyn Fn(&str)>,
+    cancel: Option<&std::sync::Arc<AtomicBool>>,
+    deadline: Option<Instant>,
+) -> VoiceMemoResult {
+    let give_up = || {
+        cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+            || deadline.is_some_and(|d| Instant::now() >= d)
+    };
+    if give_up() {
+        return VoiceMemoResult::default();
+    }
     let asr_ctx = AsrCtx {
         app: ctx.app_name.clone(),
         app_bundle: ctx.exe.clone().unwrap_or_default(),
@@ -4209,13 +4271,28 @@ pub(super) fn transcribe_and_polish_voice_memo(
         source_type: Some("voice_memo".into()),
         ..Default::default()
     };
-    let Ok(tr) = recognise_with_meta(runner, wav, "", Some("dictation"), &asr_ctx, None, None) else {
+    if let Some(cb) = on_stage {
+        cb("asr");
+    }
+    let has_guard = cancel.is_some() || deadline.is_some();
+    let Ok(tr) = recognise_with_meta(
+        runner,
+        wav,
+        "",
+        Some("dictation"),
+        &asr_ctx,
+        has_guard.then_some(&give_up as &dyn Fn() -> bool),
+        None,
+    ) else {
         return VoiceMemoResult::default();
     };
-    if tr.text.trim().is_empty() {
+    if give_up() || tr.text.trim().is_empty() {
         return VoiceMemoResult::default();
     }
-    polish_and_finalize_voice_memo(
+    if let Some(cb) = on_stage {
+        cb("polish");
+    }
+    polish_and_finalize_voice_memo_with_cancel(
         runner,
         &tr.text,
         Some(wav),
@@ -4226,7 +4303,299 @@ pub(super) fn transcribe_and_polish_voice_memo(
         project_id,
         tr.chunked,
         tr.model,
+        cancel,
+        deadline,
     )
+}
+
+struct MemoCloudSlot {
+    hard_start: bool,
+    result: Option<Result<(String, Option<String>), String>>,
+}
+
+/// Streaming Team Cloud pre-upload helper for long voice memos (screenshot voice notes & standalone voice notes),
+/// matching Dictation (`engine.rs`) and macOS (`DictationStream`):
+/// - Short takes (< 25 s) emit 0 chunks and go out as a single `stage="final"` request on finish.
+/// - Long takes (>= 25 s) cut at pauses (25 s soft / 45 s hard with 0.8 s overlap) and pre-upload each chunk
+///   concurrently (`stage="chunk"`, `source_type="voice_memo"`) while the user keeps speaking.
+/// - On finish, dispatches any audible tail chunk, waits for all chunks, stitches overlaps, polishes, and
+///   finalizes with full WAV archival (`chunked = true`). Falls back to whole-WAV on quick transient failures.
+pub(super) struct StreamingCloudMemo {
+    take_id: String,
+    ctx: VoiceMemoContext,
+    project_id: Option<String>,
+    chunker: CloudChunker,
+    slots: std::sync::Arc<Mutex<Vec<MemoCloudSlot>>>,
+    aborts: Vec<tokio::task::AbortHandle>,
+    done_tx: Sender<usize>,
+    done_rx: Receiver<usize>,
+    language: Option<String>,
+}
+
+impl StreamingCloudMemo {
+    pub(super) fn new(take_id: String, ctx: VoiceMemoContext, project_id: Option<String>) -> Self {
+        let (done_tx, done_rx) = channel();
+        Self {
+            take_id,
+            ctx,
+            project_id,
+            chunker: CloudChunker::new(SR as f64),
+            slots: std::sync::Arc::new(Mutex::new(Vec::new())),
+            aborts: Vec::new(),
+            done_tx,
+            done_rx,
+            language: super::team_asr::configured_language(),
+        }
+    }
+
+    fn has_definite_failure(&self) -> bool {
+        self.slots.lock().map(|g| {
+            g.iter()
+                .any(|s| matches!(&s.result, Some(Err(code)) if AsrFailure::definite(Some(code))))
+        }).unwrap_or(false)
+    }
+
+    /// Feed newly captured mono 16 kHz samples alongside the full accumulated audio buffer.
+    pub(super) fn feed(&mut self, samples: &[f32], full_audio: &[f32]) {
+        let specs = self.chunker.feed(samples);
+        if specs.is_empty() || self.has_definite_failure() {
+            return;
+        }
+        for spec in specs {
+            self.dispatch(spec, full_audio);
+        }
+    }
+
+    fn prior_from_slots(slots: &[MemoCloudSlot]) -> String {
+        slots
+            .iter()
+            .rev()
+            .find_map(|c| match &c.result {
+                Some(Ok((s, _))) if !s.trim().is_empty() => Some(super::team_asr::tail_chars(s, 80)),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    fn dispatch(&mut self, spec: ChunkSpec, full_audio: &[f32]) {
+        let start = spec.start.min(full_audio.len());
+        let end = spec.end.min(full_audio.len());
+        if end <= start {
+            return;
+        }
+        let wav_bytes = super::team_asr::encode_f32_wav(&full_audio[start..end]);
+        let (idx, prior) = {
+            let mut guard = self.slots.lock().unwrap();
+            let prior = if spec.index > 0 { Self::prior_from_slots(&guard) } else { String::new() };
+            let idx = guard.len();
+            guard.push(MemoCloudSlot {
+                hard_start: spec.hard_start,
+                result: None,
+            });
+            (idx, prior)
+        };
+        let ctx = super::team_asr::Context {
+            before: String::new(),
+            hint: String::new(),
+            app: self.ctx.app_name.clone(),
+            app_bundle: self.ctx.exe.clone().unwrap_or_default(),
+            prior,
+            take_id: Some(self.take_id.clone()),
+            project_id: self.project_id.clone(),
+        };
+        let slots = std::sync::Arc::clone(&self.slots);
+        let done_tx = self.done_tx.clone();
+        let abort = super::team_asr::spawn_chunk_meta(
+            wav_bytes,
+            self.language.clone(),
+            ctx,
+            "chunk",
+            "voice_memo",
+            move |res, _ms| {
+                if let Ok(mut guard) = slots.lock() {
+                    if let Some(slot) = guard.get_mut(idx) {
+                        slot.result = Some(res);
+                    }
+                }
+                let _ = done_tx.send(idx);
+            },
+        );
+        self.aborts.push(abort);
+    }
+
+    /// Cancel all in-flight chunk uploads (called on discard / undo-park / drop).
+    pub(super) fn abort(&mut self) {
+        for h in self.aborts.drain(..) {
+            h.abort();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish(
+        mut self,
+        runner: &crate::scripts::Runner,
+        full_audio: &[f32],
+        wav_path: &Path,
+        duration: f64,
+        force_structured: bool,
+        final_project_id: Option<&str>,
+        on_stage: Option<&dyn Fn(&str)>,
+        cancel: Option<&std::sync::Arc<AtomicBool>>,
+    ) -> VoiceMemoResult {
+        let cancelled = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
+        if cancelled() {
+            self.abort();
+            return VoiceMemoResult::default();
+        }
+        let overall_deadline = Instant::now() + Duration::from_secs(200);
+        if self.chunker.emitted() == 0 {
+            return transcribe_and_polish_voice_memo_with_stage(
+                runner,
+                wav_path,
+                duration,
+                &self.take_id,
+                &self.ctx,
+                force_structured,
+                final_project_id,
+                on_stage,
+                cancel,
+                Some(overall_deadline),
+            );
+        }
+        if let Some(cb) = on_stage {
+            cb("asr");
+        }
+        self.project_id = final_project_id.map(str::to_owned);
+        if !self.has_definite_failure() {
+            if let Some(tail_spec) = self.chunker.finish(full_audio) {
+                self.dispatch(tail_spec, full_audio);
+            }
+        }
+        let wait_started = Instant::now();
+        let deadline = wait_started + Duration::from_secs(90);
+        loop {
+            if cancelled() {
+                self.abort();
+                return VoiceMemoResult::default();
+            }
+            let all_done = self
+                .slots
+                .lock()
+                .map(|g| g.iter().all(|s| s.result.is_some()))
+                .unwrap_or(true);
+            if all_done || Instant::now() >= deadline {
+                break;
+            }
+            let _ = self.done_rx.recv_timeout(Duration::from_millis(200));
+        }
+        if cancelled() {
+            self.abort();
+            return VoiceMemoResult::default();
+        }
+        let outcome: Result<(String, Option<String>), Option<String>> = {
+            let guard = self.slots.lock().unwrap();
+            let mut texts = Vec::with_capacity(guard.len());
+            let mut hard_starts = Vec::with_capacity(guard.len());
+            let mut asr_model: Option<String> = None;
+            let mut err: Option<Option<String>> = None;
+            for slot in guard.iter() {
+                hard_starts.push(slot.hard_start);
+                match &slot.result {
+                    Some(Ok((s, model))) => {
+                        texts.push(s.clone());
+                        if asr_model.is_none() {
+                            asr_model = model.clone();
+                        }
+                    }
+                    Some(Err(code)) => {
+                        err = Some(Some(code.clone()));
+                        break;
+                    }
+                    None => {
+                        err = Some(None);
+                        break;
+                    }
+                }
+            }
+            match err {
+                Some(code) => Err(code),
+                None => Ok((self.chunker.stitch(&texts, &hard_starts).trim().to_string(), asr_model)),
+            }
+        };
+        match outcome {
+            Ok((raw, _)) if raw.is_empty() => VoiceMemoResult::default(),
+            Ok((raw, asr_model)) => {
+                if cancelled() {
+                    return VoiceMemoResult::default();
+                }
+                if let Some(cb) = on_stage {
+                    cb("polish");
+                }
+                polish_and_finalize_voice_memo_with_cancel(
+                    runner,
+                    &raw,
+                    Some(wav_path),
+                    duration,
+                    &self.take_id,
+                    &self.ctx,
+                    force_structured,
+                    final_project_id,
+                    true,
+                    asr_model,
+                    cancel,
+                    Some(overall_deadline),
+                )
+            }
+            Err(None) => {
+                // Chunk deadline timed out: don't start a second long whole-WAV pass that could exceed NoteMic::finish's 240 s cap.
+                self.abort();
+                VoiceMemoResult::default()
+            }
+            Err(Some(code)) if AsrFailure::definite(Some(&code)) => {
+                self.abort();
+                VoiceMemoResult::default()
+            }
+            Err(_) => {
+                self.abort();
+                // Only fall back to whole-WAV if the chunk failure happened quickly enough to fit well inside the 240 s cap.
+                if wait_started.elapsed() >= Duration::from_secs(45) {
+                    return VoiceMemoResult::default();
+                }
+                transcribe_and_polish_voice_memo_with_stage(
+                    runner,
+                    wav_path,
+                    duration,
+                    &self.take_id,
+                    &self.ctx,
+                    force_structured,
+                    final_project_id,
+                    on_stage,
+                    cancel,
+                    Some(overall_deadline),
+                )
+            }
+        }
+    }
+}
+
+impl Drop for StreamingCloudMemo {
+    fn drop(&mut self) {
+        self.abort();
+    }
+}
+
+#[test]
+fn streaming_cloud_memo_prior_uses_latest_non_empty_chunk_tail() {
+    let long = "这是一段很长的中文测试文本，用来验证分片上传时前文上下文会正确截取最后八十个字符而不会在 UTF-8 字符边界处崩溃，同时忽略尚未返回或失败的分片。末尾标记XYZ";
+    let slots = vec![
+        MemoCloudSlot { hard_start: false, result: Some(Ok(("第一段".into(), Some("qwen3-asr-flash".into())))) },
+        MemoCloudSlot { hard_start: false, result: Some(Ok((long.into(), None))) },
+        MemoCloudSlot { hard_start: true, result: Some(Err("timeout".into())) },
+        MemoCloudSlot { hard_start: false, result: None },
+    ];
+    let prior = StreamingCloudMemo::prior_from_slots(&slots);
+    assert!(prior.ends_with("末尾标记XYZ"));
+    assert!(prior.chars().count() <= 80);
 }
 
 enum VoiceMemoAssetOp {

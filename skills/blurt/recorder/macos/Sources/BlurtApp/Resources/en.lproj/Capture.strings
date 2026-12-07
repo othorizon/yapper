@@ -21,6 +21,7 @@
 "capture.card.copied" = "Copied";
 "capture.card.copied_image_text" = "Image and text copied";
 "capture.card.copied_image_voice_failed" = "Image copied · Couldn’t transcribe voice note";
+"capture.card.recognizing" = "Recognizing speech…";
 "capture.card.copy_failed" = "Couldn’t copy";
 "capture.card.save_as_item" = "Save as Item";
 "capture.card.copied_no_ax" = "Copied · Chat apps paste only the picture";
@@ -135,8 +136,10 @@
 "capture.note.copy_only" = "Copy Only";
 "capture.note.copy_only_tip" = "When on, finishing copies to the clipboard without creating an item. Press ⌘↩ to copy now.";
 "capture.note.copy_done_tip" = "Copy to the clipboard (⏎). No item is created.";
+"capture.note.copy_done_transcribing_tip" = "Copy to the clipboard once transcription finishes. No item is created.";
 "capture.note.done_tip" = "Finish this snap (⏎). Esc discards it; you can undo.";
-"capture.note.chip_tip" = "Choose the project for this snap (Tab). Unassigned snaps stay as cards under the notch.";
+"capture.note.done_transcribing_tip" = "Finish this snap. The voice note continues transcribing in the background.";
+"capture.note.chip_tip" = "Choose the project for this snap (⌘K). Unassigned snaps stay as cards under the notch.";
 "capture.note.chip_ax" = "Goes to %@";
 "capture.note.unassigned_caption" = "stays as a card";
 "capture.note.unassigned_tip" = "No project: the snap stays as a card under the notch.";
@@ -150,8 +153,15 @@
 "capture.note.ph_mic_gone" = "Mic disconnected. Type a note";
 "capture.note.ph_no_mic" = "Mic unavailable. Type a note";
 "capture.note.ph_mic_off" = "Microphone is off for Yapper. Type a note";
-"capture.note.st_voice" = "Tab accept · type to replace";
-"capture.note.st_voice_short" = "Tab accept";
+"capture.note.st_voice" = "Tab to transcribe";
+"capture.note.st_voice_short" = "Tab transcribe";
+"capture.note.stop_transcribe_tip" = "Stop and transcribe (Tab)";
+"capture.note.stop_rerecord_tip" = "Stop recording (Tab)";
+"capture.note.recognizing" = "Recognizing speech…";
+"capture.note.polishing" = "Polishing…";
+"capture.note.cancel_transcribe" = "Cancel Voice";
+"capture.note.cancel_transcribe_tip" = "Discard the voice note and type instead";
+"capture.note.voice_failed" = "Couldn’t recognize speech";
 "capture.note.st_pick" = "↑↓ choose · ↩ pick · Esc back";
 "capture.note.stage_hint" = "Drag to draw · ⇧ box · ⌥ ellipse · ⇧⌥ arrow · Esc discards";
 "capture.note.st_copy" = "↩ Save · ⌘↩ Copy Only";

@@ -407,10 +407,12 @@ final class Snapper {
             let workToken = NoteWorkToken()
             inFlightWork[key]?.end()
             inFlightWork[key] = workToken
+            runningStreams[key] = st
             st.finish(keyUp: t0, structure: effectiveStyle.structures, onlyForLists: effectiveStyle == .auto, translate: nil) { [weak self] r in
                 workToken.end()
-                if let self = self, self.inFlightWork[key] === workToken {
-                    self.inFlightWork.removeValue(forKey: key)
+                if let self = self {
+                    if self.inFlightWork[key] === workToken { self.inFlightWork.removeValue(forKey: key) }
+                    if self.runningStreams[key] === st { self.runningStreams.removeValue(forKey: key) }
                 }
                 let picked = effectiveStyle.pick(light: r.text, structured: r.structured).text
                     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -582,6 +584,7 @@ final class Snapper {
         wordsTake[key, default: 0] += 1
         inFlightWork.removeValue(forKey: key)?.end()
         streamed.removeValue(forKey: key)?.stream.cancel()
+        runningStreams.removeValue(forKey: key)?.cancel()
         if let fv = s.finalizedVoice {
             s.finalizedVoice = nil
             Dictation.deleteVoiceMemoAsset(takeID: fv.takeID)
@@ -597,6 +600,7 @@ final class Snapper {
         wordsTake[key, default: 0] += 1
         inFlightWork.removeValue(forKey: key)?.end()
         streamed.removeValue(forKey: key)?.stream.cancel()
+        runningStreams.removeValue(forKey: key)?.cancel()
         if let fv = s.finalizedVoice {
             s.finalizedVoice = nil
             Dictation.deleteVoiceMemoAsset(takeID: fv.takeID)
@@ -621,6 +625,7 @@ final class Snapper {
         deinit { end() }
     }
     private var inFlightWork: [ObjectIdentifier: NoteWorkToken] = [:]
+    private var runningStreams: [ObjectIdentifier: DictationStream] = [:]
     /// voice notes / screenshot notes running through the unified DictationStream until their words are in
     private var streamed: [ObjectIdentifier: (stream: DictationStream, style: DictationStyle, onFinished: ((String?) -> Void)?)] = [:]
 
@@ -1337,7 +1342,16 @@ final class Snapper {
                 island.toast(Loc.t("capture.card.copy_failed", table: "Capture"), key: "snap_copied", icon: .warning, seconds: 4)
             }
         }
-        if waitingForVoice { fetchWords(s) { _ in finishCopy() } } else { finishCopy() }
+        if waitingForVoice {
+            var working = Island.Toast(text: Loc.t("capture.card.recognizing", table: "Capture"), actionTitle: nil, action: nil)
+            working.key = "snap_copied"
+            working.working = true
+            working.seconds = 180
+            island.toast(working)
+            fetchWords(s) { _ in finishCopy() }
+        } else {
+            finishCopy()
+        }
     }
 
     /// Fallback action on the Copy Only toast ("Save as Item"): files the ephemeral screenshot into the current

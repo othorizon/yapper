@@ -196,20 +196,58 @@
   box-shadow: 0 0 0 1px var(--b-surface);
   transform: translate(-50%, -50%) rotate(-45deg);
 }
-/* three short bars in brand ink: a live level (breathing low while quiet, rising with the voice) */
+/* three short bars in brand ink: a live level (breathing low while quiet, rising with the voice); clickable once speech starts */
 .bars {
   display: flex;
   align-items: center;
   gap: 2.5px;
-  height: 16px;
-  width: 16px;
+  height: 20px;
+  width: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
   justify-content: center;
+  cursor: default;
 }
 .bars i {
   width: 2.5px;
   height: 5px;
   border-radius: 1.25px;
   background: var(--b-ink);
+}
+.bars .stopmark {
+  display: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 1.8px;
+  background: var(--b-ink);
+}
+.bars.stoppable {
+  cursor: pointer;
+}
+.bars.stoppable:hover {
+  background: var(--b-fill);
+}
+.bars.stoppable:hover i {
+  display: none;
+}
+.bars.stoppable:hover .stopmark {
+  display: block;
+}
+.glyph .spinner {
+  width: 14px;
+  height: 14px;
+  box-sizing: border-box;
+  border: 2px solid color-mix(in srgb, var(--b-ink) 26%, transparent);
+  border-top-color: var(--b-ink);
+  border-radius: 50%;
+  animation: note-spin 0.85s linear infinite;
+}
+@keyframes note-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 .fieldwrap {
   position: relative;
@@ -426,6 +464,25 @@
 .status b,
 .keys b {
   font-weight: 600;
+}
+.cancel-transcribe {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  margin-right: 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--b-fg2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.cancel-transcribe:hover {
+  color: var(--b-fg);
+  background: var(--b-fill);
+}
+.cancel-transcribe:active {
+  background: var(--b-press);
 }
 /* the one primary, with its key on it */
 .done {

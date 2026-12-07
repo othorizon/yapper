@@ -688,13 +688,51 @@ enum AudioDevices {
 final class MicLevel: NSView {
     /// 0…1, as the microphone hears it; shown a little smoothed (it falls slower than it rises)
     var level: Float = 0 { didSet { shown = max(CGFloat(level), shown * 0.82); needsDisplay = true } }
+    /// true once speech has started: clicking the live bars stops listening
+    var canStop = false {
+        didSet {
+            guard oldValue != canStop else { return }
+            if !canStop { hovering = false }
+            toolTip = canStop ? stopTip : nil
+            window?.invalidateCursorRects(for: self)
+            needsDisplay = true
+        }
+    }
+    var stopTip: String? {
+        didSet {
+            guard oldValue != stopTip else { return }
+            if canStop { toolTip = stopTip }
+        }
+    }
+    var onStop: (() -> Void)?
+    private var hovering = false { didSet { needsDisplay = true } }
     private var shown: CGFloat = 0
     /// each tick (20 Hz): the level falls back, and the bars breathe while it is quiet
     func decay() {
         if shown > 0.01 { shown *= 0.86 }
         if !isHidden { needsDisplay = true }
     }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+    override func mouseEntered(with event: NSEvent) { if canStop { hovering = true } }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func resetCursorRects() { if canStop { addCursorRect(bounds, cursor: .pointingHand) } }
+    override func mouseDown(with event: NSEvent) {
+        if canStop { onStop?() } else { super.mouseDown(with: event) }
+    }
     override func draw(_ dirty: NSRect) {
+        if canStop && hovering {
+            NSColor.labelColor.withAlphaComponent(0.08).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
+            BrandColor.ink.setFill()
+            let s: CGFloat = 7
+            let r = NSRect(x: (bounds.width - s) / 2, y: (bounds.height - s) / 2, width: s, height: s)
+            NSBezierPath(roundedRect: r, xRadius: 1.8, yRadius: 1.8).fill()
+            return
+        }
         // (tall enough at rest to read as bars, never as "…")
         let w: CGFloat = 2.5, gap: CGFloat = 2.5, maxH: CGFloat = 15
         let x0 = (bounds.width - (3 * w + 2 * gap)) / 2
@@ -710,6 +748,47 @@ final class MicLevel: NSView {
             let r = NSRect(x: x0 + CGFloat(i) * (w + gap), y: (bounds.height - h) / 2, width: w, height: h)
             NSBezierPath(roundedRect: r, xRadius: w / 2, yRadius: w / 2).fill()
         }
+    }
+}
+
+/// Quiet inline text button in the footer (used for "Cancel" while in-bubble transcription is running).
+final class QuietTextButton: NSButton {
+    var onClick: (() -> Void)?
+    private var hovering = false { didSet { needsDisplay = true } }
+    private static let textFont = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+
+    convenience init(title: String, tip: String, _ click: @escaping () -> Void) {
+        self.init(frame: .zero)
+        self.title = title
+        self.toolTip = tip
+        self.isBordered = false
+        self.bezelStyle = .regularSquare
+        self.onClick = click
+        self.target = self
+        self.action = #selector(fire)
+    }
+    @objc private func fire() { onClick?() }
+    override var intrinsicContentSize: NSSize {
+        let w = ceil((title as NSString).size(withAttributes: [.font: Self.textFont]).width)
+        return NSSize(width: w + 12, height: 22)
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+    override func draw(_ dirty: NSRect) {
+        if hovering || isHighlighted {
+            NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.12 : 0.07).setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 0, dy: 1), xRadius: 5, yRadius: 5).fill()
+        }
+        let color: NSColor = hovering || isHighlighted ? .labelColor : .secondaryLabelColor
+        let attr = NSAttributedString(string: title, attributes: [.font: Self.textFont, .foregroundColor: color])
+        let sz = attr.size()
+        attr.draw(at: NSPoint(x: (bounds.width - sz.width) / 2, y: (bounds.height - sz.height) / 2))
     }
 }
 
@@ -882,6 +961,8 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
     /// the first few bubbles also name their keys in the footer (Esc), as the pen hint does (InkHint)
     private var firstTimes = false
     private var icon = NSImageView()
+    private var spinner = NSProgressIndicator()
+    private var cancelTranscribeBtn: QuietTextButton!
     private var undoBtn: SymbolButton!
     private var micBtn: SymbolButton!
     private var playBtn: SymbolButton!
@@ -929,8 +1010,12 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
     private var voiceDone = false
     /// the final words of the kept recording are still coming (Snapper.fetchWords)
     private var waitingWords = false
-    /// Tab took the words heard: the field holds them (black) and the keyboard has the note — no grey words any more
+    /// Tab / stop button asked to transcribe into the field for editing
     private var accepted = false
+    private enum TranscribeStage { case idle, recognizing, polishing }
+    private var transcribeStage: TranscribeStage = .idle
+    private var voiceFailedNotice = false
+    private var transcribing: Bool { mode == .listen && accepted && waitingWords }
     /// the words taken with Tab, as they are in the field: an edit of them replaces them (NoteEdit); nil = none (yet)
     private var wordsInField: String?
     /// …exactly as they were put in the field (the final words take their place while the field still starts with them)
@@ -1015,9 +1100,15 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         accepted = false
         voiceDone = false
         waitingWords = false
+        transcribeStage = .idle
+        voiceFailedNotice = false
         heard = ("", "")
         voiceBusy = false
         micGone = false
+        field.isEditable = true
+        spinner.stopAnimation(nil)
+        spinner.isHidden = true
+        cancelTranscribeBtn?.isHidden = true
         // the pen hint, the first few times only (InkHint; the stage counts them)
         let hintsShown = recordConfig()["ink_hint_shown"] as? Int ?? 0
         penHintGone = !InkHint.shows(alreadyShown: hintsShown)
@@ -1117,7 +1208,19 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         root.onHover = { [weak self] on in self?.hover(on) }
         icon.imageScaling = .scaleProportionallyDown
         root.addSubview(icon)
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        spinner.isHidden = true
+        root.addSubview(spinner)
+        bars.onStop = { [weak self] in self?.takeWords(via: "stop_button") }
         root.addSubview(bars)
+        cancelTranscribeBtn = QuietTextButton(title: Loc.t("capture.note.cancel_transcribe", table: "Capture"),
+                                              tip: Loc.t("capture.note.cancel_transcribe_tip", table: "Capture")) { [weak self] in
+            self?.cancelTranscribe()
+        }
+        cancelTranscribeBtn.isHidden = true
+        root.addSubview(cancelTranscribeBtn)
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
@@ -1257,7 +1360,8 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         let rowY = pic ? canvas.frame.maxY + 10 : top + m
         let lineMid = rowY + ceil((field.font ?? .systemFont(ofSize: NoteBubble.fontSize)).boundingRectForFont.height) / 2 + 1
         icon.frame = NSRect(x: glyphX, y: lineMid - 8, width: 16, height: 16)
-        bars.frame = icon.frame
+        spinner.frame = icon.frame
+        bars.frame = NSRect(x: glyphX - 2, y: lineMid - 10, width: 20, height: 20)
         field.frame = NSRect(x: textX - 2, y: rowY, width: fieldW, height: fieldH)
         for b in [nextBtn, prevBtn, micBtn, playBtn, keepBtn, discardBtn, undoBtn] { b?.isHidden = true }
         // Edit Note: the glyph column is a button — play the voice it has, else record one (brand ink, the bubble's mic)
@@ -1280,15 +1384,27 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         if composer {
             let copyActive = showCopyOnly && copyOnly
             doneBtn.title = Loc.t(mode == .edit ? "capture.note.save" : copyActive ? "capture.note.copy" : "capture.note.done", table: "Capture")
+            doneBtn.keyHint = transcribing ? nil : "↩"
             // the footer's whole line first (its slot may have room for the keys only)
+            let doneTipKey: String = {
+                if mode == .edit { return "capture.note.save_tip" }
+                if transcribing { return copyActive ? "capture.note.copy_done_transcribing_tip" : "capture.note.done_transcribing_tip" }
+                return copyActive ? "capture.note.copy_done_tip" : "capture.note.done_tip"
+            }()
             doneBtn.toolTip = (mode == .listen && !statusLine.full.isEmpty ? statusLine.full + "\n" : "")
-                + Loc.t(mode == .edit ? "capture.note.save_tip" : copyActive ? "capture.note.copy_done_tip" : "capture.note.done_tip", table: "Capture")
+                + Loc.t(doneTipKey, table: "Capture")
             // while the list is open its ↩ is the action: the primary steps back (system.md: neutral fill, no gradient)
             doneBtn.isEnabled = !picking && !pickingKind
             doneBtn.alphaValue = 1
             let sz = doneBtn.intrinsicContentSize
             doneBtn.frame = NSRect(x: right - sz.width, y: midY - 11, width: sz.width, height: 22)
             rightEnd = doneBtn.frame.minX - 10
+            cancelTranscribeBtn.isHidden = !transcribing || picking || pickingKind
+            if !cancelTranscribeBtn.isHidden {
+                let csz = cancelTranscribeBtn.intrinsicContentSize
+                cancelTranscribeBtn.frame = NSRect(x: doneBtn.frame.minX - 6 - csz.width, y: midY - csz.height / 2, width: csz.width, height: csz.height)
+                rightEnd = cancelTranscribeBtn.frame.minX - 6
+            }
             leftEnd = glyphX - ProjectChip.lead
             if showCopyOnly {
                 copyOnlyChip.active = copyOnly
@@ -1325,6 +1441,7 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
             }
             leftEnd += 6
         } else {
+            cancelTranscribeBtn.isHidden = true
             // the note popover while recording: the type chip leads (no place: the snap goes with the recording), then
             // its own line (the shot counter, the keys), the arrows at the right
             kindChip.set(chosenKind)
@@ -1378,10 +1495,11 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         return m + copyW + (chip.frame.width - ProjectChip.lead) + 2 + kind + 4 + 26 + 6 + keys + 10 + doneBtn.intrinsicContentSize.width + m
     }
 
-    /// The status slot's widest line: the keys for the grey words, or (a snap of its own) ↩ / ⌘↩.
+    /// The status slot's widest line: the listening clock + Tab transcribe hint, or (a snap of its own) ↩ / ⌘↩.
     static func footerKeysWidth(copy: Bool) -> CGFloat {
-        let w = { (k: String) in ceil(NoteBubble.keyLine(Loc.t(k, table: "Capture")).size().width) + 4 }
-        return max(w("capture.note.st_voice"), copy ? w("capture.note.st_copy") : 0)
+        let w = { (s: String) in ceil(NoteBubble.keyLine(s).size().width) + 4 }
+        return max(w("0:00 · " + Loc.t("capture.note.st_voice", table: "Capture")),
+                   copy ? w(Loc.t("capture.note.st_copy", table: "Capture")) : 0)
     }
 
     private func fieldHeight(_ w: CGFloat, max cap: CGFloat) -> CGFloat {
@@ -1532,21 +1650,21 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         v.silenceToEnd = .infinity
         v.noSpeechTimeout = NoteBubble.noSpeechStop
         v.maxLength = NoteBubble.maxListen
-        // a fresh shot's words while they are said (unified DictationStream), in the field's place
+        // Unified DictationStream for cloud ASR + polish (no local live ghost text in screenshot bubble)
         let wavURL = dir.appendingPathComponent(rel)
         let takeID = Snapper.voiceTakeID(for: s)
         let built = mode == .listen && VoiceInput.shared.streams
             ? Dictation.shared.makeVoiceMemoStream(id: takeID, wholeWav: wavURL, front: snapper.prevApp,
                                                    projectID: ProjectRouting.shared.dictationProjectID,
-                                                   interim: VoiceInput.liveWords)
+                                                   interim: false)
             : nil
         let st = built?.stream
         streamStyle = built?.style ?? .light
-        st?.onLive = { [weak self] committed, pending in
-            guard let self = self, self.stream === st else { return }
-            self.heard = (committed, pending)
+        let g = generation
+        st?.onStage = { [weak self] stage in
+            guard let self = self, self.isOpen, self.generation == g, self.transcribing else { return }
+            self.transcribeStage = stage == "polish" ? .polishing : .recognizing
             self.refreshStatus()
-            self.layout()
         }
         if let st = st { v.onSamples = { [weak st] x in st?.append(x) } }
         stream = st
@@ -1573,8 +1691,12 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
                 self.retakeFell()
                 self.dropStream()
             } else {
-                // the mic ended by itself after speech (120 s, the mic gone): what was said is kept and is still the
-                // user's to commit — the grey words stay (a fresh snap), the re-record is kept (Edit Note)
+                // the mic ended by itself after speech (120 s, the mic gone): automatically transcribe into the field
+                if self.mode == .listen {
+                    self.accepted = true
+                    self.transcribeStage = .recognizing
+                    self.voiceFailedNotice = false
+                }
                 self.keepTake(v)
                 if e == .micLost { VoiceInput.say(.micLost) }
             }
@@ -1614,12 +1736,11 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         }
     }
 
-    /// Stops listening now (Tab, typing over the words): what was said is kept; with nothing said, nothing is.
+    /// Stops listening now (Tab / stop button keeps and transcribes; typing discards voice for manual input).
     private func stopListening(via: String) {
         guard let v = voice else { return }
         voice = nil
-        // (the live words can come before the endpointer calls it speech: words seen are words said)
-        let keep = speechStarted || !(heard.committed + heard.pending).isEmpty
+        let keep = via != "typing" && (speechStarted || !(heard.committed + heard.pending).isEmpty)
         emit(["event": "note_voice_stop", "n": shot?.n ?? 0, "via": via, "kept": keep,
               "speech": (v.speechSeconds * 100).rounded() / 100])
         v.stop(keep: keep)
@@ -1640,56 +1761,63 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         }
     }
 
-    /// The final words of what was said are in. Not taken: they are the grey words now. Taken with Tab: while the field
-    /// still starts with the live words as they were put in, the final words take their place (what was typed after
-    /// them stays, the caret with it), so the card says what the bubble shows; once the words themselves were edited,
-    /// the field is the note (NoteEdit). Taken before any words were heard: they go in before what was typed since.
+    /// The final polished words of what was said are in.
     private func wordsIn(_ said: String?) {
+        guard waitingWords else { return }
         waitingWords = false
+        transcribeStage = .idle
+        field.isEditable = true
         guard let w = CardNote.clean(said) else {
-            // no words in it after all (or they couldn't be had): nothing grey to keep unless the live words were seen
-            if (heard.committed + heard.pending).isEmpty && !accepted { voiceKept = false }
+            accepted = false
+            voiceKept = false
+            voiceFailedNotice = true
+            if !picking && !pickingKind { panel?.makeFirstResponder(field) }
             refreshStatus()
+            layout()
             return
         }
         emit(["event": "note_words_in", "n": shot?.n ?? 0, "chars": w.count, "taken": accepted])
         heard = (w, "")
-        if accepted, let raw = takenRaw {
-            if field.stringValue.hasPrefix(raw) { settleTaken(raw, into: w) }
-        } else if accepted {
-            setField(NoteBubble.joined(w, then: field.stringValue))
+        voiceFailedNotice = false
+        if accepted {
+            setField(w)
+            if !picking && !pickingKind {
+                panel?.makeFirstResponder(field)
+                field.currentEditor()?.selectedRange = NSRange(location: (w as NSString).length, length: 0)
+            }
         }
         refreshStatus()
         layout()
     }
 
-    /// The words taken, then what was typed after Tab before they came ("" — just the words).
-    static func joined(_ words: String, then typed: String) -> String {
-        let t = typed.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return words }
-        let ascii: (Character?) -> Bool = { c in c.map { $0.isASCII && ($0.isLetter || $0.isNumber || $0.isPunctuation) } ?? false }
-        return words + (ascii(words.last) && ascii(t.first) ? " " : "") + t
+    /// Clickable "Cancel" button while in-bubble transcription is running: drops the voice take and returns to manual
+    /// typing without risking discarding the screenshot.
+    private func cancelTranscribe() {
+        guard transcribing else { return }
+        waitingWords = false
+        accepted = false
+        voiceKept = false
+        transcribeStage = .idle
+        voiceFailedNotice = false
+        if let s = shot {
+            if let u = s.voiceURL { try? FileManager.default.removeItem(at: u) }
+            snapper.forgetWords(s)
+            s.voice = nil
+            s.said = nil
+        }
+        field.isEditable = true
+        if !picking && !pickingKind { panel?.makeFirstResponder(field) }
+        emit(["event": "note_transcribe_cancel", "n": shot?.n ?? 0])
+        refreshStatus()
+        layout()
     }
 
-    /// The words taken into the field (black), the caret at their end.
+    /// The transcribed words into the field (label colour), the caret at their end.
     private func setField(_ w: String) {
         field.stringValue = w
         takenRaw = w
         wordsInField = CardNote.clean(w) ?? w
         field.currentEditor()?.selectedRange = NSRange(location: (w as NSString).length, length: 0)
-    }
-
-    /// The final words in place of the live ones the field starts with; what follows them, and the caret, stay.
-    private func settleTaken(_ raw: String, into w: String) {
-        let old = field.stringValue as NSString, rawLen = (raw as NSString).length, wLen = (w as NSString).length
-        let tail = old.substring(from: rawLen)
-        let caret = field.currentEditor()?.selectedRange.location ?? old.length
-        field.stringValue = w + tail
-        takenRaw = w
-        wordsInField = CardNote.clean(w) ?? w
-        let at = caret >= rawLen ? caret - rawLen + wLen : min(caret, wLen)
-        field.currentEditor()?.selectedRange = NSRange(location: at, length: 0)
-        typed = NoteTyping.typed(field.stringValue, marked: nil) && CardNote.clean(field.stringValue) != wordsInField
     }
 
     private func dropStream() {
@@ -1772,18 +1900,6 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         field.placeholderString = s
     }
 
-    /// The live words in the field's place (secondary, the part still being said quieter), or the prompt.
-    private func livePlaceholder(_ prompt: String) {
-        let f = field.font ?? .systemFont(ofSize: 14)
-        guard !(heard.committed + heard.pending).isEmpty else {
-            field.placeholderAttributedString = NSAttributedString(string: prompt, attributes: [.font: f, .foregroundColor: NSColor.placeholderTextColor])
-            return
-        }
-        let a = NSMutableAttributedString(string: heard.committed, attributes: [.font: f, .foregroundColor: NSColor.secondaryLabelColor])
-        a.append(NSAttributedString(string: heard.pending, attributes: [.font: f, .foregroundColor: NSColor.tertiaryLabelColor]))
-        field.placeholderAttributedString = a
-    }
-
     /// What the bubble says now (r2). The glyph column says how the note is taken: the live level while it listens, a
     /// waveform once the mic stopped with words said (they wait for ↩ or Tab), the keyboard once the keyboard has the
     /// note (typed, or the words taken with Tab), mic.slash when it can't or doesn't listen (Edit Note: its play or mic
@@ -1795,34 +1911,56 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
     private var lastSecond = -1
     private func refreshStatus() {
         let listening = voice?.running == true
+        let busyTranscribing = transcribing
         bars.isHidden = !listening
+        bars.stopTip = Loc.t(mode == .edit ? "capture.note.stop_rerecord_tip" : "capture.note.stop_transcribe_tip", table: "Capture")
+        bars.canStop = listening && speechStarted && (mode == .listen || mode == .edit)
+        if busyTranscribing {
+            spinner.isHidden = false
+            spinner.startAnimation(nil)
+        } else {
+            spinner.stopAnimation(nil)
+            spinner.isHidden = true
+        }
+        if busyTranscribing {
+            if let ed = field.currentEditor() as? NSTextView { ed.isEditable = false }
+            if panel?.firstResponder === field.currentEditor() || panel?.firstResponder === field {
+                panel?.makeFirstResponder(panel)
+            }
+            field.isEditable = false
+        } else {
+            field.isEditable = true
+            if let ed = field.currentEditor() as? NSTextView { ed.isEditable = true }
+        }
         var sym: String?
         var tint: NSColor = .tertiaryLabelColor
         switch mode {
         case .listen:
-            if listening { sym = nil }
-            else if accepted || typed { sym = "keyboard" }  // the keyboard has the note: the column never goes empty
-            else if voiceKept { sym = "waveform" }           // said, the mic stopped: the words wait for ↩ or Tab
-            else { sym = "mic.slash" }                       // it can't, or doesn't any more, listen
+            if listening || busyTranscribing { sym = nil }
+            else if accepted || typed || voiceFailedNotice { sym = "keyboard" }
+            else { sym = "mic.slash" }
         case .edit:
             sym = nil                                        // (its play / mic button)
         case .recording:
             sym = "note.text"; tint = .secondaryLabelColor
         }
-        icon.isHidden = listening || sym == nil
+        icon.isHidden = listening || busyTranscribing || sym == nil
         icon.image = sym.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 13, weight: .regular)) }
         icon.contentTintColor = tint
         var line = ""
+        var short: String? = nil
         let t = voice?.elapsed ?? 0
         lastSecond = listening ? Int(t) : -1
         switch mode {
         case .listen:
             chip?.set(place, maxWidth: min(200, (panel?.frame.width ?? 352) * 0.56))
-            if accepted {
-                // (the words taken with Tab, still to come: nothing to prompt for meanwhile)
-                plainPlaceholder(wordsInField == nil && waitingWords ? "" : Loc.t("capture.note.placeholder_optional", table: "Capture"))
-            } else if listening || voiceKept {
-                livePlaceholder(Loc.t("capture.note.listening", table: "Capture"))
+            if busyTranscribing {
+                let key = transcribeStage == .polishing ? "capture.note.polishing" : "capture.note.recognizing"
+                plainPlaceholder(Loc.t(key, table: "Capture"))
+            } else if accepted {
+                plainPlaceholder(Loc.t("capture.note.placeholder_optional", table: "Capture"))
+            } else if listening {
+                plainPlaceholder(Loc.t("capture.note.listening", table: "Capture"))
             } else if voiceBusy {
                 plainPlaceholder(Loc.t("capture.note.ph_voice_busy", table: "Capture"))
             } else if micGone {
@@ -1833,14 +1971,18 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
             } else {
                 plainPlaceholder(Loc.t("capture.note.placeholder_optional", table: "Capture"))
             }
-            if picking || pickingKind {
+            if picking || pickingKind || busyTranscribing {
                 line = ""
-            } else if keyState.wordsShowing {
-                line = Loc.t("capture.note.st_voice", table: "Capture")
+            } else if listening && speechStarted {
+                line = "\(fmt(t)) · " + Loc.t("capture.note.st_voice", table: "Capture")
+                short = Loc.t("capture.note.st_voice_short", table: "Capture")
             } else if listening {
                 line = fmt(t)
+            } else if voiceFailedNotice {
+                line = Loc.t("capture.note.voice_failed", table: "Capture")
             } else if canCopyOut && !copyOnly {
-                line = Loc.t("capture.note.st_copy", table: "Capture")         // "↩ Save · ⌘↩ Copy Only"
+                line = Loc.t("capture.note.st_copy", table: "Capture")         // "↩ 保存 · ⌘↩ 仅复制"
+                short = Loc.t("capture.note.st_copy_short", table: "Capture")
             }
         case .edit:
             chip?.set(place, maxWidth: min(200, (panel?.frame.width ?? 400) * 0.56))
@@ -1856,7 +1998,7 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         }
         // (the slot is pinned against the primary: right-aligned, set on the string itself — an attributed value
         // carries its own paragraph style, the field's `alignment` alone doesn't hold)
-        statusLine = (line, NoteBubble.shortLine(line), mode == .recording ? .left : .right)
+        statusLine = (line, short ?? NoteBubble.shortLine(line), mode == .recording ? .left : .right)
         status.attributedStringValue = NoteBubble.keyLine(line, alignment: statusLine.alignment)
         if status.frame.width > 0 { fitStatus() }
     }
@@ -1900,7 +2042,7 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         ps.alignment = alignment
         ps.lineBreakMode = .byTruncatingTail
         let a = NSMutableAttributedString(string: s, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: ps])
-        let keys = ["⌘Z", "⌘↩", "↑↓", "⏎", "↩", "Esc", "Tab", "⇧", "⌥", "⌘←", "⌘→"]
+        let keys = ["⌘Z", "⌘↩", "⌘K", "↑↓", "⏎", "↩", "Esc", "Tab", "⇧", "⌥", "⌘←", "⌘→"]
         let ns = s as NSString
         for k in keys {
             var r = ns.range(of: k)
@@ -1966,22 +2108,22 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
     /// The bubble's state as NoteKeys reads it.
     private var keyState: NoteKeys.State {
         let listening = voice?.running == true
-        let heardAny = !(heard.committed + heard.pending).isEmpty
         var v: NoteKeys.Voice = .none
         switch mode {
         case .listen where !accepted:
-            if listening { v = speechStarted || heardAny ? .words : .listening } else if voiceKept { v = .words }
+            if listening { v = speechStarted ? .words : .listening }
         case .edit where listening:
             v = speechStarted ? .words : .listening
         default:
             break
         }
-        // the words taken with Tab, untouched, are not typing
+        // the transcribed words in the field, untouched, are not typing
         let typedPart = (accepted || wordsInField != nil) && !typed ? "" : field.stringValue
         return NoteKeys.State(mode: mode == .listen ? .fresh : mode == .edit ? .edit : .recording, voice: v, typed: typedPart,
                               composing: (field.currentEditor() as? NSTextView)?.hasMarkedText() == true, picking: picking,
                               pickingKind: pickingKind, filing: filing, canCopy: canCopyOut,
-                              hasText: !field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                              hasText: !field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                              transcribing: transcribing)
     }
 
     /// Does what NoteKeys decided; false when the key isn't the bubble's (it goes on to the field, the IME, the list).
@@ -2031,13 +2173,7 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         if now && !typed { perform(NoteKeys.action(.typing, keyState), key: .typing) }
         // typing goes on into the note: the type list steps away
         if pickingKind, marked == nil { closeKinds() }
-        // the words taken with Tab, all deleted: they are the grey words again (↩ keeps them, Tab takes them again)
-        if accepted, wordsInField != nil, marked == nil, committed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            accepted = false
-            wordsInField = nil
-            takenRaw = nil
-            emit(["event": "note_words_untaken", "n": shot?.n ?? 0])
-        }
+        if now { voiceFailedNotice = false }
         if field.stringValue != (wordsInField ?? "") { inkUndoFirst = false; inkRedoFirst = false }
         typed = now
         refreshStatus()
@@ -2072,12 +2208,17 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         case kVK_Escape: k = .escape
         case kVK_Return, kVK_ANSI_KeypadEnter: k = mods.isEmpty ? .returnKey : mods == .shift ? .shiftReturn : mods == .command ? .commandReturn : nil
         case kVK_Tab: k = mods.isEmpty ? .tab : nil
+        case kVK_ANSI_K: k = mods == .command ? .commandK : nil
         case kVK_UpArrow: k = mods.isEmpty ? .up : nil
         case kVK_DownArrow: k = mods.isEmpty ? .down : nil
         default: if let d = NoteBubble.commandDigit(e) { k = .command(d) }
         }
         if let k = k { return perform(NoteKeys.action(k, keyState), key: k) }
         if picking { return false }
+        // Swallow bare / Shift typing while transcribing so macOS doesn't play the system beep.
+        if transcribing && !pickingKind && !mods.contains(.command) && !mods.contains(.control) && !mods.contains(.option) {
+            return true
+        }
         // ⌘Z: the last stroke goes when drawing was the last thing done (or there is no text to undo)
         if e.modifierFlags.contains(.command), !e.modifierFlags.contains(.shift), e.charactersIgnoringModifiers == "z",
            !ink.marks.isEmpty, inkUndoFirst || field.stringValue.isEmpty {
@@ -2096,15 +2237,16 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         return false
     }
 
-    /// Tab over the grey words: they go into the field (label colour, the caret at their end), listening stops and the
-    /// keyboard has the note — the stream's final words replace them while they are untouched (wordsIn). Edit Note: the
-    /// re-record ends, kept (its words replace the note's on Save).
-    private func takeWords() {
-        let live = CardNote.clean(heard.committed + heard.pending)
-        if mode == .listen { accepted = true }
-        stopListening(via: "tab")
-        if mode == .listen, let w = live { setField(w) }
-        emit(["event": "note_take_words", "n": shot?.n ?? 0, "chars": live?.count ?? 0, "waiting": waitingWords])
+    /// Tab / clicking the live waveform: stops listening and transcribes the spoken recording into the field for
+    /// editing (showing spinner + progress stage). Edit Note: ends the re-record, kept.
+    private func takeWords(via: String = "tab") {
+        if mode == .listen {
+            accepted = true
+            transcribeStage = .recognizing
+            voiceFailedNotice = false
+        }
+        stopListening(via: via)
+        emit(["event": "note_take_words", "n": shot?.n ?? 0, "via": via, "waiting": waitingWords])
         refreshStatus()
         layout()
     }
@@ -2208,8 +2350,10 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         picking = false
         refreshStatus()
         layout()
-        panel?.makeFirstResponder(field)
-        field.currentEditor()?.selectedRange = NSRange(location: (field.stringValue as NSString).length, length: 0)
+        if !transcribing {
+            panel?.makeFirstResponder(field)
+            field.currentEditor()?.selectedRange = NSRange(location: (field.stringValue as NSString).length, length: 0)
+        }
         emit(["event": "note_chip", "open": false, "n": shot?.n ?? 0])
     }
 
@@ -2223,6 +2367,7 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         // its own (no picture to mark, no mark to redo), and the menu has them then
         if toolKey(e) != nil { return true }
         if mods == .command, e.keyCode == UInt16(kVK_Return) || e.keyCode == UInt16(kVK_ANSI_KeypadEnter) { return true }
+        if mods == .command, e.keyCode == UInt16(kVK_ANSI_K) { return true }
         if mods == [.command, .shift], e.charactersIgnoringModifiers?.lowercased() == "z" { return true }
         return NoteKeys.takesCommandZBeforeTheMenu(shift: mods.contains(.shift),
                                                     charactersIgnoringModifiers: e.charactersIgnoringModifiers)
@@ -2362,8 +2507,9 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
                 let top = [kVK_ANSI_0, kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
                 return (top[d], "\(d)", [.command])
             }
-            // cmd-return (⌘↩) · cmd-shift-z (⇧⌘Z) · cmd-L, cmd-T… (a tool's letter)
+            // cmd-return (⌘↩) · cmd-k (⌘K) · cmd-shift-z (⇧⌘Z) · cmd-L, cmd-T… (a tool's letter)
             if name == "cmd-return" { return (kVK_Return, "\r", [.command]) }
+            if name == "cmd-k" { return (kVK_ANSI_K, "k", [.command]) }
             if name == "cmd-shift-z" { return (kVK_ANSI_Z, "Z", [.command, .shift]) }
             if name.hasPrefix("cmd-"), name.count == 5, let c = name.last?.lowercased() {
                 let codes: [String: Int] = ["p": kVK_ANSI_P, "r": kVK_ANSI_R, "o": kVK_ANSI_O, "l": kVK_ANSI_L, "t": kVK_ANSI_T,
@@ -2539,8 +2685,7 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         emit(["event": "note_mic", "state": what, "placeholder": field.placeholderAttributedString?.string ?? field.placeholderString ?? ""])
     }
 
-    /// The mic stopped after speech and the final words came in (test commands only): grey, waiting for ↩ or Tab — or,
-    /// taken with Tab already, in the field — as wordsIn shows them.
+    /// The mic stopped after speech and the final words came in (test commands only): enters the field via wordsIn.
     func testWords(_ said: String) {
         guard isOpen, mode == .listen else { return }
         voice?.stop(keep: true)
@@ -2548,6 +2693,8 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         voiceKept = true
         speechStarted = true
         voiceDone = true
+        accepted = true
+        waitingWords = true
         dropStream()
         shot?.said = CardNote.clean(said)          // (as Snapper.fetchWords leaves it)
         wordsIn(said)
@@ -2566,16 +2713,16 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
          "filing": filing, "undo_button": undoBtn.map { !$0.isHidden } ?? false,
          "project": shot?.project ?? NSNull(), "kind": chosenKind?.rawValue ?? NSNull(), "picking_kind": pickingKind,
          "kind_chip": kindChip?.isHidden == false ? kindChip.label : "", "frame": panel.map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height] } ?? [],
-         "voice_done": voiceDone, "waiting_words": waitingWords, "voice_kept": voiceKept, "taken": accepted,
+         "voice_done": voiceDone, "waiting_words": waitingWords, "transcribing": transcribing, "voice_kept": voiceKept, "taken": accepted,
          "heard": heard.committed + heard.pending, "keys": "\(keyState.voice)", "mic_gone": micGone,
          "recording_paused": island.rec.map { $0.isPaused as Any } ?? NSNull(), "resume_on_close": recordingResume as Any? ?? NSNull()]
     }
 
     // MARK: close
 
-    /// Save what's there (↩, Done, ⌥A again, a click outside the picture, another app taking over) — the grey words as
-    /// they are. A spoken note shows "Saved" for a moment; a typed one (or the words taken with Tab) just goes.
-    func commit() { if isOpen { close(save: true, flash: voice?.running == true || (voiceKept && !accepted && !typed)) } }
+    /// Save what's there (↩, Done, ⌥A again, a click outside the picture, another app taking over).
+    /// A spoken note shows "Saved" for a moment; a typed or already-transcribed one just goes.
+    func commit() { if isOpen { close(save: true, flash: voice?.running == true || transcribing || (voiceKept && !accepted && !typed)) } }
 
     /// Blurt is quitting: saved now, no "Saved" moment.
     func commitNow() { if isOpen { close(save: true, flash: false) } }
@@ -2606,6 +2753,14 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         resignWork?.cancel()
         ticker?.invalidate()
         player?.stop()
+        spinner.stopAnimation(nil)
+        spinner.isHidden = true
+        cancelTranscribeBtn?.isHidden = true
+        bars.canStop = false
+        waitingWords = false
+        transcribeStage = .idle
+        field.isEditable = true
+        if let ed = field.currentEditor() as? NSTextView { ed.isEditable = true }
         ink.flush()                             // a stroke still being drawn is part of the note
         if picking { picking = false; pick.isHidden = true }
         if pickingKind { pickingKind = false; kindPick.isHidden = true }
@@ -2746,9 +2901,11 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         if flash, let p = p {
             // the moment it is saved: no "Listening…" next to it, no bars still standing
             bars.isHidden = true
+            spinner.stopAnimation(nil)
+            spinner.isHidden = true
+            cancelTranscribeBtn?.isHidden = true
             icon.isHidden = false
             plainPlaceholder("")
-            if !(heard.committed + heard.pending).isEmpty || wordsInField != nil { livePlaceholder("") }
             icon.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 13, weight: .semibold))
             // "Saved": the check in the brand's ok colour, the line secondary — short, as the user pressed ⏎ and is going on
             icon.contentTintColor = BrandColor.ok

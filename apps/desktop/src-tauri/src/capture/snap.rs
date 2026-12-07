@@ -524,21 +524,30 @@ fn settle(
             std::fs::copy(&src_png, &eph_png).is_ok()
         };
         let keep_voice = d["voice"] == "keep";
+        let said_from_bubble = if keep_voice {
+            d["said"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+        } else {
+            None
+        };
+        if keep_voice && said_from_bubble.is_none() && mic.as_ref().is_some_and(mic_words_pending) {
+            island::send(
+                app,
+                json!({
+                    "op": "toast",
+                    "kind": "capture",
+                    "key": "snap_copied",
+                    "mark": "spinner",
+                    "msg": "snap.recognizing",
+                    "ms": 180000
+                }),
+            );
+        }
         let (said, voice_take_id) = match mic {
             Some(m) => mic_finish_ephemeral(&m, keep_voice),
             None => (None, None),
         };
         let text = d["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
-        let said_now = if keep_voice {
-            d["said"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .or(said)
-        } else {
-            None
-        };
+        let said_now = said_from_bubble.or(if keep_voice { said } else { None });
         let note_text = merged(text.as_deref(), said_now.as_deref());
         // Clean up the temporary shot quietly without polluting the Recycle Bin or leaving a live row in shots.jsonl.
         append_line(session, &json!({"n": n, "deleted": true}));
@@ -1148,6 +1157,15 @@ fn mic_stop(m: &MicHandle, keep: bool) {
 }
 #[cfg(not(dict))]
 fn mic_stop(_m: &MicHandle, _keep: bool) {}
+
+#[cfg(dict)]
+fn mic_words_pending(m: &MicHandle) -> bool {
+    m.is_words_pending()
+}
+#[cfg(not(dict))]
+fn mic_words_pending(_m: &MicHandle) -> bool {
+    false
+}
 
 #[cfg(dict)]
 fn mic_activity(m: &MicHandle) {

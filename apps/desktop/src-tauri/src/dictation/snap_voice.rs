@@ -7,8 +7,9 @@
 //! the audio waits for capture/snap.rs to write it as shots/NNN.wav once the note is done.
 //! Ops to the page (note.ts `NoteOp`): voice, level, speech, live, ended, words.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -54,6 +55,9 @@ pub struct Take {
 pub struct NoteMic {
     tx: Sender<Ev>,
     done: Mutex<Option<Receiver<Option<Take>>>>,
+    cancelled: Arc<AtomicBool>,
+    has_speech: Arc<AtomicBool>,
+    words_done: Arc<AtomicBool>,
 }
 
 /// How the note can listen now: "listen"; "busy" (a voice note has the mic: typed only); "nomic" (dictation is
@@ -72,19 +76,39 @@ pub fn state() -> &'static str {
 pub fn start(app: &AppHandle, emit: impl Fn(Value) + Send + 'static) -> NoteMic {
     let (tx, rx) = channel::<Ev>();
     let (dtx, drx) = channel::<Option<Take>>();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let has_speech = Arc::new(AtomicBool::new(false));
+    let words_done = Arc::new(AtomicBool::new(false));
     let app = app.clone();
     let tx2 = tx.clone();
+    let c2 = Arc::clone(&cancelled);
+    let h2 = Arc::clone(&has_speech);
+    let w2 = Arc::clone(&words_done);
     std::thread::spawn(move || {
-        let take = listen(&app, tx2, rx, &emit);
+        let take = listen(&app, tx2, rx, &emit, &c2, &h2, &w2);
         let _ = dtx.send(take);
     });
-    NoteMic { tx, done: Mutex::new(Some(drx)) }
+    NoteMic {
+        tx,
+        done: Mutex::new(Some(drx)),
+        cancelled,
+        has_speech,
+        words_done,
+    }
 }
 
 impl NoteMic {
-    /// Stop now (Tab, typing): `keep` what was said — its final words then go to the page.
+    /// Stop now (Tab, typing, Cancel Voice): `keep` what was said — its final words then go to the page.
     pub fn stop(&self, keep: bool) {
+        if !keep {
+            self.cancelled.store(true, Ordering::Relaxed);
+        }
         let _ = self.tx.send(Ev::Stop(keep));
+    }
+
+    /// Whether the recorder has speech whose transcription has not finished yet.
+    pub fn is_words_pending(&self) -> bool {
+        self.has_speech.load(Ordering::Relaxed) && !self.words_done.load(Ordering::Relaxed)
     }
 
     /// Release the mic immediately. The discarded note is only transcribed if Undo asks for it.
@@ -101,6 +125,9 @@ impl NoteMic {
     /// screenshot's final writable cloud project (None = Unassigned / Copy Only), resolved at commit time so ASR,
     /// polish and Team Cloud archival always match where the screenshot actually went.
     pub fn finish(&self, keep: bool, final_project_id: Option<String>) -> Option<Take> {
+        if !keep {
+            self.cancelled.store(true, Ordering::Relaxed);
+        }
         let _ = self.tx.send(Ev::Finish {
             keep,
             project_id: final_project_id.clone(),
@@ -131,6 +158,7 @@ impl NoteMic {
 
 impl Drop for NoteMic {
     fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
         let _ = self.tx.send(Ev::Stop(false));
     }
 }
@@ -162,7 +190,15 @@ fn saving_a_short_cloud_note_does_not_need_a_live_transcript() {
     assert!(!keep_recording(false, true, &seg, false));
 }
 
-fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value)) -> Option<Take> {
+fn listen(
+    app: &AppHandle,
+    tx: Sender<Ev>,
+    rx: Receiver<Ev>,
+    emit: &dyn Fn(Value),
+    cancelled: &Arc<AtomicBool>,
+    has_speech: &Arc<AtomicBool>,
+    words_done: &Arc<AtomicBool>,
+) -> Option<Take> {
     let (ftx, frx) = channel::<Vec<f32>>();
     let m = match Mic::open_configured(ftx) {
         Ok(m) => m,
@@ -219,6 +255,9 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
     let _ = std::fs::create_dir_all(&tmp);
     let started = Instant::now();
     let tag = format!("n-{}-{}", std::process::id(), chrono::Utc::now().format("%Y%m%d%H%M%S%9f"));
+    let mut cloud_memo = team_cloud.then(|| {
+        super::engine::StreamingCloudMemo::new(tag.clone(), memo_ctx.clone(), default_project.clone())
+    });
     let mut audio: Vec<f32> = vec![];
     let mut seg = DictationSegmenter::new(SR as f64);
     // the first piece is cut early, so the first grey words show within ~3 s of talking without a pause (the Mac's
@@ -260,6 +299,9 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
                     for _cut in seg.feed(&f) {
                         seg.max_segment = PIECE;
                     }
+                    if let Some(cm) = cloud_memo.as_mut() {
+                        cm.feed(&f, &audio);
+                    }
                 } else {
                     for cut in seg.feed(&f) {
                         seg.max_segment = PIECE;
@@ -273,6 +315,7 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
                 }
                 if !heard && (seg.piece_has_speech() || (team_cloud && seg.cloud_worth_sending(false))) {
                     heard = true;
+                    has_speech.store(true, Ordering::Relaxed);
                     emit(json!({"op": "speech"}));
                 }
                 if level_at.elapsed() > Duration::from_millis(60) {
@@ -295,6 +338,9 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
                 emit(json!({"op": "live", "committed": live, "pending": ""}));
             }
             Some(Ev::PauseForUndo) => {
+                if let Some(mut cm) = cloud_memo.take() {
+                    cm.abort();
+                }
                 paused_for_undo = true;
                 break true;
             }
@@ -326,6 +372,11 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
     };
     drop(m);
     if !keep_recording(requested, team_cloud, &seg, heard || said_live) {
+        words_done.store(true, Ordering::Relaxed);
+        if requested {
+            // Let the bubble exit its transcribing state cleanly if speech was too brief / silent.
+            emit(json!({"op": "words", "said": Value::Null, "empty": true}));
+        }
         return None;
     }
     if paused_for_undo {
@@ -343,24 +394,45 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
     }
     let server_project = final_project.unwrap_or(default_project);
     let duration = audio.len() as f64 / SR as f64;
+    let stage_cb = |s: &str| emit(json!({"op": "stage", "stage": s}));
     let result = if team_cloud {
         let wav = tmp.join(format!("{tag}-all.wav"));
         let res = if mic::write_wav(&wav, &audio).is_ok() {
-            super::engine::transcribe_and_polish_voice_memo(
-                &runner,
-                &wav,
-                duration,
-                &tag,
-                &memo_ctx,
-                false,
-                server_project.as_deref(),
-            )
+            if let Some(cm) = cloud_memo {
+                cm.finish(
+                    &runner,
+                    &audio,
+                    &wav,
+                    duration,
+                    false,
+                    server_project.as_deref(),
+                    Some(&stage_cb),
+                    Some(cancelled),
+                )
+            } else {
+                super::engine::transcribe_and_polish_voice_memo_with_stage(
+                    &runner,
+                    &wav,
+                    duration,
+                    &tag,
+                    &memo_ctx,
+                    false,
+                    server_project.as_deref(),
+                    Some(&stage_cb),
+                    Some(cancelled),
+                    Some(Instant::now() + Duration::from_secs(200)),
+                )
+            }
         } else {
             super::engine::VoiceMemoResult::default()
         };
         let _ = std::fs::remove_file(&wav);
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
         res
     } else {
+        stage_cb("asr");
         // the last piece, then every piece's words
         let (start, end) = (next_start, audio.len());
         if end > start + SR / 5 {
@@ -369,8 +441,12 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
             texts.push(None);
             queue(&audio, &texts, pieces.len() - 1, start, end);
         }
+        let local_deadline = Instant::now() + Duration::from_secs(200);
         let deadline = Instant::now() + Duration::from_secs(90);
         while texts.iter().any(Option::is_none) && Instant::now() < deadline {
+            if cancelled.load(Ordering::Relaxed) {
+                return None;
+            }
             match rx.recv_timeout(Duration::from_millis(250)) {
                 Ok(Ev::Piece(i, r)) => match r {
                     Ok(s) => texts[i] = Some(super::engine::after_hard_cut(&hard, &texts, i, s)),
@@ -385,11 +461,15 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
         let mut raw = joined(&texts, seg.pauses(), false).trim().to_string();
         if raw.is_empty() || failed || texts.iter().any(Option::is_none) {
             let wav = tmp.join(format!("{tag}-all.wav"));
             if mic::write_wav(&wav, &audio).is_ok() {
-                if let Ok(t) = super::engine::recognise_with(&runner, &wav, "", Some("dictation"), &piece_ctx, None) {
+                let give_up = || cancelled.load(Ordering::Relaxed) || Instant::now() >= local_deadline;
+                if let Ok(t) = super::engine::recognise_with(&runner, &wav, "", Some("dictation"), &piece_ctx, Some(&give_up)) {
                     if !t.trim().is_empty() {
                         raw = t.trim().to_string();
                     }
@@ -397,7 +477,11 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
                 let _ = std::fs::remove_file(&wav);
             }
         }
-        super::engine::polish_and_finalize_voice_memo(
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        stage_cb("polish");
+        let res = super::engine::polish_and_finalize_voice_memo_with_cancel(
             &runner,
             &raw,
             None,
@@ -408,8 +492,15 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
             server_project.as_deref(),
             false,
             None,
-        )
+            Some(cancelled),
+            Some(local_deadline),
+        );
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        res
     };
+    words_done.store(true, Ordering::Relaxed);
     let said = Some(result.text).filter(|s| !s.is_empty());
     let finalized = !result.raw.is_empty() && said.is_some();
     emit(json!({"op": "words", "said": said}));
