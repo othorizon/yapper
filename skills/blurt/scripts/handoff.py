@@ -137,12 +137,21 @@ T = {
                  "When you start: `{start}`. When you finish: `{end}` (`--claim wontfix` if you won't fix it). Put your own "
                  "name after --agent (codex, claude…).",
         "your_name": "<name>",
-        "verify": "The user confirms each item before it counts as done.",
-        "rule_external": "Don't push, and don't commit unless the user asks you to.",
-        "said": "They said", "summary": "Summary", "why": "Why", "inspired_by": "Inspired by", "actual": "Actual",
+        "rule_external": "Don't push, and don't commit unless the user asks you to.",  # still read by agents.py
+        "said": "They said",
+        "voice_with_quote": "**Voice recording** (original audio for \"They said\" above; already transcribed)",
+        "voice_no_quote": "**Voice recording** (not transcribed)",
+        "summary": "Summary", "why": "Why", "inspired_by": "Inspired by", "actual": "Actual",
         "expected": "Expected", "done_when": "Done when", "steps": "Steps", "details": "Details", "next_steps": "Next steps",
-        "open_questions": "Open questions", "answer": "Their answer", "code": "Suspected code", "frame": "Frame", "clip": "Video clip", "span": "Recording span", "files": "Files", "missing": "not found",
-        "shot_note": "Screenshot note", "typed_note": "Typed note", "voice": "Voice note",
+        "open_questions": "Open questions", "answer": "Their answer", "code": "Suspected code", "frame": "Frame",
+        "clip_with_span": "**Video clip** (recording {span})",
+        "clip_no_span": "**Video clip**",
+        "span": "Recording span",
+        "files_heading": "**Attached files**",
+        "missing": "not found",
+        "shot_note": "Screenshot note", "typed_note": "Typed note",
+        "shot_voice_with_note": "Screenshot voice (original audio for the screenshot note above; already transcribed)",
+        "shot_voice_no_note": "Screenshot voice (not transcribed)",
         "module": "module", "project": "project",
         "kind": {"issue": "issue", "idea": "idea", "note": "note", "task": "task"},
         "severity": {},
@@ -151,18 +160,12 @@ T = {
         "instr_many": "Please handle these {n} items — details and screenshots are in {path}. Report back on each with "
                       "the blurt MCP tool mark_fixed when you start and when you're done; if that fails, run the command "
                       "in the note.",
-        "instr_one_oss": "Please handle {id} — details and screenshots are at {url}. The link and every file link inside "
-                         "expire at {expires_at}. Download this file and all referenced screenshots and attachments to a "
-                         "local folder first, then continue working. Report back with the blurt MCP tool mark_fixed when "
-                         "you start and when you're done; if that fails, run the command in the note.",
-        "instr_many_oss": "Please handle these {n} items — details and screenshots are at {url}. The link and every file "
-                          "link inside expire at {expires_at}. Download this file and all referenced screenshots and "
-                          "attachments to a local folder first, then continue working. Report back on each with the blurt "
-                          "MCP tool mark_fixed when you start and when you're done; if that fails, run the command in "
-                          "the note.",
-        "oss_note_notice": "> **Link expiry**: This file and all screenshot/attachment links below expire at {expires_at}. "
-                           "Download this file and all linked files to a local directory before "
-                           "starting work.",
+        "instr_one_oss": "Please handle {id}. Run `curl -sS \"{url}\"` to read the note (links expire at {expires_at}). "
+                         "Report back with the blurt MCP tool mark_fixed when you start and when you're done.",
+        "instr_many_oss": "Please handle these {n} items. Run `curl -sS \"{url}\"` to read the note (links expire at "
+                          "{expires_at}). Report back on each with the blurt MCP tool mark_fixed when you start and when "
+                          "you're done.",
+        "oss_note_notice": "> Valid until {expires_at}.",
     },
     "zh": {
         "title_one": "{project} · {id}", "title_many": "{project} 的 {n} 个事项", "title_bare": "{n} 个事项",
@@ -172,19 +175,28 @@ T = {
         "nomcp": "如果没有这个工具，或者调用失败（比如需要批准），改为运行下面的命令。开始时：`{start}`。做完时：`{end}`"
                  "（不修就用 `--claim wontfix`）。--agent 后面填你自己的名字（codex、claude…）。",
         "your_name": "<name>",
-        "verify": "每一条都要用户确认后才算完成。",
-        "rule_external": "不要推送；除非用户要求，也不要提交。",
-        "said": "原话", "summary": "概要", "why": "为什么", "inspired_by": "灵感来源", "actual": "实际效果",
+        "rule_external": "不要推送；除非用户要求，也不要提交。",  # still read by agents.py
+        "said": "原话",
+        "voice_with_quote": "**语音原声**（上方「原话」的原始录音，已转写）",
+        "voice_no_quote": "**语音原声**（未转写）",
+        "summary": "概要", "why": "为什么", "inspired_by": "灵感来源", "actual": "实际效果",
         "expected": "预期效果", "done_when": "完成标准", "steps": "复现步骤", "details": "详情", "next_steps": "下一步", "open_questions": "待定问题",
-        "answer": "用户的回答", "code": "疑似代码位置", "frame": "截图", "clip": "视频片段", "span": "录屏区间", "files": "文件", "missing": "找不到", "module": "模块", "project": "项目",
-        "shot_note": "截图备注", "typed_note": "文字备注", "voice": "语音备注",
+        "answer": "用户的回答", "code": "疑似代码位置", "frame": "截图",
+        "clip_with_span": "**视频片段**（录屏 {span}）",
+        "clip_no_span": "**视频片段**",
+        "span": "录屏区间",
+        "files_heading": "**附加文件**",
+        "missing": "找不到", "module": "模块", "project": "项目",
+        "shot_note": "截图备注", "typed_note": "文字备注",
+        "shot_voice_with_note": "截图语音（上方截图备注的原始录音，已转写）",
+        "shot_voice_no_note": "截图语音（未转写）",
         "kind": {"issue": "问题", "idea": "想法", "note": "笔记", "task": "待办"},
         "severity": {"critical": "严重", "high": "高", "medium": "中", "low": "低"},
         "instr_one": "请处理 {id}，详情和截图见 {path}。开始和做完时用 blurt MCP 工具 mark_fixed 报告；调用失败就运行说明里的命令。",
         "instr_many": "请处理这 {n} 个事项，详情和截图见 {path}。开始和做完时用 blurt MCP 工具 mark_fixed 逐条报告；调用失败就运行说明里的命令。",
-        "instr_one_oss": "请处理 {id}，详情和截图见 {url}。链接于 {expires_at} 过期。请先下载说明、截图和附件，再继续工作。开始和做完时用 blurt MCP 工具 mark_fixed 报告；调用失败就运行说明里的命令。",
-        "instr_many_oss": "请处理这 {n} 个事项，详情和截图见 {url}。链接于 {expires_at} 过期。请先下载说明、截图和附件，再继续工作。开始和做完时用 blurt MCP 工具 mark_fixed 逐条报告；调用失败就运行说明里的命令。",
-        "oss_note_notice": "> **链接有效期提示**：链接于 {expires_at} 过期。请先下载说明、截图和附件，再继续工作。",
+        "instr_one_oss": "请处理 {id}，运行 `curl -sS \"{url}\"` 获取说明（链接将于 {expires_at} 过期）。开始和做完时用 blurt MCP 工具 mark_fixed 报告。",
+        "instr_many_oss": "请处理这 {n} 个事项，运行 `curl -sS \"{url}\"` 获取说明（链接将于 {expires_at} 过期）。开始和做完时用 blurt MCP 工具 mark_fixed 逐条报告。",
+        "oss_note_notice": "> 链接有效期至 {expires_at}。",
     },
 }
 
@@ -237,6 +249,19 @@ def frames_of(it: dict, *, include_archived: bool = False) -> list[tuple[Path, d
     return out
 
 
+def _item_voice_path(it: dict) -> Path | None:
+    src = it.get("source")
+    if not isinstance(src, dict):
+        return None
+    vref = src.get("voice")
+    if not isinstance(vref, str) or not vref.strip():
+        return None
+    vp = Path(vref.strip()).expanduser()
+    if not vp.is_absolute() and it.get("store"):
+        vp = Path(it["store"]) / vp
+    return vp
+
+
 def render_item(
     n: int,
     it: dict,
@@ -253,19 +278,30 @@ def render_item(
         meta.append(f"{t['module']} {it['module']}")
     if show_project and isinstance(it.get("_project"), dict) and it["_project"].get("name"):
         meta.append(f"{t['project']} {it['_project']['name']}")
+    span_text = None
     t_obj = it.get("time")
     if isinstance(t_obj, dict):
         s_str, e_str = _mmss(t_obj.get("start")), _mmss(t_obj.get("end"))
         if s_str and e_str:
-            meta.append(f"{t['span']} {s_str}–{e_str}")
+            span_text = f"{s_str}–{e_str}"
         elif s_str:
-            meta.append(f"{t['span']} {s_str}")
+            span_text = s_str
+        if span_text:
+            meta.append(f"{t['span']} {span_text}")
     title = _text(it.get("title")) or _text(it.get("summary"))[:80] or it.get("id") or it["uid"]
     head = f"## {n}. {it.get('id') or it['uid']} · {title}"
     parts = [head, " · ".join(meta)]
     quote = _text(it.get("quote"))
     if quote:
         parts.append(f"**{t['said']}**\n" + "\n".join(f"> {ln}" if ln else ">" for ln in quote.splitlines()))
+    item_voice = _item_voice_path(it)
+    if item_voice is not None:
+        vhead = t["voice_with_quote"] if quote else t["voice_no_quote"]
+        vtarget = url_map.get(real(item_voice)) if url_map is not None else None
+        if vtarget:
+            parts.append(f"{vhead}\n- `{item_voice.name}`: {vtarget}")
+        elif item_voice.is_file():
+            parts.append(f"{vhead}\n- `{item_voice}`")
     # a task's `expected` is its "Done when" (the page labels it so): the agent's finish line, said right after the
     # details under the same name, as is a hand-written done_when
     task = kind == "task"
@@ -290,29 +326,6 @@ def render_item(
     refs = [r for r in (it.get("code_refs") or []) if _text(r)] if isinstance(it.get("code_refs"), list) else []
     if refs:
         parts.append(f"**{t['code']}** " + ", ".join(f"`{_text(r)}`" for r in refs))
-    clip_ref = it.get("clip")
-    if isinstance(clip_ref, str) and clip_ref:
-        cp = Path(clip_ref)
-        if not cp.is_absolute() and it.get("store"):
-            cp = Path(it["store"]) / cp
-        clip_target = url_map.get(real(cp)) if url_map is not None else None
-        if clip_target:
-            parts.append(f"**{t['clip']}**\n- `{cp.name}`: {clip_target}")
-        else:
-            parts.append(f"**{t['clip']}**\n- `{cp}`" + ("" if cp.exists() else f" ({t['missing']})"))
-    # v1.0.23: files the user dropped on the item (a PDF, a video…), referenced where they are (or presigned OSS URLs)
-    files = [a for a in (it.get("attachments") or []) if isinstance(a, str) and a] if isinstance(it.get("attachments"), list) else []
-    if files:
-        lines = []
-        for a in files:
-            ap = Path(a)
-            if url_map is not None:
-                u = url_map.get(real(ap))
-                if u:
-                    lines.append(f"- `{ap.name}`: {u}")
-                    continue
-            lines.append(f"- `{a}`" + ("" if ap.exists() else f" ({t['missing']})"))
-        parts.append(f"**{t['files']}**\n" + "\n".join(lines))
     for i, (p, f) in enumerate(frames_of(it, include_archived=url_map is not None), 1):
         label = f"{t['frame']} {i}"
         if _mmss(f.get("t")) is not None:
@@ -333,12 +346,37 @@ def render_item(
             vp = Path(vref)
             if not vp.is_absolute() and it.get("store"):
                 vp = Path(it["store"]) / vp
+            vlabel = t["shot_voice_with_note"] if fnote else t["shot_voice_no_note"]
             vtarget = url_map.get(real(vp)) if url_map is not None else None
             if vtarget:
-                frame_block.append(f"- {t['voice']}: {vtarget}")
+                frame_block.append(f"- {vlabel}: {vtarget}")
             elif vp.is_file():
-                frame_block.append(f"- {t['voice']}: `{vp}`")
+                frame_block.append(f"- {vlabel}: `{vp}`")
         parts.append("\n".join(frame_block))
+    clip_ref = it.get("clip")
+    if isinstance(clip_ref, str) and clip_ref:
+        cp = Path(clip_ref)
+        if not cp.is_absolute() and it.get("store"):
+            cp = Path(it["store"]) / cp
+        clip_target = url_map.get(real(cp)) if url_map is not None else None
+        clip_head = t["clip_with_span"].format(span=span_text) if span_text else t["clip_no_span"]
+        if clip_target:
+            parts.append(f"{clip_head}\n- `{cp.name}`: {clip_target}")
+        else:
+            parts.append(f"{clip_head}\n- `{cp}`" + ("" if cp.exists() else f" ({t['missing']})"))
+    # v1.0.23: files the user dropped on the item (a PDF, a video…), referenced where they are (or presigned OSS URLs)
+    files = [a for a in (it.get("attachments") or []) if isinstance(a, str) and a] if isinstance(it.get("attachments"), list) else []
+    if files:
+        lines = []
+        for a in files:
+            ap = Path(a)
+            if url_map is not None:
+                u = url_map.get(real(ap))
+                if u:
+                    lines.append(f"- `{ap.name}`: {u}")
+                    continue
+            lines.append(f"- `{a}`" + ("" if ap.exists() else f" ({t['missing']})"))
+        parts.append(f"{t['files_heading']}\n" + "\n".join(lines))
     return "\n\n".join(parts)
 
 
@@ -363,24 +401,28 @@ def render(
         title = t["title_many"].format(n=len(items), project=pname)
     else:
         title = t["title_bare"].format(n=len(items))
-    fm_project = {"id": proj.get("id"), "name": pname, "path": proj.get("path")} if same else None
+    is_oss = url_map is not None
+    fm_project = {"id": proj.get("id"), "name": pname, "path": None if is_oss else proj.get("path")} if same else None
     fm = ["---", f"handoff: {hid}", f"created: {json.dumps(created)}",
           f"project: {json.dumps(fm_project, ensure_ascii=False)}",
           f"items: {json.dumps([i['uid'] for i in items])}", f"to: {to}", f"lang: {lang}", "---"]
-    rule = t["rule_external"]
     intro = []
     if ttl_minutes and expires_at:
         intro.append(t["oss_note_notice"].format(ttl=ttl_minutes, expires_at=expires_at))
-    if same and proj.get("id") != "inbox" and proj.get("path"):
+    if not is_oss and same and proj.get("id") != "inbox" and proj.get("path"):
         intro.append(t["folder"].format(path=proj["path"]))
-    # the fallback names the item when there is one (nothing to fill in), and asks the agent for its name so the
-    # report says who claims the fix
-    uid = items[0]["uid"] if len(items) == 1 else "<uid>"
-    who = t["your_name"]
-    cmd = items_command()
-    start = f"{cmd} state {uid} --state in_progress --agent {who}"
-    end = f"{cmd} state {uid} --state to_verify --claim fixed --note \"…\" --agent {who}"
-    intro += [t["mcp"], t["nomcp"].format(start=start, end=end), t["verify"], rule]
+    if is_oss:
+        # Cloud-hosted notes omit machine-local paths and python/items.py commands that remote agents cannot run.
+        intro.append(t["mcp"])
+    else:
+        # the fallback names the item when there is one (nothing to fill in), and asks the agent for its name so the
+        # report says who claims the fix
+        uid = items[0]["uid"] if len(items) == 1 else "<uid>"
+        who = t["your_name"]
+        cmd = items_command()
+        start = f"{cmd} state {uid} --state in_progress --agent {who}"
+        end = f"{cmd} state {uid} --state to_verify --claim fixed --note \"…\" --agent {who}"
+        intro += [t["mcp"], t["nomcp"].format(start=start, end=end)]
     body = [f"# {title}", "\n".join(intro)] + [
         render_item(n, it, lang, show_project=not same, url_map=url_map) for n, it in enumerate(items, 1)
     ]
@@ -457,6 +499,9 @@ def front_matter(text: str) -> dict:
 def _referenced_files(items: list[dict]) -> list[Path]:
     paths = {}
     for it in items:
+        item_voice = _item_voice_path(it)
+        if item_voice is not None:
+            paths[real(item_voice)] = None
         for path, f in frames_of(it, include_archived=True):
             paths[real(path)] = None
             vref = f.get("voice")

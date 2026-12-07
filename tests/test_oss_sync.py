@@ -423,9 +423,10 @@ def test_handoff_uses_oss_presigned_links_and_expiry_guidance(p2, mock_s3):
     assert out_zh["ttl_minutes"] == 15
     assert "/shares/" in out_zh["url"] and "/sources/" in out_zh["url"]
     assert "X-Amz-Expires=900" in out_zh["url"]
-    assert out_zh["url"] in out_zh["instruction"]
+    assert f'curl -sS "{out_zh["url"]}"' in out_zh["instruction"]
     assert out_zh["expires_at"] in out_zh["instruction"]
-    assert "先下载" in out_zh["instruction"]
+    assert "不要推送" not in out_zh["instruction"]
+    assert "-o " not in out_zh["instruction"]
     assert str(p2.home) not in out_zh["instruction"]
 
     # Fetch the uploaded handoff markdown via its presigned URL and verify embedded screenshot & attachment URLs work!
@@ -433,7 +434,8 @@ def test_handoff_uses_oss_presigned_links_and_expiry_guidance(p2, mock_s3):
 
     with urllib.request.urlopen(out_zh["url"], timeout=10) as resp:
         md_text = resp.read().decode("utf-8")
-    assert out_zh["expires_at"] in md_text and "先下载" in md_text
+    assert f"> 链接有效期至 {out_zh['expires_at']}。" in md_text
+    assert "项目文件夹" not in md_text and "items.py" not in md_text
     img_urls = re.findall(r"!\[[^\]]*\]\((https?://[^)]+)\)", md_text)
     assert len(img_urls) == 1 and "X-Amz-Expires=900" in img_urls[0]
     with urllib.request.urlopen(img_urls[0], timeout=10) as resp:
@@ -460,9 +462,10 @@ def test_handoff_uses_oss_presigned_links_and_expiry_guidance(p2, mock_s3):
         "--oss-stdin",
         stdin_obj=creds,
     )
-    assert out_en["url"] in out_en["instruction"]
+    assert f'curl -sS "{out_en["url"]}"' in out_en["instruction"]
     assert out_en["expires_at"] in out_en["instruction"]
-    assert "download this file" in out_en["instruction"].lower()
+    assert "don't push" not in out_en["instruction"].lower()
+    assert "-o " not in out_en["instruction"]
 
     # Missing credentials fails cleanly with oss_no_credentials
     no_cred = _run_cli(p2, "handoff.py", "create", "--items", it["uid"], "--lang", "zh", ok=False)

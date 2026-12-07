@@ -246,7 +246,7 @@ def test_ingest_set_frames_backfill_handoff_export_and_cloud_mirror(env_home, tm
     md_handoff = handoff.render("H-1", "2026-12-04T12:00:00Z", [moved_item], proj, "zh")
     assert "文字备注: 保存后未关闭" in md_handoff
     assert "截图备注: 点保存后弹窗还挂在页面上，得手动关闭。" in md_handoff
-    assert "语音备注:" in md_handoff
+    assert "截图语音（上方截图备注的原始录音，已转写）:" in md_handoff
 
     # Export bundle includes voices/ and notes in summary.md
     bundle_zip = tmp_path / "handoff.zip"

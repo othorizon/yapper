@@ -44,7 +44,7 @@ def test_note_and_instruction_en(p2):
     assert "`mark_fixed`" in text and "items.py' state <uid> --state to_verify --claim fixed" in text
     # the fallback is for a call that fails too (Codex with approval "never"), and it starts with In progress
     assert "a call fails" in text and "items.py' state <uid> --state in_progress --agent <name>" in text
-    assert "Don't push" in text
+    assert "Don't push" not in text
     assert f"## 1. {a['id']} · Login button 0" in text and "uid " + a["uid"] + " · issue · high · module auth" in text
     assert "**They said**\n> I click login and nothing happens" in text and "1. Open the page\n2. Click Login" in text
     assert "**Suspected code** `web/src/Login.tsx:42`" in text
@@ -82,6 +82,7 @@ def test_zh_and_mark(p2):
     assert w["to"] == "external" and w["handoff"] == out["id"] and w["by"] == "user"
     many = p2.run("handoff.py", "create", "--items", a["uid"], p2.item(proj["id"])["uid"], "--lang", "zh")
     assert many["instruction"].startswith("请处理这 2 个事项，详情和截图见 ") and "逐条报告" in many["instruction"]
+    assert "不要推送" not in many["instruction"]
 
 
 def test_ids_never_repeat(p2):
@@ -192,3 +193,51 @@ def test_undo_skips_items_an_agent_moved(p2):
     assert [i["uid"] for i in out["items"]] == [b["uid"]]
     assert p2.get(a["uid"])["state"] == "to_verify" and p2.get(b["uid"])["state"] == "todo"
     assert p2.get(b["uid"])["work"] == {"state": "todo"}  # (no work key) its first hand-off taken back: no hand-off record left behind
+
+
+def test_item_voice_and_frame_voice_labels(p2):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "blurt" / "scripts"))
+    import handoff
+
+    wav_item = p2.tmp / "voice-item.wav"
+    wav_item.write_bytes(b"RIFFfake")
+    wav_shot1 = p2.tmp / "shot1.wav"
+    wav_shot1.write_bytes(b"RIFFfake")
+    wav_shot2 = p2.tmp / "shot2.wav"
+    wav_shot2.write_bytes(b"RIFFfake")
+    png1 = p2.tmp / "s1.png"
+    png1.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    png2 = p2.tmp / "s2.png"
+    png2.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+
+    it_with_quote = {
+        "uid": "01J1", "id": "BA-1", "kind": "issue", "title": "Voice + shots",
+        "quote": "登录按钮点不动",
+        "source": {"type": "voice", "voice": str(wav_item)},
+        "frames": [
+            {"path": str(png1), "note": "按钮灰了", "voice": str(wav_shot1)},
+            {"path": str(png2), "voice": str(wav_shot2)},
+        ],
+    }
+    it_no_quote = {
+        "uid": "01J2", "id": "BA-2", "kind": "note", "title": "Raw voice",
+        "source": {"type": "voice", "voice": str(wav_item)},
+    }
+    refs = handoff._referenced_files([it_with_quote])
+    assert wav_item.resolve() in refs and wav_shot1.resolve() in refs and wav_shot2.resolve() in refs
+
+    zh_with = handoff.render_item(1, it_with_quote, "zh")
+    assert "**语音原声**（上方「原话」的原始录音，已转写）" in zh_with
+    assert "截图语音（上方截图备注的原始录音，已转写）" in zh_with
+    assert "截图语音（未转写）" in zh_with
+
+    zh_no = handoff.render_item(2, it_no_quote, "zh")
+    assert "**语音原声**（未转写）" in zh_no
+
+    en_with = handoff.render_item(1, it_with_quote, "en")
+    assert '**Voice recording** (original audio for "They said" above; already transcribed)' in en_with
+    assert "Screenshot voice (original audio for the screenshot note above; already transcribed)" in en_with
+    assert "Screenshot voice (not transcribed)" in en_with
+
+    en_no = handoff.render_item(2, it_no_quote, "en")
+    assert "**Voice recording** (not transcribed)" in en_no

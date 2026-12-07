@@ -57,7 +57,7 @@ func (s *Service) AuthenticateUser(r *http.Request) (*Principal, *AuthError) {
 }
 
 func (s *Service) authenticateUser(w http.ResponseWriter, r *http.Request) (*Principal, *AuthError) {
-	raw := extractBearer(r)
+	raw := ExtractBearer(r)
 	if raw == "" {
 		if c, err := r.Cookie(WebSessionCookieName); err == nil {
 			raw = strings.TrimSpace(c.Value)
@@ -124,7 +124,7 @@ func RequireAdmin(next http.Handler) http.Handler {
 // RequireMCPToken authenticates Streamable HTTP /mcp calls via personal `blt_mcp_...` Bearer token.
 func (s *Service) RequireMCPToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw := extractBearer(r)
+		raw := ExtractBearer(r)
 		if raw == "" {
 			httpx.WriteError(w, http.StatusUnauthorized, "unauthorized", "missing MCP bearer token")
 			return
@@ -141,7 +141,7 @@ func (s *Service) RequireMCPToken(next http.Handler) http.Handler {
 // RequireHandoffToken authenticates scoped Agent HTTP API calls via temporary `blt_ho_...` Bearer token.
 func (s *Service) RequireHandoffToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw := extractBearer(r)
+		raw := ExtractBearer(r)
 		if raw == "" {
 			httpx.WriteError(w, http.StatusUnauthorized, "unauthorized", "missing handoff bearer token")
 			return
@@ -155,7 +155,8 @@ func (s *Service) RequireHandoffToken(next http.Handler) http.Handler {
 	})
 }
 
-func extractBearer(r *http.Request) string {
+// ExtractBearer extracts the raw token from an Authorization: Bearer header.
+func ExtractBearer(r *http.Request) string {
 	h := strings.TrimSpace(r.Header.Get("Authorization"))
 	if len(h) > 7 && strings.EqualFold(h[:7], "Bearer ") {
 		return strings.TrimSpace(h[7:])
