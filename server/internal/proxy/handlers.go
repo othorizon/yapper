@@ -18,10 +18,11 @@ import (
 	"github.com/blurt/team-server/internal/httpx"
 )
 
-// RegisterRoutes mounts Bailian model proxy and unified ASR routes (authenticated users only).
+// RegisterRoutes mounts Bailian model proxy, unified ASR, and server-managed dictation polish routes.
 func (s *Service) RegisterRoutes(r chi.Router) {
 	r.Post("/api/v1/proxy/chat/completions", s.handleChatCompletions)
 	r.Post("/api/v1/asr/transcribe", s.handleASRTranscribe)
+	r.Post("/api/v1/dictation/polish", s.handleDictationPolish)
 }
 
 // RegisterInternalRoutes mounts the internal metered OpenAI-compatible proxy for Hindsight Sidecar.
@@ -98,14 +99,6 @@ func (s *Service) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 		payload["enable_thinking"] = false
 	}
 
-	var words []string
-	if !isVision {
-		var ok bool
-		words, ok = s.applyVocabulary(w, r, u.UserID, payload, "polish")
-		if !ok {
-			return
-		}
-	}
 	stream, _ := payload["stream"].(bool)
 	if stream {
 		if _, ok := payload["stream_options"]; !ok {
@@ -160,9 +153,6 @@ func (s *Service) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		responseText, usage = parseChatResponse(respBytes)
-		if len(words) > 0 {
-			respBytes = withPolishWords(respBytes, words)
-		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(upResp.StatusCode)
 		_, _ = w.Write(respBytes)

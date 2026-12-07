@@ -26,6 +26,7 @@ class Fake:
 
     def __init__(self):
         self.reply, self.status, self.seen = "OK", 200, []
+        self.team_reply: dict | None = None
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -34,7 +35,23 @@ class Fake:
                 fake.seen.append({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
                 if fake.status != 200:
                     self.send_response(fake.status); self.end_headers(); return
-                if self.path.endswith("/messages"):
+                if self.path.endswith("/api/v1/dictation/polish"):
+                    out = fake.team_reply if fake.team_reply is not None else {
+                        "ok": True,
+                        "text": fake.reply,
+                        "raw": body.get("text", ""),
+                        "polished": fake.reply,
+                        "structured": fake.reply if body.get("mode") in ("structure", "structure_light") else None,
+                        "list": False,
+                        "fell_back": False,
+                        "reason": None,
+                        "model": body.get("model") or "deepseek-v4.1-flash",
+                        "prompt_version": "2026-12-07.1",
+                        "terms": [],
+                        "usage": {"prompt_tokens": 9, "completion_tokens": 3, "total_tokens": 12},
+                        "ms": 42,
+                    }
+                elif self.path.endswith("/messages"):
                     out = {"content": [{"type": "text", "text": fake.reply}], "usage": {"input_tokens": 9, "output_tokens": 3}}
                 else:
                     out = {"choices": [{"message": {"content": fake.reply}}], "usage": {"prompt_tokens": 9, "completion_tokens": 3}}
@@ -85,13 +102,52 @@ def test_openai_and_anthropic_requests(api):
     assert seen["body"]["system"] == "s" and [m["role"] for m in seen["body"]["messages"]] == ["user"]
 
 
-def test_team_polish_leaves_word_selection_to_the_proxy(api):
+def test_team_polish_delegates_prompts_and_vocab_to_server_endpoint(api):
     raw = "Please open the StaleName project"
-    api.reply = raw
-    polish.cloud_polish(raw, ["StaleName"], {}, None, cloud(api, provider="team"), "light")
+    api.reply = "Please open the LookEE project."
+    team_cfg = {
+        "provider": "team",
+        "base_url": api.url + "/api/v1/proxy",
+        "model": "deepseek-v4.1-flash",
+        "protocol": "openai",
+        "key": "sk-test",
+        "take_id": "d-1",
+        "app_name": "Cursor",
+        "project_id": "01PROJ",
+    }
+    r = polish.cloud_polish(raw, ["StaleName"], {"app": "Cursor", "second": "Please open the LookEE project"}, "code", team_cfg, "structure_light")
+    assert not r["fell_back"] and r["text"] == "Please open the LookEE project." and r["prompt_version"] == "2026-12-07.1"
     seen = api.seen[-1]
-    assert seen["headers"]["x-yapper-vocabulary"] == "cloud-v1"
-    assert "Words: StaleName" not in seen["body"]["messages"][-1]["content"]
+    assert seen["path"] == "/api/v1/dictation/polish"
+    assert seen["headers"]["authorization"] == "Bearer sk-test"
+    body = seen["body"]
+    assert body["mode"] == "structure_light"
+    assert body["text"] == raw
+    assert body["variant"] == "code"
+    assert body["use_cloud_vocab"] is True
+    assert body["take_id"] == "d-1" and body["app_name"] == "Cursor" and body["project_id"] == "01PROJ"
+    assert body["context"]["second"] == "Please open the LookEE project"
+    assert "messages" not in body and "vocabulary" not in body
+
+    # Team translate also routes to /api/v1/dictation/polish with mode="translate".
+    api.reply = "Please open the LookEE project."
+    tr = polish.Engine().translate("请打开 LookEE 项目", "en", cloud=team_cfg, spoken=True, check=True)
+    assert not tr["fell_back"] and tr["text"] == "Please open the LookEE project."
+    seen_tr = api.seen[-1]
+    assert seen_tr["path"] == "/api/v1/dictation/polish"
+    assert seen_tr["body"]["mode"] == "translate" and seen_tr["body"]["target"] == "en"
+    assert seen_tr["body"]["spoken"] is True and seen_tr["body"]["check"] is True
+
+    # Server guard fallback propagates cleanly with cloud_ prefix.
+    api.team_reply = {"ok": True, "text": raw, "raw": raw, "polished": "short", "fell_back": True, "reason": "shrunk", "model": "deepseek-v4.1-flash"}
+    fb = polish.cloud_polish(raw, [], {}, None, team_cfg, "light")
+    assert fb["fell_back"] and fb["reason"] == "cloud_shrunk" and fb["text"] == raw
+    api.team_reply = None
+
+    # Upstream 504 maps to timeout.
+    api.status = 504
+    to = polish.cloud_polish(raw, [], {}, None, team_cfg, "light")
+    assert to["fell_back"] and to["reason"] == "cloud_timeout"
 
 
 def test_a_team_polish_names_the_takes_project_and_app(api):

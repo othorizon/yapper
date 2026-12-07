@@ -638,6 +638,33 @@ class LearnFromCorrection(unittest.TestCase):
             self.assertEqual(V.load(path)[0]["term"], "Typeless")
             self.assertEqual(json.loads(path.read_text())["schema"], V.SCHEMA)
 
+    def test_suggestions_keep_only_latest_twenty(self):
+        doc = {"schema": V.SCHEMA, "terms": [{"term": "ActiveWord", "state": "active", "source": "manual", "added": "2026-12-01T00:00:00+00:00"}]}
+        for i in range(1, 26):
+            doc["terms"].append({
+                "term": f"Sug{i:02d}",
+                "state": "suggested",
+                "source": "learned",
+                "added": f"2026-12-01T00:{i:02d}:00+00:00",
+                "seen": 1,
+            })
+        V.prune_suggestions(doc)
+        kept_sug = [t["term"] for t in doc["terms"] if t["state"] == "suggested"]
+        self.assertEqual(len(kept_sug), 20)
+        self.assertNotIn("Sug01", kept_sug)
+        self.assertNotIn("Sug05", kept_sug)
+        self.assertIn("Sug06", kept_sug)
+        self.assertIn("Sug25", kept_sug)
+        self.assertEqual([t["term"] for t in doc["terms"] if t["state"] == "active"], ["ActiveWord"])
+
+        # Local learn_fix prunes when adding the 21st suggestion.
+        res = V.learn_fix(doc, "sugtwenty6", "Sug26", explicit=False)
+        self.assertEqual(res, "suggested")
+        kept_sug = [t["term"] for t in doc["terms"] if t["state"] == "suggested"]
+        self.assertEqual(len(kept_sug), 20)
+        self.assertNotIn("Sug06", kept_sug)
+        self.assertIn("Sug26", kept_sug)
+
 
 if __name__ == "__main__":
     unittest.main()

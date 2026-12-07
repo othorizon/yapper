@@ -69,6 +69,7 @@ public struct TeamModelsConfig: Codable, Equatable, Sendable {
     public let provider: String
     public let proxyBaseURL: String
     public let asrBaseURL: String
+    public let polishBaseURL: String
     public let defaults: TeamModelDefaults
     public let available: [TeamModelOption]
 
@@ -76,6 +77,20 @@ public struct TeamModelsConfig: Codable, Equatable, Sendable {
         case provider, defaults, available
         case proxyBaseURL = "proxy_base_url"
         case asrBaseURL = "asr_base_url"
+        case polishBaseURL = "polish_base_url"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try c.decode(String.self, forKey: .provider)
+        proxyBaseURL = try c.decode(String.self, forKey: .proxyBaseURL)
+        asrBaseURL = try c.decode(String.self, forKey: .asrBaseURL)
+        let fallbackPolish = proxyBaseURL.hasSuffix("/api/v1/proxy")
+            ? String(proxyBaseURL.dropLast("/api/v1/proxy".count)) + "/api/v1/dictation/polish"
+            : proxyBaseURL + "/api/v1/dictation/polish"
+        polishBaseURL = try c.decodeIfPresent(String.self, forKey: .polishBaseURL) ?? fallbackPolish
+        defaults = try c.decode(TeamModelDefaults.self, forKey: .defaults)
+        available = try c.decode([TeamModelOption].self, forKey: .available)
     }
 }
 
@@ -564,9 +579,11 @@ public struct TeamVocabTerm: Codable, Equatable, Sendable {
     public let state: String
     public let hits: Int
     public let seen: Int
+    public let added: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, scope, term, source, state, hits, seen
+        case id, scope, term, source, state, hits, seen, added
+        case updatedAt = "updated_at"
         case restoreRevision = "restore_revision"
         case termKey = "term_key"
         case soundsLike = "sounds_like"
@@ -584,6 +601,23 @@ public struct TeamVocabTerm: Codable, Equatable, Sendable {
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "active"
         hits = try c.decodeIfPresent(Int.self, forKey: .hits) ?? 0
         seen = try c.decodeIfPresent(Int.self, forKey: .seen) ?? 0
+        added = try c.decodeIfPresent(String.self, forKey: .added)
+            ?? (try c.decodeIfPresent(String.self, forKey: .updatedAt))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(scope, forKey: .scope)
+        try c.encode(term, forKey: .term)
+        try c.encode(restoreRevision, forKey: .restoreRevision)
+        try c.encode(termKey, forKey: .termKey)
+        try c.encode(soundsLike, forKey: .soundsLike)
+        try c.encode(source, forKey: .source)
+        try c.encode(state, forKey: .state)
+        try c.encode(hits, forKey: .hits)
+        try c.encode(seen, forKey: .seen)
+        try c.encodeIfPresent(added, forKey: .added)
     }
 }
 

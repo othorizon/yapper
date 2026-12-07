@@ -1331,15 +1331,21 @@ class Engine:
         cloud_error = None
         if cloud:
             import polish_cloud
+            is_team = cloud.get("provider") == "team"
             try:
-                r = cloud_translate(src, target, cloud, timeout, use, spoken)
-                why = translate_guard(src, r["text"], target, use) if check else None
-                if not why:
-                    return {**r, "fell_back": False} if check else r
-                cloud_error = "refused_" + why
+                r = cloud_translate(src, target, cloud, timeout, None if is_team else use, spoken, check=check)
+                if is_team:
+                    if not r.get("fell_back"):
+                        return {**r, "fell_back": False} if check else r
+                    cloud_error = "refused_" + str(r.get("reason") or "error")
+                else:
+                    why = translate_guard(src, r["text"], target, use) if check else None
+                    if not why:
+                        return {**r, "fell_back": False} if check else r
+                    cloud_error = "refused_" + why
             except polish_cloud.CloudError as e:
                 cloud_error = e.code
-            if cloud.get("provider") == "team":
+            if is_team:
                 if not check:
                     raise Fail("Team translation failed", "cloud_" + cloud_error)
                 return {"ok": True, "text": src, "fell_back": True, "reason": cloud_error, "cloud_error": cloud_error,
@@ -1715,14 +1721,35 @@ def translate_guard(src: str, out: str, target: str, terms: list[str] | None = N
 
 
 def cloud_translate(text: str, target: str, cloud: dict, timeout: float | None = None, terms: list[str] | None = None,
-                    spoken: bool = False) -> dict:
-    """The user's cloud model → {"ok", "text", "ms", "cloud": True, "model", "usage"}; raises polish_cloud.CloudError."""
+                    spoken: bool = False, check: bool = False) -> dict:
+    """The user's cloud model → {"ok", "text", "ms", "cloud": True, "model", "usage"}; raises polish_cloud.CloudError.
+    For Team Cloud, delegates prompt building, vocabulary, cleaning, and guard to `POST /api/v1/dictation/polish`."""
     import polish_cloud
     cfg = polish_cloud.settings(cloud)
+    req_timeout = timeout or (CLOUD_TIMEOUT + CLOUD_PER_CHAR * len(text) * 2)
+    if cfg["provider"] == "team":
+        r = polish_cloud.team_polish(cfg, "translate", text, req_timeout, target=target, spoken=spoken, check=check)
+        model_id = r.get("model") or cfg.get("translate_model") or cfg["model"]
+        out = {
+            "ok": True,
+            "text": r.get("text", text),
+            "ms": int(r.get("ms") or 0),
+            "cloud": True,
+            "model": "team:" + str(model_id),
+            "usage": {k: v for k, v in (r.get("usage") or {}).items() if isinstance(v, (int, float))},
+        }
+        if r.get("prompt_version"):
+            out["prompt_version"] = r["prompt_version"]
+        if r.get("fell_back"):
+            out["fell_back"] = True
+            out["reason"] = r.get("reason")
+            if "translated" in r:
+                out["translated"] = r["translated"]
+        return out
     if cfg.get("translate_model"):
         cfg = {**cfg, "model": cfg["translate_model"]}      # the user picked a model for translate
     r = polish_cloud.complete(cfg, translate_messages(text, target, terms, spoken),
-                              timeout or (CLOUD_TIMEOUT + CLOUD_PER_CHAR * len(text) * 2), max_tokens=int(len(text) * 3) + 200)
+                              req_timeout, max_tokens=int(len(text) * 3) + 200)
     return {"ok": True, "text": clean_output(r["text"]), "ms": r["ms"], "cloud": True,
             "model": cfg["provider"] + ":" + cfg["model"], "usage": {k: v for k, v in r["usage"].items() if isinstance(v, (int, float))}}
 
@@ -1734,8 +1761,9 @@ CLOUD_PER_CHAR = 0.006         # … and this much more a character of input (an
 def cloud_polish(text: str, terms: list | None, context: dict | str | None, variant: str | None, cloud: dict,
                  mode: str = "light", timeout: float | None = None) -> dict:
     """The user's cloud model (polish_cloud), checked by the guard (cloud=True) → polish's usual answer; a failure is
-    {"fell_back": True, "reason": "cloud_<code>"} — the caller then asks the local model. No repair: the cloud model
-    is asked to leave restarts and taken-back words out."""
+    {"fell_back": True, "reason": "cloud_<code>"} — the caller then asks the local model. For Team Cloud, delegates
+    prompt assembly, cloud vocabulary lookup, output cleaning, echo stripping, and guard to the Team Server's
+    `POST /api/v1/dictation/polish` endpoint."""
     import polish_cloud
     t0 = time.perf_counter()
     raw = (text or "").strip()
@@ -1748,20 +1776,45 @@ def cloud_polish(text: str, terms: list | None, context: dict | str | None, vari
     if len(units(raw)) <= 2:
         res["reason"] = "short"
         return {**res, "ms": 0}
-    if cloud.get("provider") == "team":
-        all_terms = []
-    else:
-        all_terms = vocab.load() if terms is None else vocab.normalize(terms)
     ctx = context if isinstance(context, dict) else ({"title": context} if context else None)
+    if cloud.get("provider") == "team":
+        try:
+            cfg = polish_cloud.settings(cloud)
+            limit = (structure_timeout_s() if structured else CLOUD_TIMEOUT) + CLOUD_PER_CHAR * len(raw)
+            req_timeout = min(timeout or limit, limit) if structured else limit
+            r = polish_cloud.team_polish(cfg, mode, raw, req_timeout, context=ctx, variant=variant)
+        except polish_cloud.CloudError as e:
+            res.update(fell_back=True, reason="cloud_" + e.code, error=str(e)[:200])
+            return {**res, "ms": int((time.perf_counter() - t0) * 1000)}
+        model_id = r.get("model") or cfg["model"]
+        res["model"] = "team:" + str(model_id)
+        res["usage"] = {k: v for k, v in (r.get("usage") or {}).items() if isinstance(v, (int, float))}
+        res["polished"] = r.get("polished")
+        res["terms"] = list(r.get("terms") or [])
+        if r.get("prompt_version"):
+            res["prompt_version"] = r["prompt_version"]
+        if r.get("echo"):
+            res["echo"] = r["echo"]
+        if r.get("guard") is not None:
+            res["guard"] = r["guard"]
+        if structured:
+            res["structured"] = r.get("structured")
+            res["list"] = bool(r.get("list"))
+        if r.get("fell_back"):
+            why = str(r.get("reason") or "error")
+            res.update(fell_back=True, reason=why if why.startswith("cloud_") else "cloud_" + why)
+        else:
+            res["text"] = r.get("text", raw)
+            if r.get("reason"):
+                res["reason"] = r["reason"]
+        return {**res, "ms": int((time.perf_counter() - t0) * 1000)}
+    all_terms = vocab.load() if terms is None else vocab.normalize(terms)
     use = vocab.ranked(vocab.relevant(all_terms, raw, context_all(ctx)), raw, context_all(ctx))
     try:
         cfg = polish_cloud.settings(cloud)
         res["model"] = cfg["provider"] + ":" + cfg["model"]
         limit = (structure_timeout_s() if structured else CLOUD_TIMEOUT) + CLOUD_PER_CHAR * len(raw)
         prompt_terms = [t["term"] for t in use]
-        if cfg["provider"] == "team":
-            cfg["cloud_vocabulary"] = True
-            prompt_terms = []
         if mode == "structure_light":   # Light's job and the structuring in one call: the words and context too
             msgs = [{"role": "system", "content": structure_light_system(has_second=bool(polish_cloud.second_of(ctx)))}]
             for q, a in STRUCTURE_LIGHT_EXAMPLES:
@@ -1776,8 +1829,6 @@ def cloud_polish(text: str, terms: list | None, context: dict | str | None, vari
     except polish_cloud.CloudError as e:
         res.update(fell_back=True, reason="cloud_" + e.code, error=str(e)[:200])
         return {**res, "ms": int((time.perf_counter() - t0) * 1000)}
-    if cfg.get("cloud_vocabulary"):
-        use = vocab.normalize(r.get("words") or [])
     res["usage"] = {k: v for k, v in r["usage"].items() if isinstance(v, (int, float))}
     out = clean_structured(r["text"]) if structured else clean_output(r["text"])
     res["polished"] = out

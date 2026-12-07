@@ -137,7 +137,7 @@ def settings(cloud: dict | None) -> dict:
     out["protocol"] = out["protocol"] or "openai"
     out["key"] = c.get("key") or ""
     out["provider"] = c.get("provider") or "custom"
-    for meta_k in ("take_id", "source_type", "stage", "job", "app_name", "app_bundle", "project_id"):
+    for meta_k in ("polish_url", "take_id", "source_type", "stage", "job", "app_name", "app_bundle", "project_id"):
         if c.get(meta_k):
             out[meta_k] = str(c[meta_k])
     if not out["base_url"] or not out["model"] or not out["key"]:
@@ -292,6 +292,79 @@ def complete(cfg: dict, msgs: list[dict], timeout: float, max_tokens: int, allow
     return result
 
 
+def team_polish_url(cfg: dict) -> str:
+    """Resolve the Team Server's semantic dictation polish endpoint (`POST /api/v1/dictation/polish`)."""
+    if cfg.get("polish_url"):
+        return str(cfg["polish_url"]).rstrip("/")
+    base = cfg["base_url"].rstrip("/")
+    if base.endswith("/api/v1/dictation/polish"):
+        return base
+    if base.endswith("/api/v1/proxy"):
+        return base[:-len("/api/v1/proxy")] + "/api/v1/dictation/polish"
+    return base + "/api/v1/dictation/polish"
+
+
+def team_polish(
+    cfg: dict,
+    mode: str,
+    text: str,
+    timeout: float,
+    *,
+    context: dict | None = None,
+    variant: str | None = None,
+    target: str | None = None,
+    spoken: bool = False,
+    check: bool = False,
+    vocabulary: list[str] | None = None,
+) -> dict:
+    """Invoke the Team Server's `POST /api/v1/dictation/polish` endpoint (server owns prompts, vocab, clean & guard)."""
+    _ensure_system_certs()
+    url = team_polish_url(cfg)
+    model = cfg["translate_model"] if mode == "translate" and cfg.get("translate_model") else cfg["model"]
+    body: dict = {
+        "mode": mode,
+        "text": text,
+        "model": model,
+        "use_cloud_vocab": True,
+    }
+    if variant:
+        body["variant"] = variant
+    if isinstance(context, dict):
+        ctx_out = {}
+        for k in ("app", "before", "after", "selection", "dictated", "second", "title"):
+            if context.get(k):
+                ctx_out[k] = str(context[k])
+        if context.get("recent"):
+            ctx_out["recent"] = [str(r) for r in context["recent"] if str(r).strip()]
+        if ctx_out:
+            body["context"] = ctx_out
+    if mode == "translate":
+        body["target"] = target or "auto"
+        body["spoken"] = bool(spoken)
+        body["check"] = bool(check)
+    if vocabulary:
+        body["vocabulary"] = [str(w) for w in vocabulary if str(w).strip()]
+    for meta_k in ("take_id", "source_type", "stage", "app_name", "app_bundle", "project_id"):
+        if cfg.get(meta_k):
+            body[meta_k] = cfg[meta_k]
+    headers = {
+        "Authorization": "Bearer " + cfg["key"],
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    t0 = time.perf_counter()
+    try:
+        j = _send(url, body, headers, timeout)
+    except urllib.error.HTTPError as e:
+        raise _http_error(e, cfg) from None
+    except Exception as e:  # noqa: BLE001
+        raise _error(e) from None
+    if not isinstance(j, dict) or j.get("ok") is False:
+        raise CloudError(str((j or {}).get("error") or "server error"), "server")
+    j.setdefault("ms", int((time.perf_counter() - t0) * 1000))
+    return j
+
+
 def _send(url: str, body: dict, headers: dict, timeout: float) -> dict:
     req = urllib.request.Request(url, json.dumps(body).encode(), headers)
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -301,10 +374,12 @@ def _send(url: str, body: dict, headers: dict, timeout: float) -> dict:
 def _http_error(e: urllib.error.HTTPError, cfg: dict | None = None) -> CloudError:
     if cfg and cfg.get("provider") == "team":
         from team_client import proxy_refusal
+        if e.code == 504:
+            return CloudError("HTTP 504", "timeout")
         code = proxy_refusal(e.code, e.read(8192))
         if code is not None:
             return CloudError(f"HTTP {e.code}", code)
-    code = {401: "auth", 403: "auth", 402: "quota_exceeded", 429: "rate_limited"}.get(e.code, "server")
+    code = {401: "auth", 403: "auth", 402: "quota_exceeded", 429: "rate_limited", 504: "timeout"}.get(e.code, "server")
     return CloudError(f"HTTP {e.code}", code)
 
 

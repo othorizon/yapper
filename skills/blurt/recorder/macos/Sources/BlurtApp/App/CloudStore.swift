@@ -244,6 +244,7 @@ enum CloudStore {
                 "provider": "team",
                 "service": "team",
                 "base_url": "\(team.serverURL)/api/v1/proxy",
+                "polish_url": "\(team.serverURL)/api/v1/dictation/polish",
                 "model": model,
                 "protocol": "openai",
                 "key": team.accessToken,

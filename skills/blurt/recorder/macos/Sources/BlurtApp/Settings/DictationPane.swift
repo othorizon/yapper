@@ -94,7 +94,7 @@ final class DictationSettings: ObservableObject {
         let all = DictationVocabulary.shared.load()
         // the Words tab's own count (its "Yours" group), so the two places never say different numbers
         let wc = (mine: DictationVocabulary.groups(all).own.count,
-                  suggested: all.filter { $0.state == .suggested }.count)
+                  suggested: DictationVocabulary.latestSuggestions(all).count)
         if wc != wordCounts { wordCounts = wc }
         let pr = CurrentProjectRules.load()
         if pr.defaultProject != defaultProject { defaultProject = pr.defaultProject }

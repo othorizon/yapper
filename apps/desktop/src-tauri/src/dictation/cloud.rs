@@ -300,6 +300,7 @@ pub fn payload(job: &str) -> Option<Value> {
             "provider": "team",
             "service": "team",
             "base_url": format!("{server_url}/api/v1/proxy"),
+            "polish_url": format!("{server_url}/api/v1/dictation/polish"),
             "model": model,
             "protocol": "openai",
             "key": token,

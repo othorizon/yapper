@@ -207,7 +207,12 @@ export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalK
     ...(apps.length ? [S('dictation.style.by_app.apps', apps.length)] : []),
   ].join(' · ') || S('dictation.style.by_app.detail');
   const mine = (words ?? []).filter((w) => w.state === 'active');
-  const suggested = (words ?? []).filter((w) => w.state !== 'active');
+  const suggested = (words ?? [])
+    .map((w, idx) => ({ w, idx }))
+    .filter(({ w }) => w.state === 'suggested')
+    .sort((a, b) => (b.w.added ?? '').localeCompare(a.w.added ?? '') || b.idx - a.idx)
+    .slice(0, 20)
+    .map(({ w }) => w);
   // Polish time limit (record.dictation.polish_timeout_ms): Windows' base is 4 s (engine.rs), the Mac's 3 s
   const timeout: number = typeof d.polish_timeout_ms === 'number' ? Math.min(10, Math.max(1, Math.round(d.polish_timeout_ms / 500) / 2)) : 4;
   // the reformat key (record.hotkeys.reformat, Alt+Shift+L by default) as the row says it

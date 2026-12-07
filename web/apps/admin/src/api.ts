@@ -49,6 +49,7 @@ export interface BootstrapData {
     provider: string;
     proxy_base_url: string;
     asr_base_url: string;
+    polish_base_url?: string;
     defaults: {
       asr: string;
       polish: string;
