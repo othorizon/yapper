@@ -113,11 +113,14 @@ func TestDictationPolishEndpointAndArchival(t *testing.T) {
 		return resp, out
 	}
 
-	_, loginOut := doJSON(http.MethodPost, "/api/v1/auth/dev-login", "", map[string]any{
+	loginResp, loginOut := doJSON(http.MethodPost, "/api/v1/auth/dev-login", "", map[string]any{
 		"email":        "bob@example.com",
 		"display_name": "Bob",
 	})
-	bobJWT := loginOut["access_token"].(string)
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("bob login failed: %d %v", loginResp.StatusCode, loginOut)
+	}
+	bobJWT := loginOut["tokens"].(map[string]any)["access_token"].(string)
 
 	// 1. Bootstrap exposes polish_base_url.
 	resp, boot := doJSON(http.MethodGet, "/api/v1/bootstrap", bobJWT, nil)

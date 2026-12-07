@@ -134,7 +134,7 @@ export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalK
   const { models, dl } = useDictationModels();
   const [hist, setHist] = useState<DictationHistory | null>(null);
   const [mics, setMics] = useState<{ default: string | null; devices: string[] } | null>(null);
-  const [words, setWords] = useState<{ term: string; state: string; source?: string }[] | null>(null);
+  const [words, setWords] = useState<{ term: string; state: string; source?: string; added?: string }[] | null>(null);
   const [byApp, setByApp] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   // a shorter period (or Don't keep) that would delete saved dictations: asked first, as Clear History is (the Mac's
