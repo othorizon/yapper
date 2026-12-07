@@ -132,5 +132,6 @@ who did not write them. Builds, tests and other engineering checks can run along
 | Recording split toggle & default | 拆成多条事项 · 拆分 · 默认拆成多条事项 | Split into multiple items · Split · Split into multiple items by default |
 | Full recording sync & private bar | 同步完整录屏 · 原录屏 · 仅自己可见 · 录屏时间轴 | Sync full recordings · Original recording · Only visible to you · Recording timeline |
 | Dictation history re-recognition & comparison dialog | 重新识别 · 正在获取录音… · 正在重新识别… · 当前内容 · 新结果 · 已改正 · 新结果与当前内容相同。 · 不替换 · 替换 · 识别详情 · 之前 · 本次 · 润色前原文 · 识别方式 · 整段 · 分 %d 段 | Transcribe Again · Downloading recording… · Transcribing… · Current Text · New Text · Corrected · Same as current text. · Keep Current · Replace · Details · Current · New · Before polish · Method · Whole recording · Split into %d parts |
+| Copying an item's image and text directly (distinct from agent handoff instruction / full text) | 复制图文 · 已复制图文 · 无法复制图文 | Copy image and text (menus: Copy Image and Text) · Image and text copied · Couldn’t copy image and text |
 
 Add to this table whenever a new concept reaches the UI.

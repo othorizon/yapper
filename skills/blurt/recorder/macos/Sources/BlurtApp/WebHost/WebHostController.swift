@@ -39,6 +39,7 @@ protocol WebHostActions: AnyObject {
     func quickLook(files: [URL])
     func openCode(_ ref: String, item: ItemRow?)
     func handOff(uids: [String], what: String, reply: @escaping ([String: Any]?) -> Void)
+    func copyContent(uids: [String], reply: @escaping (Bool) -> Void)
     func applyState(_ action: String, uids: [String])
     func move(uids: [String], to project: String)
     func revealJob(_ id: String)
@@ -289,7 +290,7 @@ final class WebHostController: NSViewController, WKScriptMessageHandler, WKNavig
 
     /// The optional host methods we implement.
     var methods: [String] {
-        ["reveal", "quickLook", "openCode", "registerDragRects", "download", "dispatch", "handoff",
+        ["reveal", "quickLook", "openCode", "registerDragRects", "download", "dispatch", "handoff", "copyContent",
          "fileUrl", "toast", "registerUndo", "focusList", "addFiles"]
     }
 
@@ -682,6 +683,10 @@ final class WebHostController: NSViewController, WKScriptMessageHandler, WKNavig
         case "handoff":
             actions?.handOff(uids: p["uids"] as? [String] ?? [], what: p["what"] as? String ?? "instruction") { r in
                 reply(r, r == nil ? "handoff failed" : nil)
+            }
+        case "copyContent":
+            actions?.copyContent(uids: p["uids"] as? [String] ?? []) { ok in
+                reply(ok, nil)
             }
         case "registerDragRects":
             let rects = (p["rects"] as? [[String: Any]] ?? []).compactMap { r -> DragRect? in

@@ -32,6 +32,7 @@ export function shortcutSections(): [string, Row[]][] {
     ]],
     [t('main.keys.section.item'), [
       { label: plain(t('action.hand_off')), keys: [['Ctrl+Enter'], ['Ctrl+Shift+C']] },
+      { label: t('main.keys.copy_content'), keys: [['Ctrl+C']] },
       { label: plain(t('main.menu.rename')), keys: [['E']] },
       { label: t('main.keys.move'), keys: [['M']] },
       { label: t('mw.open_picture'), keys: [[t('main.keys.space')]] },

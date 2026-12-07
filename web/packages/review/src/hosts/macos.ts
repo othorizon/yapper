@@ -33,7 +33,7 @@ type W = Window & {
   blurtHostInfo?: HostInfo;
 };
 
-export const OPTIONAL = ["reveal", "quickLook", "openCode", "handoff", "registerDragRects", "download", "addFiles"] as const;
+export const OPTIONAL = ["reveal", "quickLook", "openCode", "handoff", "copyContent", "registerDragRects", "download", "addFiles"] as const;
 
 /** the scope from blurtHostInfo, else the page URL (?project= / ?session=) */
 export function scopeFrom(win: Window, info: HostInfo = {}): Scope | undefined {
@@ -131,6 +131,7 @@ export function createMacosHost(win: W = window as W, timeoutMs = 30000, toastTi
   if (has.has("addFiles")) host.addFiles = (uid) => notify("addFiles", { uid });
   if (has.has("openCode")) host.openCode = (ref) => notify("openCode", { ref });
   if (has.has("handoff")) host.handoff = (uids, what) => call<HandoffResult>("handoff", { uids, what });
+  if (has.has("copyContent")) host.copyContent = (uids) => call<boolean>("copyContent", { uids }).then(Boolean);
   if (info.sessionBanner) host.sessionBanner = true;
   if (info.agentWaiting) host.agentWaiting = true;
   if (has.has("registerDragRects")) host.registerDragRects = (rects: DragRect[]) => notify("registerDragRects", { rects });

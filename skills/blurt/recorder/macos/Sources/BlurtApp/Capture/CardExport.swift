@@ -22,6 +22,7 @@
 // copied since (DragClipboard).
 
 import AppKit
+import ImageIO
 import BlurtCore
 import UniformTypeIdentifiers
 
@@ -149,7 +150,21 @@ enum CardExport {
     /// each picture and then its note, and writes this copy back afterwards.
     @discardableResult
     static func copy(_ shots: [Shot], to pb: NSPasteboard = capturePasteboard) -> [NSPasteboardItem]? {
-        let cards = shots.map(card)
+        copy(cards: shots.map(card), to: pb)
+    }
+
+    /// A copy of main-window items (image(s) + text), using the same rich clipboard + SmartPaste pipeline as ⌥A → ⌘↩.
+    @discardableResult
+    static func copy(items rows: [ItemRow], to pb: NSPasteboard = capturePasteboard) -> [NSPasteboardItem]? {
+        let entries = rows.flatMap(itemCards)
+        guard !entries.isEmpty else { return nil }
+        return copy(cards: entries, to: pb)
+    }
+
+    /// Shared clipboard writer + SmartPaste arming for shots and main-window items.
+    @discardableResult
+    static func copy(cards: [(CardPasteboard.Card, CardRich.Part)], to pb: NSPasteboard = capturePasteboard) -> [NSPasteboardItem]? {
+        guard !cards.isEmpty else { return nil }
         let layout = CardPasteboard.copy(cards.map(\.0))
         let rich = CardRich(cards.map(\.1))
         let write = { () -> [NSPasteboardItem]? in
@@ -161,6 +176,47 @@ enum CardExport {
         guard let items = write() else { return nil }
         if pb === capturePasteboard { SmartPaste.shared.armed(cards: cards.map(\.0)) { write() != nil } }
         return items
+    }
+
+    /// Resolve one `ItemRow` into `(CardPasteboard.Card, CardRich.Part)` entries: deduplicated image(s) followed by clean text.
+    private static func itemCards(_ it: ItemRow) -> [(CardPasteboard.Card, CardRich.Part)] {
+        guard !it.unreadable else { return [] }
+        let fm = FileManager.default
+        let front = it.legacy ? nil : FixWatcher.frontMatter(it.fileURL)
+        let sourceType = it.sourceType ?? (front?["source"] as? [String: Any])?["type"] as? String
+        var images: [URL] = []
+        if let frames = front?["frames"] as? [[String: Any]] {
+            let bases = [it.fileURL.deletingLastPathComponent().deletingLastPathComponent()]
+                + (it.sessionDir.map { [URL(fileURLWithPath: $0)] } ?? [])
+            for p in ItemCopyContent.deduplicatedFramePaths(frames, sourceType: sourceType) {
+                if p.hasPrefix("/") {
+                    let u = URL(fileURLWithPath: p)
+                    if fm.fileExists(atPath: u.path) { images.append(u) }
+                } else if let u = bases.map({ $0.appendingPathComponent(p) }).first(where: { fm.fileExists(atPath: $0.path) }) {
+                    images.append(u)
+                }
+            }
+        }
+        if images.isEmpty, let primary = it.primaryFrame, fm.fileExists(atPath: primary) {
+            images = [URL(fileURLWithPath: primary)]
+        }
+        let md = it.legacy ? nil : (try? String(contentsOf: it.fileURL, encoding: .utf8))
+        var text = ItemCopyContent.extractText(title: it.title, markdown: md, sourceType: sourceType, hasImages: !images.isEmpty)
+        if text == nil, images.isEmpty {
+            let q = it.quote.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !q.isEmpty { text = q }
+        }
+        if images.isEmpty {
+            guard let t = text else { return [] }
+            return [(CardPasteboard.Card(image: nil, note: t), CardRich.Part(image: nil, note: t, scale: 1))]
+        }
+        return images.enumerated().map { idx, img in
+            let dpi = CGImageSourceCreateWithURL(img as CFURL, nil)
+                .flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }?[kCGImagePropertyDPIWidth] as? Double
+            let scale = CGFloat(max(1, (dpi ?? 72) / 72))
+            let note = idx == images.count - 1 ? text : nil
+            return (CardPasteboard.Card(image: img, note: note), CardRich.Part(image: img, note: note, scale: scale))
+        }
     }
 
     // MARK: the caption strip (record.drag_caption)

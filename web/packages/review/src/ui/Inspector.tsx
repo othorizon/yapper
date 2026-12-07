@@ -529,6 +529,7 @@ function HandoffPanel({ i }: { i: Item }) {
     : s.mode === "item" && !back
       ? `${s.t("handoff.copy_instruction.hint")} (${key})`
       : s.t("handoff.copy_instruction.hint");
+  const menuDisabled = syncBlocked && !s.canCopyContent;
   return (
     <div className="handoff" id="handoffRow" role="group" aria-label={s.t("handoff.title")}>
       {s.canHandoff && st !== "discarded" && (
@@ -538,23 +539,29 @@ function HandoffPanel({ i }: { i: Item }) {
             aria-label={s.label("media.copy")} onClick={() => !syncBlocked && void s.handoff([i], "instruction")}>
             <Icon name="copy" size={14} /> <span className="hl-word">{s.label("media.copy")}</span>
           </button>
-          <label className={`btn sm split-more${syncBlocked ? " is-disabled" : ""}`} title={syncBlocked ? blockTip : s.t("handoff.copy_more")}>
+          <label className={`btn sm split-more${menuDisabled ? " is-disabled" : ""}`} title={menuDisabled ? blockTip : s.t("handoff.copy_more")}>
             <Icon name="chevron-down" size={12} />
-            <select id="copyMenu" value="" disabled={syncBlocked} aria-label={s.t("handoff.copy_more")}
+            <select id="copyMenu" value="" disabled={menuDisabled} aria-label={s.t("handoff.copy_more")}
               onChange={(e) => {
                 const v = e.target.value;
                 e.target.value = "";
-                if (!syncBlocked && (v === "instruction" || v === "full")) void s.handoff([i], v);
+                if (v === "content") void s.copyContent([i]);
+                else if (!syncBlocked && (v === "instruction" || v === "full")) void s.handoff([i], v);
               }}>
               <option value="" disabled>
                 {s.label("media.copy")}
               </option>
-              <option value="instruction" title={s.t("handoff.copy_instruction.hint")}>
+              <option value="instruction" disabled={syncBlocked} title={s.t("handoff.copy_instruction.hint")}>
                 {s.label("handoff.copy_instruction")}
               </option>
-              <option value="full" title={s.t("handoff.copy_full.hint")}>
+              <option value="full" disabled={syncBlocked} title={s.t("handoff.copy_full.hint")}>
                 {s.label("handoff.copy_full")}
               </option>
+              {s.canCopyContent && (
+                <option value="content" title={s.t("handoff.copy_content.hint")}>
+                  {s.label("handoff.copy_content")}
+                </option>
+              )}
             </select>
           </label>
         </div>

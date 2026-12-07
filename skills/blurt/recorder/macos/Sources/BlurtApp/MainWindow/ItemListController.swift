@@ -24,7 +24,8 @@ protocol ItemListActions: AnyObject {
     func setKind(_ kind: String)               // 1–4
     func act(key: String)                      // A D R W X ⌫: K3's actions, each item from its own state
     func showStateMenu(row: Int?, from view: NSView?)   // S, a click on a row's ring
-    func copyPaths()                           // ⌘C
+    func copyContent()                         // ⌘C: image(s) + text
+    func copyPaths()                           // ⌥⌘C
     func contextMenu(for rows: IndexSet) -> NSMenu?
     func showShortcuts()                       // ?
     func focusSearch()                         // /
@@ -106,7 +107,7 @@ final class ItemTableView: NSTableView {
         scrollRowToVisible(n)
     }
 
-    @objc func copy(_ sender: Any?) { actions?.copyPaths() }
+    @objc func copy(_ sender: Any?) { actions?.copyContent() }
     // (⌘V: no paste here — it goes up to the window, MainWindowController.paste: a new item from the clipboard,
     // the same whether the list or the sidebar has the keys)
 

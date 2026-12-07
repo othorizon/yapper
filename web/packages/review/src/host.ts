@@ -229,6 +229,8 @@ export interface BlurtHost {
   openCode?(ref: string): void;
   /** K6: create a handoff, copy the instruction or the full text, mark the items handed off (external) */
   handoff?(uids: string[], what: "instruction" | "full"): Promise<HandoffResult>;
+  /** copy the items' own images and text to the clipboard (like a card copy; no handoff, no state change) */
+  copyContent?(uids: string[]): Promise<boolean>;
   /** the host shows a banner above the page while the item is handed off or in progress (who has it, since when): the
       work panel leaves out a line that would only repeat it */
   sessionBanner?: boolean;

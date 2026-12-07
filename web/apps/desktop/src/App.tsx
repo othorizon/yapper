@@ -790,6 +790,16 @@ export default function App() {
       showToast(`${t('main.handoff.failed')} — ${errText(e)}`);
     }
   }
+  const copyContent = async (uids: string[]) => {
+    const its = itemsOf(uids).filter((i) => !i.parse_error);
+    if (!its.length) return;
+    try {
+      const ok = await api.copyContent(its.map((i) => i.uid));
+      if (ok) showToast(t('main.copied.content'), { mark: 'ok' });
+    } catch (e) {
+      fail(e);
+    }
+  };
   const copyLines = (lines: string[], what: string) => api.copyText(lines.join('\n')).then(() => showToast(what), fail);
   const pathOf = (r: ItemRow) => r.primary_frame || r.path;
   const revealItems = (its: ItemRow[]) => !signedIn && its[0] && api.reveal(pathOf(its[0])).catch(fail);
@@ -1177,6 +1187,7 @@ export default function App() {
     ]);
   };
   const copyMenu = (items: ItemRow[]): MenuEntry[] => [
+    { label: t('main.cmd.copy_content'), keys: mac ? '⌘C' : 'Ctrl+C', disabled: items.every((i) => !!i.parse_error), run: () => void copyContent(items.map((i) => i.uid)) },
     { label: t('main.cmd.copy_full'), keys: mac ? '⇧⌘C' : 'Ctrl+Shift+C', disabled: !!handOffBlock(items, teamSync.items), run: () => void handOff(items.map((i) => i.uid), true) },
     { label: t('main.menu.copy_link'), run: () => copyLines(items.map((i) => `yapper://item/${i.uid}`), t('mw.copied.link')) },
   ];
@@ -1735,7 +1746,7 @@ export default function App() {
     if (ctrl && e.key === 'Enter') return stop(() => sel.length && void handOff(sel.map((i) => i.uid), false));
     if (ctrl && e.shiftKey && key === 'c') return stop(() => sel.length && void handOff(sel.map((i) => i.uid), true));
     if (ctrl && e.altKey && !signedIn && key === 'c') return stop(() => copyLines(sel.map(pathOf), t('mw.copied.path')));
-    if (ctrl && !e.shiftKey && !e.altKey && !signedIn && key === 'c' && sel.length && !window.getSelection()?.toString()) return stop(() => copyLines(sel.map(pathOf), t('mw.copied.path')));
+    if (ctrl && !e.shiftKey && !e.altKey && key === 'c' && sel.length && !window.getSelection()?.toString()) return stop(() => void copyContent(sel.map((i) => i.uid)));
     if (ctrl && key === 'a') return stop(() => setSelected(new Set(order)));
     if (ctrl && (e.key === 'Delete' || e.key === 'Backspace')) return stop(() => act('Delete'));
     if (ctrl || e.altKey) return;
@@ -1849,6 +1860,7 @@ export default function App() {
       const b = handOffBlock(items, teamSync.items);
       out.push(
         { id: 'hand_off', title: t('main.menu.hand_off'), icon: <StatusRing state="handed_off" size={14} />, keys: 'Ctrl+Enter', disabled: !!b, hint: b ? blockText(b) : t('main.palette.hint.copy_instruction'), section: 'selected', pinned: true, run: () => void handOff(items.map((i) => i.uid)) },
+        { id: 'copy_content', title: t('main.cmd.copy_content'), icon: ic('copy'), keys: mac ? '⌘C' : 'Ctrl+C', disabled: items.every((i) => !!i.parse_error), hint: t('main.palette.hint.copy_content'), section: 'selected', run: () => void copyContent(items.map((i) => i.uid)) },
         { id: 'copy_full', title: t('main.cmd.copy_full'), icon: ic('align-left'), disabled: !!b, hint: b ? blockText(b) : t('main.palette.hint.copy_full'), section: 'selected', run: () => void handOff(items.map((i) => i.uid), true) },
         ...(editable.length ? actionsFor(editable, false).map((a): PaletteEntry => ({ id: `state:${a}`, title: menuCase(t(`action.${a}`)), icon: <StatusRing state={stateTarget(a, editable)} size={14} />, keys: actionKey(a, mac), hint: t(`action.${a}.hint`), section: 'selected', pinned: true, run: () => apply(a, editable) })) : []),
         ...(movable.length ? [{ id: 'move_pick', title: t('main.palette.move_pick'), icon: ic('move'), keys: 'M', hint: plural('main.selection.move.tip', movable.length), section: 'selected', pinned: true, run: () => setTimeout(() => pickProject(movable.map((i) => i.uid))) } as PaletteEntry] : []),

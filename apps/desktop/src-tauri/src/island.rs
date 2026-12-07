@@ -23,7 +23,7 @@ use tauri_plugin_opener::OpenerExt;
 use crate::capture::{self, Control};
 
 #[path = "card_drop.rs"]
-mod card_drop;
+pub(crate) mod card_drop;
 #[cfg(windows)]
 #[path = "card_drag_win.rs"]
 mod card_drag_win;
@@ -1255,11 +1255,11 @@ fn drag_out(_: &AppHandle, _: &Value, _: impl Fn(&AppHandle, &str) + Clone + Sen
 
 /// The clipboard's sequence number (Windows: changes with every copy, by anyone); 0 where there is none.
 #[cfg(windows)]
-fn clipboard_seq() -> u32 {
+pub(crate) fn clipboard_seq() -> u32 {
     unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
 }
 #[cfg(not(windows))]
-fn clipboard_seq() -> u32 {
+pub(crate) fn clipboard_seq() -> u32 {
     0
 }
 

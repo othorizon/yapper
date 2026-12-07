@@ -784,6 +784,8 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, any> = {})
       return r({ ok: true });
     case 'handoff_create':
       return r({ id: 'H-0032', path: `${H}/.blurt/handoff/H-0032.md`, text: 'Please handle SF-12 — details and screenshots are in …' });
+    case 'items_copy_content':
+      return r(true);
     case 'team_presign_file':
       return r({ url: '' });
     case 'agents_detect': {

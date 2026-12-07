@@ -19,6 +19,7 @@ pub mod hotkeys;
 pub mod housekeeping;
 pub mod index;
 pub mod island;
+pub mod item_copy;
 pub mod items;
 pub mod jobs;
 pub mod mainwin;
@@ -837,6 +838,25 @@ async fn handoff_create(app: AppHandle, state: tauri::State<'_, AppState>, uids:
     Ok(r)
 }
 
+/// Copy items' own image(s) and text directly to the clipboard (like a card copy; no handoff, no state change).
+#[tauri::command]
+async fn items_copy_content(app: AppHandle, state: tauri::State<'_, AppState>, uids: Vec<String>) -> R<bool> {
+    let idx = state.index();
+    let rows = tokio::task::spawn_blocking(move || -> R<Vec<Value>> {
+        let mut out = Vec::new();
+        for uid in uids {
+            if let Some(row) = idx.item(&uid)? {
+                out.push(row);
+            }
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let entries = item_copy::collect_entries(&rows);
+    item_copy::copy_entries(&app, &entries)
+}
+
 /// Organize hanging cards across `batches` via Team Server Cloud Organize (`POST /api/v1/organize/jobs`).
 /// Returns `true` if at least one matching card was dispatched to cloud organize.
 pub(crate) fn organize_cards_in_cloud(
@@ -1605,6 +1625,7 @@ pub fn run() {
             agents_ready,
             agents_models,
             handoff_create,
+            items_copy_content,
             process_captures,
             session_process,
             job_dismiss,

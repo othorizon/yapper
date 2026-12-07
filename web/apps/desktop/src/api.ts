@@ -91,6 +91,7 @@ export interface ItemRow {
   project_by: string | null;
   quote: string;
   frame_count: number;
+  parse_error?: string | null;
 }
 
 export interface ItemQuery {
@@ -549,6 +550,7 @@ export const api = {
   /** a copy in the user's Downloads (the detail's ⤓); answers the file's name there */
   saveToDownloads: (path: string) => invoke<string>('save_to_downloads', { path }),
   handoff: (uids: string[], full: boolean) => invoke<{ id: string; path: string; text: string }>('handoff_create', { uids, full }),
+  copyContent: (uids: string[]) => invoke<boolean>('items_copy_content', { uids }),
   settings: () => invoke<Settings>('settings_get'),
   setSettings: (patch: Record<string, unknown>) => invoke<Record<string, any>>('settings_set', { patch }),
   setShortcut: (action: string, combo: string) => invoke<HotkeyResult>('shortcut_set', { action, combo }),

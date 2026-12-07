@@ -1172,6 +1172,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         detail.pollNow()
     }
 
+    func copyContent() {
+        let items = list.selectedItems
+        guard !items.isEmpty, let copied = CardExport.copy(items: items) else { NSSound.beep(); return }
+        emit(["event": "item_content_copied", "count": items.count, "types": (copied.first?.types ?? []).map(\.rawValue)])
+        appDelegate?.toast(T("main.copied.content"), icon: .check)
+    }
+
+    func copyContent(uids: [String], reply: @escaping (Bool) -> Void) {
+        var items = model.items(uids: uids)
+        if items.isEmpty, let cur = detail.currentItem, uids.contains(cur.uid) { items = [cur] }
+        let copied = CardExport.copy(items: items)
+        emit(["event": "item_content_copied", "count": items.count, "ok": copied != nil,
+              "types": (copied?.first?.types ?? []).map(\.rawValue)])
+        reply(copied != nil)
+    }
+
     func copyPaths() {
         let paths = list.selectedItems.map { $0.primaryFrame.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil } ?? $0.fileURL.path }
         guard !paths.isEmpty else { return }
@@ -1633,6 +1649,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     @objc func mCopyInstruction() { handOffSelection(what: "instruction") }
     @objc func mCopyFull() { handOffSelection(what: "full") }
+    @objc func mCopyContent() { copyContent() }
     @objc func mExportBundle() { exportBundle(uids: list.selectedItems.map(\.uid)) }
     /// The app's own sentence for a script's error code ("main.error.<code>"), nil when it has none.
     static func errorSentence(_ code: String) -> String? {
@@ -1764,7 +1781,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if bar || one { _ = add(m, T("main.menu.rename"), #selector(mRename), "pencil", key: "e", mods: []) }
         _ = add(m, T("main.menu.enrich"), #selector(mEnrich), "text.badge.plus")
         m.addItem(.separator())
-        m.addItem(submenu(T("menu.copy"), "doc.on.doc", copyMenu()))
+        m.addItem(submenu(T("menu.copy"), "doc.on.doc", copyMenu(forBar: bar)))
         _ = add(m, T("main.menu.export_bundle"), #selector(mExportBundle), "archivebox")
         m.addItem(.separator())
         _ = add(m, T("main.menu.quick_look"), #selector(mQuickLook), "eye", key: "y")
@@ -1777,8 +1794,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
     }
 
-    func copyMenu() -> NSMenu {
+    func copyMenu(forBar: Bool = false) -> NSMenu {
         let m = NSMenu()
+        _ = add(m, T("main.cmd.copy_content"), #selector(mCopyContent), key: forBar ? "" : "c", mods: forBar ? [] : .command)
         _ = add(m, T("main.cmd.copy_full"), #selector(mCopyFull), key: "c", mods: [.command, .shift])
         _ = add(m, T("main.menu.copy_link"), #selector(mCopyLink))
         if TeamAuthStore.currentCredentials() == nil {
@@ -1982,6 +2000,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             let why = handOffBlocker(items)
             item.toolTip = why
             return why == nil && items.contains { copyable($0) }
+        case #selector(mCopyContent):
+            return items.contains { !$0.unreadable }
         case #selector(mShareItem):
             guard items.count == 1, let it = items.first, !it.discarded else { return false }
             return MainActor.assumeIsolated { TeamSyncStore.shared.canManageShares(item: it.uid) }

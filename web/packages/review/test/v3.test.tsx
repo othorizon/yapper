@@ -306,6 +306,36 @@ describe("v3 UI", () => {
     done();
   });
 
+  it("copy image and text: offered in the copy menu when the host supports it, even while cloud sync is pending", async () => {
+    const handoff = vi.fn(async () => ({ id: "H-0014", path: "/h.md", text: "ok" }));
+    const copyContent = vi.fn(async () => true);
+    const { el, s, done } = await mount(<Inspector />, { handoff, copyContent });
+    await act(async () => s.go(1)); // todo item
+    const menu = el.querySelector("#copyMenu") as HTMLSelectElement;
+    expect([...menu.options].map((o) => o.value)).toEqual(["", "instruction", "full", "content"]);
+    await act(async () => {
+      menu.value = "content";
+      menu.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(copyContent).toHaveBeenCalledWith([U(1)]);
+    expect(handoff).not.toHaveBeenCalled();
+    expect(s.toast?.msg).toBe("Image and text copied");
+    // while syncing: handoff options are disabled, but Copy image and text stays usable
+    await act(async () => { s.data.items[1]._sync = "syncing"; s.go(1); });
+    const syncingMenu = el.querySelector("#copyMenu") as HTMLSelectElement;
+    expect((el.querySelector("#copyInstruction") as HTMLButtonElement).disabled).toBe(true);
+    expect(syncingMenu.disabled).toBe(false);
+    expect((syncingMenu.querySelector('option[value="instruction"]') as HTMLOptionElement).disabled).toBe(true);
+    expect((syncingMenu.querySelector('option[value="full"]') as HTMLOptionElement).disabled).toBe(true);
+    expect((syncingMenu.querySelector('option[value="content"]') as HTMLOptionElement).disabled).toBe(false);
+    await act(async () => {
+      syncingMenu.value = "content";
+      syncingMenu.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(copyContent).toHaveBeenCalledTimes(2);
+    done();
+  });
+
   it("inspector: only filled fields are rows; the kind's body always, with a prompt; the rest in Add field", async () => {
     const { el, s, done } = await mount(<Inspector />);
     document.body.appendChild(el);

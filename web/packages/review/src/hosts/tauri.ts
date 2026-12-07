@@ -47,6 +47,7 @@ export function createTauriHost(scope: Scope | string, win: W = window as W): Bl
     // attachments, as a drop would (the page sees them at its next poll)
     addFiles: (uid: string) => void invoke("items_add_files", { uid }).catch(() => {}),
     handoff: (uids: string[], what: "instruction" | "full") => invoke<HandoffResult>("handoff_create", { uids, full: what === "full" }),
+    copyContent: (uids: string[]) => invoke<boolean>("items_copy_content", { uids }).then(Boolean),
     presignFile: (fileId: string) =>
       invoke<{ url?: string }>("team_presign_file", { fileId })
         .then((r) => (r && typeof r.url === "string" && r.url ? r.url : null))

@@ -103,6 +103,7 @@
 "main.banner.with_agent" = "已交给 %@ · %@";
 
 "main.captures.tip" = "卡片位于屏幕顶部的刘海下方。点按后会全部展开，可为每张卡片选择项目。";
+"main.cmd.copy_content" = "复制图文";
 "main.cmd.copy_full" = "复制全文";
 "main.cmd.copy_instruction" = "复制指令";
 
@@ -209,6 +210,7 @@
 "main.filter.only_kind" = "只看%@（%ld）";
 
 "main.filter.state" = "按状态筛选";
+"main.copied.content" = "已复制图文";
 "main.handoff.copied" = "指令已复制，可粘贴到 Claude Code、Codex 或其他 Agent 中";
 "main.handoff.copied_full" = "全文已复制";
 "main.handoff.failed" = "无法复制指令";
@@ -264,6 +266,7 @@
 "main.keys.back" = "退回或重新打开";
 "main.keys.back.note" = "已交给 Agent 的会收回，丢弃的会恢复";
 "main.keys.kind" = "种类：问题、想法、笔记、待办";
+"main.keys.copy_content" = "复制图文";
 "main.keys.copy_full" = "复制全文";
 "main.keys.new_item" = "新建事项";
 "main.keys.move" = "移到项目";
@@ -662,6 +665,7 @@
 "main.palette.footer.close" = "关闭";
 "main.palette.no_results" = "没有与「%@」匹配的命令或事项";
 "main.palette.hint.copy_instruction" = "复制指令，粘贴给 Agent";
+"main.palette.hint.copy_content" = "复制图片和文字，可直接粘贴到其他 App";
 "main.palette.hint.copy_full" = "把整个事项复制为文本";
 
 /* several items selected (SelectionView) */
