@@ -479,9 +479,9 @@ struct Delivered {
     /// pasted, but the focus was read and isn't a text field (the desktop, Explorer's files): the words went nowhere —
     /// the island keeps them with Copy, and a double tap must not press Return there
     no_field: bool,
-    /// what the take asked for actually happened: translated, made into a list (only that is remembered for the app)
+    /// what the take asked for actually happened: translated, structured (only that is remembered for the app)
     translated: bool,
-    list: bool,
+    structured_ok: bool,
 }
 
 struct Engine {
@@ -2618,9 +2618,9 @@ impl Engine {
             return;
         }
         let (mut structured, mut translated) = (false, false);
-        // Structured switched on but no list came of it (no cloud model, the pass fell back): nothing to remember —
+        // Structured switched on but the pass fell back (no cloud model, refused): nothing to remember —
         // the app must not be left "structured" by a take that wasn't
-        if let Some(style) = d.style.filter(|s| *s != Style::Structured || d.list) {
+        if let Some(style) = d.style.filter(|s| *s != Style::Structured || d.structured_ok) {
             if let Some(v) = super::prefs::remember::style(style, d.style_toggles, c.get("styles"), &d.start_app) {
                 structured = v["apps"][&d.start_app] == "structured";
                 let _ = super::commands::set_dictation("styles", v);
@@ -3611,7 +3611,7 @@ fn deliver(app: &AppHandle, d: Done) -> Delivered {
         had_line,
         no_field: line_ == DeliveredLine::NoField,
         translated: p.translated,
-        list: p.list,
+        structured_ok: p.list || (d.style == Style::Structured && !p.fell_back && p.polished.is_some()),
     }
 }
 
@@ -3747,7 +3747,7 @@ fn set_last_paste(app: &AppHandle, d: &Done, p: &Polished, typed: &str, pid: u32
         return;
     }
     let original = if d.style == Style::Auto { if p.list { Style::Structured } else { Style::Light } } else { d.style };
-    let light = if d.style.structures() && p.polished.is_some() && p.list { None } else if p.polished.is_some() || p.fell_back { Some(p.text.clone()) } else { None };
+    let light = if original == Style::Structured && p.polished.is_some() && !p.fell_back { None } else if p.polished.is_some() || p.fell_back { Some(p.text.clone()) } else { None };
     let exe_name = exe.clone().unwrap_or_default();
     let mut lp = LastPaste {
         id: d.id.clone(),
@@ -4264,12 +4264,12 @@ fn polish_full_with(
                 let app_name = app.map(apps::stem).unwrap_or_default();
                 super::cloud::attach_app_meta(&mut c, &app_name, app_bundle, project_id);
                 let mut req = if structure {
-                    json!({"cmd": "structure", "text": raw, "timeout": budget * 2.0, "vocab": vocab(), "context": ctx, "cloud": c, "local_fallback": false})
+                    json!({"cmd": "structure", "text": raw, "timeout": budget * 2.0, "vocab": vocab(), "context": ctx, "cloud": c, "local_fallback": false, "light": true})
                 } else {
                     // no local model to fall back on (Windows): the cloud's failure is the reason (polish.py `local_fallback`)
                     json!({"cmd": "polish", "text": raw, "timeout": budget, "vocab": vocab(), "context": ctx, "cloud": c, "local_fallback": false})
                 };
-                if let (Some(v), false) = (variant, structure) {
+                if let Some(v) = variant {
                     req["variant"] = json!(v);
                 }
                 Some(req)
@@ -4301,7 +4301,9 @@ fn polish_full_with(
             match ask(true) {
                 Ok(v) => {
                     take(&mut out, &v);
-                    structured = v["text"].as_str().map(String::from);
+                    if !out.fell_back {
+                        structured = v["text"].as_str().map(String::from);
+                    }
                 }
                 Err(why) => {
                     out.fell_back = style == Style::Structured;

@@ -1663,17 +1663,13 @@ polish above — stays the default everywhere and never restructures. Which styl
   of a one-sentence message goes (not ？！, an ellipsis or a decimal), blank lines become single ones; code and
   terminals get one line (a multi-line paste collapses into "[Pasted N lines]" in Claude Code), unless a list was
   typed; mail and notes as light. Layout only.
-- **The structuring pass** (`polish.py` `Engine.structure`, `SYSTEM_STRUCTURE` + 9 examples, its own cached prefix):
-  1. resolve self-corrections (§Self-corrections); 2. lists only when the speaker really enumerates — counts off points
-  or steps, or announces several items and names them — with the counting words (第一, 首先, first …) becoming the
-  numbers; otherwise the text comes back as it is; 3. (v1.0.3) a long text that moves from part to part gets a
-  paragraph per part, a list inside a part as above — a 280 s take with 「第一个是…第二个是…再有是…」 inside its second
-  part came back as one block, now a paragraph and a 3-item list (same 3.3 s). Never rewrite, summarize, add headings or words, translate, answer.
-  The examples are varied on purpose: two Chinese lists (首先…其次…最后 with a correction inside; 第一个是…第二个是…),
-  an English one, a long one in parts (paragraphs, a list in the last), an implicit one (「三点进展：…，…，…」), prose with a correction, a bare restatement, and two
-  sentences that look like lists but aren't (「我第一次用…」, "At first I thought…"). Output: Markdown emphasis and
-  heading marks taken off (`clean_structured`); the guard in structured mode (§Guard: numbers aren't words, a run
-  > 14 units lost is `dropped`, a number not said is `number`).
+- **The structuring pass** (`polish.py` `Engine.structure`, `SYSTEM_STRUCTURE` + 11 examples, its own cached prefix; cloud single-call `SYSTEM_STRUCTURE_LIGHT` + `STRUCTURE_LIGHT_EXAMPLES`, `structure_light_system`):
+  redesigned (2026-12-07, `dictation-styles.md` §3.10) as paragraph-first structured plain text:
+  1. **Paragraphs (primary):** distinct topics, requirements, or points — even in short/medium dictations — go into separate blank-line paragraphs (`\n\n`), keeping closely related sentences together and dropping hollow topic-transition bridges (`然后`, `还有`, `另外`, `also`, `and then`) when clean; single-topic takes stay one paragraph.
+  2. **Punctuation & quotation marks:** punctuate by meaning (not pauses), wrap UI labels/switches/buttons/status strings/named concepts/quotes in double quotes (`“…”` in Chinese, `"..."` in English), write natural digits and mixed-script spacing.
+  3. **Numbered lists (only when enumerated):** `1. …` lines with a `：`/`:` intro line and `\n\n` closing paragraph only when the speaker counts off or announces items — otherwise paragraphs, never forced numbering.
+  4. **Self-corrections & cleanup:** keep only the settled version, drop residual fillers/stutters, stay faithful (never rewrite away meaning, summarize, add headings/bold, translate, or answer).
+  Output (`clean_structured`): Markdown emphasis and heading marks taken off, `\n\n` paragraph breaks preserved while blank lines inside list blocks are tightened; `DictationStyleVariant` preserves Structured paragraphs in chat and code apps; the guard in structured mode (§Guard: numbers aren't words, a run > 14 units lost is `dropped`, a number not said is `number`).
 - **At key-up** the windows finish as for Light (the last one included), the stitch guard checks the joined text, then
   the structuring pass runs once on it (`structure_timeout_ms`, 10 s); the island stays on "polishing". Tried and
   measured, not kept: feeding the last piece to the structuring pass as heard (skipping its Light window) saved

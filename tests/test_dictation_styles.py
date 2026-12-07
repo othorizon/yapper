@@ -59,6 +59,10 @@ def test_apply_style():
     assert S.apply_style(light, "structured", "notes", listed) == {"text": listed, "rendered": True, "variant": []}
     # Structured that stayed a paragraph (a correction resolved, no list) is typed too
     assert S.apply_style("我们周五交，哦不，下周一交。", "structured", structured="我们下周一交。")["text"] == "我们下周一交。"
+    # Structured multi-paragraph output preserves blank lines in chat and code apps
+    para = "第一段。\n\n第二段。"
+    assert S.apply_style("第一段，第二段。", "structured", "chat", structured=para) == {"text": para, "rendered": False, "variant": []}
+    assert S.apply_style("第一段，第二段。", "structured", "code", structured=para) == {"text": para, "rendered": False, "variant": []}
     # Auto: only a list
     assert S.apply_style(light, "auto", structured=listed)["rendered"] is True
     assert S.apply_style("我们周五交，哦不，下周一交。", "auto", structured="我们下周一交。")["text"] == "我们周五交，哦不，下周一交。"
@@ -87,9 +91,11 @@ def test_variants():
     assert S.variant("你来吗？", "chat", False)[0] == "你来吗？"
     assert S.variant("It costs 3.5 dollars.", "chat", False)[0] == "It costs 3.5 dollars"
     assert S.variant("第一段。\n\n第二段。", "chat", False)[0] == "第一段。\n第二段。"
+    assert S.variant("第一段。\n\n第二段。", "chat", True) == ("第一段。\n\n第二段。", [])
     assert S.variant("Run the tests.\n\nThen push.", "code", False)[0] == "Run the tests. Then push."
     assert S.variant("先跑测试。\n再推上去。", "code", False)[0] == "先跑测试。再推上去。"
     assert S.variant("1. A\n2. B", "code", True)[0] == "1. A\n2. B"
+    assert S.variant("第一段。\n\n第二段。", "code", True) == ("第一段。\n\n第二段。", [])
     assert S.variant("好的。", "mail", False)[0] == "好的。"
 
 

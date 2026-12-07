@@ -272,6 +272,24 @@ def test_structure_uses_the_structuring_prompt(api):
     assert api.seen[-1]["body"]["messages"][0]["content"] == polish.SYSTEM_STRUCTURE
 
 
+def test_structure_light_preserves_paragraphs_quotes_and_uses_context(api):
+    api.reply = (
+        "我们给勋章增加一个“未获得时是否展示在勋章墙”的开关。关闭的话，也就是用户没有获得时就不会展示在勋章墙。\n\n"
+        "手动发放支持批量手机号。\n\n"
+        "这个勋章不需要在小程序里面做弹窗的逻辑"
+    )
+    raw = (
+        "嗯我们给勋章增加一个未获得时是否展示在勋章墙的开关，关闭的话也就是用户没有获得时就不会展示在勋章墙，"
+        "然后手动发放支持批量手机号，还有这个勋章不需要在小程序里面做弹窗的逻辑"
+    )
+    ctx = {"app": "飞书", "second": "我们给勋章增加一个未获得时是否展示在勋章墙的开关"}
+    r = polish.cloud_polish(raw, ["勋章墙"], ctx, "chat", cloud(api), "structure_light")
+    assert not r["fell_back"] and not r["list"] and r["text"] == api.reply
+    sent = api.seen[-1]["body"]["messages"]
+    assert sent[0]["content"] == polish.SYSTEM_STRUCTURE_LIGHT + C.SECOND_NOTE
+    assert "Words: 勋章墙" in sent[-1]["content"] and "Also heard:" in sent[-1]["content"]
+
+
 # ------------------------------------------------------------------ dictation's translate (docs/design/dictation-translate.md)
 @pytest.mark.parametrize("src,out,target,why", [
     ("在本地安装一下这个版本，我来测试一下。", "Install this version locally and I'll test it.", "en", None),

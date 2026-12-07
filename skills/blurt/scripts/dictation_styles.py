@@ -59,12 +59,12 @@ def one_line(text: str) -> str:
 
 def variant(text: str, category: str, structured: bool) -> tuple[str, list[str]]:
     t, changes = text or "", []
-    if category == "chat":
+    if category == "chat" and not structured:
         s = re.sub(r"\n[ \t]*\n[\n \t]*", "\n", t)
         if s != t:
             t = s
             changes.append("blank_lines")
-        if not structured and (d := drop_final_stop(t)) is not None:
+        if (d := drop_final_stop(t)) is not None:
             t = d
             changes.append("final_stop")
     elif category == "code" and not structured and "\n" in t:
@@ -79,12 +79,13 @@ def apply_style(text: str, style: str, category: str = "other", structured: str 
     Light's text. Then the category's variant. → {"text", "rendered" (a list was typed), "variant"}."""
     if style not in STYLES:
         raise ValueError(f"unknown style {style!r}")
-    out, rendered = text or "", False
+    out, rendered, used_structured = text or "", False, False
     if style in ("structured", "auto") and structured is not None and structured.strip():
         if style == "structured" or list_lines(structured) >= 2:
             out = structured.strip()
             rendered = list_lines(out) >= 2
-    out, changes = variant(out, category, rendered)
+            used_structured = True
+    out, changes = variant(out, category, used_structured)
     return {"text": out, "rendered": rendered, "variant": changes}
 
 

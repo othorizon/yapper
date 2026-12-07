@@ -214,14 +214,25 @@ class LightKeepsCorrections(unittest.TestCase):
     def test_structured_prompt_resolves_and_lists_only_real_enumerations(self):
         s = polish.SYSTEM_STRUCTURE
         self.assertIn("keep only the version they settled on", s)
-        self.assertIn("When the speech doesn't enumerate, make no list", s)
+        self.assertIn("separate paragraphs separated by a blank line", s)
+        self.assertIn("quotation marks", s)
+        self.assertIn("do not force numbers", s)
+        sl = polish.structure_light_system()
+        self.assertIn("separate paragraph" if "separate paragraph" in sl else "blank line", sl)
+        self.assertIn("quotation marks", sl)
+        self.assertIn("do not force numbers", sl)
         lists = [a for _q, a in polish.STRUCTURE_EXAMPLES if polish.list_lines(a) >= 2]
         prose = [a for _q, a in polish.STRUCTURE_EXAMPLES if polish.list_lines(a) == 0]
+        paragraphs = [a for _q, a in polish.STRUCTURE_EXAMPLES if "\n\n" in a and polish.list_lines(a) == 0]
         self.assertGreaterEqual(len(lists), 2)
         self.assertGreaterEqual(len(prose), 2)
-        # every example only drops what was taken back and only adds numbers: the structured guard passes them
+        self.assertGreaterEqual(len(paragraphs), 2)
+        # every example passes the structured guard and survives clean_structured unchanged
         for q, a in polish.STRUCTURE_EXAMPLES:
             self.assertTrue(polish.guard(q, a, mode="structured")["pass"], q)
+            self.assertEqual(polish.clean_structured(a), a, q)
+        for _q, a in polish.STRUCTURE_LIGHT_EXAMPLES:
+            self.assertEqual(polish.clean_structured(a), a)
 
 
 OVERDELETE = ROOT / "tests" / "fixtures" / "polish_overdelete.jsonl"
@@ -357,6 +368,18 @@ class CleanOutput(unittest.TestCase):
     def test_structured_output(self):
         self.assertEqual(polish.clean_structured("**明天要做三件事：**\n\n1. 跑测试\n2. 写文档\n"), "明天要做三件事：\n1. 跑测试\n2. 写文档")
         self.assertEqual(polish.clean_structured("## Steps\n1. Run it"), "Steps\n1. Run it")
+        # paragraph breaks (\n\n) and inner quotes stay; extra blank lines collapse to one; list internals tighten
+        para = (
+            "我们给勋章增加一个“未获得时是否展示在勋章墙”的开关。关闭的话，也就是用户没有获得时就不会展示在勋章墙。\n\n"
+            "手动发放支持批量手机号。\n\n"
+            "这个勋章不需要在小程序里面做弹窗的逻辑"
+        )
+        self.assertEqual(polish.clean_structured(para), para)
+        self.assertEqual(polish.clean_structured("第一段。\n\n\n\n第二段。"), "第一段。\n\n第二段。")
+        self.assertEqual(
+            polish.clean_structured("计划：\n\n1. 第一项\n\n2. 第二项\n\n最后补充一句。"),
+            "计划：\n1. 第一项\n2. 第二项\n\n最后补充一句。",
+        )
         self.assertEqual(polish.list_lines("intro:\n1. a\n2. b\n- c"), 3)
         self.assertEqual(polish.without_list_marks("1. a\n2、b"), "a\nb")
 
@@ -562,6 +585,19 @@ class EngineStructure(unittest.TestCase):
         e = FakeEngine({"structure": "我们下周一交，然后把视频发给客户。"})
         r = e.structure("我们周五交，哦不，下周一交，然后把视频发给客户。", "fake", 10, [])
         self.assertEqual((r["fell_back"], r["list"], r["text"]), (False, False, "我们下周一交，然后把视频发给客户。"))
+
+    def test_multi_paragraph_structured_with_quotes_keeps_blank_lines(self):
+        src = (
+            "我们给勋章增加一个未获得时是否展示在勋章墙的开关，关闭的话，也就是用户没有获得时就不会展示在勋章墙，"
+            "然后手动发放支持批量手机号，还有这个勋章不需要在小程序里面做弹窗的逻辑"
+        )
+        reply = (
+            "我们给勋章增加一个“未获得时是否展示在勋章墙”的开关。关闭的话，也就是用户没有获得时就不会展示在勋章墙。\n\n"
+            "手动发放支持批量手机号。\n\n"
+            "这个勋章不需要在小程序里面做弹窗的逻辑"
+        )
+        r = FakeEngine({"structure": reply}).structure(src, "fake", 10, [])
+        self.assertEqual((r["fell_back"], r["list"], r["text"]), (False, False, reply))
 
     def test_an_unresolved_correction_is_fine(self):
         src = "我们周五交，哦不，下周一交。"

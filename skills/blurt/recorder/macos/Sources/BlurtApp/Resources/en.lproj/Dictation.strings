@@ -484,7 +484,7 @@
 
 /* Settings → Dictation's style, models and words summary; the Dictation page's Words tab (MainWindow/DictationWords.swift) */
 "dictation.style.light.detail" = "Removes filler and repeated words, and adds punctuation.";
-"dictation.style.structured.detail" = "Applies corrections you make as you speak, and turns points into a list.";
+"dictation.style.structured.detail" = "Organizes speech into paragraphs with punctuation, applies spoken corrections, and formats spoken lists with numbers.";
 "dictation.style.auto.detail" = "Uses Light, or makes a list when you dictate several points.";
 "dictation.style.by_app" = "By kind of app";
 "dictation.style.follow" = "Default (%@)";
@@ -529,7 +529,7 @@
 "dictation.history.saved.detail" = "Every dictation, before and after polish.";
 
 /* takes in flight (DictationTakes.swift): cancel, the limit, no model, failures, notices, tips */
-"dictation.style.toast.structured.first" = "%@ is on: points become a list · double-tap ⇧ to turn off";
+"dictation.style.toast.structured.first" = "%@ is on: formats text into paragraphs and lists · double-tap ⇧ to turn off";
 "dictation.toast.cancelled" = "Cancelled";
 "dictation.toast.limit" = "Stopped at the 5-minute limit";
 "dictation.toast.ends_soon" = "Close to the 5-minute limit";

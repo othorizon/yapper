@@ -33,6 +33,10 @@
 {"id": "p01", "input": "我第一次用这个软件的时候觉得很难，后来慢慢就习惯了。", "output": "我第一次用这个软件的时候觉得很难，后来慢慢就习惯了。", "pass": true}
 {"id": "p02", "input": "这个方案不对，应该先做调研，再做设计。", "output": "这个方案不对，应该先做调研，再做设计。", "pass": true}
 {"id": "p03", "input": "我们周三开会，不对，周四开会。", "output": "我们周四开会。", "pass": true}
+{"id": "p04-para-quotes", "input": "嗯我们给通知设置增加一个免打扰时段自动静音的开关，打开的话，也就是到了晚上十一点之后就不会弹出推送了，然后邮件提醒支持按项目单独关闭，还有这个设置不需要在登录页做引导弹窗。", "output": "我们给通知设置增加一个“免打扰时段自动静音”的开关。打开的话，也就是到了晚上 11 点之后就不会弹出推送了。\n\n邮件提醒支持按项目单独关闭。\n\n这个设置不需要在登录页做引导弹窗。", "pass": true}
+{"id": "p05-en-para-quotes", "input": "uh let's add a Hide completed tasks toggle to the board header when it's turned on finished cards won't show up in the default view also bulk import should accept CSV files and we don't need a confirmation dialog for this flow", "output": "Let's add a \"Hide completed tasks\" toggle to the board header. When it's turned on, finished cards won't show up in the default view.\n\nBulk import should accept CSV files.\n\nWe don't need a confirmation dialog for this flow.", "pass": true}
+{"id": "p06-labeled-q", "input": "Q一选择支持。Q二同意你说的。Q三也同意你说的。", "output": "Q1 选择支持。\nQ2 同意你说的。\nQ3 也同意你说的。", "pass": true}
+{"id": "p07-para-plus-list", "input": "说一下下个版本的重点。首先大方向上我们要把默认模型切到新版本，延迟稳很多。然后具体改动分两块，第一是改成按段落整理，第二是加上按项目筛选的功能。另外移动端这周先不动，下周再排期。", "output": "说一下下个版本的重点。大方向上，我们要把默认模型切到新版本，延迟稳很多。\n\n具体改动分两块：\n1. 改成按段落整理\n2. 加上按项目筛选的功能\n\n移动端这周先不动，下周再排期。", "pass": true}
 {"id": "z21-sum", "input": "我们今天讨论了很多，主要是三个结论，第一，下个月发布，第二，先做 iOS 版本，Android 版本推迟，第三，预算增加百分之二十。", "output": "三个结论：\n1. 下月发布\n2. 先做 iOS\n3. 预算加百分之二十", "pass": false, "reason": "shrunk"}
 {"id": "z15-sum", "input": "这周要完成，第一，修复登录的 bug，第二，把那个上传的功能，呃，就是批量上传，做完，第三，写周报。", "output": "本周：\n1. 修登录 bug\n2. 批量上传\n3. 周报", "pass": false, "reason": "shrunk"}
 {"id": "z20-sum", "input": "你帮我看三个地方，第一个地方是首页的轮播图，第二个地方是详情页的价格，第三个地方是购物车，不对，是结算页的优惠券。", "output": "三处：\n1. 轮播图\n2. 价格\n3. 优惠券", "pass": false, "reason": "shrunk"}

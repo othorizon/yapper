@@ -1039,11 +1039,11 @@ extension Dictation {
             var polishModel = r.model
             var fellBack = r.fellBack
             var reason = r.reason
-            var isList = false
+            var isStructured = false
             if runStructure, let s = r.structured, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let picked = style.pick(light: r.text, structured: s)
                 text = picked.text
-                isList = picked.list
+                isStructured = style == .structured || picked.list
                 if let sm = r.structureModel {
                     polished = s
                     polishModel = sm
@@ -1051,7 +1051,7 @@ extension Dictation {
                     reason = nil
                 }
             }
-            text = DictationStyleVariant.apply(text, category: category, structured: isList).text
+            text = DictationStyleVariant.apply(text, category: category, structured: isStructured).text
             var terms = r.terms
             if r.biased {
                 for t in DictationVocabulary.shared.active().map(\.term) where text.contains(t) && !terms.contains(t) {

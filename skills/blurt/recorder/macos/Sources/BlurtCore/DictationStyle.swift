@@ -190,9 +190,11 @@ public enum DictationStyleVariant {
         var changes: [String] = []
         switch category {
         case .chat:
-            let squeezed = t.replacingOccurrences(of: #"\n[ \t]*\n[\n \t]*"#, with: "\n", options: .regularExpression)
-            if squeezed != t { t = squeezed; changes.append("blank_lines") }
-            if !structured, let s = dropFinalStop(t) { t = s; changes.append("final_stop") }
+            if !structured {
+                let squeezed = t.replacingOccurrences(of: #"\n[ \t]*\n[\n \t]*"#, with: "\n", options: .regularExpression)
+                if squeezed != t { t = squeezed; changes.append("blank_lines") }
+                if let s = dropFinalStop(t) { t = s; changes.append("final_stop") }
+            }
         case .code:
             if !structured, t.contains("\n") {
                 t = oneLine(t)
