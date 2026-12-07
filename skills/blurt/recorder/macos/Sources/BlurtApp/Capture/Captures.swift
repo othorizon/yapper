@@ -197,15 +197,14 @@ final class Snapper {
     /// Kept by the store's path, not the project's id: a project relocated with Locate… keeps its id but has a new
     /// store, and a batch kept from before still points into the old folder — writing there would make it again.
     func openBatch(for p: Project) -> ShotBatch {
-        // never a project whose folder is gone (callers pass `target`, which already says Unassigned then)
-        guard p.isInbox || p.exists else { return openBatch(for: ProjectStore.shared.inbox) }
         let key = StoreFolders.batchKey(p.store)
-        open = open.filter { FileManager.default.fileExists(atPath: $0.value.dir.path) }    // moved away meanwhile
+        open = open.filter { FileManager.default.fileExists(atPath: $0.value.dir.path) }    // cleaned up meanwhile
         if let b = open[key] {
             if StoreFolders.stillUsable(b.dir, store: p.store) { return b }
             open[key] = nil
         }
         let root = p.store.appendingPathComponent("sessions")
+        StoreFolders.make(root)
         let recent = ((try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey])) ?? [])
             .filter { $0.lastPathComponent.hasSuffix("-shots") }.sorted { $0.lastPathComponent > $1.lastPathComponent }
         if let d = recent.first, let b = cardBatches.first(where: { canonicalPath($0.dir) == canonicalPath(d) }) ?? ShotBatch.load(d),
@@ -281,12 +280,6 @@ final class Snapper {
             let shot = b.add(n: n, image: img, scale: scale, region: region, t: nil, project: defaultProject)
             emit(["event": "snap", "n": n, "file": shot.file ?? "", "session": b.dir.path, "project": shot.project ?? NSNull(),
                   "in_place": withNote])
-            // the current project's folder is gone: said once the snap is a card (the island can't show it under an
-            // in-place note — the note's chip says it meanwhile)
-            if p.isInbox, Capability.projectsShown, ProjectStore.shared.missingCurrent != nil {
-                if withNote, let m = ProjectStore.shared.missingCurrent { self.warnWhenSettled(shot, missing: m) }
-                else { MissingFolder.warnIfCurrentMissing() }
-            }
             self.present(shot, img: img, ns: ns, withNote: withNote, picker: picker)
         }
     }
@@ -674,8 +667,6 @@ final class Snapper {
     /// transcribed first (also next to typed text: the item gets both). Its words couldn't be had and nothing was
     /// typed → a card that remembers the project (Retry files it there). Auto: a card, its words fetched for it.
     func settled(_ s: Shot) {
-        // (only while it is still a card: a project picked meanwhile filed it, and "kept as a card" would be wrong)
-        if let p = missingWarn.removeValue(forKey: ObjectIdentifier(s)), !s.deleted, s.project == nil { MissingFolder.warn(p) }
         guard !s.deleted, let b = s.batch else { return }
         // a snap of a take goes with the recording (its organizing run makes the item): only its words are fetched
         if b.inRecording {
@@ -709,41 +700,6 @@ final class Snapper {
         }
     }
 
-    // MARK: a project whose folder is gone
-
-    /// The project `id` names, when its folder is gone (ProjectStore.filing): nil when captures may go there.
-    func missingProject(_ id: String) -> Project? {
-        let p = ProjectStore.shared.project(id: id)
-        guard ProjectStore.filing(project: id, exists: p?.exists) == .keepAsCards else { return nil }
-        return p
-    }
-
-    /// Cards kept back from a project whose folder is gone, by project: Locate… files them there once it is found.
-    private var keptFromMissing: [String: [Shot]] = [:]
-
-    /// `shots` were on their way into `p`, whose folder is gone (a filing, Move To ▸, VoiceOver's "Move to X", a drop
-    /// on the island, the note's chip — or captures.py refused with folder_missing): nothing was written. They stay
-    /// (or become) Unassigned cards, and the island says so with Locate… (MissingFolder.warn); the same project found
-    /// again takes them (`filedKept`).
-    func keepAsCards(_ shots: [Shot], missing p: Project, via: String) {
-        for s in shots where !s.deleted {
-            if s.project != nil || !s.isCard, let b = s.batch { b.release(s) }
-            if hanging.screenRect(of: s) == nil { hanging.catchCapture(s, from: island.frameOnScreen) }
-        }
-        hanging.refresh()
-        var kept = (keptFromMissing[p.id] ?? []).filter(\.isCard)
-        for s in shots where !s.deleted && !kept.contains(where: { $0 === s }) { kept.append(s) }
-        keptFromMissing[p.id] = kept
-        emit(["event": "file_refused", "captures": shots.map(\.n), "project": p.id, "reason": "folder_missing", "via": via])
-        MissingFolder.warn(p)
-    }
-
-    /// `p` was found again as `found` (MissingFolder.locate): the cards kept back from it are filed there.
-    func filedKept(from p: Project, to found: Project) {
-        let kept = (keptFromMissing.removeValue(forKey: p.id) ?? []).filter(\.isCard)
-        if !kept.isEmpty { assign(kept, to: found.id) }
-    }
-
     /// Taken with a project, but its words couldn't be had: a card until Retry gets them, then it is filed there.
     private func hangAsCard(_ s: Shot, keeping p: String) {
         guard let b = s.batch else { return }
@@ -756,8 +712,6 @@ final class Snapper {
     /// Captures → items with captures.py: the note is the item, no agent, no tokens. A process job (K4) all the
     /// same, so the island sorts it and the main window lists it (usage: 0 tokens).
     func file(_ shots: [Shot], in b: ShotBatch, project: String) {
-        // a project whose folder can't be found takes nothing: its folder would be made again at the old path
-        if let gone = missingProject(project) { return keepAsCards(shots, missing: gone, via: "file") }
         let ns = shots.map(\.n)
         for s in shots { hanging.pullIn(s) }
         island.expectProcess(session: b.dir, captures: ns)
@@ -766,13 +720,6 @@ final class Snapper {
     }
     /// filings under way (prepareForQuit waits for them a moment)
     private var filing = 0
-    /// in-place snaps that couldn't go to their project (its folder is missing — the current one, or one picked in
-    /// the note's chip): the island says so, with Locate…, once they settle
-    private var missingWarn: [ObjectIdentifier: Project] = [:]
-
-    /// "Can't find X's folder · Locate…" for a snap still marked up in place: said once it settles — the island's
-    /// toasts don't show under an in-place note, and one said now would be gone before the note closes.
-    func warnWhenSettled(_ s: Shot, missing p: Project) { missingWarn[ObjectIdentifier(s)] = p }
 
     private func write(_ shots: [Shot], in b: ShotBatch, project: String) {
         let ns = shots.map(\.n)
@@ -804,10 +751,6 @@ final class Snapper {
                     job.finish(r == nil ? .failed : .done, error: why.map { JobError(code: code, message: $0, hintKey: nil) })
                     self.filing = max(0, self.filing - 1)
                     emit(["event": "filed", "job": job.id, "items": made.compactMap { $0["id"] as? String }, "tokens": 0])
-                    // its folder went away after it was picked (captures.py refused, wrote nothing): cards again
-                    if code == "folder_missing", let p = ProjectStore.shared.project(id: project) {
-                        return self.keepAsCards(shots, missing: p, via: "captures_py")
-                    }
                     guard let first = made.first else { return }
                     let madeUIDs = made.compactMap { $0["uid"] as? String }
                     if !madeUIDs.isEmpty {
@@ -849,7 +792,6 @@ final class Snapper {
     /// one go, the user's own choice (assigned_by "user").
     func assign(_ shots: [Shot], to project: String) {
         guard Capability.projectsShown else { return }
-        if let gone = missingProject(project) { return keepAsCards(shots.filter(\.isCard), missing: gone, via: "assign") }
         var by: [ObjectIdentifier: (ShotBatch, [Shot])] = [:]
         var order: [ObjectIdentifier] = []
         for s in shots where s.isCard {
@@ -874,11 +816,6 @@ final class Snapper {
         guard Capability.projectsShown else { return }          // Organize makes items: Recording & Items'
         let all = (shots ?? cards).filter(\.isCard)
         guard !all.isEmpty else { return }
-        // never into a project whose folder is gone: the cards stay, and the island offers Locate… (MissingFolder)
-        if let id = project, let p = missingProject(id) {
-            emit(["event": "organize_refused", "project": id, "reason": "folder_missing", "captures": all.map(\.n)])
-            return MissingFolder.warn(p)
-        }
         NoteBubble.shared.commit()
         if TeamAuthStore.requiresTeam {
             guard TeamAuthStore.currentCredentials() != nil else {

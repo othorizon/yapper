@@ -352,14 +352,6 @@ fn projects_list(state: tauri::State<'_, AppState>) -> Value {
 }
 
 #[tauri::command(async)]
-fn projects_add(app: AppHandle, state: tauri::State<'_, AppState>, path: String) -> R<Value> {
-    let r = projects::add(&state.runner(), &path)?;
-    watcher::refresh(&app);
-    island::refresh(&app);
-    Ok(r)
-}
-
-#[tauri::command(async)]
 fn projects_use(app: AppHandle, state: tauri::State<'_, AppState>, id: String) -> R<Value> {
     let r = projects::use_project(&state.runner(), &id)?;
     project_rules::picked(&id);
@@ -377,31 +369,6 @@ fn projects_order(app: AppHandle, state: tauri::State<'_, AppState>, ids: Vec<St
     let r = projects::order(&state.runner(), &ids)?;
     island::refresh(&app);
     Ok(r)
-}
-
-#[tauri::command]
-fn projects_open_folder(app: AppHandle, make_current: Option<bool>) {
-    island::open_folder(&app, make_current.unwrap_or(false));
-}
-
-/// Locate… for a project whose folder is gone: the folder dialog (opened next to where it was), then only that
-/// project's own folder is taken (projects::locate_pick) → {pick: same|other|empty|cancel}.
-#[tauri::command(async)]
-fn projects_locate(app: AppHandle, state: tauri::State<'_, AppState>, id: String, title: String, near: Option<String>) -> R<Value> {
-    let mut d = island::folder_dialog(&app).set_title(title);
-    if let Some(up) = near.as_deref().map(std::path::Path::new).and_then(|p| p.ancestors().skip(1).find(|a| a.is_dir())) {
-        d = d.set_directory(up);
-    }
-    let Some(dir) = d.blocking_pick_folder() else { return Ok(json!({"pick": "cancel"})) };
-    let path = dir.into_path().map_err(|e| e.to_string())?;
-    let pick = projects::locate_pick(&path, &id);
-    if pick == "same" {
-        projects::add(&state.runner(), &path.to_string_lossy())?;
-        watcher::refresh(&app);
-        let _ = app.emit("projects://changed", json!({}));
-        island::refresh(&app);
-    }
-    Ok(json!({"pick": pick}))
 }
 
 #[tauri::command(async)]
@@ -1587,12 +1554,9 @@ pub fn run() {
             index_summary,
             index_rescan,
             projects_list,
-            projects_add,
             projects_use,
             projects_set,
             projects_order,
-            projects_open_folder,
-            projects_locate,
             items_doc,
             items_poll,
             items_ops,

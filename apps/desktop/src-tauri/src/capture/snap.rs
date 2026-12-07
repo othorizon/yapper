@@ -859,11 +859,7 @@ fn projects_json(reg: &Registry) -> String {
             p["id"].as_str().is_some_and(|id| id != "inbox")
                 && p["permission"].as_str() != Some("read")
         })
-        .map(|p| {
-            let is_cloud = p["cloud"].as_bool().unwrap_or(false);
-            let missing = !(is_cloud || p["path"].as_str().is_some_and(|x| Path::new(x).is_dir()));
-            json!({"id": p["id"], "name": p["name"], "key": p["key"], "missing": missing})
-        })
+        .map(|p| json!({"id": p["id"], "name": p["name"], "key": p["key"], "missing": false}))
         .collect();
     serde_json::to_string(&v).unwrap_or_else(|_| "[]".into())
 }

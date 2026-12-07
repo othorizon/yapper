@@ -1212,30 +1212,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case 4: snap()
         case 5: newProject()
         case 6: if case .project(let p) = model.scope { useProject(p) }
-        case 7: if case .project(let p) = model.scope { locateFolder(p) }
         case 8: list.elsewhereUID.map(reveal(uid:))
         case 9: go(.all)                // the search stays: the same words over every item
         case 10: if case .project(let p) = model.scope { removeProject(p) }
         case 11: go(.inbox)
         case 12: NSWorkspace.shared.open(YapperProjectLinks.releases)
         default: break
-        }
-    }
-
-    /// A project whose folder is gone: pick where it is now (MissingFolder.ask, the island's Locate… too). Only a
-    /// folder that holds this project's store is taken (the panel refuses another), and opening it is the same project
-    /// again (projects.py add relocates a store whose registered folder has disappeared); the index follows.
-    func locateFolder(_ id: String) {
-        guard let p = model.project(id: id) else { return }
-        MissingFolder.ask(id: p.id, name: p.name, path: p.path, on: window) { [weak self] r in
-            guard let self = self else { return }
-            switch r {
-            case .found(let f):
-                self.model.reloadSidebar()
-                self.reveal(project: f.id)
-            case .failed(let why):
-                self.alert(T("main.open.failed", p.name), why)
-            }
         }
     }
 
@@ -1552,8 +1534,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     /// The current project — where new captures go — set by the user (nil = none: Unassigned).
     func useProject(_ id: String?) {
-        // a project whose folder is gone asks where it is first (MissingFolder.use)
-        MissingFolder.use(id, via: "main_window")
+        ProjectRouting.shared.use(id, via: "main_window")
     }
 
     // MARK: handing off (K6: to your own agent)
@@ -1966,7 +1947,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc func mOpenURLInEditor(_ i: NSMenuItem) { (i.representedObject as? URL).map { Editor.open(folder: $0) } }
     @objc func mUseProject(_ i: NSMenuItem) { useProject(i.representedObject as? String) }
     @objc func mProjectSettings(_ i: NSMenuItem) { (i.representedObject as? String).map(projectSettings) }
-    @objc func mLocate(_ i: NSMenuItem) { (i.representedObject as? String).map(locateFolder) }
     @objc func mRemoveProject(_ i: NSMenuItem) { (i.representedObject as? String).map(removeProject) }
 
     /// This item is being validated because its own unmodified key was pressed (key-equivalent matching), not because

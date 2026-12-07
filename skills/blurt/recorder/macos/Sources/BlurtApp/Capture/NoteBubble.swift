@@ -2236,15 +2236,6 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
             closePick()
             return refreshStatus()
         }
-        // a project whose folder can't be found takes nothing: the capture stays a card (what the island's line says,
-        // with Locate…) — in place, said once the note settles (the island can't show it under the note)
-        if let p = p, !p.exists {
-            if s.project != nil { snapper.retarget(s, to: nil) }
-            closePick()
-            if staged { snapper.warnWhenSettled(s, missing: p) } else { MissingFolder.warn(p) }
-            emit(["event": "note_pick_missing", "n": s.n, "project": p.id, "deferred": staged])
-            return refreshStatus()
-        }
         let targetID: String? = p?.id ?? ((Capability.projectsShown && TeamAuthStore.currentCredentials() != nil) ? "inbox" : nil)
         if s.project != targetID { snapper.retarget(s, to: targetID) }
         closePick()

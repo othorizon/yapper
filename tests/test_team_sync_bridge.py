@@ -52,6 +52,30 @@ class TeamSyncBridgeTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_projects_sync_cloud_drops_legacy_local_projects_even_without_prune(self):
+        local_dir = Path(self.tmp.name) / "legacy-local"
+        local_dir.mkdir()
+        rc, added = run_script("projects.py", "add", str(local_dir), env=self.env)
+        self.assertEqual(rc, 0, added)
+        legacy_id = added["project"]["id"]
+        cloud_id = "01JPRJ00000000000000000099"
+        rc, out = run_script(
+            "projects.py", "sync-cloud", "--stdin",
+            env=self.env,
+            stdin_obj={
+                "prune": False,
+                "projects": [
+                    {"id": cloud_id, "name": "CloudOnly", "key": "CLD", "permission": "owner", "visibility": "private"},
+                ],
+            },
+        )
+        self.assertEqual(rc, 0, out)
+        ids = [p["id"] for p in out["projects"]]
+        self.assertEqual(ids, [cloud_id])
+        self.assertNotIn(legacy_id, ids)
+        # Local folder on disk is never deleted
+        self.assertTrue((local_dir / ".blurt").is_dir())
+
     def test_projects_sync_cloud_keeps_the_daily_report_switch(self):
         on_id = "01JPRJ00000000000000000011"
         off_id = "01JPRJ00000000000000000012"

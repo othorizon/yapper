@@ -1001,17 +1001,8 @@ pub(crate) fn file_now(app: &AppHandle, session: &Path, ns: Vec<u64>, project: &
             return;
         }
         if let Some(p) = entry.as_ref() {
-            let is_cloud = p["cloud"].as_bool().unwrap_or(false);
-            let path_ok = p["path"].as_str().is_some_and(|x| {
-                if is_cloud {
-                    let _ = std::fs::create_dir_all(Path::new(x).join(".blurt"));
-                    true
-                } else {
-                    Path::new(x).is_dir()
-                }
-            });
-            if !path_ok {
-                return kept_as_cards(&app, &session, &ns, &project, &name);
+            if let Some(x) = p["path"].as_str() {
+                let _ = std::fs::create_dir_all(Path::new(x).join(".blurt"));
             }
         }
         if let Some(by) = by {
@@ -1048,9 +1039,6 @@ pub(crate) fn file_now(app: &AppHandle, session: &Path, ns: Vec<u64>, project: &
             Err(e) => {
                 eprintln!("blurt: captures.py file: {e}");
                 job.finish("failed", Some(("io", &e.to_string())));
-                if e.to_string().contains("[folder_missing]") {
-                    return kept_as_cards(&app, &session, &ns, &project, &name);
-                }
                 // nothing was written: they hang as cards, and the island says so
                 for n in &ns {
                     append_line(&session, &json!({"n": n, "project": null, "assigned_by": null}));
@@ -1060,18 +1048,6 @@ pub(crate) fn file_now(app: &AppHandle, session: &Path, ns: Vec<u64>, project: &
             }
         }
     });
-}
-
-/// Their project's folder is gone: they stay (or become) Unassigned cards, "“X” folder not found · Card kept ·
-/// Locate…" (the Mac's MissingFolder.warn).
-fn kept_as_cards(app: &AppHandle, session: &Path, ns: &[u64], project: &str, name: &str) {
-    for n in ns {
-        append_line(session, &json!({"n": n, "project": null, "assigned_by": null}));
-    }
-    island::refresh_cards(app);
-    island::send(app, json!({"op": "toast", "kind": "capture", "msg": "island.missing.card_kept", "vars": {"name": name},
-        "key": "missing-folder", "ms": 8000, "mark": "warning",
-        "action": {"a": "project.locate", "label": "island.locate", "extra": {"id": project}}}));
 }
 
 /// "Change" on "Filed to X": the island's project picker; the items go where the user picks (`items:<from>|<uids>`).

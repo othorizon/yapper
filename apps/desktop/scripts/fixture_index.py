@@ -43,24 +43,29 @@ def main() -> None:
     uv = shutil.which("uv")
     py = [uv, "run", "--quiet", "--script"] if uv else [sys.executable]
 
-    def run(script: str, *args: str) -> dict:
-        r = subprocess.run([*py, str(SCRIPTS / script), *args], env=env, capture_output=True, text=True, encoding="utf-8")
+    def run(script: str, *args: str, stdin_obj: dict | None = None) -> dict:
+        stdin_text = json.dumps(stdin_obj) if stdin_obj is not None else None
+        r = subprocess.run([*py, str(SCRIPTS / script), *args], input=stdin_text, env=env, capture_output=True, text=True, encoding="utf-8")
         if r.returncode != 0:
             sys.exit(f"{script} {' '.join(args)} failed:\n{r.stderr}{r.stdout}")
         return json.loads(r.stdout.strip().splitlines()[-1])
 
-    repo.mkdir(parents=True)
-    git = ["git", "-c", "user.email=e2e@blurt", "-c", "user.name=e2e"]
-    (repo / "README.md").write_text("fixture project\n", encoding="utf-8")
-    for cmd in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "init"]):
-        subprocess.run([*git, *cmd], cwd=repo, check=True, capture_output=True)
-    project = run("projects.py", "add", str(repo), "--name", "my-saas")["project"]
+    cloud_id = "01JE2E00000000000000000001"
+    synced = run(
+        "projects.py", "sync-cloud", "--stdin",
+        stdin_obj={
+            "prune": True,
+            "projects": [{"id": cloud_id, "name": "my-saas", "key": "MS", "permission": "owner", "visibility": "private"}],
+        },
+    )
+    project = next(p for p in synced["projects"] if p["id"] == cloud_id)
+    cache_dir = Path(project["path"])
     for s in sorted(d for d in FIXTURES.iterdir() if d.is_dir()):
-        dest = (ws / "recordings") if s.name.endswith("-shots") else (repo / ".blurt" / "sessions")
+        dest = (ws / "recordings") if s.name.endswith("-shots") else (cache_dir / ".blurt" / "sessions")
         shutil.copytree(s, dest / s.name)
     run("items.py", "migrate", "--all")
     scan = run("index.py", "scan")
-    info = {"home": str(home), "repo": str(repo), "blurt_home": str(bh), "workspace": str(ws),
+    info = {"home": str(home), "repo": str(cache_dir), "blurt_home": str(bh), "workspace": str(ws),
             "index_db": str(bh / "index.db"), "project": project["id"], "scan": scan}
     if a.env_file:
         Path(a.env_file).write_text(f"HOME={home}\nBLURT_HOME={bh}\nBLURT_WORKSPACE={ws}\n", encoding="utf-8")

@@ -14,7 +14,7 @@ import { i18n, t } from '../i18n';
 import type { Place } from '../places';
 import type { Off } from '../capabilities';
 import { DRAG_TYPE } from './ItemList';
-import { MissingFolderGlyph, ProgressGlyph, ProjectGlyph, ScopeGlyph, UnassignedGlyph } from './glyphs';
+import { ProgressGlyph, ProjectGlyph, ScopeGlyph, UnassignedGlyph } from './glyphs';
 
 function Count({ n, mint }: { n: number; mint?: boolean }) {
   if (!n) return null;
@@ -204,7 +204,7 @@ export function Sidebar({
         }}
         style={lands?.id === p.id && moving !== p.id ? { boxShadow: `inset 0 ${lands.after ? -2 : 2}px 0 var(--brand-ink)` } : undefined}
       >
-        <span className="mw-side-ic">{p.exists || p.cloud ? <ProjectGlyph id={p.id} size={16} /> : <MissingFolderGlyph size={16} />}</span>
+        <span className="mw-side-ic"><ProjectGlyph id={p.id} size={16} /></span>
         {renaming === p.id ? (
           <RenameField name={p.name} onDone={(n) => onRenameDone(p.id, n)} />
         ) : (

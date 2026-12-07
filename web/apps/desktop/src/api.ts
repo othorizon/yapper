@@ -528,14 +528,10 @@ export const api = {
   summary: () => invoke<Summary>('index_summary'),
   rescan: () => invoke<void>('index_rescan'),
   projects: () => invoke<ProjectList>('projects_list'),
-  addProject: (path: string) => invoke<{ project: ProjectRow }>('projects_add', { path }),
   useProject: (id: string) => invoke('projects_use', { id }),
   setProject: (id: string, patch: Record<string, unknown>) => invoke('projects_set', { id, patch }),
   /** the user's order (the sidebar, dragged): these first — ⌘5–⌘9 follow it */
   orderProjects: (ids: string[]) => invoke('projects_order', { ids }),
-  openFolder: () => invoke<void>('projects_open_folder', { makeCurrent: false }),
-  /** Locate… a project whose folder is gone: only its own folder is taken (pick "same") */
-  locateProject: (id: string, title: string, near: string) => invoke<{ pick: 'same' | 'other' | 'empty' | 'cancel' }>('projects_locate', { id, title, near }),
   /** the user's K3 action on items (keep, done, send back, discard, …); hand off goes through handoff */
   state: (uids: string[], action: Action, note?: string) => invoke('items_state', { uids, action, note }),
   move: (uids: string[], project: string) => invoke('items_move', { uids, project }),

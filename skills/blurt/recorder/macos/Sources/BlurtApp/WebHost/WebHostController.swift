@@ -49,8 +49,6 @@ protocol WebHostActions: AnyObject {
     func webUndid(_ uid: String)
     /// Esc on the page with nothing left to cancel
     func focusList()
-    /// "Locate…" for a project whose folder is gone
-    func locateFolder(_ id: String)
     /// One of the selection summary's buttons (SelectionPlan.Action.id), clicked in `from`.
     func selectionAction(_ id: String, from: NSView)
     /// × on a row of the selection summary: that item leaves the selection.
@@ -184,8 +182,6 @@ final class WebHostController: NSViewController, WKScriptMessageHandler, WKNavig
     private var teamSyncObserver: NSObjectProtocol?
     /// UIDs present in the last loaded doc (used to detect cloud sync / ACL changes on poll).
     private var lastDocUIDs: [String] = []
-    /// The project whose missing folder the placeholder offers to find.
-    private var missingProject: String?
 
     /// The open panel for an item (v1.0.23): any files, several at once; pictures become its pictures, other files
     /// its attachments — WebHostActions.add, the same as a drop on the page (the toast, ⌘Z).
@@ -234,7 +230,6 @@ final class WebHostController: NSViewController, WKScriptMessageHandler, WKNavig
         overlay.web = web
         placeholder.onButton = { [weak self] tag in
             if tag == 1 { self?.actions?.webWrote() }
-            if tag == 7, let p = self?.missingProject { self?.actions?.locateFolder(p) }
             if tag == 8, let f = self?.currentItem?.fileURL { NSWorkspace.shared.open(f) }       // the system's editor for .md
             if tag == 9, let f = self?.currentItem?.fileURL { NSWorkspace.shared.activateFileViewerSelecting([f]) }
         }
@@ -397,17 +392,8 @@ final class WebHostController: NSViewController, WKScriptMessageHandler, WKNavig
             return only(placeholder)
         }
         guard FileManager.default.fileExists(atPath: item.fileURL.path) else {
-            // the whole folder is gone (moved, renamed, an unplugged disk): say that, where it was on one line, and
-            // offer to find it — the list's banner says the same; one missing item file keeps the plain message
-            if let p = projects.first(where: { $0.id == item.projectID }), p.registered, !FileManager.default.fileExists(atPath: p.path.path) {
-                placeholder.show(symbol: "questionmark.folder", title: T("main.missing.title"),
-                                 message: (p.path.path as NSString).abbreviatingWithTildeInPath, oneLine: true,
-                                 buttons: [(T("main.missing.locate"), 7)])
-                missingProject = p.id
-            } else {
-                placeholder.show(symbol: "questionmark.folder", title: T("main.detail.gone"),
-                                 message: (item.fileURL.path as NSString).abbreviatingWithTildeInPath, oneLine: true)
-            }
+            placeholder.show(symbol: "questionmark.folder", title: T("main.detail.gone"),
+                             message: (item.fileURL.path as NSString).abbreviatingWithTildeInPath, oneLine: true)
             return only(placeholder)
         }
         only(web)

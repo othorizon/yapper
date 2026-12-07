@@ -8,7 +8,7 @@ import { Icon } from '@blurt/icons';
 import type { Job, ProjectRow } from '../api';
 import { i18n, plural, t } from '../i18n';
 import { isImeKey } from '../ime';
-import { FilterGlyph, MissingFolderGlyph, ProjectGlyph } from './glyphs';
+import { FilterGlyph, ProjectGlyph } from './glyphs';
 
 export function ListHeading({ title, counts, sortLabel, sortTip, filters, filterTip, showControls, canSort = true, canAdd, onSort, onFilter, onAdd }: {
   title: string;
@@ -167,20 +167,6 @@ export function SuggestionsBanner({ groups, onMoveAll }: { groups: { project: Pr
           </button>
         </div>
       ))}
-    </div>
-  );
-}
-
-/** Over a registered project whose folder is gone (moved, renamed, an unplugged disk). */
-export function MissingFolderBanner({ onLocate }: { onLocate: () => void }) {
-  return (
-    <div className="mw-missing" role="group" aria-label={`${t('main.missing.title')}. ${t('main.missing.detail')}`} data-testid="missing-banner">
-      <MissingFolderGlyph size={16} />
-      <span className="txt">
-        <b>{t('main.missing.title')}</b>
-        <span className="mw-missing-body">{t('main.missing.detail')}</span>
-      </span>
-      <button onClick={onLocate}>{t('main.missing.locate_folder')}</button>
     </div>
   );
 }

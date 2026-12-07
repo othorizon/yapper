@@ -1,8 +1,9 @@
-//! Projects = folders the user opened (contract K2). `$BLURT_HOME/projects.json` is read here directly (and watched);
-//! every change goes through `projects.py` (`add` / `use` / `set`), its only writer.
+//! Cloud projects registry (pure Team Cloud mode). `$BLURT_HOME/projects.json` is a local mirror of Team Cloud
+//! projects synced by `projects.py sync-cloud`; each project's local directory (`$BLURT_HOME/cloud/projects/<id>/`)
+//! is strictly a local asset cache / staging store, auto-created on demand.
 //!
-//! Captures go to the current project's store, or to the inbox store when the current project is `auto` (K2
-//! "捕获时的归属"). Snaps and voice notes share one open shots batch per store (K7 "捕获的落盘").
+//! Dictation, screenshots, voice notes, and recordings all resolve the active writable cloud project through the
+//! exact same rule (`dictation_project_id` / `server_project_id`), falling back to Unassigned (`inbox`).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -26,14 +27,26 @@ impl Registry {
     }
 
     pub fn parse(v: &Value) -> Self {
-        let current = v.get("current").and_then(Value::as_str).filter(|c| !c.is_empty() && *c != "auto").map(str::to_owned);
-        let mut projects: Vec<Value> = v.get("projects").and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut projects: Vec<Value> = v
+            .get("projects")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.get("cloud").and_then(Value::as_bool).unwrap_or(false))
+            .collect();
         // pinned first, then the most recently used (ISO strings sort by time when they share a zone)
         projects.sort_by(|a, b| {
             let pin = |p: &Value| p.get("pinned").and_then(Value::as_bool).unwrap_or(false);
             let used = |p: &Value| p.get("last_used").and_then(Value::as_str).unwrap_or("").to_string();
             pin(b).cmp(&pin(a)).then(used(b).cmp(&used(a)))
         });
+        let current = v
+            .get("current")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty() && *c != "auto")
+            .filter(|c| projects.iter().any(|p| p.get("id").and_then(Value::as_str) == Some(*c)))
+            .map(str::to_owned);
         Registry { current, projects }
     }
 
@@ -63,31 +76,20 @@ impl Registry {
         p.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(String::from)
     }
 
-    /// The store captures go to now: the current writable project's, or the inbox store.
+    /// The local cache store captures go to now: unified with `dictation_project_id` so dictation, screenshots,
+    /// voice notes, and recordings always select the exact same writable cloud project (or Unassigned / inbox).
+    /// Local directories are pure caches and are recreated on demand.
     pub fn capture_store(&self) -> (Option<String>, PathBuf) {
-        let Some(p) = self.current_project() else {
+        let Some(id) = self.dictation_project_id() else {
             return (None, paths::inbox_store());
         };
-        if p.get("permission").and_then(Value::as_str) == Some("read") {
-            return (None, paths::inbox_store());
-        }
-        let Some(id) = p.get("id").and_then(Value::as_str).map(String::from) else {
-            return (None, paths::inbox_store());
-        };
-        let Some(path) = path_of(p) else {
-            return (None, paths::inbox_store());
-        };
-        let is_cloud = p.get("cloud").and_then(Value::as_bool).unwrap_or(false);
-        if is_cloud {
-            let store = paths::store_of(&path);
-            let _ = std::fs::create_dir_all(store.join("sessions"));
-            return (Some(id), store);
-        }
-        if path.is_dir() {
-            (Some(id), paths::store_of(&path))
-        } else {
-            (None, paths::inbox_store())
-        }
+        let cache_root = self
+            .project(&id)
+            .and_then(path_of)
+            .unwrap_or_else(|| paths::blurt_home().join("cloud").join("projects").join(&id));
+        let store = paths::store_of(&cache_root);
+        let _ = std::fs::create_dir_all(store.join("sessions"));
+        (Some(id), store)
     }
 
     pub fn store_for(&self, id: &str) -> Option<PathBuf> {
@@ -148,35 +150,13 @@ pub fn list(index: &Index) -> Value {
         .map(|p| {
             let mut row = p.clone();
             let path = path_of(p).unwrap_or_default();
-            let is_cloud = p.get("cloud").and_then(Value::as_bool).unwrap_or(false);
-            row["exists"] = json!(is_cloud || path.is_dir());
+            row["exists"] = json!(true);
             row["store"] = json!(scripts::s(&paths::store_of(&path)));
-            row["kind"] = json!(if is_cloud {
-                "cloud"
-            } else if path.join(".git").exists() {
-                "repo"
-            } else {
-                "folder"
-            });
+            row["kind"] = json!("cloud");
             with_counts(row)
         })
         .collect();
     json!({"current": reg.current.clone().unwrap_or_else(|| "auto".into()), "projects": projects, "inbox": with_counts(inbox_row())})
-}
-
-pub fn add(runner: &Runner, path: &str) -> Result<Value, String> {
-    runner.run("projects.py", &["add".into(), path.into()], None, Duration::from_secs(30)).map_err(String::from)
-}
-
-/// Locate…: is the folder the user picked for project `id` that project's folder, moved or renamed? Its store says
-/// whose it is (`.blurt/store.json` "project", the Mac's ProjectStore.locatePick): "same", "other" (another
-/// project's), "empty" (no Blurt store there).
-pub fn locate_pick(folder: &Path, id: &str) -> &'static str {
-    match settings::read_json(&folder.join(".blurt").join("store.json")) {
-        Some(v) if v["project"].as_str() == Some(id) => "same",
-        Some(v) if v["project"].is_string() => "other",
-        _ => "empty",
-    }
 }
 
 pub fn use_project(runner: &Runner, id: &str) -> Result<Value, String> {
@@ -266,9 +246,10 @@ mod tests {
     #[test]
     fn registry_order_and_lookup() {
         let v = json!({"current": "b", "projects": [
-            {"id": "a", "path": "/x/a", "last_used": "2026-10-20T10:00:00+08:00"},
-            {"id": "b", "path": "/x/b", "last_used": "2026-10-22T10:00:00+08:00"},
-            {"id": "c", "path": "/x/c", "pinned": true}]});
+            {"id": "a", "cloud": true, "path": "/x/a", "last_used": "2026-10-20T10:00:00+08:00"},
+            {"id": "b", "cloud": true, "path": "/x/b", "last_used": "2026-10-22T10:00:00+08:00"},
+            {"id": "c", "cloud": true, "path": "/x/c", "pinned": true},
+            {"id": "legacy", "path": "/x/legacy"}]});
         let r = Registry::parse(&v);
         let ids: Vec<&str> = r.projects.iter().map(|p| p["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["c", "b", "a"]);
@@ -276,24 +257,43 @@ mod tests {
         assert_eq!(r.store_for("a"), Some(PathBuf::from("/x/a/.blurt")));
         assert_eq!(r.project_of_path(Path::new("/x/a/.blurt/sessions/s1")).as_deref(), Some("a"));
         assert_eq!(Registry::parse(&json!({"current": "auto"})).current, None);
+        // Legacy local folder project as current is cleared to None (Unassigned)
+        assert_eq!(
+            Registry::parse(&json!({"current": "legacy", "projects": [{"id": "legacy", "path": "/x/legacy"}]})).current,
+            None
+        );
     }
 
     #[test]
-    fn dictations_name_only_a_writable_cloud_current_project() {
+    fn dictation_and_capture_project_selection_are_identical() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w_cache = tmp.path().join("cloud-w");
+        let o_cache = tmp.path().join("cloud-o");
+        let local_dir = tmp.path().join("local-dir");
+        std::fs::create_dir_all(&local_dir).unwrap();
         let reg = |current: &str| {
             Registry::parse(&json!({"current": current, "projects": [
-                {"id": "01CLOUDWRITE", "cloud": true, "permission": "write", "path": "/c/w"},
-                {"id": "01CLOUDOWNER", "cloud": true, "permission": "owner", "path": "/c/o"},
+                {"id": "01CLOUDWRITE", "cloud": true, "permission": "write", "path": w_cache},
+                {"id": "01CLOUDOWNER", "cloud": true, "permission": "owner", "path": o_cache},
                 {"id": "01CLOUDREAD", "cloud": true, "permission": "read", "path": "/c/r"},
-                {"id": "local1", "path": "/x/local"}]}))
+                {"id": "local1", "path": local_dir}]}))
         };
-        assert_eq!(reg("01CLOUDWRITE").dictation_project_id().as_deref(), Some("01CLOUDWRITE"));
-        assert_eq!(reg("01CLOUDOWNER").dictation_project_id().as_deref(), Some("01CLOUDOWNER"));
-        // read-only counts as Unassigned; a local folder project has no server id; auto is Unassigned
-        assert_eq!(reg("01CLOUDREAD").dictation_project_id(), None);
-        assert_eq!(reg("local1").dictation_project_id(), None);
-        assert_eq!(reg("auto").dictation_project_id(), None);
-        assert_eq!(reg("01GONE").dictation_project_id(), None);
+        for current in ["01CLOUDWRITE", "01CLOUDOWNER", "01CLOUDREAD", "local1", "auto", "01GONE"] {
+            let r = reg(current);
+            let dict_id = r.dictation_project_id();
+            let (cap_id, cap_store) = r.capture_store();
+            assert_eq!(cap_id, dict_id, "current={current}");
+            if current == "01CLOUDWRITE" {
+                assert_eq!(dict_id.as_deref(), Some("01CLOUDWRITE"));
+                // Local cache directory is auto-created on demand even when absent
+                assert!(cap_store.join("sessions").is_dir());
+            } else if current == "01CLOUDOWNER" {
+                assert_eq!(dict_id.as_deref(), Some("01CLOUDOWNER"));
+                assert!(cap_store.join("sessions").is_dir());
+            } else {
+                assert_eq!(dict_id, None, "current={current}");
+            }
+        }
     }
 
     #[test]

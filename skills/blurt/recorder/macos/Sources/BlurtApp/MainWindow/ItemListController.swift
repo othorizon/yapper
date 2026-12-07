@@ -580,59 +580,6 @@ final class TimeCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
-/// On top of a project whose folder is gone (moved, renamed, an unplugged disk): what happened, and "Locate…" — the
-/// folder opened again is the same project (projects.py add relocates it). Hidden otherwise.
-final class MissingFolderBanner: NSView {
-    var onLocate: (() -> Void)?
-    private let icon = NSImageView()
-    private let title = NSTextField(labelWithString: "")
-    private let detail = NSTextField(wrappingLabelWithString: "")
-    private let locate = NSButton()
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        icon.image = IslandGlyph.missing.template(size: 18)     // a missing folder's one mark (IslandGlyph.place)
-        icon.contentTintColor = .secondaryLabelColor
-        icon.setAccessibilityElement(false)
-        title.font = .systemFont(ofSize: 12, weight: .semibold)
-        title.stringValue = T("main.missing.title")
-        detail.font = .systemFont(ofSize: 11)
-        detail.textColor = .secondaryLabelColor
-        detail.stringValue = T("main.missing.detail")
-        detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        locate.title = T("main.missing.locate")
-        locate.bezelStyle = .rounded
-        locate.controlSize = .small
-        locate.target = self
-        locate.action = #selector(tapped)
-        locate.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let text = NSStackView(views: [title, detail])
-        text.orientation = .vertical
-        text.alignment = .leading
-        text.spacing = 1
-        let line = NSBox()
-        line.boxType = .separator
-        for v in [icon, text, locate, line] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }
-        NSLayoutConstraint.activate([
-            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16), icon.centerYAnchor.constraint(equalTo: text.centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 20),
-            text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
-            text.topAnchor.constraint(equalTo: topAnchor, constant: 8), text.bottomAnchor.constraint(equalTo: line.topAnchor, constant: -8),
-            locate.leadingAnchor.constraint(greaterThanOrEqualTo: text.trailingAnchor, constant: 10),
-            locate.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14), locate.centerYAnchor.constraint(equalTo: text.centerYAnchor),
-            line.leadingAnchor.constraint(equalTo: leadingAnchor), line.trailingAnchor.constraint(equalTo: trailingAnchor),
-            line.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
-        setAccessibilityElement(true)
-        setAccessibilityRole(.group)
-        setAccessibilityLabel("\(title.stringValue). \(detail.stringValue)")
-        isHidden = true
-    }
-    required init?(coder: NSCoder) { fatalError() }
-
-    @objc func tapped() { onLocate?() }
-}
-
 /// The top of the list: the place's name in 17 pt semibold (system.md §7) with its counts beside it in secondary
 /// ("Inbox  9 new · 6 to verify") — Linear's and Reminders' page heading — and on the same line the controls that act
 /// on the list: its order, named ("Updated ↓", Mail's "Sort by Date"), the Filter button (filled, in brand ink, with how
@@ -909,7 +856,6 @@ final class ItemListController: NSViewController, NSTableViewDataSource, NSTable
     /// the recordings this place lists, above the jobs (RecordingViews)
     let recordings = RecordingsSection()
     let captures = CapturesBanner()
-    let missing = MissingFolderBanner()
     let suggestions = SuggestionsBanner()
     let bar = FilterBar()
     /// the place's name and counts at the top of the list (ListHeading)
@@ -1025,10 +971,9 @@ final class ItemListController: NSViewController, NSTableViewDataSource, NSTable
         empty.onButton = { [weak self] t in self?.actions?.emptyAction(t) }
         captures.onClick = { AppEnvironment.island?.revealCards() }
         captures.onShow = { [weak self] in self?.noticesChanged() }
-        missing.onLocate = { [weak self] in self?.actions?.emptyAction(7) }
         NotificationCenter.default.addObserver(forName: .blurtCardsChanged, object: nil, queue: .main) { [weak self] _ in self?.reloadCaptures() }
         suggestions.onMoveAll = { [weak self] p, uids in self?.actions?.move(uids: uids, to: p) }
-        let stack = NSStackView(views: [heading, captures, missing, recordings, jobs, suggestions, bar])
+        let stack = NSStackView(views: [heading, captures, recordings, jobs, suggestions, bar])
         stack.orientation = .vertical
         stack.spacing = 0
         for v in [stack, scroll, empty, band] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(v) }
@@ -1042,7 +987,7 @@ final class ItemListController: NSViewController, NSTableViewDataSource, NSTable
         NSLayoutConstraint.activate([
             heading.widthAnchor.constraint(equalTo: stack.widthAnchor),
             captures.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            missing.widthAnchor.constraint(equalTo: stack.widthAnchor), suggestions.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            suggestions.widthAnchor.constraint(equalTo: stack.widthAnchor),
             jobs.widthAnchor.constraint(equalTo: stack.widthAnchor), bar.widthAnchor.constraint(equalTo: stack.widthAnchor),
             stack.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor), stack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -1229,7 +1174,6 @@ final class ItemListController: NSViewController, NSTableViewDataSource, NSTable
         suppressSelection = false
         bar.sync(model)
         reloadCaptures()
-        reloadMissing()
         suggestions.set(model.indexState == .ready && Scripts.canWrite ? model.suggestionGroups : [], projects: model.projects)
         updateEmpty()
         if QLPreviewPanel.sharedPreviewPanelExists(), QLPreviewPanel.shared().isVisible { QLPreviewPanel.shared().reloadData() }
@@ -1288,13 +1232,6 @@ final class ItemListController: NSViewController, NSTableViewDataSource, NSTable
     /// A notice came or went: put it on the grid once the stack has laid it out.
     func noticesChanged() {
         DispatchQueue.main.async { [weak self] in self?.view.layoutSubtreeIfNeeded(); self?.alignNotices() }
-    }
-
-    /// "Can't find this folder" over a registered local project whose folder is gone (never for cloud projects).
-    func reloadMissing() {
-        guard case .project(let p) = model.scope, let e = model.project(id: p), !e.isCloud else { missing.isHidden = true; return }
-        // with no rows the empty state says it (and offers Locate) instead
-        missing.isHidden = !e.registered || model.rowCount == 0 || FileManager.default.fileExists(atPath: e.path.path)
     }
 
     /// Tests (wp6 `mainempty KIND`): the place really in that state — the model shows it empty (MainModel.testEmpty),
@@ -1397,12 +1334,6 @@ final class ItemListController: NSViewController, NSTableViewDataSource, NSTable
                 empty.show(symbol: nil, mark: true, title: T("main.empty.all_filed"), message: T("main.empty.all_filed.detail"))
             case .shared:
                 empty.show(symbol: "person.2", title: T("main.empty.shared"), message: T("main.empty.shared.detail"))
-            case .project(let p) where model.folderMissing(p):
-                let e = model.project(id: p)
-                empty.show(symbol: "questionmark.folder", title: T("main.missing.title_named", e?.name ?? model.scopeTitle),
-                           message: T(ProjectStore.shared.currentID == p ? "main.missing.detail_current" : "main.missing.detail_named"),
-                           path: e.map { tilde($0.path) }, buttons: [(T("main.missing.locate_folder"), 7)],
-                           link: (T("main.missing.remove"), 10), tone: .trouble)
             case .project(let p):
                 let current = ProjectStore.shared.currentID == p
                 let canEdit = model.project(id: p)?.canEdit ?? true

@@ -370,7 +370,7 @@ extension App {
             if let i = move?.submenu?.items.first(where: { $0.title == target }) as? ClosureMenuItem { i.fire() }
         case "pick":                                    // pick PROJECT|inbox: choose a row of the island's switcher / pick form
             if let p = island.pick { island.closeSwitcher(); p.choose(arg) }
-            else { MissingFolder.use(arg == "inbox" ? nil : arg, via: "test") }
+            else { ProjectRouting.shared.use(arg == "inbox" ? nil : arg, via: "test") }
         case "pickrows":                                // pickrows [QUERY]: the switcher's rows as shown, after typing QUERY
             if island.drawer != .switcher { island.showSwitcher() }
             island.content.query = arg
@@ -515,7 +515,6 @@ extension App {
             guard let t = island.currentToast else { return }
             island.dismissToast()
             if arg == "2" { t.second?() } else { t.action?() }
-        case "locatepick": MissingFolder.testPick = URL(fileURLWithPath: arg)   // locatepick PATH: the next Locate… picks it
         case "islandclick": island.testClickToastLine()   // a click on the toast's line (not its button), as mouseDown sends it
         case "askproject": Housekeeping.askAboutCarriedOverProject()
         case "enrich":                                  // enrich UID,UID…: "AI fill-in" for those items
