@@ -168,10 +168,18 @@ pub fn wait(mut child: Child, timeout: Duration) -> Result<(Option<i32>, String,
     Ok((status.code(), drain(so), drain(se)))
 }
 
+/// Host Python environment variables that must not leak into Yapper's child processes (e.g. an active shell venv or
+/// a global Conda/Python install on Windows). Callers that intentionally select a Yapper-owned venv (such as
+/// `polish_start.rs`) set `VIRTUAL_ENV` explicitly after [`command`].
+pub const STRIPPED_PYTHON_ENV: [&str; 3] = ["VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH"];
+
 /// A Command for argv with the user's environment (login-shell PATH) and, on Windows, no console window.
 pub fn command(argv: &[String]) -> Command {
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
+    for k in STRIPPED_PYTHON_ENV {
+        cmd.env_remove(k);
+    }
     for (k, v) in agent_environment() {
         cmd.env(k, v);
     }
@@ -182,6 +190,35 @@ pub fn command(argv: &[String]) -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+fn is_truthy(v: Option<&std::ffi::OsStr>) -> bool {
+    v.is_some_and(|s| matches!(s.to_string_lossy().trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
+
+/// Prefer `uv`-managed standalone Pythons so a broken or unusually installed system Python (e.g. installed at a
+/// Windows drive root like `D:\`) cannot break Yapper's scripts. Respects explicit user/test overrides and offline /
+/// no-download modes.
+fn uv_python_preference(
+    uv_python: Option<&std::ffi::OsStr>,
+    uv_python_preference: Option<&std::ffi::OsStr>,
+    uv_no_managed_python: Option<&std::ffi::OsStr>,
+    uv_python_downloads: Option<&std::ffi::OsStr>,
+    uv_offline: Option<&std::ffi::OsStr>,
+) -> Option<&'static str> {
+    let non_empty = |v: Option<&std::ffi::OsStr>| v.is_some_and(|s| !s.is_empty());
+    if non_empty(uv_python) || non_empty(uv_python_preference) || is_truthy(uv_no_managed_python) || is_truthy(uv_offline) {
+        return None;
+    }
+    if uv_python_downloads.is_some_and(|v| {
+        matches!(
+            v.to_string_lossy().trim().to_ascii_lowercase().as_str(),
+            "never" | "manual" | "0" | "false"
+        )
+    }) {
+        return None;
+    }
+    Some("only-managed")
 }
 
 /// The environment children get: ours, plus PATH from the user's login shell on Unix (an app started from the desktop
@@ -212,6 +249,15 @@ pub fn agent_environment() -> &'static HashMap<String, String> {
         }
         m.insert("PYTHONIOENCODING".into(), "utf-8".into());
         m.insert("PYTHONUTF8".into(), "1".into());
+        if let Some(pref) = uv_python_preference(
+            std::env::var_os("UV_PYTHON").as_deref(),
+            std::env::var_os("UV_PYTHON_PREFERENCE").as_deref(),
+            std::env::var_os("UV_NO_MANAGED_PYTHON").as_deref(),
+            std::env::var_os("UV_PYTHON_DOWNLOADS").as_deref(),
+            std::env::var_os("UV_OFFLINE").as_deref(),
+        ) {
+            m.insert("UV_PYTHON_PREFERENCE".into(), pref.into());
+        }
         for (k, v) in crate::setup::mirror_env() {
             m.insert(k.into(), v.into());
         }
@@ -258,4 +304,53 @@ pub fn kill_tree(child: &mut Child) {
 
 pub fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn uv_python_preference_defaults_to_only_managed() {
+        assert_eq!(uv_python_preference(None, None, None, None, None), Some("only-managed"));
+        assert_eq!(
+            uv_python_preference(
+                Some(OsStr::new("")),
+                Some(OsStr::new("")),
+                Some(OsStr::new("0")),
+                Some(OsStr::new("automatic")),
+                Some(OsStr::new("false")),
+            ),
+            Some("only-managed")
+        );
+    }
+
+    #[test]
+    fn uv_python_preference_respects_overrides_and_offline_modes() {
+        assert_eq!(uv_python_preference(Some(OsStr::new("3.12")), None, None, None, None), None);
+        assert_eq!(uv_python_preference(None, Some(OsStr::new("system")), None, None, None), None);
+        assert_eq!(uv_python_preference(None, None, Some(OsStr::new("1")), None, None), None);
+        assert_eq!(uv_python_preference(None, None, Some(OsStr::new("true")), None, None), None);
+        assert_eq!(uv_python_preference(None, None, None, Some(OsStr::new("never")), None), None);
+        assert_eq!(uv_python_preference(None, None, None, Some(OsStr::new("manual")), None), None);
+        assert_eq!(uv_python_preference(None, None, None, Some(OsStr::new("false")), None), None);
+        assert_eq!(uv_python_preference(None, None, None, None, Some(OsStr::new("1"))), None);
+        assert_eq!(uv_python_preference(None, None, None, None, Some(OsStr::new("TRUE"))), None);
+    }
+
+    #[test]
+    fn command_strips_host_python_env_and_allows_explicit_override() {
+        let mut cmd = command(&["uv".into(), "--version".into()]);
+        let envs: HashMap<_, _> = cmd.get_envs().collect();
+        for k in STRIPPED_PYTHON_ENV {
+            assert_eq!(envs.get(OsStr::new(k)), Some(&None), "{k} should be stripped from child env");
+        }
+        cmd.env("VIRTUAL_ENV", "/custom/yapper-venv");
+        let envs: HashMap<_, _> = cmd.get_envs().collect();
+        assert_eq!(
+            envs.get(OsStr::new("VIRTUAL_ENV")),
+            Some(&Some(OsStr::new("/custom/yapper-venv")))
+        );
+    }
 }

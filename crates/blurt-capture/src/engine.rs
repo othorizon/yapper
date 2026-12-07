@@ -200,6 +200,10 @@ pub fn start(opts: &CaptureOptions, on_event: impl FnMut(&StatusEvent) + Send + 
     opts.session = session.clone();
     let mut cmd = Command::new(&opts.launcher.program);
     cmd.args(opts.args())
+        // isolate from host Python environments; callers that need them pass them in opts.env
+        .env_remove("VIRTUAL_ENV")
+        .env_remove("PYTHONHOME")
+        .env_remove("PYTHONPATH")
         .envs(opts.env.iter().map(|(k, v)| (k, v)))
         // status lines carry paths: UTF-8 whatever the console code page (Windows pipes default to it)
         .env("PYTHONIOENCODING", "utf-8")
