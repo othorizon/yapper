@@ -114,6 +114,8 @@ final class DictationStream {
         /// The take's server project (ProjectStore.dictationProjectID at the key-down; nil = Unassigned), forwarded on
         /// cloud ASR and in the finalize
         var projectID: String? = nil
+        /// Source type archived in Team Cloud `voice_assets` ("dictation" or "voice_memo")
+        var sourceType: String = "dictation"
         /// Request stage sent to cloud ASR and polish ("final" for normal takes, "preview" for non-archiving re-recognition)
         var stage: String = "final"
         /// polish once over the whole take at key-up instead of window by window (cloud polish with the second
@@ -237,7 +239,31 @@ final class DictationStream {
 
     let id: String
     let dir: URL
-    private(set) var opt: Options
+    let opt: Options
+    private var _projectID: String?
+    private var _cloud: [String: Any]?
+    private var currentProjectID: String? { lock.locked { _projectID } }
+    private var currentCloud: [String: Any]? { lock.locked { _cloud } }
+    /// Updates the stream's target server project before `finish` (e.g. screenshot retargeted or switched to Copy Only).
+    func setProjectID(_ projectID: String?) {
+        lock.locked {
+            _projectID = projectID
+            if var cloud = _cloud {
+                if let projectID, !projectID.isEmpty {
+                    cloud["project_id"] = projectID
+                } else {
+                    cloud.removeValue(forKey: "project_id")
+                }
+                _cloud = cloud
+            }
+        }
+    }
+    /// Main-thread speech activity helper (matches VoiceKeep's streamHeard check for voice notes).
+    var heardSpeech: Bool {
+        let hasPieces = lock.locked { !pieces.isEmpty }
+        return hasPieces || segmenter.pieceHasSpeech
+    }
+    var pieceCount: Int { lock.locked { pieces.count } }
     /// the text around the cursor: read at the start, while the first piece may already be under way
     private var context: DictationContext?
     func setContext(_ c: DictationContext?) {
@@ -326,6 +352,8 @@ final class DictationStream {
 
     init(id: String, dir: URL, wholeWav: URL, options: Options) {
         self.id = id; self.dir = dir; self.wholeWav = wholeWav; self.opt = options
+        self._projectID = options.projectID
+        self._cloud = options.cloud
         cloudStream = options.streamCloud
             ? WarmServerStream(server: "asr-serve", header: ["model_id": VolcengineSpeech.modelID, "language": options.language,
                                                            "vocab": options.vocab, "purpose": "dictation"],
@@ -487,10 +515,10 @@ final class DictationStream {
                 before: spec.index == 0 ? (ctx?.asrBefore ?? "") : "",
                 audioSeconds: Double(samples.count) / NoteVoice.rate,
                 takeID: self.id,
-                sourceType: "dictation",
+                sourceType: self.opt.sourceType,
                 appName: self.opt.appName,
                 appBundle: self.opt.appBundle,
-                projectID: self.opt.projectID,
+                projectID: self.currentProjectID,
                 stage: "chunk"
             )
             // Retry one transient failure in-place before giving up on the chunked path.
@@ -508,10 +536,10 @@ final class DictationStream {
                         before: spec.index == 0 ? (ctx?.asrBefore ?? "") : "",
                         audioSeconds: Double(samples.count) / NoteVoice.rate,
                         takeID: self.id,
-                        sourceType: "dictation",
+                        sourceType: self.opt.sourceType,
                         appName: self.opt.appName,
                         appBundle: self.opt.appBundle,
-                        projectID: self.opt.projectID,
+                        projectID: self.currentProjectID,
                         stage: "chunk"
                     )
                 }
@@ -641,8 +669,8 @@ final class DictationStream {
                                    hint: lock.locked { context }?.hint ?? "", app: lock.locked { context }?.app ?? "",
                                    before: lock.locked { context }?.asrBefore ?? "",
                                    audioSeconds: Double(samples.count) / NoteVoice.rate,
-                                   takeID: id, sourceType: "dictation",
-                                   appName: opt.appName, appBundle: opt.appBundle, projectID: opt.projectID)
+                                   takeID: id, sourceType: opt.sourceType,
+                                   appName: opt.appName, appBundle: opt.appBundle, projectID: currentProjectID)
         if opt.voiceGate, verdict == nil, let sp = answer["speaker"] as? [String: Any] {
             judged(p, sp)
             samples = masked(samples, from: p.start)
@@ -721,8 +749,8 @@ final class DictationStream {
                                           before: lock.locked { context }?.asrBefore ?? "",
                                           audioSeconds: Double(samples.count) / NoteVoice.rate,
                                           voiceprint: opt.voiceGate && judgedAll ? false : nil,
-                                          takeID: id, sourceType: "dictation",
-                                          appName: opt.appName, appBundle: opt.appBundle, projectID: opt.projectID)
+                                          takeID: id, sourceType: opt.sourceType,
+                                          appName: opt.appName, appBundle: opt.appBundle, projectID: currentProjectID)
         w.asrSpan = (t0, CACurrentMediaTime())
         if opt.voiceGate, !judgedAll, let sp = answer["speaker"] as? [String: Any] { judged(w, sp) }
         if let s = second { hearSecond(w, masked(s, from: w.start)) }
@@ -749,8 +777,8 @@ final class DictationStream {
                                              hint: lock.locked { context }?.hint ?? "", app: lock.locked { context }?.app ?? "",
                                              before: lock.locked { context }?.asrBefore ?? "",
                                              audioSeconds: Double(b - a) / NoteVoice.rate, voiceprint: opt.voiceGate ? false : nil,
-                                             takeID: id, sourceType: "dictation",
-                                             appName: opt.appName, appBundle: opt.appBundle, projectID: opt.projectID)
+                                             takeID: id, sourceType: opt.sourceType,
+                                             appName: opt.appName, appBundle: opt.appBundle, projectID: currentProjectID)
                 try? FileManager.default.removeItem(at: mu)
                 w.loadMS += r["load_ms"] as? Int ?? 0
                 let t = (r["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -848,13 +876,13 @@ final class DictationStream {
         // the dictation's own text so far goes as its own key: polish.py shows it as the turn before this one, so the
         // model continues it instead of repeating it (appended to "before", it was repeated in 8 of 15 list windows)
         if !so.isEmpty { ctx["dictated"] = so }
-        if opt.cloud != nil, !opt.recent.isEmpty { ctx["recent"] = opt.recent }
+        var windowCloud = currentCloud
+        if windowCloud != nil, !opt.recent.isEmpty { ctx["recent"] = opt.recent }
         p.polishInput = input
         let t0 = CACurrentMediaTime()
         // after key-up in Structured with the cloud: no Light call — the structuring call does it (`lightInStructure`)
         let skipLight = lock.locked { lightInStructure }
         if skipLight { lock.locked { lightSkipped = true } }
-        var windowCloud = opt.cloud
         if windowCloud != nil { windowCloud?["stage"] = p.last ? "final" : "window" }
         let r = skipLight ? nil : Dictation.polish(input, timeout: opt.polishTimeout, loadBudget: opt.loadBudget, vocab: opt.vocab,
                                                    context: ctx.isEmpty ? nil : ctx, variant: opt.variant, cloud: windowCloud)
@@ -989,7 +1017,7 @@ final class DictationStream {
                 _ done: @escaping (Result) -> Void) {
         self.keyUp = keyUp
         self.onlyForLists = onlyForLists
-        let oneCall = structure && !onlyForLists && opt.cloud != nil && opt.polish && !opt.polishAtKeyUp && !opt.wholeAtKeyUp
+        let oneCall = structure && !onlyForLists && currentCloud != nil && opt.polish && !opt.polishAtKeyUp && !opt.wholeAtKeyUp
         lock.locked { lightInStructure = oneCall }
         lock.locked { finished = done; delivered = false }
         live.stop()             // no more interim requests: an answer under way still shows until its piece is in
@@ -1085,10 +1113,10 @@ final class DictationStream {
                         before: ctx?.asrBefore ?? "",
                         audioSeconds: Double(totalSamples) / NoteVoice.rate,
                         takeID: self.id,
-                        sourceType: "dictation",
+                        sourceType: self.opt.sourceType,
                         appName: self.opt.appName,
                         appBundle: self.opt.appBundle,
-                        projectID: self.opt.projectID,
+                        projectID: self.currentProjectID,
                         stage: "final"
                     )
                     try? FileManager.default.removeItem(at: url)
@@ -1167,8 +1195,8 @@ final class DictationStream {
                 a = Dictation.transcribe(url, vocab: self.opt.vocab, language: self.opt.language, prior: "", budget: 30,
                                          hint: ctx?.hint ?? "", app: ctx?.app ?? "", before: ctx?.asrBefore ?? "",
                                          audioSeconds: Double(samples.count) / NoteVoice.rate,
-                                         takeID: self.id, sourceType: "dictation",
-                                         appName: self.opt.appName, appBundle: self.opt.appBundle, projectID: self.opt.projectID,
+                                         takeID: self.id, sourceType: self.opt.sourceType,
+                                         appName: self.opt.appName, appBundle: self.opt.appBundle, projectID: self.currentProjectID,
                                          stage: "final")
                 try? FileManager.default.removeItem(at: url)
             }
@@ -1205,8 +1233,8 @@ final class DictationStream {
         // wait for the local model
         let light = lock.locked { lightSkipped }
         var ctx = lock.locked { context }?.payload ?? [:]
-        if opt.cloud != nil, !opt.recent.isEmpty { ctx["recent"] = opt.recent }
-        var structureCloud = opt.cloud
+        var structureCloud = currentCloud
+        if structureCloud != nil, !opt.recent.isEmpty { ctx["recent"] = opt.recent }
         if opt.stage == "preview", structureCloud != nil { structureCloud?["stage"] = "preview" }
         let s = onlyForLists && structureCloud != nil
             ? Dictation.structure(r.text, timeout: DictationCloud.requestBudget(chars: r.text.count), loadBudget: opt.loadBudget,
@@ -1332,7 +1360,8 @@ final class DictationStream {
     /// joined as "Also heard": what it gives is the last unit's text (the history's `polish_in` / `text` show it there).
     private func polishTake(_ raw: String, into last: Piece, units us: [Piece], gaps: [Double?]) {
         var ctx = lock.locked { context }?.payload ?? [:]
-        if opt.cloud != nil, !opt.recent.isEmpty { ctx["recent"] = opt.recent }
+        let takeCloud = currentCloud
+        if takeCloud != nil, !opt.recent.isEmpty { ctx["recent"] = opt.recent }
         let until = DispatchTime.now() + DictationStream.secondWait
         let secs = us.map { secondOf($0, until: until) ?? "" }
         let second = DictationStitch.joinPieces(secs, pauses: gaps)
@@ -1340,7 +1369,7 @@ final class DictationStream {
         last.polishInput = raw
         let t0 = CACurrentMediaTime()
         let r = Dictation.polish(raw, timeout: opt.polishTimeout, loadBudget: opt.loadBudget, vocab: opt.vocab,
-                                 context: ctx.isEmpty ? nil : ctx, variant: opt.variant, cloud: opt.cloud)
+                                 context: ctx.isEmpty ? nil : ctx, variant: opt.variant, cloud: takeCloud)
         last.polishSpan = (t0, CACurrentMediaTime())
         last.loadMS += r?["load_ms"] as? Int ?? 0
         last.polish = r
@@ -1440,8 +1469,8 @@ final class DictationStream {
                                           hint: lock.locked { context }?.hint ?? "", app: lock.locked { context }?.app ?? "",
                                           before: lock.locked { context }?.asrBefore ?? "",
                                           audioSeconds: DictationStream.seconds(of: wholeWav),
-                                          takeID: id, sourceType: "dictation",
-                                          appName: opt.appName, appBundle: opt.appBundle, projectID: opt.projectID,
+                                          takeID: id, sourceType: opt.sourceType,
+                                          appName: opt.appName, appBundle: opt.appBundle, projectID: currentProjectID,
                                           stage: opt.stage)
             lock.locked { hearingWhole = false }
         }
@@ -1456,11 +1485,11 @@ final class DictationStream {
         let t1 = CACurrentMediaTime()
         let raw = (r["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var wctx = lock.locked { context }?.payload
-        if opt.cloud != nil, !opt.recent.isEmpty { wctx = (wctx ?? [:]).merging(["recent": opt.recent]) { a, _ in a } }
+        var polishCloud = currentCloud
+        if polishCloud != nil, !opt.recent.isEmpty { wctx = (wctx ?? [:]).merging(["recent": opt.recent]) { a, _ in a } }
         if opt.second, let sec = second, !sec.isEmpty { wctx = (wctx ?? [:]).merging(["second": sec]) { a, _ in a } }
         // Esc while it is still polishing (skipPolish, a cloud recogniser's take): what was heard, unpolished
         let skip = lock.locked { skipped }
-        var polishCloud = opt.cloud
         if opt.stage == "preview", polishCloud != nil { polishCloud?["stage"] = "preview" }
         let pol = opt.polish && !raw.isEmpty && !skip && !cancelled
             ? Dictation.polish(raw, timeout: opt.polishTimeout, loadBudget: opt.loadBudget,

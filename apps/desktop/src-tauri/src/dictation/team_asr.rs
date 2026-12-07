@@ -775,7 +775,7 @@ fn transcribe_with_options(
         match rx.recv_timeout(left.min(Duration::from_millis(150))) {
             Ok(res) => {
                 if let Ok(ref out) = res {
-                    if !is_preview && out.chunked && archive_source_type != "dictation" && !out.text.trim().is_empty() {
+                    if !is_preview && out.chunked && archive_source_type == "recording" && !out.text.trim().is_empty() {
                         spawn_non_dictation_archive(
                             archive_wav_bytes,
                             archive_take_id,
@@ -793,9 +793,8 @@ fn transcribe_with_options(
     }
 }
 
-/// Archive a multi-chunk non-dictation recording (`voice_memo` / `recording`) directly to OSS and
-/// finalize its `voice_assets` row in the background so >50 s voice notes are never lost when
-/// chunks use `stage="chunk"`.
+/// Archive a multi-chunk `recording` directly to OSS and finalize its `voice_assets` row in the background when
+/// chunks used `stage="chunk"`. (`dictation` and `voice_memo` own their own single full-WAV upload + finalize.)
 fn spawn_non_dictation_archive(
     wav_bytes: Vec<u8>,
     take_id: Option<String>,

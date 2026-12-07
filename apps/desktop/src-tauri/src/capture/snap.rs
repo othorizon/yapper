@@ -475,6 +475,15 @@ fn settle(
         );
         island::refresh_cards(app);
     }
+    // the place the chip chose: resolve before finishing voice so ASR, polish and archival match the final project
+    let place = match &d["place"] {
+        Value::String(p) if !p.is_empty() => Some(p.clone()),
+        Value::Null => None,
+        _ => shot_project.clone(),
+    };
+    let final_server_project = place
+        .as_deref()
+        .and_then(|p| Registry::load().server_project_id(p));
     let rel = format!("shots/{n:03}.wav");
     let keep_voice = d["voice"] == "keep";
     let (said, undo_voice) = if !save && keep_voice {
@@ -484,7 +493,7 @@ fn settle(
         }
         (None, mic)
     } else {
-        (mic.and_then(|m| mic_finish(&m, keep_voice, &session.join(&rel))), None)
+        (mic.and_then(|m| mic_finish(&m, keep_voice, &session.join(&rel), final_server_project.clone())), None)
     };
     let text = d["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
     let mut line = json!({"n": n, "text": text, "kind": d.get("kind").cloned().unwrap_or(Value::Null)});
@@ -507,12 +516,6 @@ fn settle(
         }
     }
     append_line(session, &line);
-    // the place the chip chose: this snap goes there (the island's current project stays)
-    let place = match &d["place"] {
-        Value::String(p) if !p.is_empty() => Some(p.clone()),
-        Value::Null => None,
-        _ => shot_project.clone(),
-    };
     if place != shot_project {
         match &place {
             Some(p) => append_line(session, &json!({"n": n, "project": p, "assigned_by": "capture"})),
@@ -552,7 +555,18 @@ fn settle(
     }
     // Undo restores the screenshot, typing and ink. Cancelling never submits the open microphone.
     let at = Instant::now();
-    *DISCARDED.lock().unwrap() = Some(Discarded { voice: undo_voice, session: session.to_path_buf(), n, project: place, card, at });
+    let replaced = DISCARDED
+        .lock()
+        .unwrap()
+        .replace(Discarded { voice: undo_voice, session: session.to_path_buf(), n, project: place, card, at });
+    if let Some(m) = replaced.and_then(|d| d.voice) {
+        #[cfg(dict)]
+        {
+            let _ = m.finish(false, None);
+        }
+        #[cfg(not(dict))]
+        let _ = m;
+    }
     // its files stay while Undo can bring it back, then go to the Recycle Bin (the Mac's Trash: recoverable)
     let (session, base) = (session.to_path_buf(), format!("shots/{n:03}"));
     std::thread::spawn(move || {
@@ -562,8 +576,16 @@ fn settle(
         if !mine {
             return;
         }
-        *discarded = None;
+        let expired = discarded.take();
         drop(discarded);
+        if let Some(m) = expired.and_then(|d| d.voice) {
+            #[cfg(dict)]
+            {
+                let _ = m.finish(false, None);
+            }
+            #[cfg(not(dict))]
+            let _ = m;
+        }
         let files: Vec<PathBuf> = ["png", "marked.png", "wav"].iter().map(|x| session.join(format!("{base}.{x}"))).filter(|p| p.is_file()).collect();
         recycle(&files);
     });
@@ -760,14 +782,22 @@ pub fn edit_note(app: &AppHandle, session: &Path, n: u32, under: Option<Region>,
     let Some(d) = done.filter(|d| d["save"] == true) else {
         // Esc (or the window gone): as it was — a re-record goes, the note it would have replaced was never touched
         if let Some(m) = m {
-            let _ = mic_finish(&m, false, &session.join(&voice_rel));
+            let _ = mic_finish(&m, false, &session.join(&voice_rel), None);
         }
         return;
     };
+    let place = match d.get("place") {
+        Some(Value::String(p)) if !p.is_empty() => Some(p.clone()),
+        Some(Value::Null) | Some(Value::String(_)) => None,
+        _ => project.clone().filter(|p| p != "inbox"),
+    };
+    let edit_server_project = place
+        .as_deref()
+        .and_then(|p| Registry::load().server_project_id(p));
     let mut out = json!({"n": n, "text": d["text"], "said": d["said"], "kind": d.get("kind").cloned().unwrap_or(Value::Null)});
     // a kept re-record takes the original's place; its words are the note's words now
     if let Some(m) = m {
-        if let Some(words) = mic_finish(&m, d["voice"] == "keep", &session.join(&voice_rel)) {
+        if let Some(words) = mic_finish(&m, d["voice"] == "keep", &session.join(&voice_rel), edit_server_project) {
             out["voice"] = json!(voice_rel);
             out["text"] = d["retakeText"].clone();
             out["said"] = json!(words);
@@ -789,7 +819,6 @@ pub fn edit_note(app: &AppHandle, session: &Path, n: u32, under: Option<Region>,
     }
     append_line(session, &out);
     // a place picked in its chip: the card goes there now (Move To's own path)
-    let place = d["place"].as_str().filter(|p| !p.is_empty()).map(str::to_owned);
     let was = project.filter(|p| p != "inbox");
     if place != was {
         match place {
@@ -818,7 +847,11 @@ pub fn undo(app: &AppHandle) {
         let app = app.clone();
         std::thread::spawn(move || {
             let rel = format!("shots/{:03}.wav", d.n);
-            if let Some(words) = mic_finish(&mic, true, &d.session.join(&rel)) {
+            let undo_project = d
+                .project
+                .as_deref()
+                .and_then(|p| Registry::load().server_project_id(p));
+            if let Some(words) = mic_finish(&mic, true, &d.session.join(&rel), undo_project) {
                 append_line(&d.session, &json!({"n": d.n, "voice": rel, "said": words}));
                 d.card.text = merged(d.card.text.as_deref(), words.as_deref());
             }
@@ -934,13 +967,13 @@ fn mic_activity(_m: &MicHandle) {}
 
 /// The take kept and written to `wav`: Some(its words); None when there is no recording.
 #[cfg(dict)]
-fn mic_finish(m: &MicHandle, keep: bool, wav: &Path) -> Option<Option<String>> {
-    let take = m.finish(keep)?;
+fn mic_finish(m: &MicHandle, keep: bool, wav: &Path, project_id: Option<String>) -> Option<Option<String>> {
+    let take = m.finish(keep, project_id)?;
     crate::dictation::snap_voice::write(&take, wav).ok()?;
     Some(take.said)
 }
 #[cfg(not(dict))]
-fn mic_finish(_m: &MicHandle, _keep: bool, _wav: &Path) -> Option<Option<String>> {
+fn mic_finish(_m: &MicHandle, _keep: bool, _wav: &Path, _project_id: Option<String>) -> Option<Option<String>> {
     None
 }
 

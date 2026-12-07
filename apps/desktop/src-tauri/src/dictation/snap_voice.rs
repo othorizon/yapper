@@ -1,4 +1,4 @@
-//! The snap note's microphone on Windows (the Mac's NoteVoice + VoiceNoteStream in NoteBubble.swift): it listens as
+//! The snap note's microphone on Windows (the Mac's NoteVoice + DictationStream in NoteBubble.swift): it listens as
 //! the note opens, cut at pauses as it comes in (segmenter.rs, as a voice note is) and each piece sent to the warm
 //! speech server as soon as it is complete — the words so far go to the note's page (`live`), grey, in the field's
 //! place. Nothing ends it on a pause (the user commits the note): the mic stops after 20 s with nothing said (the note
@@ -36,15 +36,19 @@ enum Ev {
     Frame(Vec<f32>),
     Piece(usize, Result<String, String>),
     Stop(bool),
+    Finish { keep: bool, project_id: Option<String> },
     PauseForUndo,
     /// the pen is on the picture: the no-speech stop waits a moment more
     Activity,
 }
 
-/// What was said: the 16 kHz mono audio and its words.
+/// What was said: the 16 kHz mono audio and its words (polished via the unified Dictation pipeline).
 pub struct Take {
     pub audio: Vec<f32>,
     pub said: Option<String>,
+    pub(super) take_id: String,
+    pub(super) project_id: Option<String>,
+    pub(super) finalized: bool,
 }
 
 pub struct NoteMic {
@@ -93,16 +97,35 @@ impl NoteMic {
         let _ = self.tx.send(Ev::Activity);
     }
 
-    /// The note is done: stop (if it still listens) and hand over the take when it is kept. Kept, it blocks for the
-    /// last piece's words (at most ~90 s on a cold server); not kept, it returns at once — the listener drops what it
-    /// was still recognising (a discarded snap, a note typed over its grey words never wait for the speech server).
-    pub fn finish(&self, keep: bool) -> Option<Take> {
-        let _ = self.tx.send(Ev::Stop(keep));
+    /// The note is done: stop (if it still listens) and hand over the take when it is kept. `final_project_id` is the
+    /// screenshot's final writable cloud project (None = Unassigned / Copy Only), resolved at commit time so ASR,
+    /// polish and Team Cloud archival always match where the screenshot actually went.
+    pub fn finish(&self, keep: bool, final_project_id: Option<String>) -> Option<Take> {
+        let _ = self.tx.send(Ev::Finish {
+            keep,
+            project_id: final_project_id.clone(),
+        });
         let rx = self.done.lock().unwrap().take()?;
         if !keep {
+            // If the mic had already stopped early (e.g. Tab) and archived the voice memo in Team Cloud,
+            // clean up that server record once the background listen thread finishes (serialized behind finalize).
+            std::thread::spawn(move || {
+                if let Ok(Some(take)) = rx.recv_timeout(Duration::from_secs(240)) {
+                    if take.finalized {
+                        super::engine::delete_voice_memo_asset(&take.take_id);
+                    }
+                }
+            });
             return None;
         }
-        rx.recv_timeout(Duration::from_secs(150)).ok().flatten()
+        let mut take = rx.recv_timeout(Duration::from_secs(240)).ok().flatten()?;
+        // If the mic stopped early (e.g. Tab) and the user later retargeted the project (or switched to
+        // Unassigned / Copy Only) before committing, move the server's voice_assets record to the final project.
+        if take.finalized && take.project_id != final_project_id {
+            super::engine::move_voice_memo_asset(&take.take_id, final_project_id.as_deref());
+            take.project_id = final_project_id;
+        }
+        Some(take)
     }
 }
 
@@ -162,9 +185,10 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
     emit(json!({"op": "voice", "state": "listening"}));
     let runner = app.state::<AppState>().runner();
     let team_cloud = super::cloud::team_managed();
-    // the note's words go into the current project as it is when the note starts (None = Unassigned)
+    let memo_ctx = super::engine::capture_voice_memo_context();
+    // default project fallback if stopped early (e.g. Tab); overridden by Ev::Finish's final project_id on commit
     crate::project_rules::sync_front(app);
-    let server_project = crate::project_rules::dictation_project_id(&crate::projects::Registry::load());
+    let default_project = crate::project_rules::dictation_project_id(&crate::projects::Registry::load());
     // its words come from the warm server (local/BYOK mode only; Team Cloud calls the proxy directly)
     if !team_cloud {
         let runner = runner.clone();
@@ -172,12 +196,18 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
             let _ = server::ensure(&runner, server::ASR, "transcribe.py", &["--preload", "--purpose", "dictation", "--no-download"]);
         });
     }
+    let piece_ctx = super::engine::AsrCtx {
+        app: memo_ctx.app_name.clone(),
+        app_bundle: memo_ctx.exe.clone().unwrap_or_default(),
+        source_type: Some("voice_memo".into()),
+        ..Default::default()
+    };
     let (ptx, prx) = channel::<(usize, std::path::PathBuf, String)>();
     {
-        let (tx, runner) = (tx.clone(), runner.clone());
+        let (tx, runner, piece_ctx) = (tx.clone(), runner.clone(), piece_ctx.clone());
         std::thread::spawn(move || {
             while let Ok((i, wav, prior)) = prx.recv() {
-                let r = super::engine::recognise(&runner, &wav, &prior, None);
+                let r = super::engine::recognise_with(&runner, &wav, &prior, Some("dictation"), &piece_ctx, None);
                 let _ = std::fs::remove_file(&wav);
                 if tx.send(Ev::Piece(i, r)).is_err() {
                     break;
@@ -213,6 +243,7 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
         }
     };
     let mut paused_for_undo = false;
+    let mut final_project: Option<Option<String>> = None;
     let requested = loop {
         let ev = match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(ev) => Some(ev),
@@ -268,6 +299,10 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
                 break true;
             }
             Some(Ev::Stop(keep)) => break keep,
+            Some(Ev::Finish { keep, project_id }) => {
+                final_project = Some(project_id);
+                break keep;
+            }
             Some(Ev::Activity) => grace_until = Instant::now() + INK_GRACE,
             None => {}
         }
@@ -297,27 +332,34 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
         loop {
             match rx.recv() {
                 Ok(Ev::Stop(true)) => break,
-                Ok(Ev::Stop(false)) | Err(_) => return None,
+                Ok(Ev::Finish { keep: true, project_id }) => {
+                    final_project = Some(project_id);
+                    break;
+                }
+                Ok(Ev::Stop(false)) | Ok(Ev::Finish { keep: false, .. }) | Err(_) => return None,
                 _ => {}
             }
         }
     }
-    let mut said = String::new();
-    if team_cloud {
+    let server_project = final_project.unwrap_or(default_project);
+    let duration = audio.len() as f64 / SR as f64;
+    let result = if team_cloud {
         let wav = tmp.join(format!("{tag}-all.wav"));
-        if mic::write_wav(&wav, &audio).is_ok() {
-            let ctx = super::team_asr::Context {
-                take_id: Some(tag.clone()),
-                project_id: server_project.clone(),
-                ..Default::default()
-            };
-            if let Ok(t) = super::team_asr::transcribe(&wav, Some("voice_memo"), &ctx, None) {
-                if !t.trim().is_empty() {
-                    said = t.trim().to_string();
-                }
-            }
-            let _ = std::fs::remove_file(&wav);
-        }
+        let res = if mic::write_wav(&wav, &audio).is_ok() {
+            super::engine::transcribe_and_polish_voice_memo(
+                &runner,
+                &wav,
+                duration,
+                &tag,
+                &memo_ctx,
+                false,
+                server_project.as_deref(),
+            )
+        } else {
+            super::engine::VoiceMemoResult::default()
+        };
+        let _ = std::fs::remove_file(&wav);
+        res
     } else {
         // the last piece, then every piece's words
         let (start, end) = (next_start, audio.len());
@@ -338,28 +380,46 @@ fn listen(app: &AppHandle, tx: Sender<Ev>, rx: Receiver<Ev>, emit: &dyn Fn(Value
                     }
                 },
                 // not kept after all (the note discarded, or typed over): nothing more to recognise
-                Ok(Ev::Stop(false)) => return None,
+                Ok(Ev::Stop(false)) | Ok(Ev::Finish { keep: false, .. }) => return None,
                 Ok(_) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
-        said = joined(&texts, seg.pauses(), false).trim().to_string();
-        if said.is_empty() || failed || texts.iter().any(Option::is_none) {
-            // the whole take once more (Fun-ASR cuts a long one into its own windows)
+        let mut raw = joined(&texts, seg.pauses(), false).trim().to_string();
+        if raw.is_empty() || failed || texts.iter().any(Option::is_none) {
             let wav = tmp.join(format!("{tag}-all.wav"));
             if mic::write_wav(&wav, &audio).is_ok() {
-                if let Ok(t) = super::engine::recognise(&runner, &wav, "", None) {
+                if let Ok(t) = super::engine::recognise_with(&runner, &wav, "", Some("dictation"), &piece_ctx, None) {
                     if !t.trim().is_empty() {
-                        said = t.trim().to_string();
+                        raw = t.trim().to_string();
                     }
                 }
                 let _ = std::fs::remove_file(&wav);
             }
         }
-    }
-    let said = Some(said).filter(|s| !s.is_empty());
+        super::engine::polish_and_finalize_voice_memo(
+            &runner,
+            &raw,
+            None,
+            duration,
+            &tag,
+            &memo_ctx,
+            false,
+            server_project.as_deref(),
+            false,
+            None,
+        )
+    };
+    let said = Some(result.text).filter(|s| !s.is_empty());
+    let finalized = !result.raw.is_empty() && said.is_some();
     emit(json!({"op": "words", "said": said}));
-    Some(Take { audio, said })
+    Some(Take {
+        audio,
+        said,
+        take_id: tag,
+        project_id: server_project,
+        finalized,
+    })
 }
 
 /// shots/NNN.wav (16 kHz mono, 16-bit).

@@ -311,6 +311,7 @@ final class Snapper {
         guard let b = s.batch, !s.deleted, Capability.projectsShown || project == nil else { return }
         let was = s.project
         if let p = project { b.assign(s, project: p, by: "capture") } else { b.release(s) }
+        syncFinalizedVoiceProject(for: s)
         emit(["event": "retarget", "n": s.n, "from": was ?? NSNull(), "project": project ?? NSNull()])
     }
 
@@ -353,20 +354,19 @@ final class Snapper {
 
     // MARK: voice notes
 
-    /// A finished voice note (VoiceInput.swift): its wav is at shots/NNN.wav of `batch`. The words are its note:
-    /// with a project it is filed once they are transcribed; without words (or a project) it hangs as a card.
-    /// `stream`: the pieces transcribed while it was said — its last piece is all that is left (else the whole wav).
-    func voiceFinished(batch b: ShotBatch, n: Int, duration: Double, project: String?, stream: VoiceNoteStream? = nil,
-                       heard: String? = nil, structured: Bool = false) {
+    /// A finished voice note (VoiceInput.swift): its wav is at shots/NNN.wav of `batch`. Uses the unified
+    /// DictationStream pipeline (ASR + Dictation style/polish, no auto-translate).
+    func voiceFinished(batch b: ShotBatch, n: Int, duration: Double, project: String?, stream: DictationStream? = nil,
+                       style: DictationStyle = .light, heard: String? = nil, structured: Bool = false,
+                       onFinished: ((String?) -> Void)? = nil) {
         let s = b.addVoice(n: n, duration: duration, project: project)
         s.heard = heard         // the card shows the words already heard until its own are in
         if structured {
-            // Structured (⇧ while it listened): its words go through the structuring pass once they are in (kept in
-            // shots.jsonl, so a retry or a restart does the same)
+            // Structured (⇧ while it listened): overrides Dictation style to Structured (kept in shots.jsonl for retry)
             s.structure = true
             b.save(s)
         }
-        if let st = stream { streamed[ObjectIdentifier(s)] = st }
+        if let st = stream { streamed[ObjectIdentifier(s)] = (st, style, onFinished) }
         emit(["event": "voice", "n": n, "session": b.dir.path, "duration": duration, "project": project ?? NSNull(),
               "streamed": stream != nil])
         if project == nil {
@@ -377,10 +377,13 @@ final class Snapper {
         }
     }
 
-    /// K9's fast path (`transcribe.py note`) → `said`. Every kept voice wav goes through here (v0.8: a shot with typed
-    /// text and a spoken note used to skip it — the card showed a mic and no words): words → `said`; no speech in it
-    /// (a cough, the room, a note abandoned for typing) → the voice note is dropped (wav and mark), nothing more to
-    /// do; failed → "Couldn't transcribe" on the card, Retry in its menu (an agent handed the cards transcribes too).
+    /// Resolves the final server project ID for `s` at transcription/commit time (nil = Unassigned / Copy Only).
+    static func serverProjectID(for s: Shot) -> String? {
+        guard let pid = s.project, !pid.isEmpty, pid != "inbox" else { return nil }
+        return ProjectStore.serverProjectID(ProjectStore.shared.project(id: pid))
+    }
+
+    /// Unified Dictation ASR + polish for every voice capture (screenshot voice notes & ⌥V voice notes).
     /// One run per capture at a time: a second caller waits for the first.
     private func transcribe(_ s: Shot, then: @escaping (String?) -> Void) {
         guard s.voice != nil, s.said == nil, let wav = s.voiceURL else { return then(s.said) }
@@ -395,50 +398,116 @@ final class Snapper {
         let take = wordsTake[key] ?? 0
         s.transcription = .pending
         hanging.update(s)
-        if let st = streamed.removeValue(forKey: key), Snapper.testWords == nil {
-            // a voice note transcribed while it was said: only its last piece is left
+        if let attached = streamed.removeValue(forKey: key), Snapper.testWords == nil {
+            let st = attached.stream
+            let effectiveStyle: DictationStyle = s.structure ? .structured : attached.style
+            let initialProjectID = Self.serverProjectID(for: s)
+            st.setProjectID(initialProjectID)
             let t0 = CACurrentMediaTime()
-            st.finish { [weak self] text in
-                let t = text?.trimmingCharacters(in: .whitespacesAndNewlines)
-                emit(["event": "voice_stream_done", "n": s.n, "ok": text != nil, "chars": t?.count ?? 0,
+            let workToken = NoteWorkToken()
+            inFlightWork[key]?.end()
+            inFlightWork[key] = workToken
+            st.finish(keyUp: t0, structure: effectiveStyle.structures, onlyForLists: effectiveStyle == .auto, translate: nil) { [weak self] r in
+                workToken.end()
+                if let self = self, self.inFlightWork[key] === workToken {
+                    self.inFlightWork.removeValue(forKey: key)
+                }
+                let picked = effectiveStyle.pick(light: r.text, structured: r.structured).text
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let failed = r.asrError != nil
+                let text: String? = failed ? nil : picked
+                if let self = self, take == self.wordsTake[key] ?? 0 {
+                    if !failed, s.structure {
+                        s.saidRaw = VoiceNoteStructure.keep(raw: r.raw, structured: r.structured).raw
+                    }
+                    let currentProjectID = Self.serverProjectID(for: s)
+                    if !failed, !picked.isEmpty {
+                        let dur = s.duration ?? DictationStream.seconds(of: wav)
+                        self.recordAndFinalizeVoice(for: s, takeID: st.id, raw: r.asrText.isEmpty ? r.raw : r.asrText,
+                                                    polished: picked, duration: dur,
+                                                    appName: st.opt.appName, appBundle: st.opt.appBundle,
+                                                    projectID: currentProjectID, asrModel: r.asrModel,
+                                                    polishModel: r.model, wavURL: wav, chunked: r.chunked)
+                        if currentProjectID != initialProjectID {
+                            Dictation.moveVoiceMemoAsset(takeID: st.id, projectID: currentProjectID)
+                        }
+                        if s.deleted {
+                            self.scheduleDiscardedVoiceCleanup(for: s)
+                        }
+                    }
+                }
+                attached.onFinished?(text)
+                emit(["event": "voice_stream_done", "n": s.n, "ok": !failed, "chars": picked.count,
                       "ms": Int((CACurrentMediaTime() - t0) * 1000)])
                 guard let self = self else { return }
-                if let t = t, !t.isEmpty { self.wordsArrived(s, t, key: key, take: take, via: "stream") }
-                else { self.transcribeWhole(s, wav, key: key, take: take) }
+                self.wordsArrived(s, text, key: key, take: take, via: "stream", why: r.asrError?.code)
             }
             return
         }
         transcribeWhole(s, wav, key: key, take: take)
     }
 
-    private static func voiceTakeID(for s: Shot) -> String {
-        "v-\(s.batch?.dir.lastPathComponent ?? "card")-\(ShotBatch.name(s.n))"
+    static func voiceTakeID(for s: Shot, take: Int = 0) -> String {
+        let base = "v-\(s.batch?.dir.lastPathComponent ?? "card")-\(ShotBatch.name(s.n))"
+        return take > 0 ? "\(base)-r\(take)" : base
     }
 
-    /// The whole wav → its words: the warm speech server when it runs or is starting (the snap's note bubble and ⌥V
-    /// start it as they begin listening: VoiceInput.warmSpeechModel), else `transcribe.py note` (a cold model load).
+    /// Whole-WAV transcription + polish through Dictation's unified pipeline (retries, Edit Note re-records, tests).
     private func transcribeWhole(_ s: Shot, _ wav: URL, key: ObjectIdentifier, take: Int) {
         let fail = Snapper.testFailWords()
-        let takeID = Self.voiceTakeID(for: s)
-        let projectID = ProjectRouting.shared.dictationProjectID
+        let takeID = Self.voiceTakeID(for: s, take: take)
+        let initialProjectID = Self.serverProjectID(for: s)
+        let forceStructured = s.structure
+        let front = prevApp
+        let dur = s.duration
         DispatchQueue.global(qos: .userInitiated).async {
+            let workToken = NoteWorkToken()
+            defer { workToken.end() }
             if let d = Snapper.testWordsDelay { Thread.sleep(forTimeInterval: d) }
-            let r = fail ? nil : Snapper.testWords.map { ["ok": true, "text": $0] } ?? VoiceInput.transcribePiece(wav, prior: "", takeID: takeID, sourceType: "voice_memo", projectID: projectID)
-            let text = (r?["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let why = r == nil && !fail ? VoiceInput.lastPieceFailure : nil
-            DispatchQueue.main.async { self.wordsArrived(s, text, key: key, take: take, via: "whole", why: why) }
+            if fail {
+                DispatchQueue.main.async { self.wordsArrived(s, nil, key: key, take: take, via: "whole", why: nil) }
+                return
+            }
+            if let tw = Snapper.testWords {
+                let text = tw.trimmingCharacters(in: .whitespacesAndNewlines)
+                DispatchQueue.main.async { self.wordsArrived(s, text, key: key, take: take, via: "whole", why: nil) }
+                return
+            }
+            let res = Dictation.shared.transcribeAndPolishVoiceMemo(wav: wav, takeID: takeID, front: front,
+                                                                    projectID: initialProjectID, forceStructured: forceStructured)
+            let failed = res.asrError != nil
+            let text: String? = failed ? nil : res.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async {
+                if take == self.wordsTake[key] ?? 0 {
+                    let currentProjectID = Self.serverProjectID(for: s)
+                    if !failed, let t = text, !t.isEmpty {
+                        let seconds = dur ?? DictationStream.seconds(of: wav)
+                        let bundle = front?.bundleIdentifier
+                        let appName = AppNames.name(for: bundle, running: front)
+                        self.recordAndFinalizeVoice(for: s, takeID: takeID, raw: res.raw, polished: t, duration: seconds,
+                                                    appName: appName, appBundle: bundle, projectID: currentProjectID,
+                                                    asrModel: res.asrModel, polishModel: res.polishModel,
+                                                    wavURL: wav, chunked: res.chunked)
+                        if currentProjectID != initialProjectID {
+                            Dictation.moveVoiceMemoAsset(takeID: takeID, projectID: currentProjectID)
+                        }
+                        if s.deleted {
+                            self.scheduleDiscardedVoiceCleanup(for: s)
+                        }
+                    }
+                    if let sr = res.structuredRaw { s.saidRaw = sr }
+                }
+                self.wordsArrived(s, text, key: key, take: take, via: "whole", why: res.asrError?.code)
+            }
         }
     }
 
     /// The words of `s` are in (nil: transcription failed; "": no speech in it). `take`: which recording they are of
     /// (the words of a take since replaced by a re-record are dropped: voiceReplaced).
-    private func wordsArrived(_ s: Shot, _ text: String?, key: ObjectIdentifier, take: Int, via: String, structured: Bool = false,
+    private func wordsArrived(_ s: Shot, _ text: String?, key: ObjectIdentifier, take: Int, via: String,
                               why: String? = nil) {
         guard take == wordsTake[key] ?? 0 else {
             return emit(["event": "voice_text_stale", "n": s.n, "via": via])
-        }
-        if !structured, s.structure, !s.deleted, let t = text, !t.isEmpty {
-            return structureWords(s, t, key: key, take: take, via: via)
         }
         emit(["event": "voice_text", "n": s.n, "ok": text != nil, "empty": text?.isEmpty ?? false, "via": via,
               "wall": Date().timeIntervalSince1970])
@@ -466,80 +535,6 @@ final class Snapper {
             s.transcription = .idle
         }
         for f in pendingWords.removeValue(forKey: key) ?? [] { f(s.said) }
-    }
-
-    /// A Structured voice note's words → the polish model's structuring pass (Dictation.structure: the request
-    /// dictation's Structured makes — lists laid out, self-corrections settled, a paragraph left one). The card's note
-    /// is its text, the transcript stays as `said_raw` (BlurtCore VoiceNoteStructure). "Structuring…" is on the island
-    /// meanwhile (it showed only the card count for up to 12 s). A polish server that didn't come up (a uv failure, the
-    /// first use offline, its idle exit racing the note): `polish.py run --style structured` through the CLI, as ⌥T
-    /// does. No model: what it takes; still nothing: the transcript, why, and Try Again.
-    private func structureWords(_ s: Shot, _ raw: String, key: ObjectIdentifier, take: Int, via: String) {
-        let vocab = DictationVocabulary.shared.payload()
-        let t0 = CACurrentMediaTime()
-        // nothing here could structure it: no cloud model, no local polish model downloaded
-        let cloud = DictationCloud.payload(takeID: Self.voiceTakeID(for: s), sourceType: "voice_memo", stage: "final",
-                                           projectID: ProjectRouting.shared.dictationProjectID)
-        let signedOut = TeamAuthStore.requiresTeam && cloud?["provider"] as? String != "team"
-        let noModel = signedOut || (cloud == nil && Dictation.shared.polishModel == nil)
-        s.transcription = .pending
-        hanging.update(s)
-        var working = Island.Toast(text: Loc.t("capture.voice.structuring", table: "Capture"), actionTitle: nil, action: nil)
-        working.key = "voice-style"
-        working.working = true
-        working.seconds = Dictation.loadBudget + Dictation.structureTimeout + 60
-        if !noModel { island.toast(working) }
-        DispatchQueue.global(qos: .userInitiated).async {
-            var viaCLI = false
-            var r = Snapper.testStructure.map { t -> [String: Any]? in t == "-" ? nil : ["ok": true, "text": t, "list": true] }
-                ?? (signedOut ? ["ok": false, "code": "auth"] : Dictation.structure(raw, timeout: Dictation.structureTimeout,
-                                        loadBudget: Dictation.loadBudget, vocab: vocab, cloud: cloud))
-            // no server to ask (it never came up): the CLI loads the model itself
-            if r == nil, cloud == nil, !noModel, Snapper.testStructure == nil, !WarmServer.running("polish-serve") {
-                viaCLI = true
-                let sem = DispatchSemaphore(value: 0)
-                Task {
-                    do {
-                        r = try await ScriptRunner.shared.json("polish.py", ["run", "--style", "structured", "--stdin", "--no-server"],
-                                                               stdin: Data(raw.utf8), timeout: 60)
-                    } catch ScriptError.failed(_, let stdout, _) {
-                        r = Scripts.json(stdout)
-                    } catch {}
-                    sem.signal()
-                }
-                sem.wait()
-                if r?["ok"] as? Bool != true, r?["code"] as? String != "model_missing" { r = nil }
-            }
-            let serverDown = !WarmServer.running("polish-serve")
-            let fellBack = r == nil || r?["fell_back"] as? Bool == true || r?["ok"] as? Bool == false
-            let text = fellBack ? nil : r?["text"] as? String
-            DispatchQueue.main.async {
-                let k = VoiceNoteStructure.keep(raw: raw, structured: text)
-                emit(["event": "voice_structure", "n": s.n, "ms": Int((CACurrentMediaTime() - t0) * 1000),
-                      "list": r?["list"] as? Bool ?? false, "fell_back": fellBack, "reason": r?["reason"] ?? r?["code"] ?? NSNull(),
-                      "changed": k.raw != nil, "cli": viaCLI])
-                s.saidRaw = k.raw
-                let why = TranslateFailure(r?["reason"] as? String ?? r?["code"] as? String)
-                if fellBack, why == .key || why == .quota {
-                    let recovery: CaptureAccountAction = why == .key ? .signIn : .account
-                    island.toast(Loc.t("capture.voice.structure_failed", table: "Capture"), key: "voice-style", icon: .warning,
-                                 seconds: 8, actionTitle: T(recovery.titleKey), action: recovery.open)
-                } else if fellBack {
-                    // why, and Try Again on the same words (the Structured choice isn't lost for this note)
-                    island.toast(Loc.t(serverDown ? "capture.voice.structure_no_server" : "capture.voice.structure_failed", table: "Capture"),
-                                 key: "voice-style", icon: .warning, seconds: 8,
-                                 actionTitle: Loc.t("capture.text.try_again", table: "Capture"), action: { [weak self] in
-                        guard let self = self, !s.deleted else { return }
-                        emit(["event": "voice_structure_retry", "n": s.n])
-                        Dictation.shared.warmPolish()
-                        self.structureWords(s, raw, key: key, take: take, via: "retry")
-                    })
-                } else {
-                    island.dropToasts(key: "voice-style")       // the note is its structured text now: nothing to say
-                }
-                self.wordsArrived(s, k.said, key: key, take: take, via: via, structured: true)
-            }
-        }
     }
 
     /// "Couldn't turn the note into words · Retry" / "No words recognized · Retry".
@@ -573,9 +568,10 @@ final class Snapper {
     /// how many times a capture's recording was replaced (Edit Note's re-record): words of an older take are stale
     private var wordsTake: [ObjectIdentifier: Int] = [:]
 
-    /// The note bubble's live stream for `s` (its words were transcribed while they were said): the card's words come
-    /// from it — only its last piece is left.
-    func attach(_ st: VoiceNoteStream, to s: Shot) { streamed[ObjectIdentifier(s)] = st }
+    /// The note bubble's live stream for `s` (unified DictationStream): the card's polished words come from it.
+    func attach(_ st: DictationStream, style: DictationStyle, to s: Shot) {
+        streamed[ObjectIdentifier(s)] = (st, style, nil)
+    }
 
     /// `s`'s words (they may already be coming), then `then` with them (nil: none / failed).
     func fetchWords(_ s: Shot, then: @escaping (String?) -> Void) { transcribe(s, then: then) }
@@ -584,7 +580,12 @@ final class Snapper {
     func forgetWords(_ s: Shot) {
         let key = ObjectIdentifier(s)
         wordsTake[key, default: 0] += 1
-        streamed.removeValue(forKey: key)?.cancel()
+        inFlightWork.removeValue(forKey: key)?.end()
+        streamed.removeValue(forKey: key)?.stream.cancel()
+        if let fv = s.finalizedVoice {
+            s.finalizedVoice = nil
+            Dictation.deleteVoiceMemoAsset(takeID: fv.takeID)
+        }
         s.transcription = .idle
         for f in pendingWords.removeValue(forKey: key) ?? [] { f(nil) }
     }
@@ -594,14 +595,62 @@ final class Snapper {
     func voiceReplaced(_ s: Shot) {
         let key = ObjectIdentifier(s)
         wordsTake[key, default: 0] += 1
-        streamed.removeValue(forKey: key)
+        inFlightWork.removeValue(forKey: key)?.end()
+        streamed.removeValue(forKey: key)?.stream.cancel()
+        if let fv = s.finalizedVoice {
+            s.finalizedVoice = nil
+            Dictation.deleteVoiceMemoAsset(takeID: fv.takeID)
+        }
         s.transcription = .idle
         guard let waiting = pendingWords.removeValue(forKey: key) else { return }
         emit(["event": "voice_replaced", "n": s.n, "waiting": waiting.count])
         transcribe(s) { t in waiting.forEach { $0(t) } }
     }
-    /// voice notes whose pieces were transcribed while they were said (VoiceNoteStream), until their words are in
-    private var streamed: [ObjectIdentifier: VoiceNoteStream] = [:]
+    /// One-shot balanced token for `VoiceInput.beginNoteWork()` / `endNoteWork()` so cancelling a stream never leaks.
+    private final class NoteWorkToken {
+        private let lock = NSLock()
+        private var ended = false
+        init() { VoiceInput.beginNoteWork() }
+        func end() {
+            lock.lock()
+            let shouldEnd = !ended
+            ended = true
+            lock.unlock()
+            if shouldEnd { VoiceInput.endNoteWork() }
+        }
+        deinit { end() }
+    }
+    private var inFlightWork: [ObjectIdentifier: NoteWorkToken] = [:]
+    /// voice notes / screenshot notes running through the unified DictationStream until their words are in
+    private var streamed: [ObjectIdentifier: (stream: DictationStream, style: DictationStyle, onFinished: ((String?) -> Void)?)] = [:]
+
+    private func recordAndFinalizeVoice(for s: Shot, takeID: String, raw: String, polished: String, duration: Double,
+                                        appName: String?, appBundle: String?, projectID: String?,
+                                        asrModel: String?, polishModel: String?, wavURL: URL?, chunked: Bool) {
+        s.finalizedVoice = (takeID: takeID, projectID: projectID)
+        Dictation.finalizeVoiceMemoAsset(takeID: takeID, raw: raw, polished: polished, duration: duration,
+                                         appName: appName, appBundle: appBundle, projectID: projectID,
+                                         asrModel: asrModel, polishModel: polishModel, wavURL: wavURL, chunked: chunked)
+    }
+
+    func syncFinalizedVoiceProject(for s: Shot, forceProjectID: String?? = nil) {
+        guard var fv = s.finalizedVoice else { return }
+        let target: String? = forceProjectID ?? Self.serverProjectID(for: s)
+        guard fv.projectID != target else { return }
+        fv.projectID = target
+        s.finalizedVoice = fv
+        Dictation.moveVoiceMemoAsset(takeID: fv.takeID, projectID: target)
+    }
+
+    /// After `VoiceInput.undoSeconds`, delete a discarded shot's archived `voice_assets` row if it was not undone.
+    private func scheduleDiscardedVoiceCleanup(for s: Shot) {
+        let del = s.deletions
+        DispatchQueue.main.asyncAfter(deadline: .now() + VoiceInput.undoSeconds + 0.5) {
+            guard s.deleted, s.deletions == del, let fv = s.finalizedVoice else { return }
+            s.finalizedVoice = nil
+            Dictation.deleteVoiceMemoAsset(takeID: fv.takeID)
+        }
+    }
     /// Scripted checks (test commands only): BLURT_TEST_WORDS_DELAY=SECS holds every transcription back that long, so
     /// a voice card can be dragged before its words are there.
     static let testWordsDelay: Double? = {
@@ -614,14 +663,10 @@ final class Snapper {
         return env["BLURT_TEST_COMMANDS"] == "1" ? env["BLURT_TEST_WORDS_FAIL"].flatMap(Int.init) ?? 0 : 0
     }()
     /// Scripted checks (test commands only): BLURT_TEST_WORDS=TEXT stands in for the speech model's answer (the whole
-    /// wav's), BLURT_TEST_STRUCTURE=TEXT for the polish model's structuring pass ("-": no answer — no model).
+    /// wav's).
     static let testWords: String? = {
         let env = ProcessInfo.processInfo.environment
         return env["BLURT_TEST_COMMANDS"] == "1" ? env["BLURT_TEST_WORDS"] : nil
-    }()
-    static let testStructure: String? = {
-        let env = ProcessInfo.processInfo.environment
-        return env["BLURT_TEST_COMMANDS"] == "1" ? env["BLURT_TEST_STRUCTURE"] : nil
     }()
     private static func testFailWords() -> Bool {
         guard testFailsLeft > 0 else { return false }
@@ -1007,6 +1052,7 @@ final class Snapper {
             }
             t.seconds = VoiceInput.undoSeconds
             island.toast(t)
+            self?.scheduleDiscardedVoiceCleanup(for: s)
         }
     }
 

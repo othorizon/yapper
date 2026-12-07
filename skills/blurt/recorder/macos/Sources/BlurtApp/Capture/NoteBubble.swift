@@ -9,7 +9,7 @@
 //      ⇧↩ — a new line (⌃↩ / ⌥↩ too); over the grey words it takes them first.
 //      Tab — takes the grey words: they go into the field in label colour, listening stops, the caret at their end,
 //        the keyboard has the note. Voice does not go on after Tab (Tab → keyboard mode): the live text is one
-//        revised string (VoiceNoteStream's committed + pending pieces, re-heard in windows), not pieces that could be
+//        revised string (DictationStream's committed + pending pieces, re-heard in windows), not pieces that could be
 //        appended after typed text cleanly. The stream's final words replace the taken ones while they are untouched,
 //        so the card says what the bubble shows; committed before they land, or after an edit, the field is the note.
 //        With no words to take, Tab opens the place list (the chip) as before.
@@ -19,7 +19,7 @@
 //      Esc (NoteEsc) — typed text first; then the shot is discarded: Trash, "Discarded · Undo" for 5 s.
 //    "Silence" is relative to the room (BlurtCore NoteEndpointer: an adaptive noise floor); drawing on the picture
 //    pushes the no-speech stop out (NoteEndpointer.activity).
-//  • the words while they are said (v0.9): the voice note's live text (VoiceNoteStream, interim decodes about once a
+//  • the words while they are said (v0.9): the voice note's live text (DictationStream, interim decodes about once a
 //    second) in the field's place, secondary, the part still being said quieter. The footer's status slot says the
 //    keys for them ("Tab accept · type to replace"); before anything is said it shows the running time. The stream
 //    goes to Snapper, so the card has its words as it lands, not "Transcribing…". ↩ shows "Saved" for a moment (the
@@ -912,8 +912,9 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
     /// in place: the one primary, "Done"
     private var doneBtn: BrandButton!
     private var voice: NoteVoice?
-    /// the words while they are said (VoiceNoteStream, the ⌥V voice note's live text): shown in the field's place
-    private var stream: VoiceNoteStream?
+    /// the words while they are said (unified DictationStream): shown in the field's place
+    private var stream: DictationStream?
+    private var streamStyle: DictationStyle = .light
     private var heard = (committed: "", pending: "")
     /// committed text in the field (BlurtCore NoteTyping: not an IME composition, not just spaces)
     private var typed = false
@@ -1510,9 +1511,16 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         v.silenceToEnd = .infinity
         v.noSpeechTimeout = NoteBubble.noSpeechStop
         v.maxLength = NoteBubble.maxListen
-        // a fresh shot's words while they are said (the voice note's live text), in the field's place
-        let st = mode == .listen && VoiceInput.shared.streams ? VoiceNoteStream(id: "note-\(ShotBatch.name(s.n))-\(Int(Date().timeIntervalSince1970))",
-                                                   interim: VoiceInput.liveWords) : nil
+        // a fresh shot's words while they are said (unified DictationStream), in the field's place
+        let wavURL = dir.appendingPathComponent(rel)
+        let takeID = Snapper.voiceTakeID(for: s)
+        let built = mode == .listen && VoiceInput.shared.streams
+            ? Dictation.shared.makeVoiceMemoStream(id: takeID, wholeWav: wavURL, front: snapper.prevApp,
+                                                   projectID: ProjectRouting.shared.dictationProjectID,
+                                                   interim: VoiceInput.liveWords)
+            : nil
+        let st = built?.stream
+        streamStyle = built?.style ?? .light
         st?.onLive = { [weak self] committed, pending in
             guard let self = self, self.stream === st else { return }
             self.heard = (committed, pending)
@@ -1554,7 +1562,7 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
             self.layout()                                // (Edit Note: the play / mic button back in the glyph column)
         }
         voice = v
-        VoiceInput.warmSpeechModel()            // its words come from the warm server, not a cold model load
+        VoiceInput.warmSpeechModel(dictation: true)            // shares Dictation's warm server
         v.start { [weak self] ok in
             guard let self = self, self.voice === v else { return }
             guard !ok else { return }
@@ -1598,10 +1606,10 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         if keep { keepTake(v) } else { retakeFell(); dropStream() }
     }
 
-    /// A fresh shot's recording stopped and is kept: its final words (the stream's last piece, else the whole wav).
+    /// A fresh shot's recording stopped and is kept: its final polished words via the unified DictationStream.
     private func wordsComing() {
         guard let s = shot, mode == .listen else { return }
-        if let st = stream { snapper.attach(st, to: s) }
+        if let st = stream { snapper.attach(st, style: streamStyle, to: s) }
         stream = nil
         waitingWords = true
         let g = generation
@@ -2574,7 +2582,7 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
             } else if keep {
                 s.voice = rel
                 s.said = nil
-                if let st = stream { snapper.attach(st, to: s) }    // its words are mostly in already
+                if let st = stream { snapper.attach(st, style: streamStyle, to: s) }
                 stream = nil
             } else if s.voice == rel { s.voice = nil; s.said = nil }
             voice = nil

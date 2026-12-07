@@ -1279,30 +1279,28 @@ pub fn voice_start(app: &AppHandle, hold: bool) {
         job.set_captures(&[n]);
         let wav = session.join(d["file"].as_str().unwrap_or(""));
         let runner = app.state::<AppState>().runner();
-        let said = if crate::team_auth::current_credentials().is_some() {
+        let said = {
             #[cfg(dict)]
             {
                 let tid = format!(
                     "v-{}-{n:03}",
                     session.file_name().and_then(|s| s.to_str()).unwrap_or("note")
                 );
-                let ctx = crate::dictation::team_asr::Context {
-                    take_id: Some(tid),
-                    project_id: server_project.clone(),
-                    ..Default::default()
-                };
-                crate::dictation::team_asr::transcribe(&wav, Some("voice_memo"), &ctx, None)
-                    .ok()
-                    .filter(|t| !t.trim().is_empty())
+                crate::dictation::engine::transcribe_and_polish_voice_memo_file(
+                    &runner,
+                    &wav,
+                    &tid,
+                    server_project.as_deref(),
+                )
             }
             #[cfg(not(dict))]
-            None
-        } else {
-            runner
-                .run("transcribe.py", &["note".into(), scripts::s(&wav), "--language".into(), "auto".into()], None, Duration::from_secs(120))
-                .ok()
-                .and_then(|r| r["text"].as_str().map(str::to_owned))
-                .filter(|t| !t.trim().is_empty())
+            {
+                runner
+                    .run("transcribe.py", &["note".into(), scripts::s(&wav), "--language".into(), "auto".into()], None, Duration::from_secs(120))
+                    .ok()
+                    .and_then(|r| r["text"].as_str().map(str::to_owned))
+                    .filter(|t| !t.trim().is_empty())
+            }
         };
         if let Some(t) = &said {
             append_line(&session, &json!({"n": n, "said": t}));

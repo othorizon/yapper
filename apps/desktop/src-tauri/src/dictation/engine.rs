@@ -416,6 +416,8 @@ impl Take {
             app: self.front.as_ref().map(display_name).unwrap_or_default(),
             app_bundle: self.front.as_ref().map(|f| f.exe.clone()).unwrap_or_default(),
             project_id: self.project.clone(),
+            take_id: None,
+            source_type: None,
         }
     }
 }
@@ -2996,6 +2998,8 @@ pub(super) struct AsrCtx {
     pub(super) app: String,
     pub(super) app_bundle: String,
     pub(super) project_id: Option<String>,
+    pub(super) take_id: Option<String>,
+    pub(super) source_type: Option<String>,
 }
 
 /// Takes one of whose pieces came back from a cut repetition loop (`looped`), and the take the speech worker hears now.
@@ -3116,13 +3120,14 @@ fn recognise_with_meta(
             app: field.app.clone(),
             app_bundle: field.app_bundle.clone(),
             prior: prior.to_string(),
-            take_id: None,
+            take_id: field.take_id.clone(),
             project_id: field.project_id.clone(),
         };
+        let team_purpose = field.source_type.as_deref().or(purpose);
         if stage_override == Some("preview") {
-            return super::team_asr::transcribe_preview_with_meta(wav, purpose, &ctx, give_up);
+            return super::team_asr::transcribe_preview_with_meta(wav, team_purpose, &ctx, give_up);
         }
-        return super::team_asr::transcribe_with_meta(wav, purpose, &ctx, give_up);
+        return super::team_asr::transcribe_with_meta(wav, team_purpose, &ctx, give_up);
     }
     let cloud_selected = super::commands::MODELS
         .lock()
@@ -3161,6 +3166,15 @@ fn recognise_with_meta(
     }
     if let Some(st) = stage_override {
         req["stage"] = json!(st);
+    }
+    if let Some(tid) = &field.take_id {
+        req["take_id"] = json!(tid);
+    }
+    if let Some(st) = &field.source_type {
+        req["source_type"] = json!(st);
+        if let Some(pid) = &field.project_id {
+            req["project_id"] = json!(pid);
+        }
     }
     for (k, v) in [("before", &field.before), ("hint", &field.hint), ("app", &field.app)] {
         if !v.is_empty() {
@@ -4084,6 +4098,290 @@ fn vocab() -> Value {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(json!({}));
     json!(super::words::active(&v))
+}
+
+/// Foreground app + resolved Dictation style captured when a screenshot voice note or standalone voice note begins.
+/// Follows Dictation's style rules for the front app, with auto-translate intentionally disabled.
+#[derive(Clone, Debug)]
+pub(super) struct VoiceMemoContext {
+    pub(super) exe: Option<String>,
+    pub(super) app_name: String,
+    pub(super) style: Style,
+}
+
+pub(super) fn capture_voice_memo_context() -> VoiceMemoContext {
+    let front = ins::front().filter(|f| f.pid != std::process::id());
+    let exe = front.as_ref().map(|f| f.exe.clone()).filter(|s| !s.is_empty());
+    let app_name = front.as_ref().map(display_name).unwrap_or_default();
+    let style = Prefs::from_json(&cfg()).styles.base(exe.as_deref());
+    VoiceMemoContext { exe, app_name, style }
+}
+
+/// Output of the unified Dictation ASR + polish pipeline for screenshot notes and voice notes.
+#[derive(Clone, Debug, Default)]
+pub(super) struct VoiceMemoResult {
+    pub(super) raw: String,
+    pub(super) text: String,
+    /// Present when `force_structured` changed the transcript (stored as `said_raw` alongside the structured card note).
+    pub(super) structured_raw: Option<String>,
+}
+
+/// Unified polish + Team Cloud voice_assets finalize for screenshot voice notes and standalone voice notes.
+/// Uses the exact same Dictation polish pipeline & style resolution as `dictation/engine.rs`, without auto-translate
+/// and without adding an entry to the client's Dictation History list.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn polish_and_finalize_voice_memo(
+    runner: &crate::scripts::Runner,
+    raw: &str,
+    wav_for_archive: Option<&Path>,
+    duration: f64,
+    take_id: &str,
+    ctx: &VoiceMemoContext,
+    force_structured: bool,
+    project_id: Option<&str>,
+    chunked: bool,
+    asr_model: Option<String>,
+) -> VoiceMemoResult {
+    let raw_trimmed = raw.trim();
+    if raw_trimmed.is_empty() {
+        return VoiceMemoResult::default();
+    }
+    let style = if force_structured { Style::Structured } else { ctx.style };
+    let p = polish_full_with(
+        runner,
+        raw_trimmed,
+        ctx.exe.as_deref(),
+        None,
+        style,
+        false, // auto-translate stays off for screenshot & voice notes
+        None,
+        Some(take_id),
+        Some("voice_memo"),
+        None,
+        project_id,
+    );
+    let final_text = if p.text.trim().is_empty() {
+        raw_trimmed.to_string()
+    } else {
+        p.text.trim().to_string()
+    };
+    let structured_raw = if force_structured {
+        super::voice_rules::structure_keep(raw_trimmed, p.polished.as_deref().filter(|_| !p.fell_back)).1
+    } else {
+        None
+    };
+
+    finalize_voice_memo_asset(
+        take_id,
+        raw_trimmed,
+        &final_text,
+        duration,
+        ctx,
+        project_id,
+        asr_model,
+        wav_for_archive.filter(|_| chunked),
+    );
+
+    VoiceMemoResult {
+        raw: raw_trimmed.to_string(),
+        text: final_text,
+        structured_raw,
+    }
+}
+
+/// Unified whole-WAV ASR + polish + finalize for screenshot voice notes and standalone voice notes.
+/// Runs the exact same Dictation ASR (`purpose="dictation"`, model, vocab, language, voiceprint gate) and polish pass.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn transcribe_and_polish_voice_memo(
+    runner: &crate::scripts::Runner,
+    wav: &Path,
+    duration: f64,
+    take_id: &str,
+    ctx: &VoiceMemoContext,
+    force_structured: bool,
+    project_id: Option<&str>,
+) -> VoiceMemoResult {
+    let asr_ctx = AsrCtx {
+        app: ctx.app_name.clone(),
+        app_bundle: ctx.exe.clone().unwrap_or_default(),
+        project_id: project_id.map(str::to_owned),
+        take_id: Some(take_id.to_string()),
+        source_type: Some("voice_memo".into()),
+        ..Default::default()
+    };
+    let Ok(tr) = recognise_with_meta(runner, wav, "", Some("dictation"), &asr_ctx, None, None) else {
+        return VoiceMemoResult::default();
+    };
+    if tr.text.trim().is_empty() {
+        return VoiceMemoResult::default();
+    }
+    polish_and_finalize_voice_memo(
+        runner,
+        &tr.text,
+        Some(wav),
+        duration,
+        take_id,
+        ctx,
+        force_structured,
+        project_id,
+        tr.chunked,
+        tr.model,
+    )
+}
+
+enum VoiceMemoAssetOp {
+    Finalize { payload: Value, upload_wav: Option<PathBuf> },
+    Move { project_id: Option<String> },
+    Delete,
+}
+
+static VOICE_MEMO_OPS: std::sync::LazyLock<Mutex<HashMap<String, std::collections::VecDeque<VoiceMemoAssetOp>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn enqueue_voice_memo_op(take_id: String, op: VoiceMemoAssetOp) {
+    let mut map = VOICE_MEMO_OPS.lock().unwrap();
+    if let Some(q) = map.get_mut(&take_id) {
+        q.push_back(op);
+        return;
+    }
+    let mut q = std::collections::VecDeque::new();
+    q.push_back(op);
+    map.insert(take_id.clone(), q);
+    drop(map);
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let next = {
+                let mut map = VOICE_MEMO_OPS.lock().unwrap();
+                match map.get_mut(&take_id).and_then(|q| q.pop_front()) {
+                    Some(op) => op,
+                    None => {
+                        map.remove(&take_id);
+                        break;
+                    }
+                }
+            };
+            match next {
+                VoiceMemoAssetOp::Finalize { mut payload, upload_wav } => {
+                    if let Some(wav_path) = upload_wav {
+                        match crate::team_cloud::upload_file_direct(&wav_path, "asr_audio").await {
+                            Ok(up) => {
+                                payload["audio_file_id"] = json!(up.file_id);
+                            }
+                            Err(e) => {
+                                crate::app_log::error("team-asr", &format!("voice memo full-wav archival failed for {take_id}: {e}"));
+                            }
+                        }
+                        let _ = std::fs::remove_file(&wav_path);
+                    }
+                    if let Err(e) = crate::team_cloud::finalize_voice_asset(payload).await {
+                        crate::app_log::error("team-asr", &format!("finalize_voice_asset failed for {take_id}: {e}"));
+                    }
+                }
+                VoiceMemoAssetOp::Move { project_id } => {
+                    if let Err(e) = crate::team_cloud::voice_asset_move(&take_id, project_id.as_deref()).await {
+                        crate::app_log::error("team-asr", &format!("voice_asset_move failed for {take_id}: {e}"));
+                    }
+                }
+                VoiceMemoAssetOp::Delete => {
+                    if let Err(e) = crate::team_cloud::voice_asset_delete(&take_id).await {
+                        crate::app_log::error("team-asr", &format!("voice_asset_delete failed for {take_id}: {e}"));
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finalize_voice_memo_asset(
+    take_id: &str,
+    raw: &str,
+    polished: &str,
+    duration: f64,
+    ctx: &VoiceMemoContext,
+    project_id: Option<&str>,
+    asr_model: Option<String>,
+    chunked_wav: Option<&Path>,
+) {
+    let team_signed_in = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
+    if !team_signed_in {
+        return;
+    }
+    let app_bundle = ctx.exe.clone().unwrap_or_default();
+    let app_name = if ctx.app_name.is_empty() {
+        apps::stem(&app_bundle)
+    } else {
+        ctx.app_name.clone()
+    };
+    let model = asr_model
+        .or_else(|| {
+            crate::team_auth::current_credentials()
+                .map(|(_, _, defaults, _)| super::cloud::team_model_for("asr", &defaults))
+        })
+        .unwrap_or_else(|| "qwen3-asr-flash".to_string());
+    let payload = json!({
+        "take_id": take_id,
+        "source_type": "voice_memo",
+        "raw_text": raw,
+        "polished_text": polished,
+        "duration_ms": (duration * 1000.0).round() as i64,
+        "asr_model": model,
+        "app_name": app_name,
+        "app_bundle": app_bundle,
+        "project_id": project_id,
+        "timestamp": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    });
+    let upload_copy = chunked_wav.and_then(|src| {
+        let dir = crate::paths::blurt_home().join("dictation").join("audio").join("pieces");
+        let _ = std::fs::create_dir_all(&dir);
+        let dst = dir.join(format!("{take_id}-archive.wav"));
+        std::fs::copy(src, &dst).ok().map(|_| dst)
+    });
+    enqueue_voice_memo_op(
+        take_id.to_string(),
+        VoiceMemoAssetOp::Finalize {
+            payload,
+            upload_wav: upload_copy,
+        },
+    );
+}
+
+/// Moves an already-archived voice memo to another project (or Unassigned when `project_id` is None).
+/// Serialized per `take_id` behind any in-flight finalize/upload.
+pub(super) fn move_voice_memo_asset(take_id: &str, project_id: Option<&str>) {
+    let team_signed_in = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
+    if !team_signed_in {
+        return;
+    }
+    enqueue_voice_memo_op(
+        take_id.to_string(),
+        VoiceMemoAssetOp::Move {
+            project_id: project_id.map(str::to_owned),
+        },
+    );
+}
+
+/// Soft-deletes an already-archived voice memo when the capture it belonged to is discarded (e.g. Esc after Tab).
+/// Serialized per `take_id` behind any in-flight finalize/upload.
+pub(super) fn delete_voice_memo_asset(take_id: &str) {
+    let team_signed_in = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
+    if !team_signed_in {
+        return;
+    }
+    enqueue_voice_memo_op(take_id.to_string(), VoiceMemoAssetOp::Delete);
+}
+
+#[allow(dead_code)]
+pub(crate) fn transcribe_and_polish_voice_memo_file(
+    runner: &crate::scripts::Runner,
+    wav: &Path,
+    take_id: &str,
+    project_id: Option<&str>,
+) -> Option<String> {
+    let ctx = capture_voice_memo_context();
+    let dur = wav_seconds(wav);
+    let res = transcribe_and_polish_voice_memo(runner, wav, dur, take_id, &ctx, false, project_id);
+    Some(res.text).filter(|s| !s.is_empty())
 }
 
 /// `polish` of a text heard (also the Dictation page's Retry, history.rs): `app` the exe it goes into, without ".exe".

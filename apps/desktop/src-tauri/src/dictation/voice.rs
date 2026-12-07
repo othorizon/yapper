@@ -1,4 +1,4 @@
-//! Voice notes on Windows (the Mac's VoiceInput + VoiceNoteStream; capture.rs files what this hears): the microphone
+//! Voice notes on Windows (the Mac's VoiceInput + DictationStream; capture.rs files what this hears): the microphone
 //! straight from Blurt (mic.rs) instead of `tk_recorder.py voice`, cut at pauses as it comes in (segmenter.rs, as a
 //! dictation is) and each piece sent to the warm speech server as soon as it is complete, the text so far under the
 //! island (`live`, record.live_text). The pieces are heard again in windows (rehear.rs, 10–20 s: the Mac's 10 s
@@ -255,6 +255,7 @@ pub fn run(app: &AppHandle, session: &Path, project: Option<&str>, hold: bool) -
 
     let runner = app.state::<AppState>().runner();
     let team_cloud = super::cloud::team_managed();
+    let memo_ctx = super::engine::capture_voice_memo_context();
     // the server project the note's words go into: the note's project at its start (None = Unassigned)
     let server_project = project.and_then(|p| crate::projects::Registry::load().server_project_id(p));
     // the model loads while the user talks (local/BYOK mode only; Team Cloud calls the proxy directly)
@@ -269,13 +270,19 @@ pub fn run(app: &AppHandle, session: &Path, project: Option<&str>, hold: bool) -
             );
         });
     }
+    let piece_ctx = super::engine::AsrCtx {
+        app: memo_ctx.app_name.clone(),
+        app_bundle: memo_ctx.exe.clone().unwrap_or_default(),
+        source_type: Some("voice_memo".into()),
+        ..Default::default()
+    };
     // one worker: pieces and windows in the order they were said
     let (ptx, prx) = channel::<(Slot, PathBuf, String)>();
     {
-        let (tx, runner) = (tx.clone(), runner.clone());
+        let (tx, runner, piece_ctx) = (tx.clone(), runner.clone(), piece_ctx.clone());
         std::thread::spawn(move || {
             while let Ok((slot, wav, prior)) = prx.recv() {
-                let r = super::engine::recognise(&runner, &wav, &prior, None);
+                let r = super::engine::recognise_with(&runner, &wav, &prior, Some("dictation"), &piece_ctx, None);
                 let _ = std::fs::remove_file(&wav);
                 if tx.send(Ev::Heard(slot, r)).is_err() {
                     break;
@@ -488,20 +495,20 @@ pub fn run(app: &AppHandle, session: &Path, project: Option<&str>, hold: bool) -
     let n = next_n(session);
     let file = format!("shots/{n:03}.wav");
     let wav = session.join(&file);
-    let mut said = String::new();
-    if team_cloud {
+    let result = if team_cloud {
         if mic::write_wav(&wav, &note.audio).is_err() {
             clear();
             return End::NoMic;
         }
-        let ctx = super::team_asr::Context {
-            take_id: Some(tag.clone()),
-            project_id: server_project.clone(),
-            ..Default::default()
-        };
-        if let Ok(t) = super::team_asr::transcribe(&wav, Some("voice_memo"), &ctx, None) {
-            said = t.trim().to_string();
-        }
+        super::engine::transcribe_and_polish_voice_memo(
+            &runner,
+            &wav,
+            duration,
+            &tag,
+            &memo_ctx,
+            structured,
+            server_project.as_deref(),
+        )
     } else {
         // the last piece — heard only in the open window when there is one
         let (start, end) = (note.next_start, note.audio.len());
@@ -537,40 +544,30 @@ pub fn run(app: &AppHandle, session: &Path, project: Option<&str>, hold: bool) -
             clear();
             return End::NoMic;
         }
-        said = note.said().unwrap_or_default().trim().to_string();
-        if said.is_empty() || note.failed || note.waiting() {
-            // the whole take once more (Fun-ASR cuts a long one into its own windows)
-            if let Ok(t) = super::engine::recognise(&runner, &wav, "", None) {
+        let mut raw = note.said().unwrap_or_default().trim().to_string();
+        if raw.is_empty() || note.failed || note.waiting() {
+            if let Ok(t) = super::engine::recognise_with(&runner, &wav, "", Some("dictation"), &piece_ctx, None) {
                 if !t.trim().is_empty() {
-                    said = t.trim().to_string();
+                    raw = t.trim().to_string();
                 }
             }
         }
-    }
-    let (said, raw) = structure_with(&runner, &said, structured, Some(&tag), server_project.as_deref());
+        super::engine::polish_and_finalize_voice_memo(
+            &runner,
+            &raw,
+            Some(&wav),
+            duration,
+            &tag,
+            &memo_ctx,
+            structured,
+            server_project.as_deref(),
+            false,
+            None,
+        )
+    };
     write_line(session, n, &file, duration, project);
     clear();
-    End::Filed(n, file, Some(said).filter(|s| !s.is_empty()), raw)
-}
-
-/// Structured: polish's structuring pass over the note's words → (the card's note, the transcript when they differ).
-pub fn structure(runner: &crate::scripts::Runner, said: &str, structured: bool) -> (String, Option<String>) {
-    structure_with(runner, said, structured, None, None)
-}
-
-fn structure_with(
-    runner: &crate::scripts::Runner,
-    said: &str,
-    structured: bool,
-    take_id: Option<&str>,
-    project_id: Option<&str>,
-) -> (String, Option<String>) {
-    if !structured || said.trim().is_empty() {
-        return (said.to_string(), None);
-    }
-    let p = super::engine::polish_text_with(runner, said, None, true, false, take_id, Some("voice_memo"), project_id);
-    let s = p.polished.filter(|_| !p.fell_back);
-    voice_rules::structure_keep(said, s.as_deref())
+    End::Filed(n, file, Some(result.text).filter(|s| !s.is_empty()), result.structured_raw)
 }
 
 /// The note's line in shots.jsonl, as `tk_recorder.py voice` writes it (its words come in a line of their own).
@@ -602,22 +599,20 @@ pub fn unpark(app: &AppHandle, session: &Path, n: u32, file: &str, parked: &Path
     std::fs::rename(parked, &wav).ok()?;
     let duration = std::fs::metadata(&wav).map_or(0.0, |m| m.len().saturating_sub(44) as f64 / (2.0 * SR as f64));
     let runner = app.state::<AppState>().runner();
-    let team_cloud = super::cloud::team_managed();
-    // the server project the note's words go into: the note's project at its start (None = Unassigned)
+    let memo_ctx = super::engine::capture_voice_memo_context();
     let server_project = project.and_then(|p| crate::projects::Registry::load().server_project_id(p));
-    let said = if team_cloud {
-        let ctx = super::team_asr::Context {
-            take_id: Some(format!("v-unpark-{n:03}")),
-            project_id: server_project.clone(),
-            ..Default::default()
-        };
-        super::team_asr::transcribe(&wav, Some("voice_memo"), &ctx, None).unwrap_or_default()
-    } else {
-        super::engine::recognise(&runner, &wav, "", None).unwrap_or_default()
-    };
-    let (said, raw) = structure_with(&runner, said.trim(), structured, Some(&format!("v-unpark-{n:03}")), server_project.as_deref());
+    let take_id = format!("v-unpark-{n:03}");
+    let res = super::engine::transcribe_and_polish_voice_memo(
+        &runner,
+        &wav,
+        duration,
+        &take_id,
+        &memo_ctx,
+        structured,
+        server_project.as_deref(),
+    );
     write_line(session, n, file, duration, project);
-    Some((Some(said).filter(|s| !s.is_empty()), raw))
+    Some((Some(res.text).filter(|s| !s.is_empty()), res.structured_raw))
 }
 
 /// A dictation is listening: a voice note waits (the Mac's capture.voice.dictation_busy).
