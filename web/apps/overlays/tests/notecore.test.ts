@@ -45,6 +45,15 @@ describe('NoteKeys', () => {
       for (const voice of ['none', 'listening', 'words'] as const)
         expect(noteAction({ k: 'return' }, st({ mode, voice, typed: 'x' }))).toEqual({ a: 'commit' });
   });
+  it('Ctrl+↩ copies and finishes on a fresh standalone snap (ignored while a list is open), and keeps newline in edit/recording', () => {
+    expect(noteAction({ k: 'ctrlReturn' }, st({ canCopy: true }))).toEqual({ a: 'copyAndFinish' });
+    expect(noteAction({ k: 'ctrlReturn' }, st({ canCopy: true, picking: true }))).toEqual({ a: 'ignore' });
+    expect(noteAction({ k: 'ctrlReturn' }, st({ canCopy: true, pickingKind: true }))).toEqual({ a: 'ignore' });
+    expect(noteAction({ k: 'ctrlReturn' }, st({ canCopy: false }))).toEqual({ a: 'ignore' });
+    expect(noteAction({ k: 'ctrlReturn' }, st({ mode: 'edit', canCopy: true }))).toEqual({ a: 'newLine' });
+    expect(noteAction({ k: 'ctrlReturn' }, st({ mode: 'recording', canCopy: true }))).toEqual({ a: 'newLine' });
+    expect(noteAction({ k: 'ctrlReturn' }, st({ canCopy: true, composing: true }))).toEqual({ a: 'pass' });
+  });
   it('Tab takes the grey words, else opens the places', () => {
     expect(noteAction({ k: 'tab' }, st({ voice: 'words' }))).toEqual({ a: 'takeWords', newLine: false });
     expect(noteAction({ k: 'tab' }, st({ voice: 'listening' }))).toEqual({ a: 'openPlaces' });

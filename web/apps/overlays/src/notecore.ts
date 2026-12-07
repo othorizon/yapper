@@ -19,6 +19,7 @@ export function kindForDigit(d: number): NoteKind | null | undefined {
 
 export type Key =
   | { k: 'return' }
+  | { k: 'ctrlReturn' }
   | { k: 'shiftReturn' }
   | { k: 'tab' }
   | { k: 'escape' }
@@ -39,10 +40,13 @@ export interface KeyState {
   composing: boolean;
   picking: boolean;
   pickingKind: boolean;
+  /** fresh standalone snap that supports Copy Only (Ctrl+Enter) */
+  canCopy?: boolean;
 }
 
 export type Action =
   | { a: 'commit' }
+  | { a: 'copyAndFinish' }
   | { a: 'newLine' }
   | { a: 'takeWords'; newLine: boolean }
   | { a: 'openPlaces' }
@@ -70,6 +74,11 @@ export function noteAction(key: Key, s: KeyState): Action {
   if (key.k === 'command') {
     const kind = kindForDigit(key.d);
     return kind === undefined ? { a: 'pass' } : { a: 'setKind', kind };
+  }
+  if (key.k === 'ctrlReturn') {
+    if (s.picking || s.pickingKind) return { a: 'ignore' };
+    if (s.mode === 'fresh') return s.canCopy ? { a: 'copyAndFinish' } : { a: 'ignore' };
+    return { a: 'newLine' };
   }
   if (s.pickingKind) {
     switch (key.k) {

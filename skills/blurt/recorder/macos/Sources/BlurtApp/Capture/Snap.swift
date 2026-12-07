@@ -303,8 +303,10 @@ final class Shot {
     /// ⌥A while recording (the snap flow, into the take): it hangs as a card while the take runs — not one Move To or
     /// Organize takes (it goes with the recording). In memory only.
     var hangs = false
-    /// Waiting on a thread: not assigned to a project, not handed to the AI, not deleted, not part of a recording.
-    var isCard: Bool { !deleted && taken == nil && project == nil && assignedBy == nil && batch?.inRecording == false }
+    /// Copy Only screenshot waiting for voice transcription before cleanup: never shown as a hanging card. In memory only.
+    var ephemeral = false
+    /// Waiting on a thread: not assigned to a project, not handed to the AI, not deleted, not ephemeral, not part of a recording.
+    var isCard: Bool { !deleted && !ephemeral && taken == nil && project == nil && assignedBy == nil && batch?.inRecording == false }
     /// transcribe.py note on `voice`: running, failed (Retry in the card's menu), or nothing to do (in memory only:
     /// after a restart a voice note without `said` is simply transcribed again)
     var transcription: Transcription = .idle
@@ -512,6 +514,25 @@ final class ShotBatch {
             NSWorkspace.shared.recycle(files) { moved, _ in DispatchQueue.main.async { done?(moved) } }
         }
         if delay > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: recycle) } else { recycle() }
+    }
+
+    /// Quietly drops a temporary capture (Copy Only): records `deleted: true` in `shots.jsonl` and deletes its files
+    /// directly on `io` (ordered after any pending `add` write) without polluting the user's Trash.
+    func discardQuietly(_ s: Shot, keepVoice: Bool = false, markInMemory: Bool = true) {
+        if markInMemory {
+            s.deleted = true
+            s.deletions += 1
+        }
+        let targets = [s.url, s.markedURL, keepVoice ? nil : s.voiceURL, outDir(s)].compactMap { $0 }
+        let n = s.n
+        io.async {
+            appendJSONL(self.jsonl, ["n": n, "deleted": true])
+            for f in targets where FileManager.default.fileExists(atPath: f.path) {
+                try? FileManager.default.removeItem(at: f)
+            }
+        }
+        if !inRecording { writeMeta() }
+        onChange?()
     }
 
     /// Undo of delete: the files back out of the Trash, `{"n", "deleted": false}`.

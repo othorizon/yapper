@@ -26,12 +26,10 @@
 //    a snap is a card, nothing is filed and nothing has a type. Tab still takes the grey words (and ends Edit Note's
 //    re-record); with none to take it does nothing. ⌘0–⌘4 do nothing either: they stay the bubble's while it has the
 //    keyboard, so the main window behind a frozen snap never changes page under it.
-//  • ⌘↩ (v1.0.23, the founder: "after a snap I don't want it hung as a card, straight onto the clipboard"): a fresh
-//    snap's note is saved as ↩ saves it, then the picture (marked) and the note go to the clipboard — the same items a
-//    card's click-copy puts there — and it is done: no card under the notch; it is in the Cards panel's History (used)
-//    so it can be found again. Only a fresh snap of its own (State.canCopy): a snap into a recording, Edit Note and a
-//    recording's note ignore it; with a list open it is ignored (the list has ↩), an IME keeps it. ⇧↩ stays the line
-//    break.
+//  • ⌘↩ / Copy Only toggle: copies the marked picture (and note, if any) straight to the clipboard without creating
+//    an item or hanging card (ephemeral cache + 5 s toast with "Save as Item"). Only a fresh standalone snap
+//    (State.canCopy): a snap into a recording, Edit Note and a recording's note ignore it; with a list open it is
+//    ignored (the list has ↩), an IME keeps it. ⇧↩ stays the line break.
 
 import Foundation
 
@@ -109,7 +107,7 @@ public enum NoteKeys {
     public enum Action: Equatable {
         /// save the note (↩ / Done): with the grey words as they are, typed text, or nothing
         case commit
-        /// ⌘↩: save it as ↩ does, copy the picture and the note, and finish without a card (History has it)
+        /// ⌘↩: copy the picture and note to the clipboard without creating an item or card
         case copyAndFinish
         /// a line break at the caret
         case newLine

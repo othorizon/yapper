@@ -1227,24 +1227,145 @@ final class Snapper {
         takenChanged()
     }
 
-    /// ⌘↩ in a fresh snap's note (BlurtCore NoteKeys .copyAndFinish, v1.0.23): the picture (marked) and its note on the
-    /// clipboard — the items a card's click-copy puts there (CardExport.copy, armed for smart paste) — and no card: one
-    /// that would have hung is used at once, so the Cards panel's History has it (the drag-out's `take`). One filed into
-    /// a project is filed as ever and copied all the same. Spoken words still coming are waited for, then copied.
-    func copyAndDone(_ s: Shot) {
+    /// Ephemeral screenshot kept in `~/.yapper/cache/ephemeral/` after a Copy Only snap, so the 5 s toast's
+    /// "Save as Item" action can retroactively file it without ever creating an item up front.
+    private struct EphemeralSnap {
+        let imageURL: URL
+        let scale: CGFloat
+        let region: CGRect
+        let text: String?
+        let said: String?
+        let itemKind: NoteKind?
+        let wall: Double
+        let voiceTakeID: String?
+    }
+    private var lastEphemeral: EphemeralSnap?
+    private static let ephemeralTTL: TimeInterval = 24 * 60 * 60
+    static var ephemeralCacheDir: URL { BlurtPaths.home.appendingPathComponent("cache/ephemeral") }
+
+    /// Deletes Copy Only temporary PNGs older than 24 hours from `~/.yapper/cache/ephemeral/`.
+    static func sweepEphemeralCache() {
+        let dir = ephemeralCacheDir
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey],
+                                                     options: [.skipsHiddenFiles]) else { return }
+        let cutoff = Date().addingTimeInterval(-ephemeralTTL)
+        for u in urls {
+            let mtime = (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if let mtime, mtime < cutoff { try? fm.removeItem(at: u) }
+        }
+    }
+
+    /// Copy Only (`仅复制` toggle / `⌘↩` / InkStage strip copy): copies the picture (marked if inked) and note
+    /// directly to the clipboard without creating an item, hanging card, or Team Cloud sync record. Spoken voice notes
+    /// still run through unified Dictation ASR + polish with `project_id = NULL` (Unassigned), and the 5 s island toast
+    /// offers a "Save as Item" fallback backed by `~/.yapper/cache/ephemeral/`.
+    func copyOnlyAndFinish(_ s: Shot) {
         guard let b = s.batch, !s.deleted else { return }
-        if s.isCard {
-            b.take(s, at: Snapper.now)
-            takenChanged()
+        Self.sweepEphemeralCache()
+        let fm = FileManager.default
+        let dir = Self.ephemeralCacheDir
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        let ephPNG = dir.appendingPathComponent("snap-\(f.string(from: Date()))-\(ShotBatch.name(s.n)).png")
+        var wroteImg = false
+        if let marked = s.markedURL, fm.fileExists(atPath: marked.path) {
+            wroteImg = (try? fm.copyItem(at: marked, to: ephPNG)) != nil
+        } else if let img = s.full, let data = pngData(img, scale: s.scale) {
+            // Prefer the in-memory CGImage so a fast ⌘↩ never races b.add's async PNG write on disk.
+            wroteImg = (try? data.write(to: ephPNG, options: .atomic)) != nil
+        } else if let raw = s.url, fm.fileExists(atPath: raw.path) {
+            wroteImg = (try? fm.copyItem(at: raw, to: ephPNG)) != nil
+        } else if let img = s.image(), let data = pngData(img, scale: s.scale) {
+            wroteImg = (try? data.write(to: ephPNG, options: .atomic)) != nil
         }
-        let copy = {
-            guard !s.deleted else { return }
-            let items = CardExport.copy([s])
-            emit(["event": "snap_copied", "n": s.n, "ok": items != nil, "taken": s.taken != nil, "note": s.words ?? NSNull(),
-                  "types": (items?.first?.types ?? []).map(\.rawValue)])
-            if items != nil { island.toast(Loc.t("capture.card.copied", table: "Capture"), key: "snap_copied", icon: .check, seconds: 2) }
+        // Mark ephemeral immediately so it never flashes as a hanging card while voice transcription runs.
+        s.ephemeral = true
+        // Voice notes in Copy Only mode archive as Unassigned (`project_id = NULL`).
+        s.project = nil
+        syncFinalizedVoiceProject(for: s, forceProjectID: .some(nil))
+        let waitingForVoice = s.needsWords
+        if waitingForVoice { quietWords.insert(ObjectIdentifier(s)) }
+        // Immediately mark deleted on disk and remove image files quietly (keep wav until ASR completes).
+        b.discardQuietly(s, keepVoice: waitingForVoice, markInMemory: !waitingForVoice)
+        let finishCopy = { [weak self] in
+            if waitingForVoice { b.discardQuietly(s) }
+            let note = CardNote.merged(typed: s.text, said: s.said)
+            let voiceFailed = waitingForVoice && CardNote.clean(s.said) == nil && note == nil
+            var items: [NSPasteboardItem]? = nil
+            if wroteImg {
+                if let note, let rawData = try? Data(contentsOf: ephPNG), let withMeta = PNGText.withText(rawData, text: note) {
+                    try? withMeta.write(to: ephPNG, options: .atomic)
+                }
+                let card = CardPasteboard.Card(image: ephPNG, note: note, noteFile: nil, ref: nil)
+                let part = CardRich.Part(image: ephPNG, note: note, scale: s.scale)
+                items = CardExport.copy(cards: [(card, part)])
+            }
+            emit(["event": "snap_copied", "n": s.n, "ok": items != nil, "copy_only": true, "note": note ?? NSNull(),
+                  "voice_failed": voiceFailed, "types": (items?.first?.types ?? []).map(\.rawValue)])
+            guard let self = self else { return }
+            let snap: EphemeralSnap? = wroteImg
+                ? EphemeralSnap(imageURL: ephPNG, scale: s.scale, region: s.regionRect ?? .zero,
+                                text: s.text, said: s.said, itemKind: s.itemKind, wall: s.wall,
+                                voiceTakeID: s.finalizedVoice?.takeID)
+                : nil
+            if let snap { self.lastEphemeral = snap }
+            if items != nil, let snap {
+                let key = note != nil ? "capture.card.copied_image_text"
+                    : voiceFailed ? "capture.card.copied_image_voice_failed"
+                    : "capture.card.copied"
+                var toast = Island.Toast(text: Loc.t(key, table: "Capture"),
+                                         actionTitle: Loc.t("capture.card.save_as_item", table: "Capture")) { [weak self] in
+                    self?.saveEphemeralAsItem(snap)
+                }
+                toast.key = "snap_copied"
+                toast.icon = voiceFailed ? .warning : .check
+                toast.seconds = 5
+                island.toast(toast)
+            } else if let snap {
+                var toast = Island.Toast(text: Loc.t("capture.card.copy_failed", table: "Capture"),
+                                         actionTitle: Loc.t("capture.card.save_as_item", table: "Capture")) { [weak self] in
+                    self?.saveEphemeralAsItem(snap)
+                }
+                toast.key = "snap_copied"
+                toast.icon = .warning
+                toast.seconds = 5
+                island.toast(toast)
+            } else {
+                island.toast(Loc.t("capture.card.copy_failed", table: "Capture"), key: "snap_copied", icon: .warning, seconds: 4)
+            }
         }
-        if s.needsWords { fetchWords(s) { _ in copy() } } else { copy() }
+        if waitingForVoice { fetchWords(s) { _ in finishCopy() } } else { finishCopy() }
+    }
+
+    /// Fallback action on the Copy Only toast ("Save as Item"): files the ephemeral screenshot into the current
+    /// writable cloud project (or hangs it as a card if unassigned).
+    private func saveEphemeralAsItem(_ e: EphemeralSnap) {
+        guard lastEphemeral?.imageURL == e.imageURL else { return }
+        lastEphemeral = nil
+        guard let img = loadCGImage(e.imageURL) else { return }
+        let p = target
+        let b = openBatch(for: p)
+        let n = b.reserve()
+        let projectID: String? = (!p.isInbox && p.canEdit) ? p.id
+            : ((Capability.projectsShown && TeamAuthStore.currentCredentials() != nil) ? "inbox" : nil)
+        _ = b.add(n: n, image: img, scale: e.scale, region: e.region, t: nil, project: projectID,
+                  wall: Date(timeIntervalSince1970: e.wall)) { [weak self] saved in
+            guard let self = self else { return }
+            saved.text = e.text
+            saved.said = e.said
+            saved.itemKind = e.itemKind
+            b.save(saved)
+            if let tid = e.voiceTakeID, let serverPID = Self.serverProjectID(for: saved) {
+                Dictation.moveVoiceMemoAsset(takeID: tid, projectID: serverPID)
+            }
+            if saved.project == nil {
+                hanging.catchCapture(saved, from: island.frameOnScreen)
+            }
+            self.settled(saved)
+        }
     }
 
     /// How long History keeps a used card: Settings → Cards → History (record.cards.history_days: 7, 30, -1 = until
@@ -1267,6 +1388,7 @@ final class Snapper {
     /// Test runs (a scratch BLURT_HOME) never fill the user's own Trash: the files go to $BLURT_HOME/trash.
     @discardableResult
     func expireTaken() -> Int {
+        Self.sweepEphemeralCache()
         let now = Snapper.now, days = Snapper.historyDays
         var n = 0
         let env = ProcessInfo.processInfo.environment

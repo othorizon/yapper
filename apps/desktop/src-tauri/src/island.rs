@@ -717,6 +717,8 @@ pub fn on_action(app: &AppHandle, v: &Value) {
         "snap" => capture::snap_with_note(app),
         // "Snap discarded · Undo" (Esc in a snap's note)
         "snap.undo" => capture::snap_undo(app),
+        // "Copied · Save as Item" (Copy Only screenshot fallback)
+        "snap.save_ephemeral" => capture::snap_save_ephemeral(app),
         // a failed translation's Try Again (Copy Text from Screen)
         #[cfg(any(windows, target_os = "linux"))]
         "text.retry" => crate::screen_text::flow::retry(app),

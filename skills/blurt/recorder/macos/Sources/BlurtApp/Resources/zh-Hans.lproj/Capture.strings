@@ -19,6 +19,10 @@
 "capture.card.ax_voice" = "语音备注";
 "capture.card.ax_voice_at" = "语音备注 · %@";
 "capture.card.copied" = "已复制";
+"capture.card.copied_image_text" = "已复制图文";
+"capture.card.copied_image_voice_failed" = "已复制图片 · 语音备注无法识别";
+"capture.card.copy_failed" = "无法复制";
+"capture.card.save_as_item" = "存为事项";
 "capture.card.copied_no_ax" = "已复制 · 聊天 App 中仅粘贴图片";
 "capture.card.copy_image" = "复制图片";
 "capture.card.copy_text" = "复制文字";
@@ -127,6 +131,10 @@
 "capture.note.saved" = "已保存";
 "capture.note.undo" = "撤销上一笔（⌘Z）";
 "capture.note.done" = "完成";
+"capture.note.copy" = "复制";
+"capture.note.copy_only" = "仅复制";
+"capture.note.copy_only_tip" = "开启后，完成时仅复制到剪贴板，不创建事项。按 ⌘↩ 立即复制。";
+"capture.note.copy_done_tip" = "复制到剪贴板（⏎），不创建事项。";
 "capture.note.done_tip" = "完成这张截图（⏎）。按 Esc 丢弃，可撤销。";
 "capture.note.chip_tip" = "选择截图所属的项目（Tab）。未归类的截图作为卡片留在刘海下方。";
 "capture.note.chip_ax" = "归入 %@";
@@ -146,8 +154,8 @@
 "capture.note.st_voice_short" = "Tab 采用";
 "capture.note.st_pick" = "↑↓ 选择 · ↩ 确定 · Esc 返回";
 "capture.note.stage_hint" = "拖动绘制 · ⇧ 方框 · ⌥ 椭圆 · ⇧⌥ 箭头 · Esc 丢弃";
-"capture.note.st_copy" = "↩ 存为卡片 · ⌘↩ 复制并完成";
-"capture.note.st_copy_short" = "↩ 存为卡片 · ⌘↩ 复制";
+"capture.note.st_copy" = "↩ 保存 · ⌘↩ 仅复制";
+"capture.note.st_copy_short" = "↩ 保存 · ⌘↩ 复制";
 "capture.ink.strip" = "标注工具";
 "capture.ink.tool_pen" = "画笔";
 "capture.ink.tool_box" = "方框";
@@ -168,7 +176,7 @@
 "capture.ink.color_white" = "白";
 "capture.ink.color_tip" = "颜色：%@";
 "capture.ink.undo_tip" = "撤销 ⌘Z · 重做 ⇧⌘Z";
-"capture.ink.copy_tip" = "复制并完成 ⌘↩ · 存为卡片 ↩";
+"capture.ink.copy_tip" = "仅复制 ⌘↩";
 "capture.note.save" = "保存";
 "capture.note.save_tip" = "保存备注（⏎）。按 Esc 还原。";
 "capture.note.record" = "录制语音备注";

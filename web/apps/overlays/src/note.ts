@@ -61,6 +61,7 @@ const bars = $<HTMLElement>('.bars');
 const icon = $<HTMLElement>('.icon');
 const live = $<HTMLElement>('.live');
 const field = $<HTMLTextAreaElement>('textarea');
+const copyOnlyBtn = $<HTMLButtonElement>('.chip.copyonly');
 const placeChip = $<HTMLButtonElement>('.chip.place');
 const kindChip = $<HTMLButtonElement>('.chip.kind');
 const tools = $<HTMLElement>('.tools');
@@ -86,7 +87,7 @@ document.body.classList.toggle('snap', snapMode);
 
 /** The footer line the way menus set their keys: keys semibold, the words regular, both secondary. */
 function keyLine(s: string) {
-  return esc(s).replace(/(↑↓|↩|Esc|Tab|Ctrl\+Z|Shift)/g, '<b>$1</b>');
+  return esc(s).replace(/(↑↓|Ctrl\+↩|↩|Esc|Tab|Ctrl\+Z|Shift)/g, '<b>$1</b>');
 }
 
 /** The primary's key: a thin return arrow at the label's stroke (a font's ↩ renders as a heavy blob in Segoe UI). */
@@ -209,6 +210,8 @@ interface SnapDone {
   kind: NoteKind | null;
   /** project id; null = Unassigned (a card) */
   place: string | null;
+  /** true: copy image (+ note) to clipboard without creating an item or card */
+  copyOnly?: boolean;
   strokes: number[][][];
   /** the "Saved" moment: Rust closes the window after it */
   flash: boolean;
@@ -273,6 +276,9 @@ function snapNote() {
   const unassigned = t('project.inbox');
 
   // ---- state (NoteBubble's)
+  const inTake = params.get('inTake') === '1';
+  const canCopyOnly = !editMode && !inTake;
+  let copyOnly = false;
   let place: string | null = params.get('place') || null;
   let chosenKind: NoteKind | null = (params.get('kind') as NoteKind | null) || null;
   const v0 = editMode ? 'none' : (params.get('voice') ?? 'nomic');
@@ -443,8 +449,17 @@ function snapNote() {
   }
 
   // ---- the bubble's pieces
-  doneBtn.innerHTML = `<span>${esc(t(editMode ? 'note.save' : 'note.done'))}</span>${RET}`;
-  doneBtn.title = t(editMode ? 'note.save_tip' : 'note.done_tip');
+  copyOnlyBtn.hidden = !canCopyOnly;
+  copyOnlyBtn.innerHTML = `<span class="cg">${ic('copy', 14)}</span><span class="nm">${esc(t('note.copy_only'))}</span>`;
+  copyOnlyBtn.title = t('note.copy_only_tip');
+  let doneBuilt = '';
+  const syncDoneBtn = () => {
+    const label = editMode ? t('note.save') : copyOnly ? t('note.copy') : t('note.done');
+    const html = `<span>${esc(label)}</span>${RET}`;
+    if (doneBuilt !== html) doneBtn.innerHTML = doneBuilt = html;
+    doneBtn.title = t(editMode ? 'note.save_tip' : copyOnly ? 'note.copy_done_tip' : 'note.done_tip');
+  };
+  syncDoneBtn();
   if (editMode) {
     field.value = params.get('text') ?? '';
     field.setSelectionRange(field.value.length, field.value.length);
@@ -472,16 +487,21 @@ function snapNote() {
   const kindGlyph = (k: NoteKind | null) => (k ? `<span class="kg k-${k}">${ic(k, 16)}</span>` : `<span class="kg none">${ic('tag', 14)}</span>`);
 
   function chips() {
+    copyOnlyBtn.classList.toggle('active', copyOnly);
+    copyOnlyBtn.setAttribute('aria-pressed', String(copyOnly));
     const p = placeRef(place);
     const pname = p?.name ?? unassigned;
     placeChip.innerHTML = `${placeGlyph(p)}<span class="nm">${esc(pname)}</span>${chevrons}`;
     placeChip.classList.toggle('open', picking);
     placeChip.classList.toggle('missing', !!p?.missing);
+    placeChip.classList.toggle('dimmed', copyOnly);
     placeChip.setAttribute('aria-label', t('note.chip_ax', { name: pname + (p?.missing ? `, ${t('note.missing_short')}` : '') }));
     placeChip.title = [p?.missing ? t('note.missing_short') : '', t('note.chip_tip')].filter(Boolean).join('\n');
     kindChip.innerHTML = `${kindGlyph(chosenKind)}<span class="nm">${esc(chosenKind ? kindName(chosenKind) : t('note.kind_chip'))}</span>${chevrons}`;
     kindChip.classList.toggle('open', pickingKind);
+    kindChip.classList.toggle('dimmed', copyOnly);
     kindChip.setAttribute('aria-label', t('note.kind_ax', { kind: chosenKind ? kindName(chosenKind) : t('note.kind_none') }));
+    syncDoneBtn();
   }
 
   // ---- the voice
@@ -500,6 +520,7 @@ function snapNote() {
       composing,
       picking,
       pickingKind,
+      canCopy: canCopyOnly,
     };
   };
 
@@ -723,8 +744,34 @@ function snapNote() {
       setKind(kindList[Number(r.dataset.i)]);
     }
   });
-  placeChip.addEventListener('click', () => (picking ? closePick() : openPick()));
-  kindChip.addEventListener('click', () => (pickingKind ? closeKinds() : openKinds()));
+  function setCopyOnly(on: boolean) {
+    const next = canCopyOnly && on;
+    if (copyOnly === next) return;
+    copyOnly = next;
+    if (copyOnly) {
+      if (picking) closePick();
+      if (pickingKind) closeKinds();
+    }
+    render();
+  }
+  copyOnlyBtn.addEventListener('mousedown', (e) => e.preventDefault());
+  copyOnlyBtn.addEventListener('click', () => setCopyOnly(!copyOnly));
+  placeChip.addEventListener('click', () => {
+    if (copyOnly) {
+      setCopyOnly(false);
+      openPick();
+    } else {
+      picking ? closePick() : openPick();
+    }
+  });
+  kindChip.addEventListener('click', () => {
+    if (copyOnly) {
+      setCopyOnly(false);
+      openKinds();
+    } else {
+      pickingKind ? closeKinds() : openKinds();
+    }
+  });
   placeChip.addEventListener('mousedown', (e) => e.preventDefault());
   kindChip.addEventListener('mousedown', (e) => e.preventDefault());
   doneBtn.addEventListener('mousedown', (e) => e.preventDefault());
@@ -846,10 +893,11 @@ function snapNote() {
     );
     chosenKind = kept;
     chips();
-    const need = 12 + Math.min(200, placeChip.offsetWidth - 6) + 2 + widest + 4 + 26 + 6 + probe.offsetWidth + 10 + doneBtn.offsetWidth + 12;
+    const copyW = canCopyOnly ? copyOnlyBtn.offsetWidth + 4 : 0;
+    const need = 12 + copyW + Math.min(200, placeChip.offsetWidth - 6) + 2 + widest + 4 + 26 + 6 + probe.offsetWidth + 10 + doneBtn.offsetWidth + 12;
     probe.remove();
-    // (the Mac caps it at 440 pt; Segoe UI sets the same words ~6 % wider, so the footer may take a little more here)
-    return Math.max(editMode ? Math.max(400, sel.w + 24) : 360, Math.min(470, Math.ceil(need)));
+    // (the Mac caps it at 480 pt; Segoe UI sets the same words ~6 % wider, so the footer may take a little more here)
+    return Math.max(editMode ? Math.max(400, sel.w + 24) : 380, Math.min(520, Math.ceil(need)));
   }
 
   function layout() {
@@ -917,6 +965,10 @@ function snapNote() {
       case 'commit':
         commit();
         break;
+      case 'copyAndFinish':
+        copyOnly = true;
+        close(true, false);
+        break;
       case 'newLine':
         lineBreak();
         break;
@@ -925,6 +977,7 @@ function snapNote() {
         if (a.newLine) lineBreak();
         break;
       case 'openPlaces':
+        if (copyOnly) copyOnly = false;
         openPick();
         break;
       case 'closePlaces':
@@ -941,6 +994,7 @@ function snapNote() {
         stopListening('typing');
         break;
       case 'setKind':
+        if (copyOnly) copyOnly = false;
         setKind(a.kind);
         break;
       case 'moveKind':
@@ -959,7 +1013,7 @@ function snapNote() {
   function keyOf(e: KeyboardEvent): Key | null {
     const mods = (e.ctrlKey ? 1 : 0) + (e.altKey ? 2 : 0) + (e.shiftKey ? 4 : 0) + (e.metaKey ? 8 : 0);
     if (e.key === 'Escape') return { k: 'escape' };
-    if (e.key === 'Enter') return mods === 0 ? { k: 'return' } : mods === 4 || mods === 1 || mods === 2 ? { k: 'shiftReturn' } : null;
+    if (e.key === 'Enter') return mods === 0 ? { k: 'return' } : mods === 1 ? { k: 'ctrlReturn' } : mods === 4 || mods === 2 ? { k: 'shiftReturn' } : null;
     if (e.key === 'Tab') return mods === 0 ? { k: 'tab' } : null;
     if (e.key === 'ArrowUp' && mods === 0) return { k: 'up' };
     if (e.key === 'ArrowDown' && mods === 0) return { k: 'down' };
@@ -1072,16 +1126,18 @@ function snapNote() {
         text = clean(field.value) ?? wordsInField;
       }
     }
+    const isCopyOnly = save && canCopyOnly && copyOnly;
     const out: SnapDone = {
       n: shotN,
       save,
       text,
       said,
       voice,
-      kind: chosenKind,
-      place,
+      kind: isCopyOnly ? null : chosenKind,
+      place: isCopyOnly ? null : place,
+      copyOnly: isCopyOnly,
       strokes: strokes.map((s) => s.map((p) => [p.x, p.y])),
-      flash: flash && !discard,
+      flash: flash && !discard && !isCopyOnly,
       heard: clean(heard.committed + heard.pending),
       g: gen,
       lw,

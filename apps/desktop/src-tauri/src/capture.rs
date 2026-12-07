@@ -965,6 +965,16 @@ pub fn snap_undo(app: &AppHandle) {
     snap::undo(app);
 }
 
+/// The island's "Save as Item" fallback on a Copy Only screenshot toast.
+pub fn snap_save_ephemeral(app: &AppHandle) {
+    snap::save_ephemeral(app);
+}
+
+/// Removes Copy Only temporary PNGs older than 24 hours from `~/.yapper/cache/ephemeral/`.
+pub(crate) fn sweep_ephemeral_cache() {
+    snap::sweep_ephemeral_cache();
+}
+
 /// A snap or a voice note is on disk: into the island and filed (project current) or onto a card (auto).
 pub(crate) fn captured(app: &AppHandle, session: &Path, project: Option<String>, card: Card) {
     let n = u64::from(card.n);

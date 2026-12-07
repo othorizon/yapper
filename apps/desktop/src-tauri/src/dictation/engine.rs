@@ -4348,7 +4348,7 @@ pub(super) fn finalize_voice_memo_asset(
 
 /// Moves an already-archived voice memo to another project (or Unassigned when `project_id` is None).
 /// Serialized per `take_id` behind any in-flight finalize/upload.
-pub(super) fn move_voice_memo_asset(take_id: &str, project_id: Option<&str>) {
+pub(crate) fn move_voice_memo_asset(take_id: &str, project_id: Option<&str>) {
     let team_signed_in = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
     if !team_signed_in {
         return;

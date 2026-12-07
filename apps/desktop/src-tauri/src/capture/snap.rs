@@ -115,6 +115,45 @@ struct Discarded {
     at: Instant,
 }
 
+struct EphemeralSnap {
+    image: PathBuf,
+    text: Option<String>,
+    said: Option<String>,
+    kind: Value,
+    region: Region,
+    #[cfg_attr(not(dict), allow(dead_code))]
+    voice_take_id: Option<String>,
+    at: Instant,
+}
+
+static LAST_EPHEMERAL: Mutex<Option<EphemeralSnap>> = Mutex::new(None);
+const EPHEMERAL_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const EPHEMERAL_TOAST_MS: u64 = 5000;
+
+/// Removes Copy Only temporary PNGs older than 24 h from `~/.yapper/cache/ephemeral/`.
+pub(crate) fn sweep_ephemeral_cache() {
+    let dir = crate::paths::ephemeral_cache_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age > EPHEMERAL_TTL);
+        if stale {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 const UNDO: Duration = Duration::from_secs(6);
 
 /// A snap during a recording (the Mac's ⌥A while recording, BA-60…66): the same picker, in-place note and card, but
@@ -233,6 +272,7 @@ fn flow(app: &AppHandle, take: Option<TakeSnap>) {
     params.insert("voice", voice.into());
     params.insert("hint", if first { "1" } else { "0" }.into());
     params.insert("first", if first { "1" } else { "0" }.into());
+    params.insert("inTake", if in_take { "1" } else { "0" }.into());
     if let Some((n, file)) = &shot {
         params.insert("n", n.to_string());
         params.insert("src", overlay::file_src(&session.join(file)));
@@ -465,6 +505,120 @@ fn settle(
     region: Region,
 ) {
     let save = d["save"] != false;
+    let copy_only = save && !in_take && d["copyOnly"] == true;
+    if copy_only {
+        // Ephemeral Copy Only: never create an item, never add a hanging card, never trigger Team Cloud sync.
+        // Voice notes still go through unified Dictation ASR + polish with project_id = NULL (Unassigned).
+        sweep_ephemeral_cache();
+        let eph_dir = crate::paths::ephemeral_cache_dir();
+        let _ = std::fs::create_dir_all(&eph_dir);
+        let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f");
+        let eph_png = eph_dir.join(format!("snap-{ts}-{n:03}.png"));
+        let strokes: Vec<Vec<[f64; 2]>> = serde_json::from_value(d["strokes"].clone()).unwrap_or_default();
+        let src_png = session.join(file);
+        let wrote_img = if !strokes.is_empty() {
+            let lw = d["lw"].as_f64().unwrap_or(4.0);
+            let sel_w = d["selW"].as_f64().unwrap_or(0.0);
+            ink::burn(&src_png, &eph_png, &strokes, lw, sel_w) || std::fs::copy(&src_png, &eph_png).is_ok()
+        } else {
+            std::fs::copy(&src_png, &eph_png).is_ok()
+        };
+        let keep_voice = d["voice"] == "keep";
+        let (said, voice_take_id) = match mic {
+            Some(m) => mic_finish_ephemeral(&m, keep_voice),
+            None => (None, None),
+        };
+        let text = d["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
+        let said_now = if keep_voice {
+            d["said"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or(said)
+        } else {
+            None
+        };
+        let note_text = merged(text.as_deref(), said_now.as_deref());
+        // Clean up the temporary shot quietly without polluting the Recycle Bin or leaving a live row in shots.jsonl.
+        append_line(session, &json!({"n": n, "deleted": true}));
+        for ext in ["png", "marked.png", "wav"] {
+            let _ = std::fs::remove_file(session.join(format!("shots/{n:03}.{ext}")));
+        }
+        note_gone(app);
+        set_noting(None);
+        let copied = if wrote_img {
+            crate::item_copy::copy_entries(
+                app,
+                &[crate::item_copy::CopyEntry {
+                    images: vec![eph_png.clone()],
+                    text: note_text.clone(),
+                }],
+            )
+            .unwrap_or(false)
+        } else {
+            false
+        };
+        if wrote_img {
+            *LAST_EPHEMERAL.lock().unwrap() = Some(EphemeralSnap {
+                image: eph_png,
+                text,
+                said: said_now.clone(),
+                kind: d.get("kind").cloned().unwrap_or(Value::Null),
+                region,
+                voice_take_id,
+                at: Instant::now(),
+            });
+        }
+        if copied {
+            let voice_failed = keep_voice && said_now.is_none() && note_text.is_none();
+            let msg = if note_text.is_some() {
+                "snap.copied_image_text"
+            } else if voice_failed {
+                "snap.copied_image_voice_failed"
+            } else {
+                "snap.copied"
+            };
+            island::send(
+                app,
+                json!({
+                    "op": "toast",
+                    "kind": "capture",
+                    "key": "snap_copied",
+                    "mark": if voice_failed { "warning" } else { "check" },
+                    "msg": msg,
+                    "action": {"a": "snap.save_ephemeral", "label": "snap.save_as_item"},
+                    "ms": EPHEMERAL_TOAST_MS
+                }),
+            );
+        } else if wrote_img {
+            island::send(
+                app,
+                json!({
+                    "op": "toast",
+                    "kind": "capture",
+                    "key": "snap_copied",
+                    "mark": "warning",
+                    "msg": "snap.copy_failed",
+                    "action": {"a": "snap.save_ephemeral", "label": "snap.save_as_item"},
+                    "ms": EPHEMERAL_TOAST_MS
+                }),
+            );
+        } else {
+            island::send(
+                app,
+                json!({
+                    "op": "toast",
+                    "kind": "capture",
+                    "key": "snap_copied",
+                    "mark": "warning",
+                    "msg": "snap.copy_failed",
+                    "ms": 4000
+                }),
+            );
+        }
+        return;
+    }
     if !save {
         // Esc on a fresh snap: said at once (the Mac posts its Undo line at once) — nothing below waits for it
         append_line(session, &json!({"n": n, "deleted": true}));
@@ -839,6 +993,43 @@ fn note_gone(app: &AppHandle) {
     std::thread::sleep(Duration::from_millis(30));
 }
 
+/// Fallback action on the Copy Only toast ("Save as Item"): converts the latest ephemeral screenshot into a
+/// normal item in the current writable cloud project (or hanging card if unassigned).
+pub fn save_ephemeral(app: &AppHandle) {
+    let Some(ep) = LAST_EPHEMERAL.lock().unwrap().take() else {
+        return;
+    };
+    if ep.at.elapsed() > EPHEMERAL_TTL || !ep.image.is_file() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let reg = crate::project_rules::effective_registry();
+        let (mut project, session) = projects::shots_session(&reg);
+        if project.is_none() && crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
+            project = Some("inbox".into());
+        }
+        let Some((n, file)) = shoot(&app, &session, project.as_deref(), ep.region, Some(&ep.image)) else {
+            toast_error(&app, "snap");
+            return;
+        };
+        let mut line = json!({"n": n, "text": ep.text, "kind": ep.kind});
+        if let Some(s) = &ep.said {
+            line["said"] = json!(s);
+        }
+        append_line(&session, &line);
+        #[cfg(dict)]
+        if let (Some(tid), Some(spid)) = (
+            ep.voice_take_id.as_deref(),
+            project.as_deref().and_then(|p| reg.server_project_id(p)),
+        ) {
+            crate::dictation::engine::move_voice_memo_asset(tid, Some(&spid));
+        }
+        let card = Card::from_shot(&session, n, &file, merged(ep.text.as_deref(), ep.said.as_deref()));
+        captured(&app, &session, project, card);
+    });
+}
+
 /// The island's Undo on "Snap discarded".
 pub fn undo(app: &AppHandle) {
     let Some(mut d) = DISCARDED.lock().unwrap().take().filter(|d| d.at.elapsed() < UNDO) else { return };
@@ -964,6 +1155,19 @@ fn mic_activity(m: &MicHandle) {
 }
 #[cfg(not(dict))]
 fn mic_activity(_m: &MicHandle) {}
+
+#[cfg(dict)]
+fn mic_finish_ephemeral(m: &MicHandle, keep: bool) -> (Option<String>, Option<String>) {
+    let Some(take) = m.finish(keep, None) else {
+        return (None, None);
+    };
+    let take_id = take.finalized.then_some(take.take_id);
+    (take.said, take_id)
+}
+#[cfg(not(dict))]
+fn mic_finish_ephemeral(_m: &MicHandle, _keep: bool) -> (Option<String>, Option<String>) {
+    (None, None)
+}
 
 /// The take kept and written to `wav`: Some(its words); None when there is no recording.
 #[cfg(dict)]

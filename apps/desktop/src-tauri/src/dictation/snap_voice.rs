@@ -46,9 +46,9 @@ enum Ev {
 pub struct Take {
     pub audio: Vec<f32>,
     pub said: Option<String>,
-    pub(super) take_id: String,
+    pub(crate) take_id: String,
     pub(super) project_id: Option<String>,
-    pub(super) finalized: bool,
+    pub(crate) finalized: bool,
 }
 
 pub struct NoteMic {

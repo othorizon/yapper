@@ -19,6 +19,10 @@
 "capture.card.ax_voice" = "voice note";
 "capture.card.ax_voice_at" = "Voice note · %@";
 "capture.card.copied" = "Copied";
+"capture.card.copied_image_text" = "Image and text copied";
+"capture.card.copied_image_voice_failed" = "Image copied · Couldn’t transcribe voice note";
+"capture.card.copy_failed" = "Couldn’t copy";
+"capture.card.save_as_item" = "Save as Item";
 "capture.card.copied_no_ax" = "Copied · Chat apps paste only the picture";
 "capture.card.copy_image" = "Copy Image";
 "capture.card.copy_text" = "Copy Text";
@@ -127,6 +131,10 @@
 "capture.note.saved" = "Saved";
 "capture.note.undo" = "Undo the last stroke (⌘Z)";
 "capture.note.done" = "Done";
+"capture.note.copy" = "Copy";
+"capture.note.copy_only" = "Copy Only";
+"capture.note.copy_only_tip" = "When on, finishing copies to the clipboard without creating an item. Press ⌘↩ to copy now.";
+"capture.note.copy_done_tip" = "Copy to the clipboard (⏎). No item is created.";
 "capture.note.done_tip" = "Finish this snap (⏎). Esc discards it; you can undo.";
 "capture.note.chip_tip" = "Choose the project for this snap (Tab). Unassigned snaps stay as cards under the notch.";
 "capture.note.chip_ax" = "Goes to %@";
@@ -146,7 +154,7 @@
 "capture.note.st_voice_short" = "Tab accept";
 "capture.note.st_pick" = "↑↓ choose · ↩ pick · Esc back";
 "capture.note.stage_hint" = "Drag to draw · ⇧ box · ⌥ ellipse · ⇧⌥ arrow · Esc discards";
-"capture.note.st_copy" = "↩ Save as Card · ⌘↩ Copy and Finish";
+"capture.note.st_copy" = "↩ Save · ⌘↩ Copy Only";
 "capture.note.st_copy_short" = "↩ Save · ⌘↩ Copy";
 "capture.ink.strip" = "Markup tools";
 "capture.ink.tool_pen" = "Pen";
@@ -168,7 +176,7 @@
 "capture.ink.color_white" = "White";
 "capture.ink.color_tip" = "Color: %@";
 "capture.ink.undo_tip" = "Undo ⌘Z · Redo ⇧⌘Z";
-"capture.ink.copy_tip" = "Copy and Finish ⌘↩ · Save as Card ↩";
+"capture.ink.copy_tip" = "Copy Only ⌘↩";
 "capture.note.save" = "Save";
 "capture.note.save_tip" = "Save the note (⏎). Esc reverts it.";
 "capture.note.record" = "Record a voice note";

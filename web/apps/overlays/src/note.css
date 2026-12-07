@@ -291,6 +291,36 @@
 .chip.kind {
   margin-right: 4px;
 }
+.chip.copyonly {
+  margin-right: 4px;
+  padding: 0 8px 0 6px;
+}
+.chip.copyonly .cg {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  color: currentColor;
+}
+.chip.copyonly .nm {
+  margin: 0 0 0 5px;
+}
+.chip.copyonly.active {
+  color: var(--b-ink);
+  background: color-mix(in srgb, var(--b-ink) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--b-ink) 28%, transparent);
+}
+.chip.copyonly.active:hover {
+  color: var(--b-ink);
+  background: color-mix(in srgb, var(--b-ink) 18%, transparent);
+}
+.chip.dimmed {
+  opacity: 0.4;
+}
+.chip.dimmed:hover {
+  opacity: 0.72;
+}
 .chip:hover,
 .chip.open {
   color: var(--b-fg);

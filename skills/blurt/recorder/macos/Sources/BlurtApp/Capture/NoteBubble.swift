@@ -38,7 +38,8 @@
 //    clean, ⌘Z (or the undo arrow by the chip, shown while the pointer is over the bubble) takes the last stroke
 //    back (InkView.swift). v1.0.23: the tool strip under the picture (InkStage / InkTools.swift) — arrow, text, mosaic,
 //    colours; ⌘P ⌘R ⌘O ⌘L ⌘T ⌘M choose a tool from here (bare letters type the note), ⇧⌘Z redoes a mark; a text box
-//    being typed has the keys. ⌘↩ (NoteKeys): saved, copied, done — no card (Snapper.copyAndDone; the footer and
+//    being typed has the keys. ⌘↩ (NoteKeys) / Copy Only chip: copied to clipboard without creating an item or card
+//    (Snapper.copyOnlyAndFinish; 5 s toast offers Save as Item).
 //    the strip's copy button say it). Done (⏎, the "Done ↩" button, a click outside): the
 //    marked picture flies from the selection to the notch and becomes the card. The ink is burnt into
 //    shots/NNN.marked.png (what a copy or a drag hands out); shots/NNN.png stays unmarked, the strokes stay editable.
@@ -899,6 +900,9 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
     private var inkUndoFirst = false
     /// the bubble holds the cards down (not in place: the card isn't there yet)
     private var heldCards = false
+    /// Per-capture "Copy Only" toggle before the project chip (fresh standalone snaps only)
+    private var copyOnlyChip: CopyOnlyChip!
+    private var copyOnly = false
     /// "Goes to X" (a fresh shot): where it goes, switched in place
     private var chip: ProjectChip!
     private let pick = ProjectPickView(frame: .zero)
@@ -1023,6 +1027,7 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         penHint.alphaValue = 1
         inkUndoFirst = false
         copyOut = false
+        copyOnly = false
         picking = false
         pickingKind = false
         editPicked = false
@@ -1089,6 +1094,8 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         root.addSubview(penHint)
         undoBtn = SymbolButton("arrow.uturn.backward", tip: Loc.t("capture.note.undo", table: "Capture"), size: 24) { [weak self] in self?.undoInk() }
         root.addSubview(undoBtn)
+        copyOnlyChip = CopyOnlyChip { [weak self] in self?.toggleCopyOnly() }
+        root.addSubview(copyOnlyChip)
         chip = ProjectChip { [weak self] in self?.togglePick() }
         root.addSubview(chip)
         pick.isHidden = true
@@ -1193,7 +1200,7 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
     static let footH: CGFloat = 24
     /// a long project name widens the bubble while its list is open, up to this (then its middle is cut, the tooltip
     /// has it whole)
-    static let maxInner: CGFloat = 440
+    static let maxInner: CGFloat = 480
     static let fontSize: CGFloat = 15
 
     /// The footer's hover tools now, in order: the stroke undo (with ink), then the bin (a fresh snap) or Record Again
@@ -1265,32 +1272,44 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         let footY = rowY + fieldH + 6
         let midY = footY + footH / 2
         doneBtn.isHidden = !composer
+        let showCopyOnly = composer && canCopyOut
+        copyOnlyChip.isHidden = !showCopyOnly
         chip.isHidden = !composer || !filing
         kindChip.isHidden = !filing
         var leftEnd = textX, rightEnd = right
         if composer {
-            doneBtn.title = Loc.t(mode == .edit ? "capture.note.save" : "capture.note.done", table: "Capture")
+            let copyActive = showCopyOnly && copyOnly
+            doneBtn.title = Loc.t(mode == .edit ? "capture.note.save" : copyActive ? "capture.note.copy" : "capture.note.done", table: "Capture")
             // the footer's whole line first (its slot may have room for the keys only)
             doneBtn.toolTip = (mode == .listen && !statusLine.full.isEmpty ? statusLine.full + "\n" : "")
-                + Loc.t(mode == .edit ? "capture.note.save_tip" : "capture.note.done_tip", table: "Capture")
+                + Loc.t(mode == .edit ? "capture.note.save_tip" : copyActive ? "capture.note.copy_done_tip" : "capture.note.done_tip", table: "Capture")
             // while the list is open its ↩ is the action: the primary steps back (system.md: neutral fill, no gradient)
             doneBtn.isEnabled = !picking && !pickingKind
             doneBtn.alphaValue = 1
             let sz = doneBtn.intrinsicContentSize
             doneBtn.frame = NSRect(x: right - sz.width, y: midY - 11, width: sz.width, height: 22)
             rightEnd = doneBtn.frame.minX - 10
+            leftEnd = glyphX - ProjectChip.lead
+            if showCopyOnly {
+                copyOnlyChip.active = copyOnly
+                copyOnlyChip.refresh()
+                copyOnlyChip.frame.origin = NSPoint(x: leftEnd, y: footY)
+                leftEnd = copyOnlyChip.frame.maxX + 4
+            }
             if filing {
-                // the place leads the footer — its glyph on the glyph column, its name on the text column
-                chip.set(place, maxWidth: min(200, inner * 0.56))
+                // the place leads after Copy Only (or on the glyph column when Copy Only is hidden)
+                chip.set(place, maxWidth: min(200, inner * (showCopyOnly ? 0.42 : 0.56)))
                 chip.open = picking
-                chip.frame.origin = NSPoint(x: glyphX - ProjectChip.lead, y: footY)
+                chip.alphaValue = copyActive ? 0.38 : 1
+                chip.frame.origin = NSPoint(x: leftEnd, y: footY)
                 leftEnd = chip.frame.maxX + 2
                 // the type, beside the place
                 kindChip.set(chosenKind)
                 kindChip.open = pickingKind
+                kindChip.alphaValue = copyActive ? 0.38 : 1
                 kindChip.frame.origin = NSPoint(x: leftEnd, y: footY)
                 leftEnd = kindChip.frame.maxX + 4
-            } else {
+            } else if !showCopyOnly {
                 // no chips: the hover tools lead, their glyphs on the glyph column (a 24 pt button round a 16 pt glyph)
                 leftEnd = glyphX - 4
             }
@@ -1310,6 +1329,7 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
             // its own line (the shot counter, the keys), the arrows at the right
             kindChip.set(chosenKind)
             kindChip.open = pickingKind
+            kindChip.alphaValue = 1
             kindChip.frame.origin = NSPoint(x: glyphX - ProjectChip.lead, y: footY)
             leftEnd = filing ? kindChip.frame.maxX + 6 : glyphX
             var bx = right
@@ -1345,16 +1365,17 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
     /// Done ↩.
     private func footerWidth() -> CGFloat {
         let m = NoteBubble.inset
-        // without the chips: the bin, the keys line, Done ↩
+        let copyW: CGFloat = canCopyOut ? CopyOnlyChip.width(copyOnlyChip.label) + 4 : 0
+        // without the chips: Copy Only (if available), the bin, the keys line, Done ↩
         guard filing else {
             let keys = NoteBubble.footerKeysWidth(copy: canCopyOut)
-            return m + 26 + 6 + keys + 10 + doneBtn.intrinsicContentSize.width + m
+            return m + copyW + 26 + 6 + keys + 10 + doneBtn.intrinsicContentSize.width + m
         }
         chip.set(place, maxWidth: 200)
         // (sized for the widest kind name, so choosing one never widens the bubble)
         let kind = ([nil] + NoteKind.allCases.map { Optional($0) }).map { ProjectChip.width($0.map(KindChip.name) ?? kindChip.label) }.max() ?? 0
         let keys = NoteBubble.footerKeysWidth(copy: canCopyOut)
-        return m + (chip.frame.width - ProjectChip.lead) + 2 + kind + 4 + 26 + 6 + keys + 10 + doneBtn.intrinsicContentSize.width + m
+        return m + copyW + (chip.frame.width - ProjectChip.lead) + 2 + kind + 4 + 26 + 6 + keys + 10 + doneBtn.intrinsicContentSize.width + m
     }
 
     /// The status slot's widest line: the keys for the grey words, or (a snap of its own) ↩ / ⌘↩.
@@ -1818,8 +1839,8 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
                 line = Loc.t("capture.note.st_voice", table: "Capture")
             } else if listening {
                 line = fmt(t)
-            } else if canCopyOut {
-                line = Loc.t("capture.note.st_copy", table: "Capture")         // "↩ Save as card · ⌘↩ Copy and finish"
+            } else if canCopyOut && !copyOnly {
+                line = Loc.t("capture.note.st_copy", table: "Capture")         // "↩ Save · ⌘↩ Copy Only"
             }
         case .edit:
             chip?.set(place, maxWidth: min(200, (panel?.frame.width ?? 400) * 0.56))
@@ -2140,10 +2161,30 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
 
     @objc private func doneClicked() { commit() }
 
-    private func togglePick() { picking ? closePick() : openPick() }
+    private func toggleCopyOnly() {
+        guard canCopyOut else { return }
+        copyOnly.toggle()
+        if copyOnly {
+            if picking { closePick() }
+            if pickingKind { closeKinds() }
+        }
+        emit(["event": "note_copy_only", "n": shot?.n ?? 0, "on": copyOnly])
+        refreshStatus()
+        layout()
+    }
+
+    private func togglePick() {
+        if copyOnly {
+            copyOnly = false
+            openPick()
+            return
+        }
+        picking ? closePick() : openPick()
+    }
 
     private func openPick() {
         guard filing, mode != .recording, let s = shot, !picking else { return }
+        if copyOnly { copyOnly = false }
         if pickingKind { closeKinds() }
         picking = true
         pick.current = placeID
@@ -2197,11 +2238,19 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         return top.firstIndex(of: Int(e.keyCode)) ?? pad.firstIndex(of: Int(e.keyCode))
     }
 
-    private func toggleKinds() { pickingKind ? closeKinds() : openKinds() }
+    private func toggleKinds() {
+        if copyOnly {
+            copyOnly = false
+            openKinds()
+            return
+        }
+        pickingKind ? closeKinds() : openKinds()
+    }
 
     /// The type list under the footer; the note's field keeps the keyboard (↑↓ ↩ Esc come here through NoteKeys).
     private func openKinds() {
         guard filing, let s = shot, !pickingKind else { return }
+        if copyOnly { copyOnly = false }
         if picking { closePick() }
         pickingKind = true
         kindPick.current = chosenKind
@@ -2227,6 +2276,7 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
     /// ⌘1–⌘4 / ⌘0, or a row of the list: the chip says it at once; the shot takes it when the note is saved.
     private func setKind(_ k: NoteKind?, via: String) {
         guard filing, let s = shot else { return }
+        if copyOnly { copyOnly = false }
         chosenKind = k
         kindChip.set(k)
         if pickingKind { closeKinds() }
@@ -2530,8 +2580,8 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
     /// Blurt is quitting: saved now, no "Saved" moment.
     func commitNow() { if isOpen { close(save: true, flash: false) } }
 
-    /// ⌘↩ (NoteKeys .copyAndFinish, the strip's copy button): saved as ↩ saves it, then onto the clipboard and done —
-    /// no card under the notch (Snapper.copyAndDone: History has it).
+    /// ⌘↩ (NoteKeys .copyAndFinish, the strip's copy button): copies image (+ note) to the clipboard without creating
+    /// an item or card (Snapper.copyOnlyAndFinish; 5 s toast offers Save as Item).
     private var copyOut = false
     private var canCopyOut: Bool { staged && mode == .listen && shot?.batch?.inRecording == false }
     func copyAndFinish() {
@@ -2649,15 +2699,20 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
         }
         shot = nil
         VoiceInput.shared.yieldEsc(false)
+        // Ephemeral Copy Only (toggle ON + ↩, or ⌘↩, or InkStage strip copy): copies to clipboard without creating an item
+        let isCopyOnly = save && staged && mode == .listen && s.batch?.inRecording == false && (copyOut || copyOnly)
+        copyOut = false
+        copyOnly = false
+        if isCopyOnly { s.itemKind = nil }
+        let flash = flash && !isCopyOnly
         if let sel = dock {
-            // in place: the marked picture flies from the selection up to the notch and becomes the card (discarded:
-            // the stage just fades)
+            // in place: the marked picture flies from the selection up to the notch and becomes the card (discarded or
+            // Copy Only: the stage just fades)
             dock = nil
             // (Cards off — a take's snap: no card catches it, the picture fades with the stage)
-            InkStage.shared.close(flying: !discard && Capability.cards.isOn && !copyOut)
-            if !discard && copyOut {
-                copyOut = false
-                snapper.copyAndDone(s)                  // ⌘↩: the clipboard, no card
+            InkStage.shared.close(flying: !discard && Capability.cards.isOn && !isCopyOnly)
+            if isCopyOnly {
+                snapper.copyOnlyAndFinish(s)            // 仅复制 / ⌘↩: clipboard only, no item, no card
             } else if !discard {
                 // the marked picture as it is on the screen (full size: it starts at the selection's size)
                 let img = s.markedURL.flatMap { FileManager.default.fileExists(atPath: $0.path) ? loadCGImage($0) : nil } ?? s.image()
@@ -2665,9 +2720,10 @@ final class NoteBubble: NSObject, NSTextFieldDelegate {
             }
         }
         if mode != .recording {
-            hanging.update(s)
+            if !isCopyOnly { hanging.update(s) }
             if heldCards { hanging.hold(false); heldCards = false }
-            if discard { snapper.discard(s) } else { snapper.settled(s) }
+            if discard { snapper.discard(s) }
+            else if !isCopyOnly { snapper.settled(s) }
             // Edit Note: a place picked in its chip's list — the card goes there now (Move To's own path)
             if save, mode == .edit, editPicked, let id = editProject, id != s.project, s.isCard { snapper.assign([s], to: id) }
         }
