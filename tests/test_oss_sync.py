@@ -907,6 +907,36 @@ def test_handoff_keeps_confirmed_attachments_when_later_one_is_missing(p2, mock_
     assert len([r for r in state.requests if r[0] == "PUT" and r[1].endswith("/first.pdf")]) == 1
 
 
+def test_capture_voice_note_waits_until_its_capture_keeps_it(p2, mock_s3):
+    endpoint, bucket = mock_s3
+    _write_oss_config(p2, endpoint)
+    batch = p2.ws / "inbox" / "sessions" / "20261207-142456-shots"
+    shots = batch / "shots"
+    jsonl = batch / "shots.jsonl"
+    _old_file(shots / "001.png", b"\x89PNGshot")
+    jsonl.write_text('{"n":1,"type":"shot","file":"shots/001.png","voice":null}\n', encoding="utf-8")
+    # still recording: the wav grows at its final name, the capture doesn't name it yet
+    recording = _old_file(shots / "001.wav", b"RIFFhalf")
+    retake = _old_file(shots / "002.retake.wav", b"RIFFretake")
+    res = _sync(p2)
+    assert res["failed"] == 0
+    assert not any(k.endswith(".wav") for k in bucket.objects)
+    assert _sync(p2, "--path", str(recording))["uploaded"] == 0
+    # kept: the capture names it (later lines win), and only then is it archived
+    with jsonl.open("a", encoding="utf-8") as f:
+        f.write('{"n":1,"voice":"shots/001.wav","said":"hello"}\n')
+    assert _sync(p2)["uploaded"] == 2                 # the wav and the shots.jsonl that names it
+    wav_puts = lambda: len([r for r in bucket.requests if r[0] == "PUT" and r[1].endswith("shots/001.wav")])
+    assert wav_puts() == 1
+    assert not any(k.endswith(retake.name) for k in bucket.objects)
+    # a voice dropped later (no speech, typed over) is not archived again
+    with jsonl.open("a", encoding="utf-8") as f:
+        f.write('{"n":1,"voice":null}\n')
+    recording.write_bytes(b"RIFFchanged")
+    assert _sync(p2)["uploaded"] == 1                 # shots.jsonl only
+    assert wav_puts() == 1
+
+
 def test_live_dictation_waits_until_audio_is_kept(p2, mock_s3):
     endpoint, bucket = mock_s3
     _write_oss_config(p2, endpoint)

@@ -1060,9 +1060,16 @@ final class DictationStream {
         }
         // both queues are serial: this runs after every piece's transcription, and what it queues after every polish
         // (strong captures: the controller has let go of the stream by now; the queues hold it until it is done)
+        let polishes = opt.polish || structure || translate != nil
         asrQ.async {
-            if self.opt.polish || structure || translate != nil { DispatchQueue.main.async { self.onStage?("polish") } }
+            // a cloud take is still being heard here (askCloud / finishCloudChunks run beside asrQ): "Polishing…" only
+            // once its words are in, not for the whole upload
+            if polishes, !self.opt.wholeAtKeyUp { DispatchQueue.main.async { self.onStage?("polish") } }
             self.polishQ.async {
+                if polishes, self.opt.wholeAtKeyUp {
+                    self.cloudDone.wait()
+                    if !self.cancelled { DispatchQueue.main.async { self.onStage?("polish") } }
+                }
                 guard !self.cancelled, !self.lock.locked({ self.delivered }) else { return }
                 var r = self.opt.wholeAtKeyUp ? self.cloudWhole() : self.assemble()
                 if structure, !r.empty, !self.lock.locked({ self.skipped }) { self.structure(&r) }

@@ -1779,6 +1779,7 @@ final class Dictation {
         // tests: BLURT_TEST_POLISH_DELAY=<s> makes polish that slow (a busy GPU), to see "Still polishing… Type Now"
         if ProcessInfo.processInfo.environment["BLURT_TEST_COMMANDS"] == "1",
            let d = ProcessInfo.processInfo.environment["BLURT_TEST_POLISH_DELAY"].flatMap(Double.init) { Thread.sleep(forTimeInterval: d) }
+        ensurePolishServer()
         let until = t0.addingTimeInterval(loadBudget)
         while !WarmServer.running("polish-serve") && Date() < until { usleep(50_000) }
         guard WarmServer.running("polish-serve") else {
@@ -1808,6 +1809,7 @@ final class Dictation {
         if DictationStitch.nothingToPolish(text) {
             return ["ok": true, "raw": text, "text": text, "fell_back": false, "reason": "short", "list": false, "ms": 0]
         }
+        ensurePolishServer()
         let until = Date().addingTimeInterval(loadBudget)
         while !WarmServer.running("polish-serve") && Date() < until { usleep(50_000) }
         guard WarmServer.running("polish-serve") else { return nil }
@@ -1821,6 +1823,16 @@ final class Dictation {
         guard let limit = polishWait(timeout: timeout, loadBudget: loadBudget, extra: extra, cmd: "structure"),
               let r = polishCall(req, limit: limit, cmd: "structure"), r["ok"] as? Bool == true else { return nil }
         return r
+    }
+
+    /// A request that finds no polish server starts one (warmPolish) rather than only waiting for it: an entry point
+    /// that didn't warm it at its start, or a server that ended idle (polish.py --idle 600) since, used to wait the
+    /// whole load budget for a server nobody started, then put the text in unpolished. A server of ours still starting
+    /// is not started twice (warmPolish). Its start-up still counts against the load budget.
+    private static func ensurePolishServer() {
+        guard !WarmServer.running("polish-serve") else { return }
+        emit(["event": "polish_server_on_demand"])
+        if Thread.isMainThread { shared.warmPolish() } else { DispatchQueue.main.async { shared.warmPolish() } }
     }
 
     /// How long a request to the polish server may wait (PolishWait): a ping — answered at once, also while the model
@@ -1914,6 +1926,10 @@ final class Dictation {
         opt.voiceGate = Dictation.onlyMyVoice
         opt.variant = decision.category == .chat ? "chat" : DictationAppCategory.isTerminal(bundle: bundle) ? "terminal" : nil
         opt.interim = interim ?? (Dictation.livePartial && LiveTranscript.enabled)
+        // as dictation's key-down (warm()): the polish server up while the note is said. It ends after 10 idle minutes
+        // (polish.py --idle), and nothing else starts it — a note's polish then waited the whole load budget (12 s) for
+        // a server that never came, under "Polishing…", and its text went in unpolished
+        if Dictation.polishOn { warmPolish() }
         let s = DictationStream(id: id, dir: DictationHistory.shared.audioDir, wholeWav: wholeWav, options: opt)
         return (s, decision.style)
     }
@@ -1929,6 +1945,8 @@ final class Dictation {
         let appName = AppNames.name(for: bundle, running: app)
         let decision = DictationStyleRouter.decide(explicit: nil, config: Dictation.styleConfig, bundle: bundle)
         let effectiveStyle: DictationStyle = forceStructured ? .structured : decision.style
+        // the polish server starts while the speech model hears the take (makeVoiceMemoStream's warm-up)
+        if Dictation.polishOn { DispatchQueue.main.async { self.warmPolish() } }
         let vocab = DictationVocabulary.shared.payload()
         let language = Config.shared["asr.language"] as? String ?? "auto"
         let audioSeconds = DictationStream.seconds(of: wav)
