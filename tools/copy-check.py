@@ -17,6 +17,8 @@ PORTAL_CODE_PATHS = [
     "web/apps/admin/src/*.tsx",
     "web/apps/admin/src/**/*.ts",
     "web/apps/admin/src/**/*.tsx",
+    ":(exclude)web/apps/admin/src/*.test.ts",
+    ":(exclude)web/apps/admin/src/*.test.tsx",
     ":(exclude)web/apps/admin/src/**/*.test.ts",
     ":(exclude)web/apps/admin/src/**/*.test.tsx",
 ]
@@ -29,7 +31,7 @@ BANNED = [
     # Written negatives, not spoken ones (docs/design/copy.md)
     "也能连", "都能连", "插着电", "没有发送", "没人及时回应", "先关掉试试",
     # Glossary _Avoid_ terms (GLOSSARY.md)
-    "团队日报", "团队全景", "共享项目", "未归纳", "App 黑名单", "不纳入记忆", "不纳入团队动态",
+    "团队日报", "团队全景", "团队项目", "共享项目", "未归纳", "App 黑名单", "不纳入记忆", "不纳入团队动态",
     # Mac secrets moved to owner-only files (0fbbcc26 / 5797ca95)
     "Keychain", "钥匙串",
 ]
@@ -122,11 +124,20 @@ def check_portal_inline_line(current: str, line: str) -> str | None:
     if not current.startswith("web/apps/admin/src/") or current.endswith((".test.ts", ".test.tsx")):
         return None
     text = line.strip()
-    if not text or text.startswith(("//", "/*", "*", "{/*")):
+    if not text or text.startswith("//"):
         return None
-    # Strip trailing line comments so explanatory comments don't trigger.
-    code = re.sub(r"//.*$", "", text)
+    # Strip inline JSX / block comments first so code after `{/* ... */}` or `/* ... */` is still checked.
+    code = re.sub(r"\{/\*.*?\*/\}", "", text)
     code = re.sub(r"/\*.*?\*/", "", code)
+    # Strip unclosed multi-line block / JSX comment openings (`/* ...` or `{/* ...`).
+    code = re.sub(r"\{?/\*.*$", "", code)
+    # Handle middle/closing lines of multi-line block comments (`* ...` or `*/ ...`).
+    if code.lstrip().startswith("*"):
+        if "*/" not in code:
+            return None
+        code = re.sub(r"^\s*\*.*?\*/\}?", "", code)
+    # Strip trailing `//` comments without truncating `http://` / `https://` URLs.
+    code = re.sub(r"(?<!:)//.*$", "", code)
     if CJK_RE.search(code):
         return f"{current}: {text}  ← hardcoded Chinese in portal code; add to web/apps/admin/src/locales/{{en,zh-Hans}}.json and use t(...)"
     return None
@@ -155,6 +166,14 @@ def main() -> None:
             portal_bad.append(err)
 
     print(f"\n{shown} added or changed lines against {BASE}. Read each one (docs/design/copy.md).")
+    admin_changed = set(_git_paths("diff", "--name-only", "--diff-filter=d", "-z", COMPARE, "--", *PORTAL_CODE_PATHS))
+    admin_changed.update(_git_paths("ls-files", "--others", "--exclude-standard", "-z", "--", *PORTAL_CODE_PATHS))
+    if admin_changed:
+        print(
+            "Note: Team Web Portal code also changed ("
+            + ", ".join(sorted(admin_changed))
+            + "); review any inline English strings not in web/apps/admin/src/locales/*.json."
+        )
     if bad:
         print("\nBanned words:\n" + "\n".join(bad))
     if portal_bad:

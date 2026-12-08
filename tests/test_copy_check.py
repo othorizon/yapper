@@ -32,7 +32,7 @@ class CopyCheckTests(unittest.TestCase):
             self.assertIn(word, hits)
 
     def test_catches_glossary_avoid_terms(self) -> None:
-        for word in ("团队日报", "团队全景", "共享项目", "未归纳", "App 黑名单", "不纳入记忆", "不纳入团队动态"):
+        for word in ("团队日报", "团队全景", "团队项目", "共享项目", "未归纳", "App 黑名单", "不纳入记忆", "不纳入团队动态"):
             hits = copy_check.check_copy_line("web/apps/admin/src/locales/zh-Hans.json", f'"k": "{word}"')
             self.assertIn(word, hits)
 
@@ -57,13 +57,26 @@ class CopyCheckTests(unittest.TestCase):
         )
 
     def test_rejects_inline_chinese_in_portal_tsx(self) -> None:
-        err = copy_check.check_portal_inline_line("web/apps/admin/src/App.tsx", "  <button>分享</button>")
-        self.assertIsNotNone(err)
-        self.assertIn("web/apps/admin/src/locales/{en,zh-Hans}.json", err)
+        for line in (
+            "  <button>分享</button>",
+            '  <a href="https://example.com">打开文档</a>',
+            "  const u = 'https://example.com'; const label = '保存';",
+            "  {/* note */} <b>保存</b>",
+            "  /* note */ <button>保存</button>",
+            "  */ <button>保存</button>",
+        ):
+            with self.subTest(line=line):
+                err = copy_check.check_portal_inline_line("web/apps/admin/src/App.tsx", line)
+                self.assertIsNotNone(err)
+                self.assertIn("web/apps/admin/src/locales/{en,zh-Hans}.json", err)
 
     def test_allows_comments_and_tests_in_portal(self) -> None:
         self.assertIsNone(copy_check.check_portal_inline_line("web/apps/admin/src/App.tsx", "  // 中文注释"))
         self.assertIsNone(copy_check.check_portal_inline_line("web/apps/admin/src/App.tsx", "  const x = 1; // 说明"))
+        self.assertIsNone(copy_check.check_portal_inline_line("web/apps/admin/src/App.tsx", "  const u = 'https://example.com'; // 说明"))
+        self.assertIsNone(copy_check.check_portal_inline_line("web/apps/admin/src/App.tsx", "  {/* 仅 JSX 注释 */}"))
+        self.assertIsNone(copy_check.check_portal_inline_line("web/apps/admin/src/App.tsx", "  /* 多行注释开始"))
+        self.assertIsNone(copy_check.check_portal_inline_line("web/apps/admin/src/App.tsx", "   * 多行注释说明"))
         self.assertIsNone(copy_check.check_portal_inline_line("web/apps/admin/src/i18n.test.ts", "expect(s).toBe('项目');"))
 
 
