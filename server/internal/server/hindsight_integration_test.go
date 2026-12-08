@@ -530,22 +530,16 @@ func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
 	}
 
 	// 1. Login Alice (admin) & Bob (member)
-	code, aliceLogin := doJSON("POST", "/api/v1/auth/dev-login", "", map[string]any{"email": "alice@company.com", "display_name": "Alice"})
-	if code != 200 {
-		t.Fatalf("alice login failed: %d %v", code, aliceLogin)
-	}
-	aliceToken := aliceLogin["tokens"].(map[string]any)["access_token"].(string)
-	aliceID := aliceLogin["user"].(map[string]any)["id"].(string)
+	aliceLogin := devLogin(t, ts.URL, "alice@company.com", "Alice")
+	aliceToken := aliceLogin.Tokens.AccessToken
+	aliceID := aliceLogin.User.UserID.String()
 
-	code, bobLogin := doJSON("POST", "/api/v1/auth/dev-login", "", map[string]any{"email": "bob@company.com", "display_name": "Bob"})
-	if code != 200 {
-		t.Fatalf("bob login failed: %d %v", code, bobLogin)
-	}
-	bobToken := bobLogin["tokens"].(map[string]any)["access_token"].(string)
-	bobID := bobLogin["user"].(map[string]any)["id"].(string)
+	bobLogin := devLogin(t, ts.URL, "bob@company.com", "Bob")
+	bobToken := bobLogin.Tokens.AccessToken
+	bobID := bobLogin.User.UserID.String()
 
 	// 2. Test Internal Metered LLM & Embedding Proxy (rejects bad token, accepts valid token, logs user_id=NULL, zero user quota deduction)
-	code, _ = doJSON("POST", "/internal/llm/v1/chat/completions", "wrong-token", map[string]any{
+	code, _ := doJSON("POST", "/internal/llm/v1/chat/completions", "wrong-token", map[string]any{
 		"messages": []map[string]string{{"role": "user", "content": "hi"}},
 	})
 	if code != 401 {

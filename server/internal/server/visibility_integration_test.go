@@ -99,13 +99,10 @@ type visMember struct {
 
 func (e *visEnv) login(email, name string) visMember {
 	e.t.Helper()
-	code, resp := e.do("POST", "/api/v1/auth/dev-login", "", map[string]any{"email": email, "display_name": name})
-	if code != 200 {
-		e.t.Fatalf("dev-login %s failed: %d %v", email, code, resp)
-	}
+	out := devLogin(e.t, e.ts.URL, email, name)
 	return visMember{
-		id:    resp["user"].(map[string]any)["id"].(string),
-		token: resp["tokens"].(map[string]any)["access_token"].(string),
+		id:    out.User.UserID.String(),
+		token: out.Tokens.AccessToken,
 	}
 }
 

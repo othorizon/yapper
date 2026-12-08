@@ -239,16 +239,11 @@ func TestEndToEndTeamServer(t *testing.T) {
 	}
 
 	// 1. Login admin & member via dev-login + verify refresh rotation & desktop PKCE exchange
-	resp, adminLogin := doJSON("POST", "/api/v1/auth/dev-login", "", map[string]any{"email": "admin@team.local", "display_name": "Alice Admin"}, nil)
-	if resp.StatusCode != 200 {
-		t.Fatalf("admin login failed: %d %v", resp.StatusCode, adminLogin)
-	}
-	adminTokens := adminLogin["tokens"].(map[string]any)
-	adminJWT := adminTokens["access_token"].(string)
-	adminRT := adminTokens["refresh_token"].(string)
-	adminUser := adminLogin["user"].(map[string]any)
-	if adminUser["role"] != "admin" {
-		t.Fatalf("expected initial admin role, got %v", adminUser["role"])
+	adminLogin := devLogin(t, ts.URL, "admin@team.local", "Alice Admin")
+	adminJWT := adminLogin.Tokens.AccessToken
+	adminRT := adminLogin.Tokens.RefreshToken
+	if adminLogin.User.Role != "admin" {
+		t.Fatalf("expected initial admin role, got %v", adminLogin.User.Role)
 	}
 
 	// Verify refresh token rotation
