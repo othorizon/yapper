@@ -228,7 +228,7 @@ func (s *Service) CreateProject(ctx context.Context, userID uuid.UUID, in Create
 	}
 	visibility := strings.TrimSpace(in.Visibility)
 	if visibility == "" {
-		visibility = VisibilityPrivate
+		visibility = string(VisibilityPrivate)
 	}
 	if !ValidVisibility(visibility) {
 		return nil, fmt.Errorf("%w: visibility must be public, invite_only or private", ErrInvalidInput)
@@ -373,7 +373,7 @@ func (s *Service) UpdateProject(ctx context.Context, userID uuid.UUID, projectID
 		return nil, err
 	}
 	visibilityChanged := in.Visibility != nil && *in.Visibility != current
-	if visibilityChanged && widensVisibility(current, *in.Visibility) && !in.Confirm {
+	if visibilityChanged && widensVisibility(Visibility(current), Visibility(*in.Visibility)) && !in.Confirm {
 		n, err := countProjectContent(ctx, tx, projectID)
 		if err != nil {
 			return nil, err
