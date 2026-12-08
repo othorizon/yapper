@@ -1,7 +1,7 @@
 // Overlay host protocol: the overlay pages ↔ crates/blurt-capture (src/overlay.rs mirrors these names) and the
 // Tauri app (apps/desktop/src-tauri/src/island.rs feeds the island). In Tauri the pages talk through events; in a
 // plain browser (vite dev, CI screenshots) a mock host replays the `?demo=` scenario and logs what the page sends.
-import { createI18n, resolveLang, type I18n } from '@blurt/i18n';
+import { createI18n, resolveLang, type CatalogKey, type I18n, type PluralKey } from '@blurt/i18n';
 import EN from './locales/en.json';
 import ZH from './locales/zh-Hans.json';
 
@@ -182,13 +182,15 @@ export const params = new URLSearchParams({
 });
 
 /** The overlays' strings (K10): this package's catalogs over @blurt/i18n's common words. */
-export let i18n: I18n = createI18n({ en: EN, 'zh-Hans': ZH }, resolveLang(params.get('lang')));
-export const t = (key: string, p?: Record<string, string | number>) => i18n.t(key, p);
+export type OverlayI18nKey = CatalogKey<typeof EN>;
+export let i18n: I18n<OverlayI18nKey> = createI18n({ en: EN, 'zh-Hans': ZH }, resolveLang(params.get('lang')));
+export const t = (key: string, p?: Record<string, string | number>) => (i18n.has(key) ? i18n.t(key, p) : key);
 /** n = 1 takes the `_one` string in every language: Chinese's plural rule is always "other", so "已删除 1 张卡片" said
  *  more than "Deleted" for one card (the same fact, two different lines). */
-export const plural = (key: string, n: number, p?: Record<string, string | number>) => {
+export const plural = (key: PluralKey<OverlayI18nKey>, n: number, p?: Record<string, string | number>) => {
   const cat = (i18n.lang === 'zh-Hans' ? ZH : EN) as Record<string, unknown>;
-  return n === 1 && typeof cat[`${key}_one`] === 'string' ? i18n.t(`${key}_one`, { n, ...p }) : i18n.plural(key, n, p);
+  const one = `${key}_one`;
+  return n === 1 && typeof cat[one] === 'string' && i18n.has(one) ? i18n.t(one, { n, ...p }) : i18n.plural(key, n, p);
 };
 /** The app may switch language at run time (settings): the island re-renders after this. */
 export function setLang(lang: string) {

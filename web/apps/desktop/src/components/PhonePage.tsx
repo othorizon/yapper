@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, type AppStatus, type RemoteConnection, type RemoteStatus } from '../api';
 import { phoneProblems, phoneTips, type PhoneProblem } from '../capabilities';
-import { i18n, plural, t } from '../i18n';
+import { i18n, plural, t, tFallback } from '../i18n';
 import { apply, useRemoteStatus } from '../settings/phone';
 import { Confirm, PairPanel } from '../settings/PhonePane';
 import { ComputersGroup } from '../viewer/ComputersGroup';
@@ -213,7 +213,7 @@ function ConnectionLog({ r }: { r: RemoteStatus }) {
       c.received ? plural('phone.log.received', c.received) : '',
       c.sent ? plural('phone.log.sent', c.sent) : '',
     ].filter(Boolean);
-    return [c.route ? `${span} · ${t(`phone.route.${c.route}`)}` : span, ...moved].join(' · ');
+    return [c.route ? `${span} · ${tFallback(`phone.route.${c.route}`, c.route)}` : span, ...moved].join(' · ');
   };
   const row = (c: RemoteConnection) => (
     <DeviceRow key={`${c.id}-${c.paired}`} icon={c.paired ? 'plus' : r.devices.find((d) => d.id === c.deviceId)?.kind === 'computer' ? 'screen' : 'phone'}

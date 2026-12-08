@@ -227,7 +227,7 @@ export type UndoStep =
   | { kind: 'attach'; name: string; uid: string; before: unknown; after: unknown; cards?: { session: string; n: number }[] };
 
 /** The Inbox's "3 new · 2 to verify" parts (a zero part left out). */
-export function needsYouParts(fresh: number, verify: number, t: (k: string, p?: { n: number }) => string): string {
+export function needsYouParts(fresh: number, verify: number, t: (k: 'main.inbox.new' | 'main.inbox.verify', p?: { n: number }) => string): string {
   return [fresh ? t('main.inbox.new', { n: fresh }) : '', verify ? t('main.inbox.verify', { n: verify }) : ''].filter(Boolean).join(' · ');
 }
 
@@ -238,13 +238,21 @@ export function needsYouParts(fresh: number, verify: number, t: (k: string, p?: 
       In progress it says so ("Codex is working on it"), so a silent hand-off and a working agent never look alike;
     - its batch still being organised: Show Progress.
     To verify, new, closed and discarded items have no banner: the page's own work card asks. */
+export type BannerTextKey =
+  | 'main.banner.sync_failed'
+  | 'main.banner.syncing'
+  | 'main.banner.working'
+  | 'main.banner.external'
+  | 'main.banner.manual'
+  | 'main.banner.organizing';
+
 export interface BannerPlan {
   kind: 'external' | 'organizing' | 'sync_failed' | 'syncing';
   tone: 'brand' | 'neutral' | 'warn';
   /** the icon: the item's state ring, warning triangle, or the organising spinner */
   icon: 'ring' | 'spinner' | 'warn';
   /** the sentence: a catalog key and its {a} {b} arguments (the Mac's %@ in order) */
-  text: { key: string; args: string[] };
+  text: { key: BannerTextKey; args: string[] };
   /** inline buttons, in the Mac's order; `primary` is the brand one; and the ⋯ menu's */
   actions: string[];
   primary: string;
@@ -285,7 +293,7 @@ export function bannerPlan(
   if (r.state === 'discarded' || r.state === 'to_verify') return null;
   const active = r.state === 'handed_off' || r.state === 'in_progress';
   if (active && r.work_to === 'external') {
-    const text = r.state === 'in_progress'
+    const text: { key: BannerTextKey; args: string[] } = r.state === 'in_progress'
       ? { key: 'main.banner.working', args: [r.work_agent && r.work_agent !== 'human' ? r.work_agent : ''] }
       : { key: 'main.banner.external', args: [] };
     return { kind: 'external', tone: 'brand', icon: 'ring', text, actions: ['take_back', 'done'], primary: 'done', more: [], job: null };

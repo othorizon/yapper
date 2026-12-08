@@ -9,7 +9,7 @@ import type { Action, State } from '@blurt/ui';
 import { KindIcon, StatusRing } from '@blurt/ui/react';
 import type { ItemRow } from '../api';
 import type { TeamSyncItemRecord } from '../team';
-import { i18n, plural, t } from '../i18n';
+import { i18n, plural, t, tFallback } from '../i18n';
 import { CLOSED, listDate, type Grouping, type Section } from '../places';
 
 function Highlight({ text }: { text: string }) {
@@ -154,14 +154,14 @@ export const ItemList = memo(function ItemList(p: ListRowsProps) {
             {sec && (
               <div className={`mw-section ${i === 0 ? 'first' : ''}`} role="presentation">
                 {grouping === 'state' && <StatusRing state={sec.key as State} size={14} />}
-                <span className="mw-section-name">{grouping === 'state' ? t(`state.${sec.key}`) : sec.key === 'inbox' ? t('project.inbox') : p.projectName(sec.key)}</span>
+                <span className="mw-section-name">{grouping === 'state' ? tFallback(`state.${sec.key}`, sec.key) : sec.key === 'inbox' ? t('project.inbox') : p.projectName(sec.key)}</span>
                 <span className="mw-section-n">{lang.formatNumber(sec.count)}</span>
               </div>
             )}
             <div
               role="option"
               aria-selected={sel}
-              aria-label={[sec ? `${grouping === 'state' ? t(`state.${sec.key}`) : p.projectName(sec.key)}, ${plural('main.items.count', sec.count)}` : '', t(`kind.${r.kind}`), r.title || t('main.item.untitled'), r.item_id, stateText(r), r.project_id === 'inbox' ? t('project.inbox') : r.project_name].filter(Boolean).join(', ')}
+              aria-label={[sec ? `${grouping === 'state' ? tFallback(`state.${sec.key}`, sec.key) : p.projectName(sec.key)}, ${plural('main.items.count', sec.count)}` : '', tFallback(`kind.${r.kind}`, r.kind), r.title || t('main.item.untitled'), r.item_id, stateText(r), r.project_id === 'inbox' ? t('project.inbox') : r.project_name].filter(Boolean).join(', ')}
               data-uid={r.uid}
               data-testid="item-row"
               className={`mw-row ${sel ? 'sel' : ''} ${focus === r.uid ? 'cur' : ''} ${ringAtRest ? 'ring-on' : ''} ${quiet ? 'quiet' : ''} ${r.state === 'discarded' ? 'gone' : ''} ${p.dropUid === r.uid ? 'drop' : ''}`}
@@ -192,7 +192,7 @@ export const ItemList = memo(function ItemList(p: ListRowsProps) {
               }}
             >
               <span className="mw-c-kind">
-                <KindIcon kind={r.kind} size={16} title={t(`kind.${r.kind}`)} />
+                <KindIcon kind={r.kind} size={16} title={tFallback(`kind.${r.kind}`, r.kind)} />
               </span>
               <span className="mw-c-id">
                 {r.item_id}

@@ -11,7 +11,7 @@ import { actionForKey, canDo, isInbox, KINDS, menuCase, migrate, stateOf, target
 import { MissingHandoffFiles } from "./host";
 import type { BlurtHost, Item, MountOptions, ProjectRef, ReviewDoc, SessionContext, UserOp } from "./host";
 import { fieldLabel, humanizeKey } from "./fields";
-import { makeI18n, SEVERITIES, TYPES, type I18n } from "./i18n";
+import { makeI18n, SEVERITIES, TYPES, type ReviewI18n, type ReviewI18nKey, type ReviewPluralKey } from "./i18n";
 import { imeBusy, isEnter } from "./ime";
 import { byId, byUid, canon, clone, diffOps, mergeInto, norm, rebase, statusOf, type KeyFn } from "./sync";
 
@@ -103,7 +103,7 @@ export class ReviewStore {
   root: HTMLElement | null = null;
   itemId: string | null;
 
-  i18n: I18n;
+  i18n: ReviewI18n;
   version = 0;
   loaded = false;
   loadError: string | null = null;
@@ -199,12 +199,22 @@ export class ReviewStore {
   get lang() {
     return this.i18n.lang;
   }
-  t = (k: string, p?: Record<string, string | number | null | undefined>) => this.i18n.t(k, p);
+  t = (k: ReviewI18nKey, p?: Record<string, string | number | null | undefined>) => this.i18n.t(k, p);
   /** a button or menu label: English in Title Case ("Mark as Done"); the catalog keeps sentence case */
-  label = (k: string) => menuCase(this.t(k));
-  plural = (k: string, n: number, p?: Record<string, string | number | null | undefined>) => this.i18n.plural(k, n, p);
-  kindLabel = (k: string) => (this.i18n.has(`kind.${k}`) ? this.t(`kind.${k}`) : humanizeKey(k));
-  typeLabel = (k: string) => (this.i18n.has(`type.${k}`) ? this.t(`type.${k}`) : humanizeKey(k));
+  label = (k: ReviewI18nKey) => menuCase(this.t(k));
+  plural = (k: ReviewPluralKey, n: number, p?: Record<string, string | number | null | undefined>) => this.i18n.plural(k, n, p);
+  kindLabel = (k: string) => {
+    const key = `kind.${k}`;
+    return this.i18n.has(key) ? this.i18n.t(key) : humanizeKey(k);
+  };
+  typeLabel = (k: string) => {
+    const key = `type.${k}`;
+    return this.i18n.has(key) ? this.i18n.t(key) : humanizeKey(k);
+  };
+  severityLabel = (k: string) => {
+    const key = `severity.${k}`;
+    return this.i18n.has(key) ? this.i18n.t(key) : humanizeKey(k);
+  };
   stateLabel = (s: State) => this.t(`state.${s}`);
   /** "0:14" / "1:02:05" */
   clock = (s: unknown) => this.i18n.formatDuration(Number(s) || 0);
@@ -690,7 +700,7 @@ export class ReviewStore {
       the window's undo stack (the Mac app), the step goes there too: ⌘Z works wherever the focus is, the Edit menu
       names it, and the host calls undo() / redo() back. */
   private snapshot(label: UndoLabel | string, states: StateStep[] = [], snap = this.snapString()) {
-    const name = label.startsWith("undo.") ? this.t(label) : label;
+    const name = label.startsWith("undo.") && this.i18n.has(label) ? this.t(label) : label;
     this.undoStack.push({ snap, label: name, states });
     if (this.undoStack.length > 80) this.undoStack.shift();
     this.redoStack = [];
@@ -734,7 +744,7 @@ export class ReviewStore {
     this.undoStack.push({ snap: this.snapString(), label: e.label, states: e.states.map(({ k, from, to }) => ({ k, from: to, to: from })) });
     this.restore(e, "toast.redone");
   };
-  private restore(e: UndoEntry, toast: string) {
+  private restore(e: UndoEntry, toast: ReviewI18nKey) {
     const o = JSON.parse(e.snap) as { items: Item[]; base: Item[]; cur: number; cid?: string };
     const now = new Map(this.data.items.map((i) => [this.key(i), this.stateOf(i)]));
     // undo the user's own steps only: whatever the agent wrote since stays

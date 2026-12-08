@@ -10,7 +10,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Icon } from '@blurt/icons';
 import { applyPlatform, applyTheme } from '@blurt/ui';
 import { api, inTauri, invoke, listen, type RemoteRoute } from '../api';
-import { setLang, t } from '../i18n';
+import { setLang, t, type DesktopI18nKey } from '../i18n';
 import { Menu, tidy, type MenuAt, type MenuEntry } from '../components/Menu';
 import { contained, decodable, parseFrame, Picture, toPicture, wheelPoints } from './decode';
 import { pathLine } from './computers';
@@ -58,7 +58,7 @@ type Message =
 const HINT_MS = 3000;
 const QUALITIES: Quality[] = ['auto', 'sharp', 'balanced', 'saver'];
 /** screenFailed's codes that have their own line; any other reason gets the general one */
-const SCREEN_FAILED: Record<string, string> = { off: 'viewer.screen_off', permission: 'viewer.screen_permission', one_display: 'viewer.one_display', busy: 'viewer.screen_busy' };
+const SCREEN_FAILED: Record<string, DesktopI18nKey> = { off: 'viewer.screen_off', permission: 'viewer.screen_permission', one_display: 'viewer.one_display', busy: 'viewer.screen_busy' };
 
 /** The window's channel: Tauri's in the app; in a browser, a stand-in the mock talks into (mock.ts). */
 function channel(on: (m: Message | ArrayBuffer) => void): unknown {

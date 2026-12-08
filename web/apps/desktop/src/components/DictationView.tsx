@@ -35,7 +35,8 @@ const KEEP = [7, 30, 90, 365];
 
 const reasonText = (r: string | null | undefined) => {
   const k = `dictation_page.reason.${r ?? 'error'}`;
-  return i18n().has(k) ? t(k) : t('dictation_page.reason.error');
+  const tr = i18n();
+  return tr.has(k) ? tr.t(k) : t('dictation_page.reason.error');
 };
 const failedText = (e: DictationEntry, teamManaged: boolean) =>
   !teamManaged && e.reason === 'asr_failed:model_missing'
@@ -859,7 +860,8 @@ export function DictationView({ project, projects = [], onShowItem, onSettings, 
     const line = outcomeLine(e);
     const busy = working.has(e.id);
     const ran = !failed && !e.fell_back && e.polished != null; // polish ran and its text went in
-    const styleName = ran && e.style && i18n().has(`dictation_page.style.${e.style}`) ? t(`dictation_page.style.${e.style}`) : null;
+    const styleKey = e.style ? `dictation_page.style.${e.style}` : '';
+    const styleName = ran && styleKey && i18n().has(styleKey) ? t(styleKey) : null;
     // the Polish row says only which model polished it (or Off): why it didn't is the line under the text
     const polishInfo = failed ? null : e.polished == null && !e.fell_back ? t('dictation_page.info.polish.off') : e.model ? modelName(e.model) : t('dictation_page.info.polished');
     // a speech model the list knows and this PC no longer has

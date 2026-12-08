@@ -28,7 +28,7 @@ export function size(bytes: number): string {
   }
   return `${i18n().formatNumber(v, { maximumFractionDigits: v >= 100 || u === 0 ? 0 : 1 })} ${units[u]}`;
 }
-const P = (key: string, n: number) => i18n().plural(`st.win.n.${key}`, n);
+const P = (key: 'folders' | 'recordings' | 'videos', n: number) => i18n().plural(`st.win.n.${key}`, n);
 const CHOICES = [30, 90, 180];
 
 type Action = { label: string; run: () => void; disabled?: boolean; sep?: boolean };

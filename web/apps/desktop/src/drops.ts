@@ -134,7 +134,9 @@ export type Zone =
   | { kind: 'project'; project: string; name: string } // a sidebar row (Unassigned: "inbox")
   | { kind: 'none' };
 
-export function dropLabel(zone: Zone, what: DragKind, projectName: (id: string) => string): { key: string; vars?: Record<string, string> } | null {
+export type DropLabelKey = 'main.drop.file_into' | 'main.drop.new' | 'main.drop.add' | 'main.drop.new_in';
+
+export function dropLabel(zone: Zone, what: DragKind, projectName: (id: string) => string): { key: DropLabelKey; vars?: Record<string, string> } | null {
   if (what === 'rows' || what === 'none') return null;
   switch (zone.kind) {
     case 'new':

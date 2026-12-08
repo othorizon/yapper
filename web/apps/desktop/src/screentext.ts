@@ -72,7 +72,11 @@ export function copied(entries: ScreenTextEntry[], ids: string[], original = fal
 }
 
 /** Settings' and the page's line: how many, and how long they are kept (`days` 7, 30, -1 forever, 0 not kept). */
-export function keepLine(days: number, count: number, t: (k: string, p?: Record<string, string | number>) => string): string {
+export function keepLine(
+  days: number,
+  count: number,
+  t: (k: 'home.screen_text.summary.off' | 'home.screen_text.summary.forever' | 'home.screen_text.summary' | 'home.screen_text.days', p?: Record<string, string | number>) => string,
+): string {
   if (days === 0) return t('home.screen_text.summary.off');
   if (days < 0) return t('home.screen_text.summary.forever', { n: count });
   return t('home.screen_text.summary', { n: count, a: t('home.screen_text.days', { n: days }) });

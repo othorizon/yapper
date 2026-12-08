@@ -5,7 +5,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from '@blurt/icons';
 import { api, inTauri, listen, type DictationEntry, type ReRecognizePreview } from '../api';
 import * as D from '../dictation';
-import { t } from '../i18n';
+import { t, type DesktopI18nKey } from '../i18n';
 
 type Phase = 'downloading' | 'running' | 'done' | 'error';
 
@@ -29,7 +29,7 @@ export function ReRecognizeModal({
   const needsDownload = !entry.audio_path && !!entry.cloud_has_audio;
   const [phase, setPhase] = useState<Phase>(needsDownload ? 'downloading' : 'running');
   const [preview, setPreview] = useState<ReRecognizePreview | null>(null);
-  const [errorKey, setErrorKey] = useState('');
+  const [errorKey, setErrorKey] = useState<DesktopI18nKey | ''>('');
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState('');
 

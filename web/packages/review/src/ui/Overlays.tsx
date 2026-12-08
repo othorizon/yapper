@@ -1,3 +1,4 @@
+import type { ReviewI18nKey } from "../i18n";
 import { Icon } from "./Icon";
 import { cx, useStore } from "./ctx";
 import { Thinking, isMacLike } from "./TopBar";
@@ -23,15 +24,15 @@ function Keys() {
   const s = useStore();
   const mod = isMacLike() ? "⌘⏎" : "Ctrl+⏎";
   // the K3 state keys work on the item in front of you, in both modes
-  const states: [string, string][] = [["D", "keys.done"], ["R", "keys.back"], ["W", "keys.wontfix"], ["S", "keys.state"]];
-  const rows: [string, string][] =
+  const states: [string, ReviewI18nKey][] = [["D", "keys.done"], ["R", "keys.back"], ["W", "keys.wontfix"], ["S", "keys.state"]];
+  const rows: [string, ReviewI18nKey][] =
     s.mode === "item"
       ? [["A", "keys.keep_item"], ["X / ⌫", "keys.discard_item"], ...states,
-         ...(s.canHandOff ? [[mod, "keys.hand_off"] as [string, string]] : []),
+         ...(s.canHandOff ? [[mod, "keys.hand_off"] as [string, ReviewI18nKey]] : []),
          ["← →", "keys.media"], ["Space / O", "keys.play"], ["E", "keys.edit"], ["1 2 3 4", "keys.kind"], [isMacLike() ? "⌘Z ⇧⌘Z" : "Ctrl+Z", "keys.undo"], ["?", "keys.help"]]
       : [["↓ ↑ / J K", "keys.next"], ["A / ⏎", "keys.keep"], ["X / ⌫", "keys.discard"], ...states, ["Z", "keys.undo"], ["M", "keys.merge"],
          ["1 2 3 4", "keys.kind"], ["← →", "keys.media"], ["Space / O", "keys.play"], ["E", "keys.edit"], ["G", "keys.view"], ["Space", "keys.select"],
-         ["V", "keys.overview"], ...(s.isSession ? [[mod, "keys.finish"] as [string, string]] : []), ["?", "keys.help"]];
+         ["V", "keys.overview"], ...(s.isSession ? [[mod, "keys.finish"] as [string, ReviewI18nKey]] : []), ["?", "keys.help"]];
   return (
     <>
       <h3>{s.t("keys.title")}</h3>

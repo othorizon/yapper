@@ -77,7 +77,7 @@ function Card({ i, k, st }: { i: Item; k: number; st: string }) {
   const meta = [
     kd === "issue" ? (
       <span key="sev" className={"sev sev-" + sev}>
-        {s.t("severity." + sev)}
+        {s.severityLabel(sev)}
       </span>
     ) : null,
     i.module ? <span key="m">{String(i.module)}</span> : null,

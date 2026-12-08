@@ -815,7 +815,7 @@ type Spec = { k: string; label: string; type?: FieldType; cls?: string; pair?: s
 
 /** The kind's fields, in order. The first is the kind's body: shown even when empty, with a prompt for a placeholder. */
 function specsOf(i: Item, kind: string, s: ReviewStore): { body: Spec; prompt: string; rest: Spec[] } {
-  const t = (k: string) => s.t(k);
+  const t = s.t;
   let body: Spec, prompt: string, rest: Spec[];
   if (kind === "issue") {
     body = { k: "actual", label: t("field.actual"), cls: "act-f" };
@@ -994,9 +994,9 @@ export function Inspector({ media }: { media?: React.ReactNode } = {}) {
       {kind === "issue" && (
         <>
           <ChipSelect id="sevChip" cls={"sev-" + sev} label={s.t("chip.severity")} value={sev} onPick={s.setSev} disabled={ro}
-            options={SEV.map((v) => [v, s.t("severity." + v)])}>
+            options={SEV.map((v) => [v, s.severityLabel(v)])}>
             <SevBars sev={sev} />
-            <span className="prop-l">{s.t("severity." + sev)}</span>
+            <span className="prop-l">{s.severityLabel(sev)}</span>
           </ChipSelect>
           {/* the issue's type (Bug, UI, Copy…) is optional: unset, it waits in Add Field under the fields */}
           {i.type ? (

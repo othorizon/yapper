@@ -16,7 +16,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { api, builds, inTauri, invoke, listen, type AppStatus, type AttachResult, type HotkeyRow, type ItemRow, type Job, type Onboarding, type ProjectList, type ProjectRow, type Summary } from './api';
 import { hostFor, type HostCallbacks } from './host';
 import type { ReviewHandle } from './review';
-import { errText, i18n, plural, setLang, t } from './i18n';
+import { errText, i18n, plural, setLang, t, tFallback } from './i18n';
 import { isImeKey } from './ime';
 import { debounce, inField, nextSelection } from './util';
 import {
@@ -378,7 +378,7 @@ export default function App() {
       listen<Job[]>('jobs://changed', () => refresh()),
       listen<{ scanning: boolean }>('index://status', (p) => setScanning(p.scanning)),
       listen<{ ev: string; code?: string }>('capture://status', (p) => {
-        if (p.ev === 'error' && p.code) showToast(t(`error.${p.code}`) === `error.${p.code}` ? t('error.unknown') : t(`error.${p.code}`));
+        if (p.ev === 'error' && p.code) showToast(tFallback(`error.${p.code}`, t('error.unknown')));
       }),
       listen<{ view?: string; item?: string; session?: string; job?: string | null; project?: string; action?: string }>('nav', (p) => {
         if (p.view !== 'welcome') setWelcome(null); // the tray, a toast or a link asked for a place: the setup assistant would hide it (#93)
@@ -821,7 +821,8 @@ export default function App() {
       }
     } catch (e) {
       const code = String(e).match(/\[([a-z_]+)\]\s*$/)?.[1];
-      showToast(`${t('main.bundle.failed')} — ${code && i18n().has(`main.bundle.error.${code}`) ? t(`main.bundle.error.${code}`) : errText(e)}`);
+      const bk = code ? `main.bundle.error.${code}` : '';
+      showToast(`${t('main.bundle.failed')} — ${bk && i18n().has(bk) ? t(bk) : errText(e)}`);
     } finally {
       setBundling(false);
     }
@@ -1570,7 +1571,7 @@ export default function App() {
     if (banner.kind === 'organizing') {
       const j = jobs.find((x) => x.id === banner.job);
       const step = j?.steps.find((x) => x.state === 'running') ?? j?.steps.find((x) => x.state === 'pending');
-      return t(banner.text.key, { what: step ? t(`job.step.${step.id}`) : t('job.state.running') });
+      return t(banner.text.key, { what: step ? tFallback(`job.step.${step.id}`, step.id) : t('job.state.running') });
     }
     if (banner.text.key === 'main.banner.working') {
       const id = banner.text.args[0];
