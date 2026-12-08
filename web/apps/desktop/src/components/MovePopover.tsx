@@ -8,7 +8,7 @@ import { Icon } from '@blurt/icons';
 import type { ProjectRow } from '../api';
 import { t } from '../i18n';
 import { isImeKey } from '../ime';
-import { MissingFolderGlyph, ProjectGlyph, UnassignedGlyph } from './glyphs';
+import { ProjectGlyph, UnassignedGlyph } from './glyphs';
 
 /** A long name loses its middle, at a word or script boundary (the Mac's truncation), the whole name in its tip. */
 function MiddleName({ name }: { name: string }) {
@@ -87,7 +87,6 @@ export function MovePopover({ projects, here, subject, anchor, onPick, onOpenFol
   };
   const sepAt = shown.findIndex((e) => e.kind === 'inbox');
   const openAt = shown.findIndex((e) => e.kind === 'open');
-  const gone = (id: string) => projects.find((p) => p.id === id)?.exists === false;
   return createPortal(
     <div ref={el} className="mw-move" role="dialog" aria-label={subject} style={{ left: pos.left, top: pos.top }} data-testid="move-popover">
       <div className="mw-move-field">
@@ -130,7 +129,7 @@ export function MovePopover({ projects, here, subject, anchor, onPick, onOpenFol
               onClick={() => pick(e)}
             >
               <span className="mw-move-ic">
-                {e.kind === 'project' ? (gone(e.id) ? <MissingFolderGlyph size={15} /> : <ProjectGlyph id={e.id} size={15} />) : e.kind === 'inbox' ? <UnassignedGlyph size={15} /> : e.kind === 'open' ? <Icon name="folder-plus" size={15} /> : null}
+                {e.kind === 'project' ? <ProjectGlyph id={e.id} size={15} /> : e.kind === 'inbox' ? <UnassignedGlyph size={15} /> : e.kind === 'open' ? <Icon name="folder-plus" size={15} /> : null}
               </span>
               <MiddleName name={e.name} />
               {e.id === here ? (

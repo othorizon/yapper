@@ -307,6 +307,7 @@ enum ShortcutsSheet {
             (T("main.keys.section.item"), [
                 Row(label: T("main.keys.new_item"), keys: [["⌘N"]]),
                 Row(label: plain(T("action.hand_off")), keys: [["⌘↩"]]),
+                Row(label: T("main.keys.copy_content"), keys: [["⌘C"]]),
                 Row(label: T("main.keys.copy_full"), keys: [["⇧⌘C"]]),
                 Row(label: plain(T("main.menu.rename")), keys: [["E"]]),
                 Row(label: T("main.keys.move"), keys: [["M"]]),

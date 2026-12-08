@@ -1,0 +1,14 @@
+[
+  {
+    "user": "Words: Claude Code, tmux\nDictation: 嗯我刚才用cloud code在t mux里面那个跑了一下测试。然后。测试都过了",
+    "assistant": "我刚才用 Claude Code 在 tmux 里面跑了一下测试，测试都过了。"
+  },
+  {
+    "user": "App: 飞书 (a chat message: keep its tone)\nDictation: 那个下午两点哦不三点开会吧，讨论一下新版本的那个发布计划呗",
+    "assistant": "下午三点开会吧，讨论一下新版本的发布计划呗。"
+  },
+  {
+    "user": "Recent dictations:\n- 这次微调主要是改学习率，权重先不动。\nDictation: 那个全中衰减。也调小一点吧，然后呢。看一下 loss 的曲线",
+    "assistant": "权重衰减也调小一点吧，然后看一下 loss 的曲线。"
+  }
+]

@@ -653,7 +653,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         ProjectRouting.shared.syncFront()
-        MissingFolder.warnIfCurrentMissing(recording: true)     // its folder is gone: this one goes to Unassigned
         let target = ProjectRouting.shared.captureTarget
         let dir = newSessionDir(in: target)
         do {
@@ -1281,8 +1280,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func mRestart() { command("restart") }
     @objc func mDiscard() { command("discard") }
     @objc func mUseProject(_ it: NSMenuItem) {
-        // a project whose folder is gone asks where it is first (MissingFolder.use)
-        MissingFolder.use(it.representedObject as? String, via: "menu") { [weak self] in self?.toast(T("main.error.generic")) }
+        ProjectRouting.shared.use(it.representedObject as? String, via: "menu") { [weak self] in self?.toast(T("main.error.generic")) }
     }
     @objc func mNewProject() {
         if let mw = AppEnvironment.mainWindow { mw.show(); MainWindowController.shared.newProject() }

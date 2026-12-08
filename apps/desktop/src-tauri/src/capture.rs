@@ -965,6 +965,16 @@ pub fn snap_undo(app: &AppHandle) {
     snap::undo(app);
 }
 
+/// The island's "Save as Item" fallback on a Copy Only screenshot toast.
+pub fn snap_save_ephemeral(app: &AppHandle) {
+    snap::save_ephemeral(app);
+}
+
+/// Removes Copy Only temporary PNGs older than 24 hours from `~/.yapper/cache/ephemeral/`.
+pub(crate) fn sweep_ephemeral_cache() {
+    snap::sweep_ephemeral_cache();
+}
+
 /// A snap or a voice note is on disk: into the island and filed (project current) or onto a card (auto).
 pub(crate) fn captured(app: &AppHandle, session: &Path, project: Option<String>, card: Card) {
     let n = u64::from(card.n);
@@ -1001,17 +1011,8 @@ pub(crate) fn file_now(app: &AppHandle, session: &Path, ns: Vec<u64>, project: &
             return;
         }
         if let Some(p) = entry.as_ref() {
-            let is_cloud = p["cloud"].as_bool().unwrap_or(false);
-            let path_ok = p["path"].as_str().is_some_and(|x| {
-                if is_cloud {
-                    let _ = std::fs::create_dir_all(Path::new(x).join(".blurt"));
-                    true
-                } else {
-                    Path::new(x).is_dir()
-                }
-            });
-            if !path_ok {
-                return kept_as_cards(&app, &session, &ns, &project, &name);
+            if let Some(x) = p["path"].as_str() {
+                let _ = std::fs::create_dir_all(Path::new(x).join(".blurt"));
             }
         }
         if let Some(by) = by {
@@ -1048,9 +1049,6 @@ pub(crate) fn file_now(app: &AppHandle, session: &Path, ns: Vec<u64>, project: &
             Err(e) => {
                 eprintln!("blurt: captures.py file: {e}");
                 job.finish("failed", Some(("io", &e.to_string())));
-                if e.to_string().contains("[folder_missing]") {
-                    return kept_as_cards(&app, &session, &ns, &project, &name);
-                }
                 // nothing was written: they hang as cards, and the island says so
                 for n in &ns {
                     append_line(&session, &json!({"n": n, "project": null, "assigned_by": null}));
@@ -1060,18 +1058,6 @@ pub(crate) fn file_now(app: &AppHandle, session: &Path, ns: Vec<u64>, project: &
             }
         }
     });
-}
-
-/// Their project's folder is gone: they stay (or become) Unassigned cards, "“X” folder not found · Card kept ·
-/// Locate…" (the Mac's MissingFolder.warn).
-fn kept_as_cards(app: &AppHandle, session: &Path, ns: &[u64], project: &str, name: &str) {
-    for n in ns {
-        append_line(session, &json!({"n": n, "project": null, "assigned_by": null}));
-    }
-    island::refresh_cards(app);
-    island::send(app, json!({"op": "toast", "kind": "capture", "msg": "island.missing.card_kept", "vars": {"name": name},
-        "key": "missing-folder", "ms": 8000, "mark": "warning",
-        "action": {"a": "project.locate", "label": "island.locate", "extra": {"id": project}}}));
 }
 
 /// "Change" on "Filed to X": the island's project picker; the items go where the user picks (`items:<from>|<uids>`).
@@ -1303,30 +1289,28 @@ pub fn voice_start(app: &AppHandle, hold: bool) {
         job.set_captures(&[n]);
         let wav = session.join(d["file"].as_str().unwrap_or(""));
         let runner = app.state::<AppState>().runner();
-        let said = if crate::team_auth::current_credentials().is_some() {
+        let said = {
             #[cfg(dict)]
             {
                 let tid = format!(
                     "v-{}-{n:03}",
                     session.file_name().and_then(|s| s.to_str()).unwrap_or("note")
                 );
-                let ctx = crate::dictation::team_asr::Context {
-                    take_id: Some(tid),
-                    project_id: server_project.clone(),
-                    ..Default::default()
-                };
-                crate::dictation::team_asr::transcribe(&wav, Some("voice_memo"), &ctx, None)
-                    .ok()
-                    .filter(|t| !t.trim().is_empty())
+                crate::dictation::engine::transcribe_and_polish_voice_memo_file(
+                    &runner,
+                    &wav,
+                    &tid,
+                    server_project.as_deref(),
+                )
             }
             #[cfg(not(dict))]
-            None
-        } else {
-            runner
-                .run("transcribe.py", &["note".into(), scripts::s(&wav), "--language".into(), "auto".into()], None, Duration::from_secs(120))
-                .ok()
-                .and_then(|r| r["text"].as_str().map(str::to_owned))
-                .filter(|t| !t.trim().is_empty())
+            {
+                runner
+                    .run("transcribe.py", &["note".into(), scripts::s(&wav), "--language".into(), "auto".into()], None, Duration::from_secs(120))
+                    .ok()
+                    .and_then(|r| r["text"].as_str().map(str::to_owned))
+                    .filter(|t| !t.trim().is_empty())
+            }
         };
         if let Some(t) = &said {
             append_line(&session, &json!({"n": n, "said": t}));

@@ -83,18 +83,20 @@ type ASRArchiveEvent struct {
 	Timestamp time.Time
 }
 
-// PolishArchiveEvent is dispatched asynchronously after a polish proxy call returns.
+// PolishArchiveEvent is dispatched asynchronously after a polish call returns.
 type PolishArchiveEvent struct {
-	UserID       uuid.UUID
-	TakeID       string
-	SourceType   string
-	PolishedText string
-	PolishModel  string
-	AppName      string
-	AppBundle    string
+	UserID        uuid.UUID
+	TakeID        string
+	SourceType    string
+	PolishedText  string
+	PolishModel   string
+	AppName       string
+	AppBundle     string
 	// ProjectID is the client's current project at take start ("" = Unassigned).
-	ProjectID string
-	Timestamp time.Time
+	ProjectID     string
+	PromptVersion string
+	PolishMode    string
+	Timestamp     time.Time
 }
 
 // FinalizeInput is sent by clients at take completion or when the user edits a transcript.
@@ -455,22 +457,32 @@ func (p *Pipeline) processPolish(ctx context.Context, ev PolishArchiveEvent) err
 		}
 	}
 
+	meta := map[string]any{}
+	if v := strings.TrimSpace(ev.PromptVersion); v != "" {
+		meta["prompt_version"] = v
+	}
+	if m := strings.TrimSpace(ev.PolishMode); m != "" {
+		meta["polish_mode"] = m
+	}
+	metaBytes, _ := json.Marshal(meta)
+
 	_, err = tx.Exec(ctx, `
 		INSERT INTO voice_assets (
 			id, take_id, user_id, timestamp, source_type, polished_text, polish_model,
-			memory_status, app_name, app_bundle, personal_memory_status, project_id, project_memory_status
+			memory_status, app_name, app_bundle, personal_memory_status, project_id, project_memory_status, metadata
 		)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9, 'pending', $10::text,
-			CASE WHEN $10::text IS NULL THEN 'unassigned' ELSE 'pending' END)
+			CASE WHEN $10::text IS NULL THEN 'unassigned' ELSE 'pending' END, $11::jsonb)
 		ON CONFLICT (take_id) DO UPDATE SET`+projectMergeSQL(10)+`
 			polished_text = CASE WHEN EXCLUDED.polished_text <> '' THEN EXCLUDED.polished_text ELSE voice_assets.polished_text END,
 			polish_model = CASE WHEN EXCLUDED.polish_model <> '' THEN EXCLUDED.polish_model ELSE voice_assets.polish_model END,
 			app_name = CASE WHEN EXCLUDED.app_name <> '' THEN EXCLUDED.app_name ELSE voice_assets.app_name END,
 			app_bundle = CASE WHEN EXCLUDED.app_bundle <> '' THEN EXCLUDED.app_bundle ELSE voice_assets.app_bundle END,
+			metadata = COALESCE(voice_assets.metadata, '{}'::jsonb) || EXCLUDED.metadata,
 			updated_at = now()
 		WHERE voice_assets.deleted_at IS NULL
 	`, httpx.NewULID(), ev.TakeID, ev.UserID, ev.Timestamp, ev.SourceType, strings.TrimSpace(ev.PolishedText), ev.PolishModel, strings.TrimSpace(ev.AppName), strings.TrimSpace(ev.AppBundle),
-		projID)
+		projID, metaBytes)
 	if err != nil {
 		p.logger.Error("failed to upsert voice_assets from polish", "take_id", ev.TakeID, "err", err)
 		return err

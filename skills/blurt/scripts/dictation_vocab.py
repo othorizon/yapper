@@ -27,6 +27,7 @@ _CJK_RE = re.compile(rf"[{_CJK}]")
 _WORD = re.compile(r"[A-Za-z0-9]+(?:['’][A-Za-z]+)?")
 MAX_TERMS = 40           # in an ASR prompt or the polish prompt (Whisper's prompt is ~224 tokens)
 QWEN_MAX_TERMS = 64      # Qwen3-ASR's context: ~2 tokens a word, prefilled with the audio (+64 words ≈ +6 ms)
+MAX_SUGGESTIONS = 20     # keep only the newest unreviewed suggestions
 SCHEMA = 2               # the file's format (BlurtCore DictationVocabulary.schema; the app migrates older files)
 
 
@@ -598,6 +599,21 @@ def _cloud_key(term: str) -> str:
     return re.sub(r"[\s_-]", "", term.lower())
 
 
+def prune_suggestions(doc: dict, limit: int = MAX_SUGGESTIONS) -> None:
+    """Keep all non-suggested entries and only the latest `limit` suggested entries (newest `added` first)."""
+    terms = doc.get("terms")
+    if not isinstance(terms, list):
+        return
+    suggested = [(i, str(t.get("added") or "")) for i, t in enumerate(terms)
+                 if isinstance(t, dict) and t.get("state") == "suggested"]
+    if len(suggested) <= limit:
+        return
+    suggested.sort(key=lambda item: (item[1], item[0]), reverse=True)
+    keep = {i for i, _ in suggested[:max(0, limit)]}
+    doc["terms"] = [t for i, t in enumerate(terms)
+                    if not (isinstance(t, dict) and t.get("state") == "suggested") or i in keep]
+
+
 def learn_fix(doc: dict, heard: str, fixed: str, explicit: bool = True) -> str | None:
     """DictationVocabulary.learn on the file's document: a known word gains `heard` as a sounds-like; a new one is
     used at once when the correction is explicit (the user saved it) or only case / spacing, else it is a suggestion
@@ -626,13 +642,18 @@ def learn_fix(doc: dict, heard: str, fixed: str, explicit: bool = True) -> str |
             t["hits"] = int(t.get("hits") or 0) + 1
             return "known"
         t["seen"] = int(t.get("seen") or 0) + 1
+        t["added"] = _now()
         if explicit or t["seen"] >= 2:
             t["state"] = "active"
             return "learned"
+        if not doc.get("user_id"):
+            prune_suggestions(doc)
         return "suggested"
     active = explicit or spelling
     terms.append({"term": f, "sounds_like": [] if spelling else [h], "source": "learned",
                   "state": "active" if active else "suggested", "added": _now(), "hits": 0, "seen": 1})
+    if not active and not doc.get("user_id"):
+        prune_suggestions(doc)
     return "learned" if active else "suggested"
 
 

@@ -1779,6 +1779,7 @@ final class Dictation {
         // tests: BLURT_TEST_POLISH_DELAY=<s> makes polish that slow (a busy GPU), to see "Still polishing… Type Now"
         if ProcessInfo.processInfo.environment["BLURT_TEST_COMMANDS"] == "1",
            let d = ProcessInfo.processInfo.environment["BLURT_TEST_POLISH_DELAY"].flatMap(Double.init) { Thread.sleep(forTimeInterval: d) }
+        ensurePolishServer()
         let until = t0.addingTimeInterval(loadBudget)
         while !WarmServer.running("polish-serve") && Date() < until { usleep(50_000) }
         guard WarmServer.running("polish-serve") else {
@@ -1808,6 +1809,7 @@ final class Dictation {
         if DictationStitch.nothingToPolish(text) {
             return ["ok": true, "raw": text, "text": text, "fell_back": false, "reason": "short", "list": false, "ms": 0]
         }
+        ensurePolishServer()
         let until = Date().addingTimeInterval(loadBudget)
         while !WarmServer.running("polish-serve") && Date() < until { usleep(50_000) }
         guard WarmServer.running("polish-serve") else { return nil }
@@ -1821,6 +1823,16 @@ final class Dictation {
         guard let limit = polishWait(timeout: timeout, loadBudget: loadBudget, extra: extra, cmd: "structure"),
               let r = polishCall(req, limit: limit, cmd: "structure"), r["ok"] as? Bool == true else { return nil }
         return r
+    }
+
+    /// A request that finds no polish server starts one (warmPolish) rather than only waiting for it: an entry point
+    /// that didn't warm it at its start, or a server that ended idle (polish.py --idle 600) since, used to wait the
+    /// whole load budget for a server nobody started, then put the text in unpolished. A server of ours still starting
+    /// is not started twice (warmPolish). Its start-up still counts against the load budget.
+    private static func ensurePolishServer() {
+        guard !WarmServer.running("polish-serve") else { return }
+        emit(["event": "polish_server_on_demand"])
+        if Thread.isMainThread { shared.warmPolish() } else { DispatchQueue.main.async { shared.warmPolish() } }
     }
 
     /// How long a request to the polish server may wait (PolishWait): a ping — answered at once, also while the model
@@ -1856,6 +1868,234 @@ final class Dictation {
             if case .stuck = h, WarmServer.pid("polish-serve") == pid { shared.replacePolishServer(h, pid: pid) }
         }
         return nil
+    }
+
+    // MARK: unified voice-memo pipeline (screenshots + ⌥V voice notes)
+
+    /// Result of transcribing and polishing a voice memo through Dictation's unified pipeline.
+    struct VoiceMemoResult {
+        var raw: String
+        var text: String
+        var structuredRaw: String?
+        var asrError: DictationASRFailure?
+        var asrModel: String?
+        var polishModel: String?
+        var chunked: Bool
+    }
+
+    /// Creates a `DictationStream` configured identically to Dictation (model, vocab, language, voiceprint gate,
+    /// streaming, rehear, cloud polish, and Dictation's style for the front app), archived as `sourceType = "voice_memo"`
+    /// and without auto-translate.
+    func makeVoiceMemoStream(id: String, wholeWav: URL, front: NSRunningApplication? = nil,
+                             projectID: String? = nil, interim: Bool? = nil) -> (stream: DictationStream, style: DictationStyle) {
+        let me = getpid()
+        let app = (front?.processIdentifier != me ? front : nil)
+            ?? (DictationFrontApp.current?.processIdentifier != me ? DictationFrontApp.current : nil)
+        let bundle = app?.bundleIdentifier
+        let appName = AppNames.name(for: bundle, running: app)
+        let decision = DictationStyleRouter.decide(explicit: nil, config: Dictation.styleConfig, bundle: bundle)
+        let base = decision.base
+        var opt = DictationStream.Options()
+        opt.language = Config.shared["asr.language"] as? String ?? "auto"
+        opt.streaming = Dictation.streaming
+        opt.rehear = Dictation.rehear && !AppleSpeech.cloudSelected
+        opt.rehearWindow = Dictation.rehearWindow
+        opt.polishTimeout = Dictation.polishTimeout
+        opt.structureTimeout = Dictation.structureTimeout
+        opt.loadBudget = Dictation.loadBudget
+        opt.vocab = DictationVocabulary.shared.payload()
+        opt.appName = appName
+        opt.appBundle = bundle
+        opt.projectID = projectID
+        opt.sourceType = "voice_memo"
+        opt.cloud = DictationCloud.payload(takeID: id, sourceType: "voice_memo", stage: "final",
+                                           appName: appName, appBundle: bundle, projectID: projectID)
+        opt.polish = Dictation.polishOn && (polishModel != nil || opt.cloud != nil) && base.polishes
+        if opt.cloud != nil, Dictation.contextOn {
+            opt.recent = DictationCloud.recent(bundle: bundle)
+        }
+        let appleBeside = !AppleSpeech.forDictation && AppleSpeech.ready()
+        if AppleSpeech.cloudSelected {
+            opt.streamCloud = speechModels?.selected == VolcengineSpeech.modelID
+            opt.contextComing = false
+            let live = opt.streaming && appleBeside
+            opt.wholeAtKeyUp = true
+            opt.streaming = live
+        }
+        opt.second = opt.polish && opt.cloud != nil && appleBeside
+        opt.voiceGate = Dictation.onlyMyVoice
+        opt.variant = decision.category == .chat ? "chat" : DictationAppCategory.isTerminal(bundle: bundle) ? "terminal" : nil
+        opt.interim = interim ?? (Dictation.livePartial && LiveTranscript.enabled)
+        // as dictation's key-down (warm()): the polish server up while the note is said. It ends after 10 idle minutes
+        // (polish.py --idle), and nothing else starts it — a note's polish then waited the whole load budget (12 s) for
+        // a server that never came, under "Polishing…", and its text went in unpolished
+        if Dictation.polishOn { warmPolish() }
+        let s = DictationStream(id: id, dir: DictationHistory.shared.audioDir, wholeWav: wholeWav, options: opt)
+        return (s, decision.style)
+    }
+
+    /// Whole-WAV fallback / retry / Edit Note retake through Dictation's exact ASR + polish pipeline (no auto-translate).
+    /// Blocking: call off the main thread.
+    func transcribeAndPolishVoiceMemo(wav: URL, takeID: String, front: NSRunningApplication? = nil,
+                                      projectID: String? = nil, forceStructured: Bool = false) -> VoiceMemoResult {
+        let me = getpid()
+        let app = (front?.processIdentifier != me ? front : nil)
+            ?? (DictationFrontApp.current?.processIdentifier != me ? DictationFrontApp.current : nil)
+        let bundle = app?.bundleIdentifier
+        let appName = AppNames.name(for: bundle, running: app)
+        let decision = DictationStyleRouter.decide(explicit: nil, config: Dictation.styleConfig, bundle: bundle)
+        let effectiveStyle: DictationStyle = forceStructured ? .structured : decision.style
+        // the polish server starts while the speech model hears the take (makeVoiceMemoStream's warm-up)
+        if Dictation.polishOn { DispatchQueue.main.async { self.warmPolish() } }
+        let vocab = DictationVocabulary.shared.payload()
+        let language = Config.shared["asr.language"] as? String ?? "auto"
+        let audioSeconds = DictationStream.seconds(of: wav)
+        let answer = Dictation.transcribe(wav, vocab: vocab, language: language, prior: "", budget: 30,
+                                          hint: "", app: appName ?? "", before: "",
+                                          audioSeconds: audioSeconds, takeID: takeID, sourceType: "voice_memo",
+                                          appName: appName, appBundle: bundle, projectID: projectID, stage: "final")
+        guard answer["ok"] as? Bool == true else {
+            return VoiceMemoResult(raw: "", text: "", structuredRaw: nil,
+                                   asrError: DictationASRFailure(code: answer["code"] as? String),
+                                   asrModel: answer["model"] as? String, polishModel: nil,
+                                   chunked: answer["chunked"] as? Bool == true)
+        }
+        let raw = (answer["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let asrText = (answer["asr_text"] as? String ?? raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        let asrModel = answer["model"] as? String
+        let chunked = answer["chunked"] as? Bool == true
+        guard !raw.isEmpty else {
+            return VoiceMemoResult(raw: "", text: "", structuredRaw: nil, asrError: nil,
+                                   asrModel: asrModel, polishModel: nil, chunked: chunked)
+        }
+        let cloud = DictationCloud.payload(takeID: takeID, sourceType: "voice_memo", stage: "final",
+                                           appName: appName, appBundle: bundle, projectID: projectID)
+        let variant = decision.category == .chat ? "chat" : DictationAppCategory.isTerminal(bundle: bundle) ? "terminal" : nil
+        let polishOn = Dictation.polishOn && (polishModel != nil || cloud != nil) && effectiveStyle.polishes
+        var text = raw
+        var polishModelName: String? = nil
+        var structuredText: String? = nil
+        if polishOn {
+            if effectiveStyle == .structured {
+                let s = Dictation.structure(raw, timeout: Dictation.structureTimeout, loadBudget: Dictation.loadBudget,
+                                            vocab: vocab, cloud: cloud, light: true, context: nil, variant: variant)
+                if let st = s?["text"] as? String, !st.isEmpty, s?["fell_back"] as? Bool != true {
+                    structuredText = st
+                    polishModelName = s?["model"] as? String
+                }
+            }
+            if structuredText == nil {
+                let p = Dictation.polish(raw, timeout: Dictation.polishTimeout, loadBudget: Dictation.loadBudget,
+                                         vocab: vocab, context: nil, variant: variant, cloud: cloud)
+                if let pt = p?["text"] as? String, !pt.isEmpty, p?["fell_back"] as? Bool != true {
+                    text = pt
+                    polishModelName = p?["model"] as? String
+                }
+                if effectiveStyle == .auto {
+                    let s = Dictation.structure(text, timeout: Dictation.structureTimeout, loadBudget: Dictation.loadBudget,
+                                                vocab: vocab, cloud: cloud, light: false, context: nil, variant: variant)
+                    if let st = s?["text"] as? String, !st.isEmpty, s?["fell_back"] as? Bool != true {
+                        structuredText = st
+                        polishModelName = s?["model"] as? String ?? polishModelName
+                    }
+                }
+            }
+        }
+        let finalText = effectiveStyle.pick(light: text, structured: structuredText).text
+        let structuredRaw: String? = forceStructured ? VoiceNoteStructure.keep(raw: raw, structured: structuredText).raw : nil
+        return VoiceMemoResult(raw: asrText.isEmpty ? raw : asrText, text: finalText, structuredRaw: structuredRaw,
+                               asrError: nil, asrModel: asrModel, polishModel: polishModelName, chunked: chunked)
+    }
+
+    /// Archives a voice memo into Team Cloud `voice_assets` without adding it to the local Dictation History list.
+    /// Serialized per `takeID` so subsequent project moves or discard deletes run strictly in order.
+    static func finalizeVoiceMemoAsset(takeID: String, raw: String, polished: String, duration: Double,
+                                       appName: String?, appBundle: String?, projectID: String?,
+                                       asrModel: String?, polishModel: String?, wavURL: URL?, chunked: Bool) {
+        guard TeamAuthStore.currentCredentials() != nil else { return }
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        let durationMS = Int((duration * 1000).rounded())
+        VoiceMemoAssetQueue.shared.enqueue(takeID: takeID) {
+            var p: [String: Any] = [
+                "take_id": takeID,
+                "source_type": "voice_memo",
+                "raw_text": raw,
+                "polished_text": polished,
+                "duration_ms": durationMS,
+                "app_name": appName ?? "",
+                "app_bundle": appBundle ?? "",
+                "timestamp": timestamp,
+            ]
+            if let projectID, !projectID.isEmpty { p["project_id"] = projectID }
+            if let asrModel, !asrModel.isEmpty { p["asr_model"] = asrModel }
+            if let polishModel, !polishModel.isEmpty { p["polish_model"] = polishModel }
+            if chunked, let wavURL, FileManager.default.fileExists(atPath: wavURL.path),
+               let uploaded = try? await TeamAPI.uploadFileDirect(url: wavURL, category: "asr_audio") {
+                p["audio_file_id"] = uploaded.fileID
+            }
+            _ = try? await TeamAPI.finalizeVoiceAsset(payload: p)
+        }
+    }
+
+    /// Moves an already-archived voice memo to another project (or Unassigned when `projectID` is nil).
+    /// Serialized per `takeID` behind any in-flight finalize/upload.
+    static func moveVoiceMemoAsset(takeID: String, projectID: String?) {
+        guard TeamAuthStore.currentCredentials() != nil else { return }
+        VoiceMemoAssetQueue.shared.enqueue(takeID: takeID) {
+            _ = try? await TeamAPI.moveVoiceAsset(takeID: takeID, projectID: projectID)
+        }
+    }
+
+    /// Soft-deletes an already-archived voice memo when its capture is discarded (e.g. Esc after Tab).
+    /// Serialized per `takeID` behind any in-flight finalize/upload.
+    static func deleteVoiceMemoAsset(takeID: String) {
+        guard TeamAuthStore.currentCredentials() != nil else { return }
+        VoiceMemoAssetQueue.shared.enqueue(takeID: takeID) {
+            try? await TeamAPI.deleteVoiceAsset(takeID: takeID)
+        }
+    }
+}
+
+/// Per-`takeID` strict FIFO async queue for Team Cloud `voice_assets` mutations (finalize, move, delete).
+private final class VoiceMemoAssetQueue: @unchecked Sendable {
+    static let shared = VoiceMemoAssetQueue()
+    private let lock = NSLock()
+    private var queues: [String: [@Sendable () async -> Void]] = [:]
+
+    func enqueue(takeID: String, _ work: @escaping @Sendable () async -> Void) {
+        lock.lock()
+        let start: Bool
+        if queues[takeID] != nil {
+            queues[takeID]?.append(work)
+            start = false
+        } else {
+            queues[takeID] = [work]
+            start = true
+        }
+        lock.unlock()
+        if start {
+            Task.detached(priority: .utility) {
+                await self.drain(takeID: takeID)
+            }
+        }
+    }
+
+    private func drain(takeID: String) async {
+        while true {
+            let next: (@Sendable () async -> Void)? = {
+                lock.lock()
+                defer { lock.unlock() }
+                guard var q = queues[takeID], !q.isEmpty else {
+                    queues.removeValue(forKey: takeID)
+                    return nil
+                }
+                let first = q.removeFirst()
+                queues[takeID] = q
+                return first
+            }()
+            guard let next else { return }
+            await next()
+        }
     }
 }
 

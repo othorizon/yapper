@@ -153,14 +153,30 @@ def clean_output(text: str) -> str:
     return re.sub(rf"(?<=[{_CJK}]) +(?=[{_CJK}])", "", t)
 
 
+_LIST_INTRO_BLANK = re.compile(
+    r"(?<=[:：])[ \t]*\n(?:[ \t]*\n)+(?=[ \t]*(?:[0-9]{1,2}(?:[.)）](?![0-9])|、)|[-•*][ \t]))"
+)
+
+
 def clean_structured(text: str) -> str:
     """Structured's output: clean_output, then Markdown emphasis and heading marks off (plain text goes into any
-    field), blank lines squeezed."""
-    t = clean_output(text)
+    field). Blank lines separating paragraphs are preserved (collapsed to one blank line), while stray blank lines
+    inside a list block (between a colon intro and item 1, or between consecutive list items) are tightened."""
+    t = clean_output(text).replace("\r\n", "\n").replace("\r", "\n")
     t = re.sub(r"\*\*(.+?)\*\*", r"\1", t)
     t = re.sub(r"^[ \t]*#{1,6}[ \t]+", "", t, flags=re.M)
-    t = re.sub(r"\n[ \t]*\n+", "\n", t)
-    return "\n".join(ln.rstrip() for ln in t.split("\n")).strip()
+    t = "\n".join(ln.rstrip() for ln in t.split("\n")).strip()
+    t = re.sub(r"\n(?:[ \t]*\n){2,}", "\n\n", t)
+    t = _LIST_INTRO_BLANK.sub("\n", t)
+    raw_lines = t.split("\n")
+    out_lines: list[str] = []
+    for i, ln in enumerate(raw_lines):
+        if ln == "" and out_lines and _LIST_LINE.match(out_lines[-1]):
+            nxt = raw_lines[i + 1] if i + 1 < len(raw_lines) else ""
+            if _LIST_LINE.match(nxt):
+                continue
+        out_lines.append(ln)
+    return "\n".join(out_lines).strip()
 
 
 _LINE = "\n"   # a line break among units (_added_run)
@@ -673,37 +689,47 @@ EXAMPLES = [     # the custom-word ones first: the plain ones last keep the 41-c
      "OK, so the new logo goes on the left side, actually no, the right side of the header."),
 ]
 
-# Structured (opt-in: ⇧, Fn+⇧, reformat-last, the island's chip, an app set to it): the same model, one pass over the
-# whole take at key-up. It resolves self-corrections and lays out what the speaker enumerated — whether something is
-# a correction or a list is the model's judgement, never a word list's.
-SYSTEM_STRUCTURE = """You format text someone dictated. Reply with the formatted text only: no preface, no quotes, no notes, no Markdown.
+# Structured (opt-in: ⇧, reformat-last, the island's chip, an app set to it): one pass over the whole take at key-up.
+# Organizes speech into clean, paragraph-structured plain text with expressive punctuation (including quotation marks
+# for UI names/terms/quotes), resolves self-corrections, and formats numbered lists only when the speaker enumerates.
+SYSTEM_STRUCTURE = """You format dictated speech into clean, well-structured plain text, organized by paragraphs and clear punctuation. Reply with the formatted text only: no preface, no outer quotes wrapping the whole reply, no notes, no Markdown (no **bold**, no # headings).
 
-Do three things:
-1. Self-corrections: when the speaker takes something back or restates it — in whatever words, or just by saying it again differently — keep only the version they settled on, and leave out what they took back together with the words that announced the change. When you can't tell whether something was taken back, keep it.
-2. Lists: when the speaker really enumerates — counts off points or steps (第一个…第二个…, 首先…其次…最后, first… second…, even inside one long sentence), or announces several items and names them one by one — put each item on a line of its own as "1. …", "2. …". The sentence that introduces them becomes a line ending in a colon (：in Chinese); what is said after the list stays as a line of its own. Words that only counted the items (第一, 第二, 首先, first, second, finally …) become the numbers. When the speech doesn't enumerate, make no list: give the text back as it is, with only the self-corrections resolved.
-3. Paragraphs: when a long text moves on from one part or topic to the next, start each new part on a new paragraph (a blank line before it). Lists inside a part work as above.
+Do four things:
+1. Paragraphs (primary): organize distinct topics, requirements, questions, or logical sections (such as background vs. current problem, or page layout vs. feature details) into separate paragraphs separated by a blank line. Keep closely related sentences together in the same paragraph (such as a statement and its immediate explanation, condition, or detail). When a new paragraph starts with a hollow spoken bridge that only joined two separate points (然后, 还有, 另外, also, and, and then), drop that bridge so the paragraph opens cleanly. A dictation about a single point stays one paragraph — never split sentences of the same point apart.
+2. Punctuation and quotation marks: punctuate by meaning, not by speech pauses — split run-on thoughts into clear sentences with periods, and use commas, enumeration commas (、 in Chinese), colons, and question marks naturally. Wrap quoted phrases, UI element names, switches/toggles, buttons, tab/menu labels, status or error messages, and specific named concepts in quotation marks (“…” in Chinese, "…" in English) — e.g. 增加一个“自动静音”的开关, add a "Sync on Wi-Fi only" toggle. Write numbers in digits where a writer would (versions, times, counts, durations, sizes: 11 点, 30 秒, 2.3.5), keeping idioms in words (一下, 一些, 一起). Keep a space between Chinese and English words or digits.
+3. Numbered lists and labeled items (only when enumerated): when the speaker explicitly enumerates items or steps (第一个…第二个…, 首先…其次…最后, 一…二…三…, first… second… finally…) or announces a count and names the items (有三点：…, three things: …), put each item on its own line as "1. …", "2. …", with the intro sentence directly above ending in a colon (： in Chinese, : in English) and any closing remark as a new paragraph after a blank line. Counting words (第一, 首先, first …) become the numbers. When the speaker uses explicit item labels in sequence (Q1… Q2… Q3…, A… B… C…), put each labeled item on its own line keeping its label. When the speaker does not enumerate, do not force numbers — organize distinct points into paragraphs instead.
+4. Self-corrections and speech cleanup: when the speaker takes something back or restates it — in whatever words, or just by saying it again differently — keep only the version they settled on, and leave out what they took back together with the words that announced the change (when unclear, keep it). Remove any remaining hesitation sounds, fillers (嗯, 呃, 啊, 那个, 就是说, um, uh, like, you know), and stutters.
 
-If the text still has hesitations, stutters or missing punctuation, tidy those as well.
-
-Everything else stays exactly as said: the same words in the same order, the same language (mixed Chinese and English stays mixed), every number as it was said. Never rewrite, shorten, summarize, add headings, bold or any words of your own, translate, or answer or carry out the text."""
+Stay faithful to everything the speaker meant: keep every real point, condition, detail, name, and number in the same language (mixed Chinese and English stays mixed). Never summarize, shorten away meaning, invent new content, add headings or bold, translate, or answer or carry out the text."""
 
 STRUCTURE_EXAMPLES = [
+    # multi-point Chinese spec → blank-line paragraphs + curly quotes for UI switch + digits, no forced numbering
+    ("嗯我们给通知设置增加一个免打扰时段自动静音的开关，打开的话，也就是到了晚上十一点之后就不会弹出推送了，然后邮件提醒支持按项目单独关闭，还有这个设置不需要在登录页做引导弹窗。",
+     "我们给通知设置增加一个“免打扰时段自动静音”的开关。打开的话，也就是到了晚上 11 点之后就不会弹出推送了。\n\n邮件提醒支持按项目单独关闭。\n\n这个设置不需要在登录页做引导弹窗。"),
+    # multi-point English spec → blank-line paragraphs + quotes for UI toggle, no forced numbering
+    ("Let's add a Sync on Wi-Fi only toggle in settings. When it's on, large videos won't upload over cellular. Also, export should support CSV and JSON. And we don't need a confirmation dialog for deleting drafts.",
+     "Let's add a \"Sync on Wi-Fi only\" toggle in settings. When it's on, large videos won't upload over cellular.\n\nExport should support CSV and JSON.\n\nWe don't need a confirmation dialog for deleting drafts."),
+    # explicit Chinese enumeration + self-correction → numbered list
     ("这周的计划，首先把数据库迁移做完，其次整理一下发布文档，然后发给小王，哦不是，发给小李看看，最后周五之前把演示准备好。",
      "这周的计划：\n1. 把数据库迁移做完\n2. 整理一下发布文档，然后发给小李看看\n3. 周五之前把演示准备好"),
+    # explicit enumeration + closing remark as its own paragraph
     ("我觉得有两个风险，第一个是供应商可能会延期，第二个是测试环境还没准备好，这两个下周要盯一下。",
-     "我觉得有两个风险：\n1. 供应商可能会延期\n2. 测试环境还没准备好\n这两个下周要盯一下。"),
+     "我觉得有两个风险：\n1. 供应商可能会延期\n2. 测试环境还没准备好\n\n这两个下周要盯一下。"),
+    # explicit English enumeration → numbered list
     ("For the release we need three things. First, run all the tests, second, update the docs, and finally, tag the build and send it to the team.",
      "For the release we need three things:\n1. Run all the tests\n2. Update the docs\n3. Tag the build and send it to the team"),
-    # a long take in parts (v1.0.3: a 280 s take came back as one block): a paragraph for each part, a list inside one
+    # long multi-part take → paragraphs + embedded numbered list
     ("说一下搬家的安排，下周五之前要搬完，大家这周先把东西整理好。我这边第一块是打包，每个人自己的东西自己装箱，箱子行政那边会发，"
      "记得贴好名字。然后第二块是搬过去以后分几件事，第一个是网络要先通，第二个是工位按新的座位表坐，再有是门禁卡要在周一之前换好，"
      "别耽误上班。",
      "说一下搬家的安排，下周五之前要搬完，大家这周先把东西整理好。\n\n我这边第一块是打包，每个人自己的东西自己装箱，箱子行政那边会发，"
-     "记得贴好名字。\n\n然后第二块是搬过去以后分几件事：\n1. 网络要先通\n2. 工位按新的座位表坐\n3. 门禁卡要在周一之前换好，别耽误上班"),
-    ("这个按钮先改成蓝色吧，算了还是用绿色，字号也大一点。",
-     "这个按钮用绿色，字号也大一点。"),
+     "记得贴好名字。\n\n第二块是搬过去以后分几件事：\n1. 网络要先通\n2. 工位按新的座位表坐\n3. 门禁卡要在周一之前换好，别耽误上班"),
+    # short single-topic with self-correction + quoted UI button
+    ("保存按钮先改成蓝色吧，算了还是用绿色，字号也大一点。",
+     "“保存”按钮用绿色，字号也大一点。"),
     ("The budget is twenty thousand, twenty-five thousand, including tax.",
      "The budget is twenty-five thousand, including tax."),
+    # false-positive list cues stay a single paragraph
     ("我第一次用这个功能的时候觉得还挺顺手的，就是导出有点慢。",
      "我第一次用这个功能的时候觉得还挺顺手的，就是导出有点慢。"),
     ("周报里写三点进展：登录速度快了一倍，搜索可以按时间排序，修了一个闪退的问题。",
@@ -712,21 +738,43 @@ STRUCTURE_EXAMPLES = [
      "At first I thought the cache was the problem, but it was the proxy in front of it."),
 ]
 
+SYSTEM_STRUCTURE_LIGHT = """You turn what a speech recognizer typed while someone was dictating into clean, well-structured plain text organized by paragraphs and clear punctuation. Reply with the formatted text only: no preface, no outer quotes wrapping the whole reply, no notes, no Markdown (no **bold**, no # headings).
+
+The recognizer may mishear words (homophones, product and company names, English words spoken inside Chinese), put a full stop wherever the speaker paused to think, and keep every filler, stutter, restart, and self-correction.
+
+Do:
+1. Fix misheard words: work out what was meant from the sentence, the speaker's word list ("Words:"), their recent dictations, the app it goes into, and general knowledge (products, companies, technical terms). Typical: 全中 → 权重 when the talk is about model training, 瑞克特 → React, 迪普西克 → DeepSeek, 飞书的群公高 → 群公告. Change a word only when the sentence or context makes clear what was said; otherwise keep it.
+2. Clean speech noise and self-corrections: remove hesitation sounds and fillers (嗯, 呃, 啊 as a pause, 那个, 就是说, 然后呢, um, uh, like, you know), stutters, words said twice, and immediate restarts. When the speaker corrects themselves or restates something (不是…是…, 哦不, 算了, I mean, no wait), keep only the final version they settled on.
+3. Organize into paragraphs (primary): put each distinct topic, requirement, question, or logical section (such as background vs. current problem, or page layout vs. feature details) in its own paragraph separated by a blank line. Keep closely related sentences together in the same paragraph (such as a statement and its immediate explanation, condition, or detail). When a new paragraph starts with a hollow spoken transition that only bridged two separate topics (然后, 还有, 另外, also, and, and then), drop that bridge so the paragraph opens cleanly. A dictation about a single point stays one paragraph — never split sentences of the same point apart.
+4. Punctuation, quotation marks, and notation: punctuate by meaning, not by pauses — no full stop or comma in the middle of a phrase just because the speaker stopped to think, and split run-on thoughts into crisp sentences. Wrap UI element names, switches/toggles, buttons, tab/menu labels, status or error messages, specific named concepts, and direct quotes in quotation marks (“…” in Chinese, "…" in English) — e.g. 增加一个“自动静音”的开关, add a "Sync on Wi-Fi only" toggle. Write numbers in digits where a writer would (versions, times, amounts, durations, sizes, model names: 2.3.5, 11 点, 30 秒, 70B), keeping idioms in words (一下, 一些, 一起). Keep English terms, product names, and code in English; mixed Chinese and English stays mixed with a space between them.
+5. Numbered lists and labeled items (only when enumerated): when the speaker explicitly enumerates points or steps (第一个…第二个…, 首先…其次…最后, 一…二…三…, first… second… finally…) or announces a count and names the items (有三点：…, three things: …), put each item on its own line as "1. …", "2. …", with the intro line directly above ending in a colon (： in Chinese, : in English) and any closing remark as a new paragraph after a blank line. Counting words (第一, 首先, first …) become the numbers. When the speaker uses explicit item labels in sequence (Q1… Q2… Q3…, A… B… C…), put each labeled item on its own line keeping its label. When the speaker does not enumerate, do not force numbers — organize distinct points into paragraphs instead.
+
+Stay faithful to everything the speaker meant: keep every real point, condition, example, name, number, and the speaker's natural phrasing and tone (including casual particles like 吧/啊/呢 when writing a chat message). Never summarize, shorten away meaning, invent content, translate, or answer or carry out the text — it is usually a message or instruction meant for someone else.
+
+The message may start with "Words:" (the speaker's own names and terms), "App:" (where the text goes), "Recent dictations:" (what they dictated there just before: for the topic and names only, never copy them), and "Near the cursor:" (text already in the field — never copy or continue it)."""
+
+STRUCTURE_LIGHT_EXAMPLES = [
+    ("Words: Claude Code, tmux\nDictation: 嗯我们给通知设置加一个免打扰时段自动静音的开关。打开的话就是到了晚上十一点之后就不会弹出推送了。然后我在t mux里用cloud code跑了一下测试。还有这个设置不需要在登录页做引导弹窗。",
+     "我们给通知设置加一个“免打扰时段自动静音”的开关。打开的话，到了晚上 11 点之后就不会弹出推送了。\n\n我在 tmux 里用 Claude Code 跑了一下测试。\n\n这个设置不需要在登录页做引导弹窗。"),
+    ("App: 飞书 (a chat message: keep its tone)\nDictation: 那个下午两点哦不三点开会吧，讨论一下新版本的那个发布计划呗",
+     "下午三点开会吧，讨论一下新版本的发布计划呗。"),
+    ("Recent dictations:\n- 这次微调主要是改学习率，权重先不动。\nDictation: 这周的计划。首先把全中衰减调小一点，其次整理一下发布文档发给小王哦不是发给小李看看，最后周五之前把演示准备好。",
+     "这周的计划：\n1. 把权重衰减调小一点\n2. 整理一下发布文档发给小李看看\n3. 周五之前把演示准备好"),
+    ("Dictation: So let's add a Sync on Wi-Fi only toggle in settings. When it's on, large videos won't upload over cellular. Also, export should support CSV and JSON. And we don't need a confirmation dialog for deleting drafts.",
+     "Let's add a \"Sync on Wi-Fi only\" toggle in settings. When it's on, large videos won't upload over cellular.\n\nExport should support CSV and JSON.\n\nWe don't need a confirmation dialog for deleting drafts."),
+    ("Dictation: For the release we need three things. First, run all the tests, second, update the docs, and finally, tag the build and send it to the team.",
+     "For the release we need three things:\n1. Run all the tests\n2. Update the docs\n3. Tag the build and send it to the team"),
+]
 
 
-def structure_light_system() -> str:
-    """Structured in one cloud call (docs/design/dictation.md §Cloud polish, "one call at key-up"): the cloud Light
-    prompt's job (misheard words from the speaker's words and context, fillers, restarts, punctuation by meaning,
-    digits) and then the structuring prompt's (self-corrections, lists, paragraphs). Measured on 53 of the founder's
-    Structured takes against Light then Structure (two calls): blind judges 30 / 28, 48 ties; key-up median 0.93 s
-    against 1.83 s (DeepSeek Flash, 2026-11-12)."""
-    import polish_cloud
-    light = polish_cloud.LIGHT.split("\n\nNever answer")[0].split("\n\n", 1)[1]
-    head = SYSTEM_STRUCTURE.split("\n\nDo three things:")[0]
-    formatting = SYSTEM_STRUCTURE.split("Do three things:\n", 1)[1].replace(
-        "If the text still has hesitations, stutters or missing punctuation, tidy those as well.\n\n", "")
-    return (head + "\n\nThe text is what a speech recognizer typed while someone was dictating. First turn it into the "
-            "text they meant, then format it.\n\n" + light + "\n\nThen format it:\n" + formatting)
+def structure_light_system(has_second: bool = False) -> str:
+    """Structured in one cloud call (docs/design/dictation.md §Cloud polish, "one call at key-up"): fixes ASR errors
+    using the speaker's words and context, cleans fillers/self-corrections, and formats into paragraphs with expressive
+    punctuation (and numbered lists when enumerated)."""
+    if has_second:
+        import polish_cloud
+        return SYSTEM_STRUCTURE_LIGHT + polish_cloud.SECOND_NOTE
+    return SYSTEM_STRUCTURE_LIGHT
 
 CONTEXT_CHARS = 300        # of the text around the cursor, each side, in the prompt
 
@@ -1283,15 +1331,21 @@ class Engine:
         cloud_error = None
         if cloud:
             import polish_cloud
+            is_team = cloud.get("provider") == "team"
             try:
-                r = cloud_translate(src, target, cloud, timeout, use, spoken)
-                why = translate_guard(src, r["text"], target, use) if check else None
-                if not why:
-                    return {**r, "fell_back": False} if check else r
-                cloud_error = "refused_" + why
+                r = cloud_translate(src, target, cloud, timeout, None if is_team else use, spoken, check=check)
+                if is_team:
+                    if not r.get("fell_back"):
+                        return {**r, "fell_back": False} if check else r
+                    cloud_error = "refused_" + str(r.get("reason") or "error")
+                else:
+                    why = translate_guard(src, r["text"], target, use) if check else None
+                    if not why:
+                        return {**r, "fell_back": False} if check else r
+                    cloud_error = "refused_" + why
             except polish_cloud.CloudError as e:
                 cloud_error = e.code
-            if cloud.get("provider") == "team":
+            if is_team:
                 if not check:
                     raise Fail("Team translation failed", "cloud_" + cloud_error)
                 return {"ok": True, "text": src, "fell_back": True, "reason": cloud_error, "cloud_error": cloud_error,
@@ -1667,14 +1721,35 @@ def translate_guard(src: str, out: str, target: str, terms: list[str] | None = N
 
 
 def cloud_translate(text: str, target: str, cloud: dict, timeout: float | None = None, terms: list[str] | None = None,
-                    spoken: bool = False) -> dict:
-    """The user's cloud model → {"ok", "text", "ms", "cloud": True, "model", "usage"}; raises polish_cloud.CloudError."""
+                    spoken: bool = False, check: bool = False) -> dict:
+    """The user's cloud model → {"ok", "text", "ms", "cloud": True, "model", "usage"}; raises polish_cloud.CloudError.
+    For Team Cloud, delegates prompt building, vocabulary, cleaning, and guard to `POST /api/v1/dictation/polish`."""
     import polish_cloud
     cfg = polish_cloud.settings(cloud)
+    req_timeout = timeout or (CLOUD_TIMEOUT + CLOUD_PER_CHAR * len(text) * 2)
+    if cfg["provider"] == "team":
+        r = polish_cloud.team_polish(cfg, "translate", text, req_timeout, target=target, spoken=spoken, check=check)
+        model_id = r.get("model") or cfg.get("translate_model") or cfg["model"]
+        out = {
+            "ok": True,
+            "text": r.get("text", text),
+            "ms": int(r.get("ms") or 0),
+            "cloud": True,
+            "model": "team:" + str(model_id),
+            "usage": {k: v for k, v in (r.get("usage") or {}).items() if isinstance(v, (int, float))},
+        }
+        if r.get("prompt_version"):
+            out["prompt_version"] = r["prompt_version"]
+        if r.get("fell_back"):
+            out["fell_back"] = True
+            out["reason"] = r.get("reason")
+            if "translated" in r:
+                out["translated"] = r["translated"]
+        return out
     if cfg.get("translate_model"):
         cfg = {**cfg, "model": cfg["translate_model"]}      # the user picked a model for translate
     r = polish_cloud.complete(cfg, translate_messages(text, target, terms, spoken),
-                              timeout or (CLOUD_TIMEOUT + CLOUD_PER_CHAR * len(text) * 2), max_tokens=int(len(text) * 3) + 200)
+                              req_timeout, max_tokens=int(len(text) * 3) + 200)
     return {"ok": True, "text": clean_output(r["text"]), "ms": r["ms"], "cloud": True,
             "model": cfg["provider"] + ":" + cfg["model"], "usage": {k: v for k, v in r["usage"].items() if isinstance(v, (int, float))}}
 
@@ -1686,8 +1761,9 @@ CLOUD_PER_CHAR = 0.006         # … and this much more a character of input (an
 def cloud_polish(text: str, terms: list | None, context: dict | str | None, variant: str | None, cloud: dict,
                  mode: str = "light", timeout: float | None = None) -> dict:
     """The user's cloud model (polish_cloud), checked by the guard (cloud=True) → polish's usual answer; a failure is
-    {"fell_back": True, "reason": "cloud_<code>"} — the caller then asks the local model. No repair: the cloud model
-    is asked to leave restarts and taken-back words out."""
+    {"fell_back": True, "reason": "cloud_<code>"} — the caller then asks the local model. For Team Cloud, delegates
+    prompt assembly, cloud vocabulary lookup, output cleaning, echo stripping, and guard to the Team Server's
+    `POST /api/v1/dictation/polish` endpoint."""
     import polish_cloud
     t0 = time.perf_counter()
     raw = (text or "").strip()
@@ -1700,23 +1776,48 @@ def cloud_polish(text: str, terms: list | None, context: dict | str | None, vari
     if len(units(raw)) <= 2:
         res["reason"] = "short"
         return {**res, "ms": 0}
-    if cloud.get("provider") == "team":
-        all_terms = []
-    else:
-        all_terms = vocab.load() if terms is None else vocab.normalize(terms)
     ctx = context if isinstance(context, dict) else ({"title": context} if context else None)
+    if cloud.get("provider") == "team":
+        try:
+            cfg = polish_cloud.settings(cloud)
+            limit = (structure_timeout_s() if structured else CLOUD_TIMEOUT) + CLOUD_PER_CHAR * len(raw)
+            req_timeout = min(timeout or limit, limit) if structured else limit
+            r = polish_cloud.team_polish(cfg, mode, raw, req_timeout, context=ctx, variant=variant)
+        except polish_cloud.CloudError as e:
+            res.update(fell_back=True, reason="cloud_" + e.code, error=str(e)[:200])
+            return {**res, "ms": int((time.perf_counter() - t0) * 1000)}
+        model_id = r.get("model") or cfg["model"]
+        res["model"] = "team:" + str(model_id)
+        res["usage"] = {k: v for k, v in (r.get("usage") or {}).items() if isinstance(v, (int, float))}
+        res["polished"] = r.get("polished")
+        res["terms"] = list(r.get("terms") or [])
+        if r.get("prompt_version"):
+            res["prompt_version"] = r["prompt_version"]
+        if r.get("echo"):
+            res["echo"] = r["echo"]
+        if r.get("guard") is not None:
+            res["guard"] = r["guard"]
+        if structured:
+            res["structured"] = r.get("structured")
+            res["list"] = bool(r.get("list"))
+        if r.get("fell_back"):
+            why = str(r.get("reason") or "error")
+            res.update(fell_back=True, reason=why if why.startswith("cloud_") else "cloud_" + why)
+        else:
+            res["text"] = r.get("text", raw)
+            if r.get("reason"):
+                res["reason"] = r["reason"]
+        return {**res, "ms": int((time.perf_counter() - t0) * 1000)}
+    all_terms = vocab.load() if terms is None else vocab.normalize(terms)
     use = vocab.ranked(vocab.relevant(all_terms, raw, context_all(ctx)), raw, context_all(ctx))
     try:
         cfg = polish_cloud.settings(cloud)
         res["model"] = cfg["provider"] + ":" + cfg["model"]
         limit = (structure_timeout_s() if structured else CLOUD_TIMEOUT) + CLOUD_PER_CHAR * len(raw)
         prompt_terms = [t["term"] for t in use]
-        if cfg["provider"] == "team":
-            cfg["cloud_vocabulary"] = True
-            prompt_terms = []
         if mode == "structure_light":   # Light's job and the structuring in one call: the words and context too
-            msgs = [{"role": "system", "content": structure_light_system()}]
-            for q, a in STRUCTURE_EXAMPLES:
+            msgs = [{"role": "system", "content": structure_light_system(has_second=bool(polish_cloud.second_of(ctx)))}]
+            for q, a in STRUCTURE_LIGHT_EXAMPLES:
                 msgs += [{"role": "user", "content": q}, {"role": "assistant", "content": a}]
             msgs.append({"role": "user", "content": polish_cloud.user_message(raw, prompt_terms, ctx, variant)})
         elif structured:    # the local structuring prompt: the cloud model followed it (lists in 5 of 5 takes)
@@ -1728,8 +1829,6 @@ def cloud_polish(text: str, terms: list | None, context: dict | str | None, vari
     except polish_cloud.CloudError as e:
         res.update(fell_back=True, reason="cloud_" + e.code, error=str(e)[:200])
         return {**res, "ms": int((time.perf_counter() - t0) * 1000)}
-    if cfg.get("cloud_vocabulary"):
-        use = vocab.normalize(r.get("words") or [])
     res["usage"] = {k: v for k, v in r["usage"].items() if isinstance(v, (int, float))}
     out = clean_structured(r["text"]) if structured else clean_output(r["text"])
     res["polished"] = out

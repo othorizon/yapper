@@ -484,7 +484,7 @@
 
 /* 设置 → 听写的风格、模型、词库摘要；听写页的「词库」标签（MainWindow/DictationWords.swift） */
 "dictation.style.light.detail" = "去掉口头禅和重复的字词，并添加标点。";
-"dictation.style.structured.detail" = "以说话时更正后的内容为准，并将要点整理成列表。";
+"dictation.style.structured.detail" = "按内容分段并补全标点，以说话时更正后的内容为准，列举时整理成序号列表。";
 "dictation.style.auto.detail" = "通常使用轻度润色，说到多个要点时整理成列表。";
 "dictation.style.by_app" = "按 App 类型";
 "dictation.style.follow" = "默认（%@）";
@@ -529,7 +529,7 @@
 "dictation.history.saved.detail" = "保存每次听写润色前后的文字。";
 
 /* takes in flight (DictationTakes.swift): cancel, the limit, no model, failures, notices, tips */
-"dictation.style.toast.structured.first" = "%@已开启，要点会整理成列表 · 再双击 ⇧ 关闭";
+"dictation.style.toast.structured.first" = "%@已开启，内容会按段落和列表整理 · 再双击 ⇧ 关闭";
 "dictation.toast.cancelled" = "已取消";
 "dictation.toast.limit" = "已到 5 分钟上限，听写已结束";
 "dictation.toast.ends_soon" = "即将达到 5 分钟上限";

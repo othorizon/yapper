@@ -438,6 +438,21 @@ export class ReviewStore {
       this.showToast(this.t("handoff.failed"), false, "x");
     }
   };
+  /** the host can copy the item's own image(s) and text directly (without handoff or cloud sync) */
+  get canCopyContent() {
+    return !!this.host.copyContent;
+  }
+  copyContent = async (items: Item[]) => {
+    const fn = this.host.copyContent;
+    if (!fn || !items.length) return;
+    try {
+      const ok = await fn(items.map((i) => i.uid || i.id));
+      if (ok) this.showToast(this.t("handoff.copied.content"), false, "copy");
+      else this.showToast(this.t("handoff.copy_content.failed"), false, "x");
+    } catch {
+      this.showToast(this.t("handoff.copy_content.failed"), false, "x");
+    }
+  };
 
   // ---------------------------------------------------------------- selection (list view)
   isSelected = (i: Item) => this.selected.has(this.key(i));

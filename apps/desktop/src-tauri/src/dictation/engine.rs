@@ -33,7 +33,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::{AtomicBool, Ordering, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -416,6 +416,8 @@ impl Take {
             app: self.front.as_ref().map(display_name).unwrap_or_default(),
             app_bundle: self.front.as_ref().map(|f| f.exe.clone()).unwrap_or_default(),
             project_id: self.project.clone(),
+            take_id: None,
+            source_type: None,
         }
     }
 }
@@ -479,9 +481,9 @@ struct Delivered {
     /// pasted, but the focus was read and isn't a text field (the desktop, Explorer's files): the words went nowhere —
     /// the island keeps them with Copy, and a double tap must not press Return there
     no_field: bool,
-    /// what the take asked for actually happened: translated, made into a list (only that is remembered for the app)
+    /// what the take asked for actually happened: translated, structured (only that is remembered for the app)
     translated: bool,
-    list: bool,
+    structured_ok: bool,
 }
 
 struct Engine {
@@ -2618,9 +2620,9 @@ impl Engine {
             return;
         }
         let (mut structured, mut translated) = (false, false);
-        // Structured switched on but no list came of it (no cloud model, the pass fell back): nothing to remember —
+        // Structured switched on but the pass fell back (no cloud model, refused): nothing to remember —
         // the app must not be left "structured" by a take that wasn't
-        if let Some(style) = d.style.filter(|s| *s != Style::Structured || d.list) {
+        if let Some(style) = d.style.filter(|s| *s != Style::Structured || d.structured_ok) {
             if let Some(v) = super::prefs::remember::style(style, d.style_toggles, c.get("styles"), &d.start_app) {
                 structured = v["apps"][&d.start_app] == "structured";
                 let _ = super::commands::set_dictation("styles", v);
@@ -2996,6 +2998,8 @@ pub(super) struct AsrCtx {
     pub(super) app: String,
     pub(super) app_bundle: String,
     pub(super) project_id: Option<String>,
+    pub(super) take_id: Option<String>,
+    pub(super) source_type: Option<String>,
 }
 
 /// Takes one of whose pieces came back from a cut repetition loop (`looped`), and the take the speech worker hears now.
@@ -3116,13 +3120,14 @@ fn recognise_with_meta(
             app: field.app.clone(),
             app_bundle: field.app_bundle.clone(),
             prior: prior.to_string(),
-            take_id: None,
+            take_id: field.take_id.clone(),
             project_id: field.project_id.clone(),
         };
+        let team_purpose = field.source_type.as_deref().or(purpose);
         if stage_override == Some("preview") {
-            return super::team_asr::transcribe_preview_with_meta(wav, purpose, &ctx, give_up);
+            return super::team_asr::transcribe_preview_with_meta(wav, team_purpose, &ctx, give_up);
         }
-        return super::team_asr::transcribe_with_meta(wav, purpose, &ctx, give_up);
+        return super::team_asr::transcribe_with_meta(wav, team_purpose, &ctx, give_up);
     }
     let cloud_selected = super::commands::MODELS
         .lock()
@@ -3161,6 +3166,15 @@ fn recognise_with_meta(
     }
     if let Some(st) = stage_override {
         req["stage"] = json!(st);
+    }
+    if let Some(tid) = &field.take_id {
+        req["take_id"] = json!(tid);
+    }
+    if let Some(st) = &field.source_type {
+        req["source_type"] = json!(st);
+        if let Some(pid) = &field.project_id {
+            req["project_id"] = json!(pid);
+        }
     }
     for (k, v) in [("before", &field.before), ("hint", &field.hint), ("app", &field.app)] {
         if !v.is_empty() {
@@ -3611,7 +3625,7 @@ fn deliver(app: &AppHandle, d: Done) -> Delivered {
         had_line,
         no_field: line_ == DeliveredLine::NoField,
         translated: p.translated,
-        list: p.list,
+        structured_ok: p.list || (d.style == Style::Structured && !p.fell_back && p.polished.is_some()),
     }
 }
 
@@ -3747,7 +3761,7 @@ fn set_last_paste(app: &AppHandle, d: &Done, p: &Polished, typed: &str, pid: u32
         return;
     }
     let original = if d.style == Style::Auto { if p.list { Style::Structured } else { Style::Light } } else { d.style };
-    let light = if d.style.structures() && p.polished.is_some() && p.list { None } else if p.polished.is_some() || p.fell_back { Some(p.text.clone()) } else { None };
+    let light = if original == Style::Structured && p.polished.is_some() && !p.fell_back { None } else if p.polished.is_some() || p.fell_back { Some(p.text.clone()) } else { None };
     let exe_name = exe.clone().unwrap_or_default();
     let mut lp = LastPaste {
         id: d.id.clone(),
@@ -4086,6 +4100,659 @@ fn vocab() -> Value {
     json!(super::words::active(&v))
 }
 
+/// Foreground app + resolved Dictation style captured when a screenshot voice note or standalone voice note begins.
+/// Follows Dictation's style rules for the front app, with auto-translate intentionally disabled.
+#[derive(Clone, Debug)]
+pub(super) struct VoiceMemoContext {
+    pub(super) exe: Option<String>,
+    pub(super) app_name: String,
+    pub(super) style: Style,
+}
+
+pub(super) fn capture_voice_memo_context() -> VoiceMemoContext {
+    let front = ins::front().filter(|f| f.pid != std::process::id());
+    let exe = front.as_ref().map(|f| f.exe.clone()).filter(|s| !s.is_empty());
+    let app_name = front.as_ref().map(display_name).unwrap_or_default();
+    let style = Prefs::from_json(&cfg()).styles.base(exe.as_deref());
+    VoiceMemoContext { exe, app_name, style }
+}
+
+/// Output of the unified Dictation ASR + polish pipeline for screenshot notes and voice notes.
+#[derive(Clone, Debug, Default)]
+pub(super) struct VoiceMemoResult {
+    pub(super) raw: String,
+    pub(super) text: String,
+    /// Present when `force_structured` changed the transcript (stored as `said_raw` alongside the structured card note).
+    pub(super) structured_raw: Option<String>,
+}
+
+/// Unified polish + Team Cloud voice_assets finalize for screenshot voice notes and standalone voice notes.
+/// Uses the exact same Dictation polish pipeline & style resolution as `dictation/engine.rs`, without auto-translate
+/// and without adding an entry to the client's Dictation History list.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn polish_and_finalize_voice_memo(
+    runner: &crate::scripts::Runner,
+    raw: &str,
+    wav_for_archive: Option<&Path>,
+    duration: f64,
+    take_id: &str,
+    ctx: &VoiceMemoContext,
+    force_structured: bool,
+    project_id: Option<&str>,
+    chunked: bool,
+    asr_model: Option<String>,
+) -> VoiceMemoResult {
+    polish_and_finalize_voice_memo_with_cancel(
+        runner,
+        raw,
+        wav_for_archive,
+        duration,
+        take_id,
+        ctx,
+        force_structured,
+        project_id,
+        chunked,
+        asr_model,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn polish_and_finalize_voice_memo_with_cancel(
+    runner: &crate::scripts::Runner,
+    raw: &str,
+    wav_for_archive: Option<&Path>,
+    duration: f64,
+    take_id: &str,
+    ctx: &VoiceMemoContext,
+    force_structured: bool,
+    project_id: Option<&str>,
+    chunked: bool,
+    asr_model: Option<String>,
+    cancel: Option<&std::sync::Arc<AtomicBool>>,
+    deadline: Option<Instant>,
+) -> VoiceMemoResult {
+    let raw_trimmed = raw.trim();
+    let give_up = || {
+        cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+            || deadline.is_some_and(|d| Instant::now() >= d)
+    };
+    if raw_trimmed.is_empty() || give_up() {
+        return VoiceMemoResult::default();
+    }
+    let style = if force_structured { Style::Structured } else { ctx.style };
+    let has_guard = cancel.is_some() || deadline.is_some();
+    let p = polish_full_with(
+        runner,
+        raw_trimmed,
+        ctx.exe.as_deref(),
+        None,
+        style,
+        false, // auto-translate stays off for screenshot & voice notes
+        has_guard.then_some(&give_up as &dyn Fn() -> bool),
+        Some(take_id),
+        Some("voice_memo"),
+        None,
+        project_id,
+    );
+    if give_up() {
+        return VoiceMemoResult::default();
+    }
+    let final_text = if p.text.trim().is_empty() {
+        raw_trimmed.to_string()
+    } else {
+        p.text.trim().to_string()
+    };
+    let structured_raw = if force_structured {
+        super::voice_rules::structure_keep(raw_trimmed, p.polished.as_deref().filter(|_| !p.fell_back)).1
+    } else {
+        None
+    };
+
+    finalize_voice_memo_asset(
+        take_id,
+        raw_trimmed,
+        &final_text,
+        duration,
+        ctx,
+        project_id,
+        asr_model,
+        wav_for_archive.filter(|_| chunked),
+    );
+
+    VoiceMemoResult {
+        raw: raw_trimmed.to_string(),
+        text: final_text,
+        structured_raw,
+    }
+}
+
+/// Unified whole-WAV ASR + polish + finalize for screenshot voice notes and standalone voice notes.
+/// Runs the exact same Dictation ASR (`purpose="dictation"`, model, vocab, language, voiceprint gate) and polish pass.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn transcribe_and_polish_voice_memo(
+    runner: &crate::scripts::Runner,
+    wav: &Path,
+    duration: f64,
+    take_id: &str,
+    ctx: &VoiceMemoContext,
+    force_structured: bool,
+    project_id: Option<&str>,
+) -> VoiceMemoResult {
+    transcribe_and_polish_voice_memo_with_stage(runner, wav, duration, take_id, ctx, force_structured, project_id, None, None, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn transcribe_and_polish_voice_memo_with_stage(
+    runner: &crate::scripts::Runner,
+    wav: &Path,
+    duration: f64,
+    take_id: &str,
+    ctx: &VoiceMemoContext,
+    force_structured: bool,
+    project_id: Option<&str>,
+    on_stage: Option<&dyn Fn(&str)>,
+    cancel: Option<&std::sync::Arc<AtomicBool>>,
+    deadline: Option<Instant>,
+) -> VoiceMemoResult {
+    let give_up = || {
+        cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+            || deadline.is_some_and(|d| Instant::now() >= d)
+    };
+    if give_up() {
+        return VoiceMemoResult::default();
+    }
+    let asr_ctx = AsrCtx {
+        app: ctx.app_name.clone(),
+        app_bundle: ctx.exe.clone().unwrap_or_default(),
+        project_id: project_id.map(str::to_owned),
+        take_id: Some(take_id.to_string()),
+        source_type: Some("voice_memo".into()),
+        ..Default::default()
+    };
+    if let Some(cb) = on_stage {
+        cb("asr");
+    }
+    let has_guard = cancel.is_some() || deadline.is_some();
+    let Ok(tr) = recognise_with_meta(
+        runner,
+        wav,
+        "",
+        Some("dictation"),
+        &asr_ctx,
+        has_guard.then_some(&give_up as &dyn Fn() -> bool),
+        None,
+    ) else {
+        return VoiceMemoResult::default();
+    };
+    if give_up() || tr.text.trim().is_empty() {
+        return VoiceMemoResult::default();
+    }
+    if let Some(cb) = on_stage {
+        cb("polish");
+    }
+    polish_and_finalize_voice_memo_with_cancel(
+        runner,
+        &tr.text,
+        Some(wav),
+        duration,
+        take_id,
+        ctx,
+        force_structured,
+        project_id,
+        tr.chunked,
+        tr.model,
+        cancel,
+        deadline,
+    )
+}
+
+struct MemoCloudSlot {
+    hard_start: bool,
+    result: Option<Result<(String, Option<String>), String>>,
+}
+
+/// Streaming Team Cloud pre-upload helper for long voice memos (screenshot voice notes & standalone voice notes),
+/// matching Dictation (`engine.rs`) and macOS (`DictationStream`):
+/// - Short takes (< 25 s) emit 0 chunks and go out as a single `stage="final"` request on finish.
+/// - Long takes (>= 25 s) cut at pauses (25 s soft / 45 s hard with 0.8 s overlap) and pre-upload each chunk
+///   concurrently (`stage="chunk"`, `source_type="voice_memo"`) while the user keeps speaking.
+/// - On finish, dispatches any audible tail chunk, waits for all chunks, stitches overlaps, polishes, and
+///   finalizes with full WAV archival (`chunked = true`). Falls back to whole-WAV on quick transient failures.
+pub(super) struct StreamingCloudMemo {
+    take_id: String,
+    ctx: VoiceMemoContext,
+    project_id: Option<String>,
+    chunker: CloudChunker,
+    slots: std::sync::Arc<Mutex<Vec<MemoCloudSlot>>>,
+    aborts: Vec<tokio::task::AbortHandle>,
+    done_tx: Sender<usize>,
+    done_rx: Receiver<usize>,
+    language: Option<String>,
+}
+
+impl StreamingCloudMemo {
+    pub(super) fn new(take_id: String, ctx: VoiceMemoContext, project_id: Option<String>) -> Self {
+        let (done_tx, done_rx) = channel();
+        Self {
+            take_id,
+            ctx,
+            project_id,
+            chunker: CloudChunker::new(SR as f64),
+            slots: std::sync::Arc::new(Mutex::new(Vec::new())),
+            aborts: Vec::new(),
+            done_tx,
+            done_rx,
+            language: super::team_asr::configured_language(),
+        }
+    }
+
+    fn has_definite_failure(&self) -> bool {
+        self.slots.lock().map(|g| {
+            g.iter()
+                .any(|s| matches!(&s.result, Some(Err(code)) if AsrFailure::definite(Some(code))))
+        }).unwrap_or(false)
+    }
+
+    /// Feed newly captured mono 16 kHz samples alongside the full accumulated audio buffer.
+    pub(super) fn feed(&mut self, samples: &[f32], full_audio: &[f32]) {
+        let specs = self.chunker.feed(samples);
+        if specs.is_empty() || self.has_definite_failure() {
+            return;
+        }
+        for spec in specs {
+            self.dispatch(spec, full_audio);
+        }
+    }
+
+    fn prior_from_slots(slots: &[MemoCloudSlot]) -> String {
+        slots
+            .iter()
+            .rev()
+            .find_map(|c| match &c.result {
+                Some(Ok((s, _))) if !s.trim().is_empty() => Some(super::team_asr::tail_chars(s, 80)),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    fn dispatch(&mut self, spec: ChunkSpec, full_audio: &[f32]) {
+        let start = spec.start.min(full_audio.len());
+        let end = spec.end.min(full_audio.len());
+        if end <= start {
+            return;
+        }
+        let wav_bytes = super::team_asr::encode_f32_wav(&full_audio[start..end]);
+        let (idx, prior) = {
+            let mut guard = self.slots.lock().unwrap();
+            let prior = if spec.index > 0 { Self::prior_from_slots(&guard) } else { String::new() };
+            let idx = guard.len();
+            guard.push(MemoCloudSlot {
+                hard_start: spec.hard_start,
+                result: None,
+            });
+            (idx, prior)
+        };
+        let ctx = super::team_asr::Context {
+            before: String::new(),
+            hint: String::new(),
+            app: self.ctx.app_name.clone(),
+            app_bundle: self.ctx.exe.clone().unwrap_or_default(),
+            prior,
+            take_id: Some(self.take_id.clone()),
+            project_id: self.project_id.clone(),
+        };
+        let slots = std::sync::Arc::clone(&self.slots);
+        let done_tx = self.done_tx.clone();
+        let abort = super::team_asr::spawn_chunk_meta(
+            wav_bytes,
+            self.language.clone(),
+            ctx,
+            "chunk",
+            "voice_memo",
+            move |res, _ms| {
+                if let Ok(mut guard) = slots.lock() {
+                    if let Some(slot) = guard.get_mut(idx) {
+                        slot.result = Some(res);
+                    }
+                }
+                let _ = done_tx.send(idx);
+            },
+        );
+        self.aborts.push(abort);
+    }
+
+    /// Cancel all in-flight chunk uploads (called on discard / undo-park / drop).
+    pub(super) fn abort(&mut self) {
+        for h in self.aborts.drain(..) {
+            h.abort();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish(
+        mut self,
+        runner: &crate::scripts::Runner,
+        full_audio: &[f32],
+        wav_path: &Path,
+        duration: f64,
+        force_structured: bool,
+        final_project_id: Option<&str>,
+        on_stage: Option<&dyn Fn(&str)>,
+        cancel: Option<&std::sync::Arc<AtomicBool>>,
+    ) -> VoiceMemoResult {
+        let cancelled = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
+        if cancelled() {
+            self.abort();
+            return VoiceMemoResult::default();
+        }
+        let overall_deadline = Instant::now() + Duration::from_secs(200);
+        if self.chunker.emitted() == 0 {
+            return transcribe_and_polish_voice_memo_with_stage(
+                runner,
+                wav_path,
+                duration,
+                &self.take_id,
+                &self.ctx,
+                force_structured,
+                final_project_id,
+                on_stage,
+                cancel,
+                Some(overall_deadline),
+            );
+        }
+        if let Some(cb) = on_stage {
+            cb("asr");
+        }
+        self.project_id = final_project_id.map(str::to_owned);
+        if !self.has_definite_failure() {
+            if let Some(tail_spec) = self.chunker.finish(full_audio) {
+                self.dispatch(tail_spec, full_audio);
+            }
+        }
+        let wait_started = Instant::now();
+        let deadline = wait_started + Duration::from_secs(90);
+        loop {
+            if cancelled() {
+                self.abort();
+                return VoiceMemoResult::default();
+            }
+            let all_done = self
+                .slots
+                .lock()
+                .map(|g| g.iter().all(|s| s.result.is_some()))
+                .unwrap_or(true);
+            if all_done || Instant::now() >= deadline {
+                break;
+            }
+            let _ = self.done_rx.recv_timeout(Duration::from_millis(200));
+        }
+        if cancelled() {
+            self.abort();
+            return VoiceMemoResult::default();
+        }
+        let outcome: Result<(String, Option<String>), Option<String>> = {
+            let guard = self.slots.lock().unwrap();
+            let mut texts = Vec::with_capacity(guard.len());
+            let mut hard_starts = Vec::with_capacity(guard.len());
+            let mut asr_model: Option<String> = None;
+            let mut err: Option<Option<String>> = None;
+            for slot in guard.iter() {
+                hard_starts.push(slot.hard_start);
+                match &slot.result {
+                    Some(Ok((s, model))) => {
+                        texts.push(s.clone());
+                        if asr_model.is_none() {
+                            asr_model = model.clone();
+                        }
+                    }
+                    Some(Err(code)) => {
+                        err = Some(Some(code.clone()));
+                        break;
+                    }
+                    None => {
+                        err = Some(None);
+                        break;
+                    }
+                }
+            }
+            match err {
+                Some(code) => Err(code),
+                None => Ok((self.chunker.stitch(&texts, &hard_starts).trim().to_string(), asr_model)),
+            }
+        };
+        match outcome {
+            Ok((raw, _)) if raw.is_empty() => VoiceMemoResult::default(),
+            Ok((raw, asr_model)) => {
+                if cancelled() {
+                    return VoiceMemoResult::default();
+                }
+                if let Some(cb) = on_stage {
+                    cb("polish");
+                }
+                polish_and_finalize_voice_memo_with_cancel(
+                    runner,
+                    &raw,
+                    Some(wav_path),
+                    duration,
+                    &self.take_id,
+                    &self.ctx,
+                    force_structured,
+                    final_project_id,
+                    true,
+                    asr_model,
+                    cancel,
+                    Some(overall_deadline),
+                )
+            }
+            Err(None) => {
+                // Chunk deadline timed out: don't start a second long whole-WAV pass that could exceed NoteMic::finish's 240 s cap.
+                self.abort();
+                VoiceMemoResult::default()
+            }
+            Err(Some(code)) if AsrFailure::definite(Some(&code)) => {
+                self.abort();
+                VoiceMemoResult::default()
+            }
+            Err(_) => {
+                self.abort();
+                // Only fall back to whole-WAV if the chunk failure happened quickly enough to fit well inside the 240 s cap.
+                if wait_started.elapsed() >= Duration::from_secs(45) {
+                    return VoiceMemoResult::default();
+                }
+                transcribe_and_polish_voice_memo_with_stage(
+                    runner,
+                    wav_path,
+                    duration,
+                    &self.take_id,
+                    &self.ctx,
+                    force_structured,
+                    final_project_id,
+                    on_stage,
+                    cancel,
+                    Some(overall_deadline),
+                )
+            }
+        }
+    }
+}
+
+impl Drop for StreamingCloudMemo {
+    fn drop(&mut self) {
+        self.abort();
+    }
+}
+
+#[test]
+fn streaming_cloud_memo_prior_uses_latest_non_empty_chunk_tail() {
+    let long = "这是一段很长的中文测试文本，用来验证分片上传时前文上下文会正确截取最后八十个字符而不会在 UTF-8 字符边界处崩溃，同时忽略尚未返回或失败的分片。末尾标记XYZ";
+    let slots = vec![
+        MemoCloudSlot { hard_start: false, result: Some(Ok(("第一段".into(), Some("qwen3-asr-flash".into())))) },
+        MemoCloudSlot { hard_start: false, result: Some(Ok((long.into(), None))) },
+        MemoCloudSlot { hard_start: true, result: Some(Err("timeout".into())) },
+        MemoCloudSlot { hard_start: false, result: None },
+    ];
+    let prior = StreamingCloudMemo::prior_from_slots(&slots);
+    assert!(prior.ends_with("末尾标记XYZ"));
+    assert!(prior.chars().count() <= 80);
+}
+
+enum VoiceMemoAssetOp {
+    Finalize { payload: Value, upload_wav: Option<PathBuf> },
+    Move { project_id: Option<String> },
+    Delete,
+}
+
+static VOICE_MEMO_OPS: std::sync::LazyLock<Mutex<HashMap<String, std::collections::VecDeque<VoiceMemoAssetOp>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn enqueue_voice_memo_op(take_id: String, op: VoiceMemoAssetOp) {
+    let mut map = VOICE_MEMO_OPS.lock().unwrap();
+    if let Some(q) = map.get_mut(&take_id) {
+        q.push_back(op);
+        return;
+    }
+    let mut q = std::collections::VecDeque::new();
+    q.push_back(op);
+    map.insert(take_id.clone(), q);
+    drop(map);
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let next = {
+                let mut map = VOICE_MEMO_OPS.lock().unwrap();
+                match map.get_mut(&take_id).and_then(|q| q.pop_front()) {
+                    Some(op) => op,
+                    None => {
+                        map.remove(&take_id);
+                        break;
+                    }
+                }
+            };
+            match next {
+                VoiceMemoAssetOp::Finalize { mut payload, upload_wav } => {
+                    if let Some(wav_path) = upload_wav {
+                        match crate::team_cloud::upload_file_direct(&wav_path, "asr_audio").await {
+                            Ok(up) => {
+                                payload["audio_file_id"] = json!(up.file_id);
+                            }
+                            Err(e) => {
+                                crate::app_log::error("team-asr", &format!("voice memo full-wav archival failed for {take_id}: {e}"));
+                            }
+                        }
+                        let _ = std::fs::remove_file(&wav_path);
+                    }
+                    if let Err(e) = crate::team_cloud::finalize_voice_asset(payload).await {
+                        crate::app_log::error("team-asr", &format!("finalize_voice_asset failed for {take_id}: {e}"));
+                    }
+                }
+                VoiceMemoAssetOp::Move { project_id } => {
+                    if let Err(e) = crate::team_cloud::voice_asset_move(&take_id, project_id.as_deref()).await {
+                        crate::app_log::error("team-asr", &format!("voice_asset_move failed for {take_id}: {e}"));
+                    }
+                }
+                VoiceMemoAssetOp::Delete => {
+                    if let Err(e) = crate::team_cloud::voice_asset_delete(&take_id).await {
+                        crate::app_log::error("team-asr", &format!("voice_asset_delete failed for {take_id}: {e}"));
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finalize_voice_memo_asset(
+    take_id: &str,
+    raw: &str,
+    polished: &str,
+    duration: f64,
+    ctx: &VoiceMemoContext,
+    project_id: Option<&str>,
+    asr_model: Option<String>,
+    chunked_wav: Option<&Path>,
+) {
+    let team_signed_in = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
+    if !team_signed_in {
+        return;
+    }
+    let app_bundle = ctx.exe.clone().unwrap_or_default();
+    let app_name = if ctx.app_name.is_empty() {
+        apps::stem(&app_bundle)
+    } else {
+        ctx.app_name.clone()
+    };
+    let model = asr_model
+        .or_else(|| {
+            crate::team_auth::current_credentials()
+                .map(|(_, _, defaults, _)| super::cloud::team_model_for("asr", &defaults))
+        })
+        .unwrap_or_else(|| "qwen3-asr-flash".to_string());
+    let payload = json!({
+        "take_id": take_id,
+        "source_type": "voice_memo",
+        "raw_text": raw,
+        "polished_text": polished,
+        "duration_ms": (duration * 1000.0).round() as i64,
+        "asr_model": model,
+        "app_name": app_name,
+        "app_bundle": app_bundle,
+        "project_id": project_id,
+        "timestamp": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    });
+    let upload_copy = chunked_wav.and_then(|src| {
+        let dir = crate::paths::blurt_home().join("dictation").join("audio").join("pieces");
+        let _ = std::fs::create_dir_all(&dir);
+        let dst = dir.join(format!("{take_id}-archive.wav"));
+        std::fs::copy(src, &dst).ok().map(|_| dst)
+    });
+    enqueue_voice_memo_op(
+        take_id.to_string(),
+        VoiceMemoAssetOp::Finalize {
+            payload,
+            upload_wav: upload_copy,
+        },
+    );
+}
+
+/// Moves an already-archived voice memo to another project (or Unassigned when `project_id` is None).
+/// Serialized per `take_id` behind any in-flight finalize/upload.
+pub(crate) fn move_voice_memo_asset(take_id: &str, project_id: Option<&str>) {
+    let team_signed_in = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
+    if !team_signed_in {
+        return;
+    }
+    enqueue_voice_memo_op(
+        take_id.to_string(),
+        VoiceMemoAssetOp::Move {
+            project_id: project_id.map(str::to_owned),
+        },
+    );
+}
+
+/// Soft-deletes an already-archived voice memo when the capture it belonged to is discarded (e.g. Esc after Tab).
+/// Serialized per `take_id` behind any in-flight finalize/upload.
+pub(super) fn delete_voice_memo_asset(take_id: &str) {
+    let team_signed_in = crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed();
+    if !team_signed_in {
+        return;
+    }
+    enqueue_voice_memo_op(take_id.to_string(), VoiceMemoAssetOp::Delete);
+}
+
+#[allow(dead_code)]
+pub(crate) fn transcribe_and_polish_voice_memo_file(
+    runner: &crate::scripts::Runner,
+    wav: &Path,
+    take_id: &str,
+    project_id: Option<&str>,
+) -> Option<String> {
+    let ctx = capture_voice_memo_context();
+    let dur = wav_seconds(wav);
+    let res = transcribe_and_polish_voice_memo(runner, wav, dur, take_id, &ctx, false, project_id);
+    Some(res.text).filter(|s| !s.is_empty())
+}
+
 /// `polish` of a text heard (also the Dictation page's Retry, history.rs): `app` the exe it goes into, without ".exe".
 pub(super) fn polish_text_with(
     runner: &crate::scripts::Runner,
@@ -4264,12 +4931,12 @@ fn polish_full_with(
                 let app_name = app.map(apps::stem).unwrap_or_default();
                 super::cloud::attach_app_meta(&mut c, &app_name, app_bundle, project_id);
                 let mut req = if structure {
-                    json!({"cmd": "structure", "text": raw, "timeout": budget * 2.0, "vocab": vocab(), "context": ctx, "cloud": c, "local_fallback": false})
+                    json!({"cmd": "structure", "text": raw, "timeout": budget * 2.0, "vocab": vocab(), "context": ctx, "cloud": c, "local_fallback": false, "light": true})
                 } else {
                     // no local model to fall back on (Windows): the cloud's failure is the reason (polish.py `local_fallback`)
                     json!({"cmd": "polish", "text": raw, "timeout": budget, "vocab": vocab(), "context": ctx, "cloud": c, "local_fallback": false})
                 };
-                if let (Some(v), false) = (variant, structure) {
+                if let Some(v) = variant {
                     req["variant"] = json!(v);
                 }
                 Some(req)
@@ -4301,7 +4968,9 @@ fn polish_full_with(
             match ask(true) {
                 Ok(v) => {
                     take(&mut out, &v);
-                    structured = v["text"].as_str().map(String::from);
+                    if !out.fell_back {
+                        structured = v["text"].as_str().map(String::from);
+                    }
                 }
                 Err(why) => {
                     out.fell_back = style == Style::Structured;

@@ -53,7 +53,7 @@ final class DictationWordsModel: ObservableObject {
         let g = DictationVocabulary.groups(all)
         let m = g.own.sorted(by: Self.byName), tm = DictationVocabulary.team(all).sorted(by: Self.byName)
         let p = g.projects.sorted(by: Self.byName), b = g.builtIn.sorted(by: Self.byName)
-        let s = all.filter { $0.state == .suggested }
+        let s = DictationVocabulary.latestSuggestions(all)
         if m != mine { mine = m }
         if tm != team { team = tm }
         if p != projects { projects = p }

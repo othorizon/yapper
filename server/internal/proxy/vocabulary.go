@@ -2,16 +2,13 @@ package proxy
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"net/http"
 	"regexp"
 	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/blurt/team-server/internal/httpx"
 	"github.com/google/uuid"
 )
 
@@ -57,36 +54,6 @@ func mergeUniqueTerms(groups ...[]string) []string {
 	return out
 }
 
-// Only opted-in clients omit their own word hints. Unmarked clients retain their wire format.
-func (s *Service) applyVocabulary(w http.ResponseWriter, r *http.Request, uid uuid.UUID, payload map[string]any, format string) ([]string, bool) {
-	if r.Header.Get("X-Yapper-Vocabulary") != "cloud-v1" || format != "polish" {
-		return nil, true
-	}
-	messages, _ := payload["messages"].([]any)
-	var target map[string]any
-	if len(messages) > 0 {
-		target, _ = messages[len(messages)-1].(map[string]any)
-	}
-	if target == nil || target["role"] != "user" {
-		return nil, true
-	}
-	hint := extractMessageContent(target["content"])
-	if s.vocabulary == nil {
-		httpx.WriteError(w, 503, "vocab_unavailable", "vocabulary unavailable")
-		return nil, false
-	}
-	terms, err := s.vocabulary(r.Context(), uid, hint, 40, true)
-	if err != nil {
-		httpx.WriteError(w, 503, "vocab_unavailable", "vocabulary unavailable")
-		return nil, false
-	}
-	if len(terms) == 0 {
-		return nil, true
-	}
-	target["content"] = "Words: " + strings.Join(terms, ", ") + "\n" + hint
-	return terms, true
-}
-
 // A recognizer sometimes transcribes four or more of its hints in list order.
 // Count runs separated only by whitespace or punctuation, as the desktop decoder does.
 func echoesVocabulary(text string, terms []string) bool {
@@ -126,16 +93,3 @@ func echoesVocabulary(text string, terms []string) bool {
 }
 
 func isASCIIAlnum(b byte) bool { return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') }
-
-func withPolishWords(body []byte, terms []string) []byte {
-	var result map[string]json.RawMessage
-	if json.Unmarshal(body, &result) != nil || result == nil {
-		return body
-	}
-	result["yapper_vocabulary"], _ = json.Marshal(terms)
-	encoded, err := json.Marshal(result)
-	if err != nil {
-		return body
-	}
-	return encoded
-}

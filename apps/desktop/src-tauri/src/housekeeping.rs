@@ -202,6 +202,7 @@ pub fn start(app: &AppHandle) {
         *app.state::<Moments>().collecting.lock().unwrap() = false;
         return;
     }
+    std::thread::spawn(crate::capture::sweep_ephemeral_cache);
     let h = app.clone();
     app.listen_any("team://auth-changed", move |_| {
         let configured = updates_configured(&h);

@@ -32,6 +32,14 @@ docs and changelogs. Vendor and competitor blogs are marked as such. User statem
 - **之后改为「模型优先」**（§3.8）：用户要求「用模型的智能，不要硬编码规则」。第 3 步的确定性清单渲染器（序数词表）和
   听写前的改口规则一起删掉：结构化改成说完后让本地润色模型（Gemma 4 E2B）把整段再过一遍，由它决定要不要排清单、怎么排，
   并处理改口；轻整理不再处理改口，原话照留。结构化因此多花约 0.15 秒（中位数），只在用户要求时才付。
+- **段落优先的 Typeless 式结构化整理**（§3.10，2026-12-07）：原先的 `SYSTEM_STRUCTURE` 偏重"只有明确列举才整理、否则原样返回"，
+  且 `clean_structured()` 把所有空行压成单换行、`DictationStyleVariant` 在聊天和代码 App 里也会压平结构化段落。现重新设计为
+  **按语义分段为主、标点与引号规范、改口与口语清洗、仅在真正列举时使用序号列表**：
+  1. 不同话题/需求/要点默认用空行分段（`\n\n`），相关联的说明留在同一段，不强行编 `1. 2. 3.` 序号；
+  2. 为界面名称、开关/按钮文案、术语和引用自动加规范双引号（中文 `“…”`、英文 `"..."`），按语义断句并规范数字与中英空格；
+  3. 仅在明确列举时排成 `1. …` 序号列表；
+  4. `clean_structured()` 保留段落空行（只收紧列表内部多余空行），`DictationStyleVariant` 对结构化结果保留段落与换行，
+     桌面端云端结构化统一走带上下文与词库的单次 `structure_light` 提示词。
 
 ---
 
@@ -314,6 +322,22 @@ click on the island's left half, turns it on for the take; at key-up one `transl
 prompt ⌥⇧T uses) runs over the text in its style, after Structured's. Measured on 60 real takes with blind judges, the
 key-up cost, the triggers weighed (double ⇧, right ⌥, the island, reformat-last, per app) and the founder's choices:
 `docs/design/dictation-translate.md`.
+
+### 3.10 Paragraph-first Structured redesign (2026-12-07)
+
+The earlier `SYSTEM_STRUCTURE` treated Structured primarily as a list-formatter ("When the speech doesn't enumerate, make no list: give the text back as it is") and only asked for paragraph breaks on long takes. Three implementation bugs also defeated paragraph output end-to-end:
+
+1. `polish.py` `clean_structured()` collapsed every `\n\n` into `\n`, erasing all paragraph blank lines even when the model wrote them.
+2. `DictationStyleVariant.apply` (Swift & Python) squeezed blank lines in chat apps unconditionally, and call sites passed `pick.list` (`listLines >= 2`) instead of whether Structured output was used — flattening multi-paragraph Structured output into one line in code/IDE apps.
+3. Desktop (`apps/desktop/src-tauri/src/dictation/engine.rs`) sent raw ASR text to `cmd: "structure"` without `"light": true` or `variant`, bypassing `Words:` / `App:` / `Recent dictations:` / ASR error fixing.
+
+Redesigned Structured (`SYSTEM_STRUCTURE`, `STRUCTURE_EXAMPLES`, `SYSTEM_STRUCTURE_LIGHT`, `STRUCTURE_LIGHT_EXAMPLES`):
+
+- **Paragraphs first:** distinct topics, requirements, or points — even in short/medium 2–4 point dictations — are split into blank-line-separated paragraphs (`\n\n`). Tightly linked sentences (statement + immediate explanation/condition) stay in one paragraph; single-topic dictations stay one paragraph. Hollow spoken topic bridges (`然后`, `还有`, `另外`, `also`, `and then`) at paragraph boundaries are dropped when the paragraph reads cleanly without them.
+- **Expressive punctuation & quotation marks:** UI names, switches/toggles, buttons, menu labels, error/status strings, named concepts, and direct quotes get proper double quotes (`“…”` in Chinese, `"..."` in English); punctuation follows meaning rather than speech pauses, with natural digits and CJK–Latin spacing.
+- **Numbered lists only when enumerated:** `1. …` lines with a `：`/`:` intro line and `\n\n` closing paragraph only when the speaker explicitly counts off or announces items — never forced onto ordinary multi-point paragraphs.
+- **Self-corrections, fillers & strict fidelity:** keeps only the speaker's settled version, removes residual fillers/stutters, and preserves every real point, detail, name, and number without summarizing, inventing, adding Markdown headings/bold, translating, or answering.
+- **Pipeline fixes:** `clean_structured()` preserves `\n\n` paragraph breaks while tightening blank lines inside list blocks; `DictationStyleVariant.apply` keeps paragraphs and newlines whenever Structured output is used (including chat and code apps); Windows/Linux `polish_full_with` sends `light: true` and `variant` for unified single-call cloud structuring, and `remember` / `LastPaste` no longer require `list == true` to treat Structured as succeeded.
 
 ## 4. Other improvements the feedback points to
 

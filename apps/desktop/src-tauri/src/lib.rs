@@ -19,6 +19,7 @@ pub mod hotkeys;
 pub mod housekeeping;
 pub mod index;
 pub mod island;
+pub mod item_copy;
 pub mod items;
 pub mod jobs;
 pub mod mainwin;
@@ -351,14 +352,6 @@ fn projects_list(state: tauri::State<'_, AppState>) -> Value {
 }
 
 #[tauri::command(async)]
-fn projects_add(app: AppHandle, state: tauri::State<'_, AppState>, path: String) -> R<Value> {
-    let r = projects::add(&state.runner(), &path)?;
-    watcher::refresh(&app);
-    island::refresh(&app);
-    Ok(r)
-}
-
-#[tauri::command(async)]
 fn projects_use(app: AppHandle, state: tauri::State<'_, AppState>, id: String) -> R<Value> {
     let r = projects::use_project(&state.runner(), &id)?;
     project_rules::picked(&id);
@@ -376,31 +369,6 @@ fn projects_order(app: AppHandle, state: tauri::State<'_, AppState>, ids: Vec<St
     let r = projects::order(&state.runner(), &ids)?;
     island::refresh(&app);
     Ok(r)
-}
-
-#[tauri::command]
-fn projects_open_folder(app: AppHandle, make_current: Option<bool>) {
-    island::open_folder(&app, make_current.unwrap_or(false));
-}
-
-/// Locate… for a project whose folder is gone: the folder dialog (opened next to where it was), then only that
-/// project's own folder is taken (projects::locate_pick) → {pick: same|other|empty|cancel}.
-#[tauri::command(async)]
-fn projects_locate(app: AppHandle, state: tauri::State<'_, AppState>, id: String, title: String, near: Option<String>) -> R<Value> {
-    let mut d = island::folder_dialog(&app).set_title(title);
-    if let Some(up) = near.as_deref().map(std::path::Path::new).and_then(|p| p.ancestors().skip(1).find(|a| a.is_dir())) {
-        d = d.set_directory(up);
-    }
-    let Some(dir) = d.blocking_pick_folder() else { return Ok(json!({"pick": "cancel"})) };
-    let path = dir.into_path().map_err(|e| e.to_string())?;
-    let pick = projects::locate_pick(&path, &id);
-    if pick == "same" {
-        projects::add(&state.runner(), &path.to_string_lossy())?;
-        watcher::refresh(&app);
-        let _ = app.emit("projects://changed", json!({}));
-        island::refresh(&app);
-    }
-    Ok(json!({"pick": pick}))
 }
 
 #[tauri::command(async)]
@@ -835,6 +803,25 @@ async fn handoff_create(app: AppHandle, state: tauri::State<'_, AppState>, uids:
         app.clipboard().write_text(t.to_string()).map_err(|e| e.to_string())?;
     }
     Ok(r)
+}
+
+/// Copy items' own image(s) and text directly to the clipboard (like a card copy; no handoff, no state change).
+#[tauri::command]
+async fn items_copy_content(app: AppHandle, state: tauri::State<'_, AppState>, uids: Vec<String>) -> R<bool> {
+    let idx = state.index();
+    let rows = tokio::task::spawn_blocking(move || -> R<Vec<Value>> {
+        let mut out = Vec::new();
+        for uid in uids {
+            if let Some(row) = idx.item(&uid)? {
+                out.push(row);
+            }
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let entries = item_copy::collect_entries(&rows);
+    item_copy::copy_entries(&app, &entries)
 }
 
 /// Organize hanging cards across `batches` via Team Server Cloud Organize (`POST /api/v1/organize/jobs`).
@@ -1567,12 +1554,9 @@ pub fn run() {
             index_summary,
             index_rescan,
             projects_list,
-            projects_add,
             projects_use,
             projects_set,
             projects_order,
-            projects_open_folder,
-            projects_locate,
             items_doc,
             items_poll,
             items_ops,
@@ -1605,6 +1589,7 @@ pub fn run() {
             agents_ready,
             agents_models,
             handoff_create,
+            items_copy_content,
             process_captures,
             session_process,
             job_dismiss,

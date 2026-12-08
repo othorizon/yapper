@@ -74,6 +74,88 @@ final class KindChip: NSButton {
     }
 }
 
+/// "📋 仅复制" / "📋 Copy Only": per-capture toggle chip before the project chip in a fresh snap's footer.
+final class CopyOnlyChip: NSButton {
+    var onClick: (() -> Void)?
+    var active = false {
+        didSet {
+            setAccessibilityValue(active ? 1 : 0)
+            needsDisplay = true
+        }
+    }
+    private var hovering = false { didSet { needsDisplay = true } }
+
+    convenience init(_ click: @escaping () -> Void) {
+        self.init(frame: NSRect(x: 0, y: 0, width: 76, height: ProjectChip.height))
+        isBordered = false
+        bezelStyle = .regularSquare
+        setButtonType(.momentaryChange)
+        onClick = click
+        target = self
+        action = #selector(fire)
+        setAccessibilityRole(.checkBox)
+        refresh()
+    }
+    @objc private func fire() { onClick?() }
+
+    var label: String { Loc.t("capture.note.copy_only", table: "Capture") }
+
+    func refresh() {
+        let lbl = label
+        title = lbl
+        setAccessibilityLabel(lbl)
+        setAccessibilityValue(active ? 1 : 0)
+        toolTip = Loc.t("capture.note.copy_only_tip", table: "Capture")
+        setFrameSize(NSSize(width: CopyOnlyChip.width(lbl), height: ProjectChip.height))
+        needsDisplay = true
+    }
+
+    static func width(_ label: String) -> CGFloat {
+        let w = ceil((label as NSString).size(withAttributes: [.font: ProjectChip.font]).width)
+        return ProjectChip.lead + 14 + 5 + w + 7
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .arrow) }
+
+    override func draw(_ dirty: NSRect) {
+        let rect = bounds.insetBy(dx: 0, dy: 1)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
+        if active {
+            BrandColor.ink.withAlphaComponent(hovering || isHighlighted ? 0.19 : 0.14).setFill()
+            path.fill()
+            BrandColor.ink.withAlphaComponent(0.28).setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        } else if hovering || isHighlighted {
+            NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.10 : 0.06).setFill()
+            path.fill()
+        }
+        let ink: NSColor = active ? BrandColor.ink : (hovering ? .labelColor : .secondaryLabelColor)
+        let symName = active ? "doc.on.clipboard.fill" : "doc.on.clipboard"
+        let cfg = NSImage.SymbolConfiguration(pointSize: 11.5, weight: active ? .medium : .regular)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [ink]))
+        if let img = NSImage(systemSymbolName: symName, accessibilityDescription: nil)?.withSymbolConfiguration(cfg) {
+            let s = img.size
+            img.draw(in: NSRect(x: ProjectChip.lead + (14 - s.width) / 2, y: (bounds.height - s.height) / 2, width: s.width, height: s.height))
+        }
+        let attr: [NSAttributedString.Key: Any] = [
+            .font: active ? NSFont.systemFont(ofSize: 12, weight: .medium) : ProjectChip.font,
+            .foregroundColor: ink,
+        ]
+        let s = NSAttributedString(string: label, attributes: attr)
+        let x = ProjectChip.lead + 14 + 5
+        let th = ceil(s.size().height)
+        s.draw(in: NSRect(x: x, y: (bounds.height - th) / 2, width: max(0, bounds.width - x - 6), height: th))
+    }
+}
+
 /// The type chip's list, inside the bubble under the footer: a hairline, the four kinds, a hairline, "Not set". No
 /// filter (four rows): the note's field keeps the keyboard and the bubble passes ↑↓ ↩ here (NoteKeys).
 final class KindPickView: NSView {

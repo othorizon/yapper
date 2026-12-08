@@ -302,6 +302,7 @@ final class CommandPalette: NSObject, NSTableViewDataSource, NSTableViewDelegate
                 // one command: Copy Instruction for Agent is ⌘↩, with no second name under ⇧⌘C.
                 Entry(T("main.menu.start_session"), image: Self.template(Look.target("handed_off", size: 14)), keys: "⌘↩", hint: T("main.toolbar.handoff.tip"),
                       kind: .command, mutates: false, enabled: canCopy, section: .selected, pinned: true) { c.handOffSelection() },
+                e(T("main.cmd.copy_content"), "doc.on.doc", "⌘C", hint: T("main.palette.hint.copy_content"), section: .selected, enabled: items.contains { !$0.unreadable }) { c.mCopyContent() },
                 e(T("main.cmd.copy_full"), "doc.on.doc", "⇧⌘C", hint: T("main.palette.hint.copy_full"), section: .selected, enabled: canCopy) { c.mCopyFull() },
                 e(T("team.share.menu"), "person.badge.plus", section: .selected, enabled: canShare) { c.mShareItem() },
                 e(T("team.sync.retry"), "arrow.clockwise.icloud", section: .selected, enabled: hasFailedSync) { c.mRetrySync() },

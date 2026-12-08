@@ -53,6 +53,7 @@ function mockHost(scope: Scope): BlurtHost {
     sendOps: (ops: UserOp[], confirm = false) => invoke('items_ops', { scope, ops, confirm }),
     fileUrl: (p: string) => fileSrc(p),
     handoff: (uids: string[], what: 'instruction' | 'full') => invoke<HandoffResult>('handoff_create', { uids, full: what === 'full' }),
+    copyContent: (uids: string[]) => invoke<boolean>('items_copy_content', { uids }).then(Boolean),
     presignFile: (fileId: string) =>
       invoke<{ url?: string }>('team_presign_file', { fileId })
         .then((r) => (r && typeof r.url === 'string' && r.url ? r.url : null))

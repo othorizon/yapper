@@ -292,6 +292,31 @@ func (s *Service) DefaultPresignTTL() time.Duration {
 	return s.presignTTL
 }
 
+// VerifyDownloadAccess checks that fileID exists, is committed, and is accessible by userID
+// (as owner or via shared item/project ACL) without issuing a presigned OSS URL.
+func (s *Service) VerifyDownloadAccess(ctx context.Context, userID uuid.UUID, fileID string) (*FileRecord, error) {
+	rec, err := s.GetFileByID(ctx, fileID)
+	if err != nil {
+		return nil, err
+	}
+	if rec.Status != "committed" {
+		return nil, ErrFilePending
+	}
+	if rec.UserID != userID {
+		allowed := false
+		if s.sharedCheck != nil {
+			allowed, err = s.sharedCheck(ctx, userID, fileID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !allowed {
+			return nil, ErrFileForbidden
+		}
+	}
+	return rec, nil
+}
+
 // PresignDownload checks file ownership or shared project/item ACL and issues a short-lived GET URL.
 func (s *Service) PresignDownload(ctx context.Context, userID uuid.UUID, fileID string) (string, *FileRecord, error) {
 	return s.PresignDownloadWithTTL(ctx, userID, fileID, s.presignTTL)
@@ -299,24 +324,9 @@ func (s *Service) PresignDownload(ctx context.Context, userID uuid.UUID, fileID 
 
 // PresignDownloadWithTTL checks file ownership or shared project/item ACL and issues a GET URL with a bounded TTL.
 func (s *Service) PresignDownloadWithTTL(ctx context.Context, userID uuid.UUID, fileID string, ttl time.Duration) (string, *FileRecord, error) {
-	rec, err := s.GetFileByID(ctx, fileID)
+	rec, err := s.VerifyDownloadAccess(ctx, userID, fileID)
 	if err != nil {
 		return "", nil, err
-	}
-	if rec.Status != "committed" {
-		return "", nil, ErrFilePending
-	}
-	if rec.UserID != userID {
-		allowed := false
-		if s.sharedCheck != nil {
-			allowed, err = s.sharedCheck(ctx, userID, fileID)
-			if err != nil {
-				return "", nil, err
-			}
-		}
-		if !allowed {
-			return "", nil, ErrFileForbidden
-		}
 	}
 	if s.oss == nil || !s.oss.Configured() {
 		return "", nil, errors.New("OSS storage is not configured on server")

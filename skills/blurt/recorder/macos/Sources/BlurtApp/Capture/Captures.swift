@@ -197,15 +197,14 @@ final class Snapper {
     /// Kept by the store's path, not the project's id: a project relocated with Locate… keeps its id but has a new
     /// store, and a batch kept from before still points into the old folder — writing there would make it again.
     func openBatch(for p: Project) -> ShotBatch {
-        // never a project whose folder is gone (callers pass `target`, which already says Unassigned then)
-        guard p.isInbox || p.exists else { return openBatch(for: ProjectStore.shared.inbox) }
         let key = StoreFolders.batchKey(p.store)
-        open = open.filter { FileManager.default.fileExists(atPath: $0.value.dir.path) }    // moved away meanwhile
+        open = open.filter { FileManager.default.fileExists(atPath: $0.value.dir.path) }    // cleaned up meanwhile
         if let b = open[key] {
             if StoreFolders.stillUsable(b.dir, store: p.store) { return b }
             open[key] = nil
         }
         let root = p.store.appendingPathComponent("sessions")
+        StoreFolders.make(root)
         let recent = ((try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey])) ?? [])
             .filter { $0.lastPathComponent.hasSuffix("-shots") }.sorted { $0.lastPathComponent > $1.lastPathComponent }
         if let d = recent.first, let b = cardBatches.first(where: { canonicalPath($0.dir) == canonicalPath(d) }) ?? ShotBatch.load(d),
@@ -281,12 +280,6 @@ final class Snapper {
             let shot = b.add(n: n, image: img, scale: scale, region: region, t: nil, project: defaultProject)
             emit(["event": "snap", "n": n, "file": shot.file ?? "", "session": b.dir.path, "project": shot.project ?? NSNull(),
                   "in_place": withNote])
-            // the current project's folder is gone: said once the snap is a card (the island can't show it under an
-            // in-place note — the note's chip says it meanwhile)
-            if p.isInbox, Capability.projectsShown, ProjectStore.shared.missingCurrent != nil {
-                if withNote, let m = ProjectStore.shared.missingCurrent { self.warnWhenSettled(shot, missing: m) }
-                else { MissingFolder.warnIfCurrentMissing() }
-            }
             self.present(shot, img: img, ns: ns, withNote: withNote, picker: picker)
         }
     }
@@ -318,6 +311,7 @@ final class Snapper {
         guard let b = s.batch, !s.deleted, Capability.projectsShown || project == nil else { return }
         let was = s.project
         if let p = project { b.assign(s, project: p, by: "capture") } else { b.release(s) }
+        syncFinalizedVoiceProject(for: s)
         emit(["event": "retarget", "n": s.n, "from": was ?? NSNull(), "project": project ?? NSNull()])
     }
 
@@ -360,20 +354,19 @@ final class Snapper {
 
     // MARK: voice notes
 
-    /// A finished voice note (VoiceInput.swift): its wav is at shots/NNN.wav of `batch`. The words are its note:
-    /// with a project it is filed once they are transcribed; without words (or a project) it hangs as a card.
-    /// `stream`: the pieces transcribed while it was said — its last piece is all that is left (else the whole wav).
-    func voiceFinished(batch b: ShotBatch, n: Int, duration: Double, project: String?, stream: VoiceNoteStream? = nil,
-                       heard: String? = nil, structured: Bool = false) {
+    /// A finished voice note (VoiceInput.swift): its wav is at shots/NNN.wav of `batch`. Uses the unified
+    /// DictationStream pipeline (ASR + Dictation style/polish, no auto-translate).
+    func voiceFinished(batch b: ShotBatch, n: Int, duration: Double, project: String?, stream: DictationStream? = nil,
+                       style: DictationStyle = .light, heard: String? = nil, structured: Bool = false,
+                       onFinished: ((String?) -> Void)? = nil) {
         let s = b.addVoice(n: n, duration: duration, project: project)
         s.heard = heard         // the card shows the words already heard until its own are in
         if structured {
-            // Structured (⇧ while it listened): its words go through the structuring pass once they are in (kept in
-            // shots.jsonl, so a retry or a restart does the same)
+            // Structured (⇧ while it listened): overrides Dictation style to Structured (kept in shots.jsonl for retry)
             s.structure = true
             b.save(s)
         }
-        if let st = stream { streamed[ObjectIdentifier(s)] = st }
+        if let st = stream { streamed[ObjectIdentifier(s)] = (st, style, onFinished) }
         emit(["event": "voice", "n": n, "session": b.dir.path, "duration": duration, "project": project ?? NSNull(),
               "streamed": stream != nil])
         if project == nil {
@@ -384,10 +377,13 @@ final class Snapper {
         }
     }
 
-    /// K9's fast path (`transcribe.py note`) → `said`. Every kept voice wav goes through here (v0.8: a shot with typed
-    /// text and a spoken note used to skip it — the card showed a mic and no words): words → `said`; no speech in it
-    /// (a cough, the room, a note abandoned for typing) → the voice note is dropped (wav and mark), nothing more to
-    /// do; failed → "Couldn't transcribe" on the card, Retry in its menu (an agent handed the cards transcribes too).
+    /// Resolves the final server project ID for `s` at transcription/commit time (nil = Unassigned / Copy Only).
+    static func serverProjectID(for s: Shot) -> String? {
+        guard let pid = s.project, !pid.isEmpty, pid != "inbox" else { return nil }
+        return ProjectStore.serverProjectID(ProjectStore.shared.project(id: pid))
+    }
+
+    /// Unified Dictation ASR + polish for every voice capture (screenshot voice notes & ⌥V voice notes).
     /// One run per capture at a time: a second caller waits for the first.
     private func transcribe(_ s: Shot, then: @escaping (String?) -> Void) {
         guard s.voice != nil, s.said == nil, let wav = s.voiceURL else { return then(s.said) }
@@ -402,50 +398,120 @@ final class Snapper {
         let take = wordsTake[key] ?? 0
         s.transcription = .pending
         hanging.update(s)
-        if let st = streamed.removeValue(forKey: key), Snapper.testWords == nil {
-            // a voice note transcribed while it was said: only its last piece is left
+        if let attached = streamed.removeValue(forKey: key), Snapper.testWords == nil {
+            let st = attached.stream
+            let effectiveStyle: DictationStyle = s.structure ? .structured : attached.style
+            let initialProjectID = Self.serverProjectID(for: s)
+            st.setProjectID(initialProjectID)
             let t0 = CACurrentMediaTime()
-            st.finish { [weak self] text in
-                let t = text?.trimmingCharacters(in: .whitespacesAndNewlines)
-                emit(["event": "voice_stream_done", "n": s.n, "ok": text != nil, "chars": t?.count ?? 0,
-                      "ms": Int((CACurrentMediaTime() - t0) * 1000)])
+            let workToken = NoteWorkToken()
+            inFlightWork[key]?.end()
+            inFlightWork[key] = workToken
+            runningStreams[key] = st
+            st.finish(keyUp: t0, structure: effectiveStyle.structures, onlyForLists: effectiveStyle == .auto, translate: nil) { [weak self] r in
+                workToken.end()
+                if let self = self {
+                    if self.inFlightWork[key] === workToken { self.inFlightWork.removeValue(forKey: key) }
+                    if self.runningStreams[key] === st { self.runningStreams.removeValue(forKey: key) }
+                }
+                let picked = effectiveStyle.pick(light: r.text, structured: r.structured).text
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let failed = r.asrError != nil
+                let text: String? = failed ? nil : picked
+                if let self = self, take == self.wordsTake[key] ?? 0 {
+                    if !failed, s.structure {
+                        s.saidRaw = VoiceNoteStructure.keep(raw: r.raw, structured: r.structured).raw
+                    }
+                    let currentProjectID = Self.serverProjectID(for: s)
+                    if !failed, !picked.isEmpty {
+                        let dur = s.duration ?? DictationStream.seconds(of: wav)
+                        self.recordAndFinalizeVoice(for: s, takeID: st.id, raw: r.asrText.isEmpty ? r.raw : r.asrText,
+                                                    polished: picked, duration: dur,
+                                                    appName: st.opt.appName, appBundle: st.opt.appBundle,
+                                                    projectID: currentProjectID, asrModel: r.asrModel,
+                                                    polishModel: r.model, wavURL: wav, chunked: r.chunked)
+                        if currentProjectID != initialProjectID {
+                            Dictation.moveVoiceMemoAsset(takeID: st.id, projectID: currentProjectID)
+                        }
+                        if s.deleted {
+                            self.scheduleDiscardedVoiceCleanup(for: s)
+                        }
+                    }
+                }
+                attached.onFinished?(text)
+                emit(["event": "voice_stream_done", "n": s.n, "ok": !failed, "chars": picked.count,
+                      "ms": Int((CACurrentMediaTime() - t0) * 1000), "asr_ms": r.timing["asr_ms"] ?? -1,
+                      "polish_ms": r.timing["polish_ms"] ?? -1, "polished": r.model != nil,
+                      "fell_back": r.fellBack, "reason": r.reason ?? NSNull()])
                 guard let self = self else { return }
-                if let t = t, !t.isEmpty { self.wordsArrived(s, t, key: key, take: take, via: "stream") }
-                else { self.transcribeWhole(s, wav, key: key, take: take) }
+                self.wordsArrived(s, text, key: key, take: take, via: "stream", why: r.asrError?.code)
             }
             return
         }
         transcribeWhole(s, wav, key: key, take: take)
     }
 
-    private static func voiceTakeID(for s: Shot) -> String {
-        "v-\(s.batch?.dir.lastPathComponent ?? "card")-\(ShotBatch.name(s.n))"
+    static func voiceTakeID(for s: Shot, take: Int = 0) -> String {
+        let base = "v-\(s.batch?.dir.lastPathComponent ?? "card")-\(ShotBatch.name(s.n))"
+        return take > 0 ? "\(base)-r\(take)" : base
     }
 
-    /// The whole wav → its words: the warm speech server when it runs or is starting (the snap's note bubble and ⌥V
-    /// start it as they begin listening: VoiceInput.warmSpeechModel), else `transcribe.py note` (a cold model load).
+    /// Whole-WAV transcription + polish through Dictation's unified pipeline (retries, Edit Note re-records, tests).
     private func transcribeWhole(_ s: Shot, _ wav: URL, key: ObjectIdentifier, take: Int) {
         let fail = Snapper.testFailWords()
-        let takeID = Self.voiceTakeID(for: s)
-        let projectID = ProjectRouting.shared.dictationProjectID
+        let takeID = Self.voiceTakeID(for: s, take: take)
+        let initialProjectID = Self.serverProjectID(for: s)
+        let forceStructured = s.structure
+        let front = prevApp
+        let dur = s.duration
         DispatchQueue.global(qos: .userInitiated).async {
+            let workToken = NoteWorkToken()
+            defer { workToken.end() }
             if let d = Snapper.testWordsDelay { Thread.sleep(forTimeInterval: d) }
-            let r = fail ? nil : Snapper.testWords.map { ["ok": true, "text": $0] } ?? VoiceInput.transcribePiece(wav, prior: "", takeID: takeID, sourceType: "voice_memo", projectID: projectID)
-            let text = (r?["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let why = r == nil && !fail ? VoiceInput.lastPieceFailure : nil
-            DispatchQueue.main.async { self.wordsArrived(s, text, key: key, take: take, via: "whole", why: why) }
+            if fail {
+                DispatchQueue.main.async { self.wordsArrived(s, nil, key: key, take: take, via: "whole", why: nil) }
+                return
+            }
+            if let tw = Snapper.testWords {
+                let text = tw.trimmingCharacters(in: .whitespacesAndNewlines)
+                DispatchQueue.main.async { self.wordsArrived(s, text, key: key, take: take, via: "whole", why: nil) }
+                return
+            }
+            let res = Dictation.shared.transcribeAndPolishVoiceMemo(wav: wav, takeID: takeID, front: front,
+                                                                    projectID: initialProjectID, forceStructured: forceStructured)
+            let failed = res.asrError != nil
+            let text: String? = failed ? nil : res.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async {
+                if take == self.wordsTake[key] ?? 0 {
+                    let currentProjectID = Self.serverProjectID(for: s)
+                    if !failed, let t = text, !t.isEmpty {
+                        let seconds = dur ?? DictationStream.seconds(of: wav)
+                        let bundle = front?.bundleIdentifier
+                        let appName = AppNames.name(for: bundle, running: front)
+                        self.recordAndFinalizeVoice(for: s, takeID: takeID, raw: res.raw, polished: t, duration: seconds,
+                                                    appName: appName, appBundle: bundle, projectID: currentProjectID,
+                                                    asrModel: res.asrModel, polishModel: res.polishModel,
+                                                    wavURL: wav, chunked: res.chunked)
+                        if currentProjectID != initialProjectID {
+                            Dictation.moveVoiceMemoAsset(takeID: takeID, projectID: currentProjectID)
+                        }
+                        if s.deleted {
+                            self.scheduleDiscardedVoiceCleanup(for: s)
+                        }
+                    }
+                    if let sr = res.structuredRaw { s.saidRaw = sr }
+                }
+                self.wordsArrived(s, text, key: key, take: take, via: "whole", why: res.asrError?.code)
+            }
         }
     }
 
     /// The words of `s` are in (nil: transcription failed; "": no speech in it). `take`: which recording they are of
     /// (the words of a take since replaced by a re-record are dropped: voiceReplaced).
-    private func wordsArrived(_ s: Shot, _ text: String?, key: ObjectIdentifier, take: Int, via: String, structured: Bool = false,
+    private func wordsArrived(_ s: Shot, _ text: String?, key: ObjectIdentifier, take: Int, via: String,
                               why: String? = nil) {
         guard take == wordsTake[key] ?? 0 else {
             return emit(["event": "voice_text_stale", "n": s.n, "via": via])
-        }
-        if !structured, s.structure, !s.deleted, let t = text, !t.isEmpty {
-            return structureWords(s, t, key: key, take: take, via: via)
         }
         emit(["event": "voice_text", "n": s.n, "ok": text != nil, "empty": text?.isEmpty ?? false, "via": via,
               "wall": Date().timeIntervalSince1970])
@@ -473,80 +539,6 @@ final class Snapper {
             s.transcription = .idle
         }
         for f in pendingWords.removeValue(forKey: key) ?? [] { f(s.said) }
-    }
-
-    /// A Structured voice note's words → the polish model's structuring pass (Dictation.structure: the request
-    /// dictation's Structured makes — lists laid out, self-corrections settled, a paragraph left one). The card's note
-    /// is its text, the transcript stays as `said_raw` (BlurtCore VoiceNoteStructure). "Structuring…" is on the island
-    /// meanwhile (it showed only the card count for up to 12 s). A polish server that didn't come up (a uv failure, the
-    /// first use offline, its idle exit racing the note): `polish.py run --style structured` through the CLI, as ⌥T
-    /// does. No model: what it takes; still nothing: the transcript, why, and Try Again.
-    private func structureWords(_ s: Shot, _ raw: String, key: ObjectIdentifier, take: Int, via: String) {
-        let vocab = DictationVocabulary.shared.payload()
-        let t0 = CACurrentMediaTime()
-        // nothing here could structure it: no cloud model, no local polish model downloaded
-        let cloud = DictationCloud.payload(takeID: Self.voiceTakeID(for: s), sourceType: "voice_memo", stage: "final",
-                                           projectID: ProjectRouting.shared.dictationProjectID)
-        let signedOut = TeamAuthStore.requiresTeam && cloud?["provider"] as? String != "team"
-        let noModel = signedOut || (cloud == nil && Dictation.shared.polishModel == nil)
-        s.transcription = .pending
-        hanging.update(s)
-        var working = Island.Toast(text: Loc.t("capture.voice.structuring", table: "Capture"), actionTitle: nil, action: nil)
-        working.key = "voice-style"
-        working.working = true
-        working.seconds = Dictation.loadBudget + Dictation.structureTimeout + 60
-        if !noModel { island.toast(working) }
-        DispatchQueue.global(qos: .userInitiated).async {
-            var viaCLI = false
-            var r = Snapper.testStructure.map { t -> [String: Any]? in t == "-" ? nil : ["ok": true, "text": t, "list": true] }
-                ?? (signedOut ? ["ok": false, "code": "auth"] : Dictation.structure(raw, timeout: Dictation.structureTimeout,
-                                        loadBudget: Dictation.loadBudget, vocab: vocab, cloud: cloud))
-            // no server to ask (it never came up): the CLI loads the model itself
-            if r == nil, cloud == nil, !noModel, Snapper.testStructure == nil, !WarmServer.running("polish-serve") {
-                viaCLI = true
-                let sem = DispatchSemaphore(value: 0)
-                Task {
-                    do {
-                        r = try await ScriptRunner.shared.json("polish.py", ["run", "--style", "structured", "--stdin", "--no-server"],
-                                                               stdin: Data(raw.utf8), timeout: 60)
-                    } catch ScriptError.failed(_, let stdout, _) {
-                        r = Scripts.json(stdout)
-                    } catch {}
-                    sem.signal()
-                }
-                sem.wait()
-                if r?["ok"] as? Bool != true, r?["code"] as? String != "model_missing" { r = nil }
-            }
-            let serverDown = !WarmServer.running("polish-serve")
-            let fellBack = r == nil || r?["fell_back"] as? Bool == true || r?["ok"] as? Bool == false
-            let text = fellBack ? nil : r?["text"] as? String
-            DispatchQueue.main.async {
-                let k = VoiceNoteStructure.keep(raw: raw, structured: text)
-                emit(["event": "voice_structure", "n": s.n, "ms": Int((CACurrentMediaTime() - t0) * 1000),
-                      "list": r?["list"] as? Bool ?? false, "fell_back": fellBack, "reason": r?["reason"] ?? r?["code"] ?? NSNull(),
-                      "changed": k.raw != nil, "cli": viaCLI])
-                s.saidRaw = k.raw
-                let why = TranslateFailure(r?["reason"] as? String ?? r?["code"] as? String)
-                if fellBack, why == .key || why == .quota {
-                    let recovery: CaptureAccountAction = why == .key ? .signIn : .account
-                    island.toast(Loc.t("capture.voice.structure_failed", table: "Capture"), key: "voice-style", icon: .warning,
-                                 seconds: 8, actionTitle: T(recovery.titleKey), action: recovery.open)
-                } else if fellBack {
-                    // why, and Try Again on the same words (the Structured choice isn't lost for this note)
-                    island.toast(Loc.t(serverDown ? "capture.voice.structure_no_server" : "capture.voice.structure_failed", table: "Capture"),
-                                 key: "voice-style", icon: .warning, seconds: 8,
-                                 actionTitle: Loc.t("capture.text.try_again", table: "Capture"), action: { [weak self] in
-                        guard let self = self, !s.deleted else { return }
-                        emit(["event": "voice_structure_retry", "n": s.n])
-                        Dictation.shared.warmPolish()
-                        self.structureWords(s, raw, key: key, take: take, via: "retry")
-                    })
-                } else {
-                    island.dropToasts(key: "voice-style")       // the note is its structured text now: nothing to say
-                }
-                self.wordsArrived(s, k.said, key: key, take: take, via: via, structured: true)
-            }
-        }
     }
 
     /// "Couldn't turn the note into words · Retry" / "No words recognized · Retry".
@@ -580,9 +572,10 @@ final class Snapper {
     /// how many times a capture's recording was replaced (Edit Note's re-record): words of an older take are stale
     private var wordsTake: [ObjectIdentifier: Int] = [:]
 
-    /// The note bubble's live stream for `s` (its words were transcribed while they were said): the card's words come
-    /// from it — only its last piece is left.
-    func attach(_ st: VoiceNoteStream, to s: Shot) { streamed[ObjectIdentifier(s)] = st }
+    /// The note bubble's live stream for `s` (unified DictationStream): the card's polished words come from it.
+    func attach(_ st: DictationStream, style: DictationStyle, to s: Shot) {
+        streamed[ObjectIdentifier(s)] = (st, style, nil)
+    }
 
     /// `s`'s words (they may already be coming), then `then` with them (nil: none / failed).
     func fetchWords(_ s: Shot, then: @escaping (String?) -> Void) { transcribe(s, then: then) }
@@ -591,7 +584,13 @@ final class Snapper {
     func forgetWords(_ s: Shot) {
         let key = ObjectIdentifier(s)
         wordsTake[key, default: 0] += 1
-        streamed.removeValue(forKey: key)?.cancel()
+        inFlightWork.removeValue(forKey: key)?.end()
+        streamed.removeValue(forKey: key)?.stream.cancel()
+        runningStreams.removeValue(forKey: key)?.cancel()
+        if let fv = s.finalizedVoice {
+            s.finalizedVoice = nil
+            Dictation.deleteVoiceMemoAsset(takeID: fv.takeID)
+        }
         s.transcription = .idle
         for f in pendingWords.removeValue(forKey: key) ?? [] { f(nil) }
     }
@@ -601,14 +600,64 @@ final class Snapper {
     func voiceReplaced(_ s: Shot) {
         let key = ObjectIdentifier(s)
         wordsTake[key, default: 0] += 1
-        streamed.removeValue(forKey: key)
+        inFlightWork.removeValue(forKey: key)?.end()
+        streamed.removeValue(forKey: key)?.stream.cancel()
+        runningStreams.removeValue(forKey: key)?.cancel()
+        if let fv = s.finalizedVoice {
+            s.finalizedVoice = nil
+            Dictation.deleteVoiceMemoAsset(takeID: fv.takeID)
+        }
         s.transcription = .idle
         guard let waiting = pendingWords.removeValue(forKey: key) else { return }
         emit(["event": "voice_replaced", "n": s.n, "waiting": waiting.count])
         transcribe(s) { t in waiting.forEach { $0(t) } }
     }
-    /// voice notes whose pieces were transcribed while they were said (VoiceNoteStream), until their words are in
-    private var streamed: [ObjectIdentifier: VoiceNoteStream] = [:]
+    /// One-shot balanced token for `VoiceInput.beginNoteWork()` / `endNoteWork()` so cancelling a stream never leaks.
+    private final class NoteWorkToken {
+        private let lock = NSLock()
+        private var ended = false
+        init() { VoiceInput.beginNoteWork() }
+        func end() {
+            lock.lock()
+            let shouldEnd = !ended
+            ended = true
+            lock.unlock()
+            if shouldEnd { VoiceInput.endNoteWork() }
+        }
+        deinit { end() }
+    }
+    private var inFlightWork: [ObjectIdentifier: NoteWorkToken] = [:]
+    private var runningStreams: [ObjectIdentifier: DictationStream] = [:]
+    /// voice notes / screenshot notes running through the unified DictationStream until their words are in
+    private var streamed: [ObjectIdentifier: (stream: DictationStream, style: DictationStyle, onFinished: ((String?) -> Void)?)] = [:]
+
+    private func recordAndFinalizeVoice(for s: Shot, takeID: String, raw: String, polished: String, duration: Double,
+                                        appName: String?, appBundle: String?, projectID: String?,
+                                        asrModel: String?, polishModel: String?, wavURL: URL?, chunked: Bool) {
+        s.finalizedVoice = (takeID: takeID, projectID: projectID)
+        Dictation.finalizeVoiceMemoAsset(takeID: takeID, raw: raw, polished: polished, duration: duration,
+                                         appName: appName, appBundle: appBundle, projectID: projectID,
+                                         asrModel: asrModel, polishModel: polishModel, wavURL: wavURL, chunked: chunked)
+    }
+
+    func syncFinalizedVoiceProject(for s: Shot, forceProjectID: String?? = nil) {
+        guard var fv = s.finalizedVoice else { return }
+        let target: String? = forceProjectID ?? Self.serverProjectID(for: s)
+        guard fv.projectID != target else { return }
+        fv.projectID = target
+        s.finalizedVoice = fv
+        Dictation.moveVoiceMemoAsset(takeID: fv.takeID, projectID: target)
+    }
+
+    /// After `VoiceInput.undoSeconds`, delete a discarded shot's archived `voice_assets` row if it was not undone.
+    private func scheduleDiscardedVoiceCleanup(for s: Shot) {
+        let del = s.deletions
+        DispatchQueue.main.asyncAfter(deadline: .now() + VoiceInput.undoSeconds + 0.5) {
+            guard s.deleted, s.deletions == del, let fv = s.finalizedVoice else { return }
+            s.finalizedVoice = nil
+            Dictation.deleteVoiceMemoAsset(takeID: fv.takeID)
+        }
+    }
     /// Scripted checks (test commands only): BLURT_TEST_WORDS_DELAY=SECS holds every transcription back that long, so
     /// a voice card can be dragged before its words are there.
     static let testWordsDelay: Double? = {
@@ -621,14 +670,10 @@ final class Snapper {
         return env["BLURT_TEST_COMMANDS"] == "1" ? env["BLURT_TEST_WORDS_FAIL"].flatMap(Int.init) ?? 0 : 0
     }()
     /// Scripted checks (test commands only): BLURT_TEST_WORDS=TEXT stands in for the speech model's answer (the whole
-    /// wav's), BLURT_TEST_STRUCTURE=TEXT for the polish model's structuring pass ("-": no answer — no model).
+    /// wav's).
     static let testWords: String? = {
         let env = ProcessInfo.processInfo.environment
         return env["BLURT_TEST_COMMANDS"] == "1" ? env["BLURT_TEST_WORDS"] : nil
-    }()
-    static let testStructure: String? = {
-        let env = ProcessInfo.processInfo.environment
-        return env["BLURT_TEST_COMMANDS"] == "1" ? env["BLURT_TEST_STRUCTURE"] : nil
     }()
     private static func testFailWords() -> Bool {
         guard testFailsLeft > 0 else { return false }
@@ -674,8 +719,6 @@ final class Snapper {
     /// transcribed first (also next to typed text: the item gets both). Its words couldn't be had and nothing was
     /// typed → a card that remembers the project (Retry files it there). Auto: a card, its words fetched for it.
     func settled(_ s: Shot) {
-        // (only while it is still a card: a project picked meanwhile filed it, and "kept as a card" would be wrong)
-        if let p = missingWarn.removeValue(forKey: ObjectIdentifier(s)), !s.deleted, s.project == nil { MissingFolder.warn(p) }
         guard !s.deleted, let b = s.batch else { return }
         // a snap of a take goes with the recording (its organizing run makes the item): only its words are fetched
         if b.inRecording {
@@ -709,41 +752,6 @@ final class Snapper {
         }
     }
 
-    // MARK: a project whose folder is gone
-
-    /// The project `id` names, when its folder is gone (ProjectStore.filing): nil when captures may go there.
-    func missingProject(_ id: String) -> Project? {
-        let p = ProjectStore.shared.project(id: id)
-        guard ProjectStore.filing(project: id, exists: p?.exists) == .keepAsCards else { return nil }
-        return p
-    }
-
-    /// Cards kept back from a project whose folder is gone, by project: Locate… files them there once it is found.
-    private var keptFromMissing: [String: [Shot]] = [:]
-
-    /// `shots` were on their way into `p`, whose folder is gone (a filing, Move To ▸, VoiceOver's "Move to X", a drop
-    /// on the island, the note's chip — or captures.py refused with folder_missing): nothing was written. They stay
-    /// (or become) Unassigned cards, and the island says so with Locate… (MissingFolder.warn); the same project found
-    /// again takes them (`filedKept`).
-    func keepAsCards(_ shots: [Shot], missing p: Project, via: String) {
-        for s in shots where !s.deleted {
-            if s.project != nil || !s.isCard, let b = s.batch { b.release(s) }
-            if hanging.screenRect(of: s) == nil { hanging.catchCapture(s, from: island.frameOnScreen) }
-        }
-        hanging.refresh()
-        var kept = (keptFromMissing[p.id] ?? []).filter(\.isCard)
-        for s in shots where !s.deleted && !kept.contains(where: { $0 === s }) { kept.append(s) }
-        keptFromMissing[p.id] = kept
-        emit(["event": "file_refused", "captures": shots.map(\.n), "project": p.id, "reason": "folder_missing", "via": via])
-        MissingFolder.warn(p)
-    }
-
-    /// `p` was found again as `found` (MissingFolder.locate): the cards kept back from it are filed there.
-    func filedKept(from p: Project, to found: Project) {
-        let kept = (keptFromMissing.removeValue(forKey: p.id) ?? []).filter(\.isCard)
-        if !kept.isEmpty { assign(kept, to: found.id) }
-    }
-
     /// Taken with a project, but its words couldn't be had: a card until Retry gets them, then it is filed there.
     private func hangAsCard(_ s: Shot, keeping p: String) {
         guard let b = s.batch else { return }
@@ -756,8 +764,6 @@ final class Snapper {
     /// Captures → items with captures.py: the note is the item, no agent, no tokens. A process job (K4) all the
     /// same, so the island sorts it and the main window lists it (usage: 0 tokens).
     func file(_ shots: [Shot], in b: ShotBatch, project: String) {
-        // a project whose folder can't be found takes nothing: its folder would be made again at the old path
-        if let gone = missingProject(project) { return keepAsCards(shots, missing: gone, via: "file") }
         let ns = shots.map(\.n)
         for s in shots { hanging.pullIn(s) }
         island.expectProcess(session: b.dir, captures: ns)
@@ -766,13 +772,6 @@ final class Snapper {
     }
     /// filings under way (prepareForQuit waits for them a moment)
     private var filing = 0
-    /// in-place snaps that couldn't go to their project (its folder is missing — the current one, or one picked in
-    /// the note's chip): the island says so, with Locate…, once they settle
-    private var missingWarn: [ObjectIdentifier: Project] = [:]
-
-    /// "Can't find X's folder · Locate…" for a snap still marked up in place: said once it settles — the island's
-    /// toasts don't show under an in-place note, and one said now would be gone before the note closes.
-    func warnWhenSettled(_ s: Shot, missing p: Project) { missingWarn[ObjectIdentifier(s)] = p }
 
     private func write(_ shots: [Shot], in b: ShotBatch, project: String) {
         let ns = shots.map(\.n)
@@ -804,10 +803,6 @@ final class Snapper {
                     job.finish(r == nil ? .failed : .done, error: why.map { JobError(code: code, message: $0, hintKey: nil) })
                     self.filing = max(0, self.filing - 1)
                     emit(["event": "filed", "job": job.id, "items": made.compactMap { $0["id"] as? String }, "tokens": 0])
-                    // its folder went away after it was picked (captures.py refused, wrote nothing): cards again
-                    if code == "folder_missing", let p = ProjectStore.shared.project(id: project) {
-                        return self.keepAsCards(shots, missing: p, via: "captures_py")
-                    }
                     guard let first = made.first else { return }
                     let madeUIDs = made.compactMap { $0["uid"] as? String }
                     if !madeUIDs.isEmpty {
@@ -849,7 +844,6 @@ final class Snapper {
     /// one go, the user's own choice (assigned_by "user").
     func assign(_ shots: [Shot], to project: String) {
         guard Capability.projectsShown else { return }
-        if let gone = missingProject(project) { return keepAsCards(shots.filter(\.isCard), missing: gone, via: "assign") }
         var by: [ObjectIdentifier: (ShotBatch, [Shot])] = [:]
         var order: [ObjectIdentifier] = []
         for s in shots where s.isCard {
@@ -874,11 +868,6 @@ final class Snapper {
         guard Capability.projectsShown else { return }          // Organize makes items: Recording & Items'
         let all = (shots ?? cards).filter(\.isCard)
         guard !all.isEmpty else { return }
-        // never into a project whose folder is gone: the cards stay, and the island offers Locate… (MissingFolder)
-        if let id = project, let p = missingProject(id) {
-            emit(["event": "organize_refused", "project": id, "reason": "folder_missing", "captures": all.map(\.n)])
-            return MissingFolder.warn(p)
-        }
         NoteBubble.shared.commit()
         if TeamAuthStore.requiresTeam {
             guard TeamAuthStore.currentCredentials() != nil else {
@@ -1070,6 +1059,7 @@ final class Snapper {
             }
             t.seconds = VoiceInput.undoSeconds
             island.toast(t)
+            self?.scheduleDiscardedVoiceCleanup(for: s)
         }
     }
 
@@ -1244,24 +1234,154 @@ final class Snapper {
         takenChanged()
     }
 
-    /// ⌘↩ in a fresh snap's note (BlurtCore NoteKeys .copyAndFinish, v1.0.23): the picture (marked) and its note on the
-    /// clipboard — the items a card's click-copy puts there (CardExport.copy, armed for smart paste) — and no card: one
-    /// that would have hung is used at once, so the Cards panel's History has it (the drag-out's `take`). One filed into
-    /// a project is filed as ever and copied all the same. Spoken words still coming are waited for, then copied.
-    func copyAndDone(_ s: Shot) {
+    /// Ephemeral screenshot kept in `~/.yapper/cache/ephemeral/` after a Copy Only snap, so the 5 s toast's
+    /// "Save as Item" action can retroactively file it without ever creating an item up front.
+    private struct EphemeralSnap {
+        let imageURL: URL
+        let scale: CGFloat
+        let region: CGRect
+        let text: String?
+        let said: String?
+        let itemKind: NoteKind?
+        let wall: Double
+        let voiceTakeID: String?
+    }
+    private var lastEphemeral: EphemeralSnap?
+    private static let ephemeralTTL: TimeInterval = 24 * 60 * 60
+    static var ephemeralCacheDir: URL { BlurtPaths.home.appendingPathComponent("cache/ephemeral") }
+
+    /// Deletes Copy Only temporary PNGs older than 24 hours from `~/.yapper/cache/ephemeral/`.
+    static func sweepEphemeralCache() {
+        let dir = ephemeralCacheDir
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey],
+                                                     options: [.skipsHiddenFiles]) else { return }
+        let cutoff = Date().addingTimeInterval(-ephemeralTTL)
+        for u in urls {
+            let mtime = (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if let mtime, mtime < cutoff { try? fm.removeItem(at: u) }
+        }
+    }
+
+    /// Copy Only (`仅复制` toggle / `⌘↩` / InkStage strip copy): copies the picture (marked if inked) and note
+    /// directly to the clipboard without creating an item, hanging card, or Team Cloud sync record. Spoken voice notes
+    /// still run through unified Dictation ASR + polish with `project_id = NULL` (Unassigned), and the 5 s island toast
+    /// offers a "Save as Item" fallback backed by `~/.yapper/cache/ephemeral/`.
+    func copyOnlyAndFinish(_ s: Shot) {
         guard let b = s.batch, !s.deleted else { return }
-        if s.isCard {
-            b.take(s, at: Snapper.now)
-            takenChanged()
+        Self.sweepEphemeralCache()
+        let fm = FileManager.default
+        let dir = Self.ephemeralCacheDir
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        let ephPNG = dir.appendingPathComponent("snap-\(f.string(from: Date()))-\(ShotBatch.name(s.n)).png")
+        var wroteImg = false
+        if let marked = s.markedURL, fm.fileExists(atPath: marked.path) {
+            wroteImg = (try? fm.copyItem(at: marked, to: ephPNG)) != nil
+        } else if let img = s.full, let data = pngData(img, scale: s.scale) {
+            // Prefer the in-memory CGImage so a fast ⌘↩ never races b.add's async PNG write on disk.
+            wroteImg = (try? data.write(to: ephPNG, options: .atomic)) != nil
+        } else if let raw = s.url, fm.fileExists(atPath: raw.path) {
+            wroteImg = (try? fm.copyItem(at: raw, to: ephPNG)) != nil
+        } else if let img = s.image(), let data = pngData(img, scale: s.scale) {
+            wroteImg = (try? data.write(to: ephPNG, options: .atomic)) != nil
         }
-        let copy = {
-            guard !s.deleted else { return }
-            let items = CardExport.copy([s])
-            emit(["event": "snap_copied", "n": s.n, "ok": items != nil, "taken": s.taken != nil, "note": s.words ?? NSNull(),
-                  "types": (items?.first?.types ?? []).map(\.rawValue)])
-            if items != nil { island.toast(Loc.t("capture.card.copied", table: "Capture"), key: "snap_copied", icon: .check, seconds: 2) }
+        // Mark ephemeral immediately so it never flashes as a hanging card while voice transcription runs.
+        s.ephemeral = true
+        // Voice notes in Copy Only mode archive as Unassigned (`project_id = NULL`).
+        s.project = nil
+        syncFinalizedVoiceProject(for: s, forceProjectID: .some(nil))
+        let waitingForVoice = s.needsWords
+        if waitingForVoice { quietWords.insert(ObjectIdentifier(s)) }
+        // Immediately mark deleted on disk and remove image files quietly (keep wav until ASR completes).
+        b.discardQuietly(s, keepVoice: waitingForVoice, markInMemory: !waitingForVoice)
+        let finishCopy = { [weak self] in
+            if waitingForVoice { b.discardQuietly(s) }
+            let note = CardNote.merged(typed: s.text, said: s.said)
+            let voiceFailed = waitingForVoice && CardNote.clean(s.said) == nil && note == nil
+            var items: [NSPasteboardItem]? = nil
+            if wroteImg {
+                if let note, let rawData = try? Data(contentsOf: ephPNG), let withMeta = PNGText.withText(rawData, text: note) {
+                    try? withMeta.write(to: ephPNG, options: .atomic)
+                }
+                let card = CardPasteboard.Card(image: ephPNG, note: note, noteFile: nil, ref: nil)
+                let part = CardRich.Part(image: ephPNG, note: note, scale: s.scale)
+                items = CardExport.copy(cards: [(card, part)])
+            }
+            emit(["event": "snap_copied", "n": s.n, "ok": items != nil, "copy_only": true, "note": note ?? NSNull(),
+                  "voice_failed": voiceFailed, "types": (items?.first?.types ?? []).map(\.rawValue)])
+            guard let self = self else { return }
+            let snap: EphemeralSnap? = wroteImg
+                ? EphemeralSnap(imageURL: ephPNG, scale: s.scale, region: s.regionRect ?? .zero,
+                                text: s.text, said: s.said, itemKind: s.itemKind, wall: s.wall,
+                                voiceTakeID: s.finalizedVoice?.takeID)
+                : nil
+            if let snap { self.lastEphemeral = snap }
+            if items != nil, let snap {
+                let key = note != nil ? "capture.card.copied_image_text"
+                    : voiceFailed ? "capture.card.copied_image_voice_failed"
+                    : "capture.card.copied"
+                var toast = Island.Toast(text: Loc.t(key, table: "Capture"),
+                                         actionTitle: Loc.t("capture.card.save_as_item", table: "Capture")) { [weak self] in
+                    self?.saveEphemeralAsItem(snap)
+                }
+                toast.key = "snap_copied"
+                toast.icon = voiceFailed ? .warning : .check
+                toast.seconds = 5
+                island.toast(toast)
+            } else if let snap {
+                var toast = Island.Toast(text: Loc.t("capture.card.copy_failed", table: "Capture"),
+                                         actionTitle: Loc.t("capture.card.save_as_item", table: "Capture")) { [weak self] in
+                    self?.saveEphemeralAsItem(snap)
+                }
+                toast.key = "snap_copied"
+                toast.icon = .warning
+                toast.seconds = 5
+                island.toast(toast)
+            } else {
+                island.toast(Loc.t("capture.card.copy_failed", table: "Capture"), key: "snap_copied", icon: .warning, seconds: 4)
+            }
         }
-        if s.needsWords { fetchWords(s) { _ in copy() } } else { copy() }
+        if waitingForVoice {
+            var working = Island.Toast(text: Loc.t("capture.card.recognizing", table: "Capture"), actionTitle: nil, action: nil)
+            working.key = "snap_copied"
+            working.working = true
+            working.seconds = 180
+            island.toast(working)
+            fetchWords(s) { _ in finishCopy() }
+        } else {
+            finishCopy()
+        }
+    }
+
+    /// Fallback action on the Copy Only toast ("Save as Item"): files the ephemeral screenshot into the current
+    /// writable cloud project (or hangs it as a card if unassigned).
+    private func saveEphemeralAsItem(_ e: EphemeralSnap) {
+        guard lastEphemeral?.imageURL == e.imageURL else { return }
+        lastEphemeral = nil
+        guard let img = loadCGImage(e.imageURL) else { return }
+        let p = target
+        let b = openBatch(for: p)
+        let n = b.reserve()
+        let projectID: String? = (!p.isInbox && p.canEdit) ? p.id
+            : ((Capability.projectsShown && TeamAuthStore.currentCredentials() != nil) ? "inbox" : nil)
+        _ = b.add(n: n, image: img, scale: e.scale, region: e.region, t: nil, project: projectID,
+                  wall: Date(timeIntervalSince1970: e.wall)) { [weak self] saved in
+            guard let self = self else { return }
+            saved.text = e.text
+            saved.said = e.said
+            saved.itemKind = e.itemKind
+            b.save(saved)
+            if let tid = e.voiceTakeID, let serverPID = Self.serverProjectID(for: saved) {
+                Dictation.moveVoiceMemoAsset(takeID: tid, projectID: serverPID)
+            }
+            if saved.project == nil {
+                hanging.catchCapture(saved, from: island.frameOnScreen)
+            }
+            self.settled(saved)
+        }
     }
 
     /// How long History keeps a used card: Settings → Cards → History (record.cards.history_days: 7, 30, -1 = until
@@ -1284,6 +1404,7 @@ final class Snapper {
     /// Test runs (a scratch BLURT_HOME) never fill the user's own Trash: the files go to $BLURT_HOME/trash.
     @discardableResult
     func expireTaken() -> Int {
+        Self.sweepEphemeralCache()
         let now = Snapper.now, days = Snapper.historyDays
         var n = 0
         let env = ProcessInfo.processInfo.environment

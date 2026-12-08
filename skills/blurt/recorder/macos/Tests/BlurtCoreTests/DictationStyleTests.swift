@@ -130,6 +130,7 @@ final class DictationStyleTests: XCTestCase {
         XCTAssertEqual(DictationStyleVariant.apply("Well...", category: .chat, structured: false).text, "Well...")
         XCTAssertEqual(DictationStyleVariant.apply("It costs 3.5 dollars.", category: .chat, structured: false).text, "It costs 3.5 dollars")
         XCTAssertEqual(DictationStyleVariant.apply("第一段。\n\n第二段。", category: .chat, structured: false).text, "第一段。\n第二段。")
+        XCTAssertEqual(DictationStyleVariant.apply("第一段。\n\n第二段。", category: .chat, structured: true).text, "第一段。\n\n第二段。")
         XCTAssertEqual(DictationStyleVariant.apply("好的。", category: .chat, structured: false).changes, ["final_stop"])
         // other apps keep it
         XCTAssertEqual(DictationStyleVariant.apply("好的。", category: .notes, structured: false).text, "好的。")
@@ -140,8 +141,9 @@ final class DictationStyleTests: XCTestCase {
         XCTAssertEqual(DictationStyleVariant.apply("Run the tests.\n\nThen push.", category: .code, structured: false).text, "Run the tests. Then push.")
         XCTAssertEqual(DictationStyleVariant.apply("先跑测试。\n再推上去。", category: .code, structured: false).text, "先跑测试。再推上去。")
         XCTAssertEqual(DictationStyleVariant.apply("先跑 tests\nthen push", category: .code, structured: false).text, "先跑 tests then push")
-        // a list the user asked for keeps its lines
+        // a list or structured paragraphs the user asked for keep their lines
         XCTAssertEqual(DictationStyleVariant.apply("1. A\n2. B", category: .code, structured: true).text, "1. A\n2. B")
+        XCTAssertEqual(DictationStyleVariant.apply("第一段。\n\n第二段。", category: .code, structured: true).text, "第一段。\n\n第二段。")
         XCTAssertEqual(DictationStyleVariant.apply("One line.", category: .code, structured: false).changes, [])
     }
 

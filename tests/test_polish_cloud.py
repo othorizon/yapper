@@ -26,6 +26,7 @@ class Fake:
 
     def __init__(self):
         self.reply, self.status, self.seen = "OK", 200, []
+        self.team_reply: dict | None = None
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -34,7 +35,23 @@ class Fake:
                 fake.seen.append({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
                 if fake.status != 200:
                     self.send_response(fake.status); self.end_headers(); return
-                if self.path.endswith("/messages"):
+                if self.path.endswith("/api/v1/dictation/polish"):
+                    out = fake.team_reply if fake.team_reply is not None else {
+                        "ok": True,
+                        "text": fake.reply,
+                        "raw": body.get("text", ""),
+                        "polished": fake.reply,
+                        "structured": fake.reply if body.get("mode") in ("structure", "structure_light") else None,
+                        "list": False,
+                        "fell_back": False,
+                        "reason": None,
+                        "model": body.get("model") or "deepseek-v4.1-flash",
+                        "prompt_version": "2026-12-07.1",
+                        "terms": [],
+                        "usage": {"prompt_tokens": 9, "completion_tokens": 3, "total_tokens": 12},
+                        "ms": 42,
+                    }
+                elif self.path.endswith("/messages"):
                     out = {"content": [{"type": "text", "text": fake.reply}], "usage": {"input_tokens": 9, "output_tokens": 3}}
                 else:
                     out = {"choices": [{"message": {"content": fake.reply}}], "usage": {"prompt_tokens": 9, "completion_tokens": 3}}
@@ -85,13 +102,52 @@ def test_openai_and_anthropic_requests(api):
     assert seen["body"]["system"] == "s" and [m["role"] for m in seen["body"]["messages"]] == ["user"]
 
 
-def test_team_polish_leaves_word_selection_to_the_proxy(api):
+def test_team_polish_delegates_prompts_and_vocab_to_server_endpoint(api):
     raw = "Please open the StaleName project"
-    api.reply = raw
-    polish.cloud_polish(raw, ["StaleName"], {}, None, cloud(api, provider="team"), "light")
+    api.reply = "Please open the LookEE project."
+    team_cfg = {
+        "provider": "team",
+        "base_url": api.url + "/api/v1/proxy",
+        "model": "deepseek-v4.1-flash",
+        "protocol": "openai",
+        "key": "sk-test",
+        "take_id": "d-1",
+        "app_name": "Cursor",
+        "project_id": "01PROJ",
+    }
+    r = polish.cloud_polish(raw, ["StaleName"], {"app": "Cursor", "second": "Please open the LookEE project"}, "code", team_cfg, "structure_light")
+    assert not r["fell_back"] and r["text"] == "Please open the LookEE project." and r["prompt_version"] == "2026-12-07.1"
     seen = api.seen[-1]
-    assert seen["headers"]["x-yapper-vocabulary"] == "cloud-v1"
-    assert "Words: StaleName" not in seen["body"]["messages"][-1]["content"]
+    assert seen["path"] == "/api/v1/dictation/polish"
+    assert seen["headers"]["authorization"] == "Bearer sk-test"
+    body = seen["body"]
+    assert body["mode"] == "structure_light"
+    assert body["text"] == raw
+    assert body["variant"] == "code"
+    assert body["use_cloud_vocab"] is True
+    assert body["take_id"] == "d-1" and body["app_name"] == "Cursor" and body["project_id"] == "01PROJ"
+    assert body["context"]["second"] == "Please open the LookEE project"
+    assert "messages" not in body and "vocabulary" not in body
+
+    # Team translate also routes to /api/v1/dictation/polish with mode="translate".
+    api.reply = "Please open the LookEE project."
+    tr = polish.Engine().translate("请打开 LookEE 项目", "en", cloud=team_cfg, spoken=True, check=True)
+    assert not tr["fell_back"] and tr["text"] == "Please open the LookEE project."
+    seen_tr = api.seen[-1]
+    assert seen_tr["path"] == "/api/v1/dictation/polish"
+    assert seen_tr["body"]["mode"] == "translate" and seen_tr["body"]["target"] == "en"
+    assert seen_tr["body"]["spoken"] is True and seen_tr["body"]["check"] is True
+
+    # Server guard fallback propagates cleanly with cloud_ prefix.
+    api.team_reply = {"ok": True, "text": raw, "raw": raw, "polished": "short", "fell_back": True, "reason": "shrunk", "model": "deepseek-v4.1-flash"}
+    fb = polish.cloud_polish(raw, [], {}, None, team_cfg, "light")
+    assert fb["fell_back"] and fb["reason"] == "cloud_shrunk" and fb["text"] == raw
+    api.team_reply = None
+
+    # Upstream 504 maps to timeout.
+    api.status = 504
+    to = polish.cloud_polish(raw, [], {}, None, team_cfg, "light")
+    assert to["fell_back"] and to["reason"] == "cloud_timeout"
 
 
 def test_a_team_polish_names_the_takes_project_and_app(api):
@@ -270,6 +326,24 @@ def test_structure_uses_the_structuring_prompt(api):
                             [], None, None, cloud(api), "structure")
     assert not r["fell_back"] and r["list"]
     assert api.seen[-1]["body"]["messages"][0]["content"] == polish.SYSTEM_STRUCTURE
+
+
+def test_structure_light_preserves_paragraphs_quotes_and_uses_context(api):
+    api.reply = (
+        "我们给勋章增加一个“未获得时是否展示在勋章墙”的开关。关闭的话，也就是用户没有获得时就不会展示在勋章墙。\n\n"
+        "手动发放支持批量手机号。\n\n"
+        "这个勋章不需要在小程序里面做弹窗的逻辑"
+    )
+    raw = (
+        "嗯我们给勋章增加一个未获得时是否展示在勋章墙的开关，关闭的话也就是用户没有获得时就不会展示在勋章墙，"
+        "然后手动发放支持批量手机号，还有这个勋章不需要在小程序里面做弹窗的逻辑"
+    )
+    ctx = {"app": "飞书", "second": "我们给勋章增加一个未获得时是否展示在勋章墙的开关"}
+    r = polish.cloud_polish(raw, ["勋章墙"], ctx, "chat", cloud(api), "structure_light")
+    assert not r["fell_back"] and not r["list"] and r["text"] == api.reply
+    sent = api.seen[-1]["body"]["messages"]
+    assert sent[0]["content"] == polish.SYSTEM_STRUCTURE_LIGHT + C.SECOND_NOTE
+    assert "Words: 勋章墙" in sent[-1]["content"] and "Also heard:" in sent[-1]["content"]
 
 
 # ------------------------------------------------------------------ dictation's translate (docs/design/dictation-translate.md)

@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 
 /// The file's format (dictation_vocab.py SCHEMA).
 pub const SCHEMA: i64 = 2;
+/// Maximum number of unreviewed suggested terms kept (newest first).
+pub const MAX_SUGGESTIONS: usize = 20;
 
 fn terms_mut(doc: &mut Value) -> &mut Vec<Value> {
     if !doc.is_object() {
@@ -31,17 +33,48 @@ pub fn active(doc: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// Every term but the removed and rejected ones, for the list (suggestions included, marked by their state).
+/// Keeps all non-suggested entries and only the latest `MAX_SUGGESTIONS` suggested entries.
+pub fn prune_suggestions(doc: &mut Value) -> bool {
+    let terms = terms_mut(doc);
+    let mut suggested: Vec<(usize, String)> = terms
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t["state"].as_str() == Some("suggested"))
+        .map(|(i, t)| (i, t["added"].as_str().unwrap_or("").to_string()))
+        .collect();
+    if suggested.len() <= MAX_SUGGESTIONS {
+        return false;
+    }
+    suggested.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+    let keep: std::collections::HashSet<usize> =
+        suggested.into_iter().take(MAX_SUGGESTIONS).map(|(i, _)| i).collect();
+    let mut idx = 0usize;
+    terms.retain(|t| {
+        let cur = idx;
+        idx += 1;
+        t["state"].as_str() != Some("suggested") || keep.contains(&cur)
+    });
+    true
+}
+
+/// Every term but the removed and rejected ones, for the list (suggestions included, newest-first and capped at `MAX_SUGGESTIONS`).
 pub fn listed(doc: &Value) -> Vec<Value> {
-    doc["terms"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter(|t| !matches!(t["state"].as_str(), Some("removed" | "rejected")))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default()
+    let Some(arr) = doc["terms"].as_array() else {
+        return Vec::new();
+    };
+    let mut non_sug = Vec::new();
+    let mut sug: Vec<(usize, String, Value)> = Vec::new();
+    for (i, t) in arr.iter().enumerate() {
+        match t["state"].as_str() {
+            Some("removed" | "rejected") => continue,
+            Some("suggested") => sug.push((i, t["added"].as_str().unwrap_or("").to_string(), t.clone())),
+            _ => non_sug.push(t.clone()),
+        }
+    }
+    sug.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+    sug.truncate(MAX_SUGGESTIONS);
+    non_sug.extend(sug.into_iter().map(|(_, _, v)| v));
+    non_sug
 }
 
 /// Add `term` (typed by the user: active at once; "a, b, c" adds each). One already there comes back active.
@@ -301,6 +334,10 @@ pub fn merge_cloud_sync(doc: &mut Value, server_terms: &[Value], server_override
         changed = true;
     }
 
+    if prune_suggestions(doc) {
+        changed = true;
+    }
+
     changed
 }
 
@@ -386,5 +423,29 @@ mod tests {
         let pgv = visible.iter().find(|t| t["term"] == "pgvector").unwrap();
         assert_eq!(pgv["source"], "auto");
         assert_eq!(pgv["state"], "active");
+    }
+
+    #[test]
+    fn suggestions_are_capped_to_latest_twenty() {
+        let mut arr = vec![json!({"term": "ActiveWord", "state": "active"})];
+        for i in 1..=25 {
+            arr.push(json!({
+                "term": format!("Sug{i:02}"),
+                "state": "suggested",
+                "added": format!("2026-12-01T00:{i:02}:00Z")
+            }));
+        }
+        let mut doc = json!({"terms": arr});
+        let visible = listed(&doc);
+        let sug: Vec<&str> = visible
+            .iter()
+            .filter(|t| t["state"] == "suggested")
+            .filter_map(|t| t["term"].as_str())
+            .collect();
+        assert_eq!(sug.len(), 20);
+        assert_eq!(sug[0], "Sug25");
+        assert_eq!(sug[19], "Sug06");
+        assert!(prune_suggestions(&mut doc));
+        assert_eq!(doc["terms"].as_array().unwrap().len(), 21);
     }
 }

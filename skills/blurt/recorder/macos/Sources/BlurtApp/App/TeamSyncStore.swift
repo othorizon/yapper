@@ -540,8 +540,9 @@ final class TeamSyncStore: ObservableObject {
                 let cat = ["wav", "m4a", "mp3", "ogg", "opus"].contains(ext) ? "voice_memo"
                     : ["png", "jpg", "jpeg", "webp", "heic"].contains(ext) ? "screenshot"
                     : ["mp4", "mov", "webm", "mkv"].contains(ext) ? "recording" : "item_media"
-                let k = cat == "voice_memo" ? "voice" : "file"
-                try await uploadOne(u, category: cat, kind: k)
+                // User-attached audio files stay kind="file" so Cloud Handoff distinguishes them
+                // from the item's own transcribed voice recording (source.voice, kind="voice").
+                try await uploadOne(u, category: cat, kind: "file")
             }
         }
         return result

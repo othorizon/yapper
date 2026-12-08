@@ -63,7 +63,8 @@ final class DictationLastPaste {
         case .structured, .auto:
             guard let s = structured else { return nil }
             let p = style.pick(light: light ?? raw, structured: s)
-            return DictationStyleVariant.apply(p.text, category: category, structured: p.list).text
+            let isStructured = (style == .structured && !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || p.list
+            return DictationStyleVariant.apply(p.text, category: category, structured: isStructured).text
         }
     }
 
@@ -162,8 +163,10 @@ extension Dictation {
         let t0 = CACurrentMediaTime()
         let d = take.style ?? DictationStyleRouter.decide(config: Dictation.styleConfig, bundle: take.bundle)
         let pick = d.style.pick(light: r.text, structured: r.structured)
+        let hasStructured = r.structured.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+        let isStructured = (d.style == .structured && hasStructured) || pick.list
         // translated: the same text in the other language, its layout kept (DictationTranslating.swift)
-        let v = DictationStyleVariant.apply(r.translated ?? pick.text, category: d.category, structured: pick.list)
+        let v = DictationStyleVariant.apply(r.translated ?? pick.text, category: d.category, structured: isStructured)
         let rec = DictationStyleRecord(style: d.style.rawValue, source: d.source.rawValue, category: d.category.rawValue,
                                        base: d.base.rawValue, explicit: take.explicit?.style.rawValue,
                                        toggles: take.toggles, rendered: pick.list, variant: v.changes)

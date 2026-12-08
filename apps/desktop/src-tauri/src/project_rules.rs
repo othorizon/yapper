@@ -99,9 +99,9 @@ pub fn lost(current: Option<&str>, usable: impl Fn(&str) -> bool) -> bool {
     current.is_some_and(|c| !usable(c))
 }
 
-/// A project of this computer's list this member can file into (a missing folder still counts: Locate… handles it).
+/// A project of this computer's list this member can file into: writable cloud project only.
 pub fn usable(reg: &Registry, id: &str) -> bool {
-    reg.project(id).is_some_and(|p| p.get("permission").and_then(Value::as_str) != Some("read"))
+    reg.server_project_id(id).is_some()
 }
 
 // ------------------------------------------------------------------------------------------------ on this computer
@@ -573,11 +573,14 @@ mod tests {
     }
 
     #[test]
-    fn a_read_only_or_missing_project_is_not_usable() {
+    fn a_read_only_local_or_missing_project_is_not_usable() {
         let reg = Registry::parse(&json!({"current": "w", "projects": [
-            {"id": "w", "path": "/x/w"}, {"id": "r", "cloud": true, "permission": "read", "path": "/c/r"}]}));
+            {"id": "w", "cloud": true, "permission": "write", "path": "/c/w"},
+            {"id": "r", "cloud": true, "permission": "read", "path": "/c/r"},
+            {"id": "local", "path": "/x/local"}]}));
         assert!(usable(&reg, "w"));
         assert!(!usable(&reg, "r"));
+        assert!(!usable(&reg, "local"));
         assert!(!usable(&reg, "gone"));
     }
 

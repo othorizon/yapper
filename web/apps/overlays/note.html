@@ -20,14 +20,16 @@
       <div class="card">
         <img class="shot" alt="" hidden />
         <div class="row">
-          <span class="glyph"><span class="bars" hidden><i></i><i></i><i></i></span><span class="icon"></span></span>
+          <span class="glyph"><button type="button" class="bars" hidden><i></i><i></i><i></i><span class="stopmark" aria-hidden="true"></span></button><span class="spinner" hidden aria-hidden="true"></span><span class="icon"></span></span>
           <div class="fieldwrap"><div class="live" aria-hidden="true"></div><textarea rows="1" spellcheck="false"></textarea></div>
         </div>
         <div class="foot">
+          <button type="button" class="chip copyonly" aria-pressed="false" hidden></button>
           <button type="button" class="chip place" aria-haspopup="listbox"></button>
           <button type="button" class="chip kind" aria-haspopup="listbox"></button>
           <span class="tools"></span>
           <span class="status"></span>
+          <button type="button" class="cancel-transcribe" hidden></button>
           <button type="button" class="done"></button>
         </div>
         <div class="list places" hidden>

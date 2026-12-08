@@ -3,18 +3,17 @@
 //
 // The founder, 2026-10-31: nothing ends a note by itself any more (no pause end, no countdown on Done); the user
 // commits it. Voice first, as before: the bubble listens as it opens and shows the words heard in grey.
-//  • ↩ commits whatever the note holds: typed text, the words heard (still grey: taken as they are), or nothing (the
-//    snap is kept without a note). Edit Note: Save. A recording's note: save and resume.
-//  • ⇧↩ breaks the line (the field is multi-line). Over the grey words it takes them first, then breaks the line; on a
-//    fresh snap's empty field (nothing to break) it does nothing.
-//  • Tab over the grey words takes them: they turn black in the field, listening stops, the caret goes to their end and
-//    the keyboard has the note. Voice doesn't go on after Tab (the typed and the heard text would share one field, and
-//    the heard text is revised as it is decoded). Edit Note's re-record: Tab ends it, kept. With no words to take, Tab
-//    opens the place list (the chip), as before; a recording's note leaves Tab to the field.
-//  • typing (the first committed character) while words are heard replaces them: the mic stops and the words step
-//    aside — an emptied field shows them again (↩ then keeps them); ↩ with text keeps the text alone. Typing before
-//    anything was said makes it a typed note (the mic stops, nothing is kept).
-//  • Esc (NoteEsc): typed text first, then the snap (with Undo); Edit Note puts the note back; a recording's note resumes.
+//  • ↩ commits whatever the note holds: typed text, spoken voice (transcribed in the background), or nothing (the
+//    snap is kept without a note). Edit Note: Save. A recording's note: save and resume. Ignored while transcribing
+//    in-bubble (the primary button still finishes in the background without keyboard race conditions).
+//  • ⇧↩ breaks the line when the field holds text; on an empty fresh snap or while transcribing it does nothing.
+//  • Tab is dedicated to voice transcription: while speaking on a fresh snap, Tab stops listening and transcribes the
+//    recording into the field for editing (showing progress with a clickable Cancel button). Edit Note's re-record:
+//    Tab ends it, kept. In all other states Tab does nothing (it never opens the project picker).
+//  • ⌘K toggles the project picker (place list) when filing is enabled; Esc or ⌘K closes it.
+//  • typing (the first committed character) while listening stops the mic and switches to a typed note.
+//  • Esc (NoteEsc): typed text first, then the snap (with Undo); Edit Note puts the note back; a recording's note
+//    resumes. Ignored while transcribing in-bubble (clicking Cancel stops recognition without risking discarding).
 //  • an input method's composition keeps its own keys (↩ / Esc / Tab end or cancel the composition); with the place
 //    list open, Esc closes it and the other keys are the list's.
 //  • the type (NoteKind, 2026-10-31): ⌘1–⌘4 set 问题 / 想法 / 笔记 / 待办 and ⌘0 clears it, in every mode and with either
@@ -26,12 +25,10 @@
 //    a snap is a card, nothing is filed and nothing has a type. Tab still takes the grey words (and ends Edit Note's
 //    re-record); with none to take it does nothing. ⌘0–⌘4 do nothing either: they stay the bubble's while it has the
 //    keyboard, so the main window behind a frozen snap never changes page under it.
-//  • ⌘↩ (v1.0.23, the founder: "after a snap I don't want it hung as a card, straight onto the clipboard"): a fresh
-//    snap's note is saved as ↩ saves it, then the picture (marked) and the note go to the clipboard — the same items a
-//    card's click-copy puts there — and it is done: no card under the notch; it is in the Cards panel's History (used)
-//    so it can be found again. Only a fresh snap of its own (State.canCopy): a snap into a recording, Edit Note and a
-//    recording's note ignore it; with a list open it is ignored (the list has ↩), an IME keeps it. ⇧↩ stays the line
-//    break.
+//  • ⌘↩ / Copy Only toggle: copies the marked picture (and note, if any) straight to the clipboard without creating
+//    an item or hanging card (ephemeral cache + 5 s toast with "Save as Item"). Only a fresh standalone snap
+//    (State.canCopy): a snap into a recording, Edit Note and a recording's note ignore it; with a list open it is
+//    ignored (the list has ↩), an IME keeps it. ⇧↩ stays the line break.
 
 import Foundation
 
@@ -40,6 +37,8 @@ public enum NoteKeys {
         case returnKey, shiftReturn, tab, escape
         /// ⌘↩
         case commandReturn
+        /// ⌘K — toggle the project picker
+        case commandK
         /// the first committed character typed into the field (not an IME composition: NoteTyping)
         case typing
         /// ↑ / ↓ (no modifiers)
@@ -84,11 +83,15 @@ public enum NoteKeys {
         public var filing: Bool
         /// ⌘↩ may copy it and finish: a fresh snap in place, not one going into a recording
         public var canCopy: Bool
-        /// the field holds text — typed, or the words taken with Tab (which are not `typed`)
+        /// the field holds text — typed, or transcribed into the field
         public var hasText: Bool
+        /// in-bubble cloud transcription is running after Tab / stop button: return, esc, ⌘↩, tab, ⇧↩ are ignored to
+        /// prevent race conditions if recognition completes right as the user reaches for a key
+        public var transcribing: Bool
 
         public init(mode: Mode, voice: Voice = .none, typed: String = "", composing: Bool = false, picking: Bool = false,
-                    pickingKind: Bool = false, filing: Bool = true, canCopy: Bool = false, hasText: Bool? = nil) {
+                    pickingKind: Bool = false, filing: Bool = true, canCopy: Bool = false, hasText: Bool? = nil,
+                    transcribing: Bool = false) {
             self.hasText = hasText ?? !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             self.mode = mode
             self.voice = voice
@@ -98,18 +101,19 @@ public enum NoteKeys {
             self.pickingKind = pickingKind
             self.filing = filing
             self.canCopy = canCopy
+            self.transcribing = transcribing
         }
 
-        /// the grey words are showing in the field's place
+        /// spoken voice is ready to be transcribed into the field (Tab / stop button)
         public var wordsShowing: Bool {
-            voice == .words && typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            !transcribing && voice == .words && typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
 
     public enum Action: Equatable {
         /// save the note (↩ / Done): with the grey words as they are, typed text, or nothing
         case commit
-        /// ⌘↩: save it as ↩ does, copy the picture and the note, and finish without a card (History has it)
+        /// ⌘↩: copy the picture and note to the clipboard without creating an item or card
         case copyAndFinish
         /// a line break at the caret
         case newLine
@@ -156,7 +160,12 @@ public enum NoteKeys {
             guard let k = NoteKind.forDigit(d) else { return .pass }
             return s.filing ? .setKind(k) : .ignore
         }
+        if key == .commandK {
+            guard s.filing, s.mode != .recording else { return .ignore }
+            return s.picking ? .closePlaces : .openPlaces
+        }
         if key == .commandReturn {
+            if s.transcribing { return .ignore }
             if (s.picking || s.pickingKind) && s.filing { return .ignore }
             return s.mode == .fresh && s.canCopy ? .copyAndFinish : .ignore
         }
@@ -171,8 +180,16 @@ public enum NoteKeys {
             }
         }
         if s.picking, s.filing { return key == .escape ? .closePlaces : .pass }
+        if s.transcribing {
+            switch key {
+            case .returnKey, .shiftReturn, .tab, .escape, .typing:
+                return .ignore
+            case .up, .down, .command, .commandReturn, .commandK:
+                return .pass
+            }
+        }
         switch key {
-        case .up, .down, .command, .commandReturn:
+        case .up, .down, .command, .commandReturn, .commandK:
             return .pass
         case .returnKey:
             return .commit
@@ -180,14 +197,12 @@ public enum NoteKeys {
             return NoteEsc.action(fresh: s.mode == .fresh, field: s.typed) == .clearText ? .clearText : .close
         case .shiftReturn:
             guard s.mode == .fresh else { return .newLine }
-            if s.wordsShowing { return .takeWords(newLine: true) }
-            // the words taken with Tab are text in the field too: ⇧↩ after Tab ran the next line into them
             return s.hasText ? .newLine : .ignore
         case .tab:
             switch s.mode {
             case .recording: return .pass
-            case .edit: return s.voice == .words ? .takeWords(newLine: false) : s.filing ? .openPlaces : .ignore
-            case .fresh: return s.wordsShowing ? .takeWords(newLine: false) : s.filing ? .openPlaces : .ignore
+            case .edit: return s.voice == .words ? .takeWords(newLine: false) : .ignore
+            case .fresh: return s.wordsShowing ? .takeWords(newLine: false) : .ignore
             }
         case .typing:
             guard s.mode == .fresh else { return .pass }

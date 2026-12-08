@@ -380,4 +380,21 @@ final class DictationLearnTests: XCTestCase {
         XCTAssertTrue(DictationVocabulary.seedable(project: "Bug Agent"))
         XCTAssertFalse(DictationVocabulary.seedable(project: "口喷鸡 iOS 客户端（第二版重构和设计稿整理）"))
     }
+
+    func testSuggestionsKeepOnlyLatestTwenty() {
+        v.add("ActiveWord")
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        var terms = [VocabTerm(term: "ActiveWord", source: .manual, state: .active, added: base)]
+        for i in 1...25 {
+            terms.append(VocabTerm(term: String(format: "Sug%02d", i), source: .learned, state: .suggested,
+                                   added: base.addingTimeInterval(TimeInterval(i * 60)), seen: 1))
+        }
+        let latest = DictationVocabulary.latestSuggestions(terms)
+        XCTAssertEqual(latest.count, 20)
+        XCTAssertEqual(latest.first?.term, "Sug25")
+        XCTAssertEqual(latest.last?.term, "Sug06")
+        DictationVocabulary.pruneSuggestions(&terms)
+        XCTAssertEqual(terms.filter { $0.state == .suggested }.count, 20)
+        XCTAssertEqual(terms.filter { $0.state == .active }.map(\.term), ["ActiveWord"])
+    }
 }

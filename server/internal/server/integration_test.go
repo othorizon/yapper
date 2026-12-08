@@ -447,7 +447,7 @@ func TestEndToEndTeamServer(t *testing.T) {
 		t.Fatalf("expected 403 on read-only edit, got %d", resp.StatusCode)
 	}
 
-	// Bob CAN hand off a read-only shared item and gets presigned attachment & note URLs plus a read-only handoff token without mutating state
+	// Bob CAN hand off a read-only shared item and gets short /h/{token} note & attachment URLs without mutating state
 	resp, bobHandoff := doJSON("POST", "/api/v1/handoff", bobJWT, map[string]any{
 		"item_ids": []string{itemID},
 		"lang":     "zh",
@@ -456,18 +456,77 @@ func TestEndToEndTeamServer(t *testing.T) {
 	if resp.StatusCode != 200 || bobHandoff["ok"] != true {
 		t.Fatalf("bob read-only handoff failed: %d %v", resp.StatusCode, bobHandoff)
 	}
-	if !strings.Contains(bobHandoff["url"].(string), "https://mock-oss.local/get/") {
-		t.Fatalf("expected presigned OSS note URL, got %v", bobHandoff["url"])
-	}
-	if !strings.Contains(bobHandoff["full"].(string), "https://mock-oss.local/get/") {
-		t.Fatalf("expected presigned attachment URL in full text, got %v", bobHandoff["full"])
-	}
 	bobHandoffToken, _ := bobHandoff["token"].(string)
 	if !strings.HasPrefix(bobHandoffToken, "blt_ho_") || bobHandoff["allow_write"] != false {
 		t.Fatalf("expected read-only blt_ho_ token for bob handoff, got %v", bobHandoff)
 	}
-	if strings.Contains(bobHandoff["instruction"].(string), "mark_fixed") || !strings.Contains(bobHandoff["instruction"].(string), bobHandoffToken) {
-		t.Fatalf("expected MCP-free instruction carrying scoped token, got %v", bobHandoff["instruction"])
+	wantBobNoteURL := ts.URL + "/h/" + bobHandoffToken
+	if bobHandoff["url"].(string) != wantBobNoteURL {
+		t.Fatalf("expected short handoff note URL %q, got %v", wantBobNoteURL, bobHandoff["url"])
+	}
+	wantBobFileURL := ts.URL + "/h/" + bobHandoffToken + "/f/" + fileID + "/bug.png"
+	if !strings.Contains(bobHandoff["full"].(string), wantBobFileURL) {
+		t.Fatalf("expected short attachment URL %q in full text, got %v", wantBobFileURL, bobHandoff["full"])
+	}
+	bobInstr := bobHandoff["instruction"].(string)
+	if strings.Contains(bobInstr, "mark_fixed") || !strings.Contains(bobInstr, `curl -sS "`+wantBobNoteURL+`"`) || strings.Contains(bobInstr, "-o ") {
+		t.Fatalf("expected short MCP-free stdout curl instruction, got %v", bobInstr)
+	}
+	// GET /h/{token} renders Chinese note (from stored token lang without ?lang=zh) with no-store & no-referrer headers
+	noRedirectClient := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	bobNoteResp, err := noRedirectClient.Get(wantBobNoteURL)
+	if err != nil {
+		t.Fatalf("GET /h/{token} failed: %v", err)
+	}
+	bobNoteBody, _ := io.ReadAll(bobNoteResp.Body)
+	_ = bobNoteResp.Body.Close()
+	if bobNoteResp.StatusCode != 200 ||
+		bobNoteResp.Header.Get("Cache-Control") != "no-store" ||
+		bobNoteResp.Header.Get("Referrer-Policy") != "no-referrer" ||
+		bobNoteResp.Header.Get("X-Content-Type-Options") != "nosniff" ||
+		bobNoteResp.Header.Get("Content-Security-Policy") != "default-src 'none'; sandbox" {
+		t.Fatalf("unexpected /h/{token} response: status=%d headers=%v body=%s", bobNoteResp.StatusCode, bobNoteResp.Header, string(bobNoteBody))
+	}
+	if !strings.Contains(string(bobNoteBody), "> 仅可查看，有效期至") || !strings.Contains(string(bobNoteBody), wantBobFileURL) || strings.Contains(string(bobNoteBody), "## Agent API") {
+		t.Fatalf("expected zh read-only note with short file URL from /h/{token}, got:\n%s", string(bobNoteBody))
+	}
+	// ?lang=en overrides the stored zh language on the token
+	bobEnResp, err := noRedirectClient.Get(wantBobNoteURL + "?lang=en")
+	if err != nil {
+		t.Fatalf("GET /h/{token}?lang=en failed: %v", err)
+	}
+	bobEnBody, _ := io.ReadAll(bobEnResp.Body)
+	_ = bobEnResp.Body.Close()
+	if bobEnResp.StatusCode != 200 || !strings.Contains(string(bobEnBody), "> View only. Valid until") {
+		t.Fatalf("expected en override on /h/{token}?lang=en, got %d:\n%s", bobEnResp.StatusCode, string(bobEnBody))
+	}
+	// Unmatched /h/* path returns JSON 404 with security headers (never SPA HTML)
+	nfResp, err := noRedirectClient.Get(ts.URL + "/h/x/y/z/w")
+	if err != nil {
+		t.Fatalf("GET unmatched /h/* failed: %v", err)
+	}
+	nfBody, _ := io.ReadAll(nfResp.Body)
+	_ = nfResp.Body.Close()
+	if nfResp.StatusCode != http.StatusNotFound ||
+		!strings.Contains(nfResp.Header.Get("Content-Type"), "application/json") ||
+		nfResp.Header.Get("Cache-Control") != "no-store" ||
+		nfResp.Header.Get("Referrer-Policy") != "no-referrer" ||
+		nfResp.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("expected JSON 404 with security headers on /h/x/y/z/w, got %d headers=%v body=%s", nfResp.StatusCode, nfResp.Header, string(nfBody))
+	}
+	// GET /h/{token}/f/{fileID}/{filename} redirects (302) to presigned OSS URL with no-store & no-referrer
+	bobFileResp, err := noRedirectClient.Get(wantBobFileURL)
+	if err != nil {
+		t.Fatalf("GET /h/{token}/f/{fileID}/{filename} failed: %v", err)
+	}
+	_ = bobFileResp.Body.Close()
+	if bobFileResp.StatusCode != http.StatusFound ||
+		!strings.Contains(bobFileResp.Header.Get("Location"), "https://mock-oss.local/get/") ||
+		bobFileResp.Header.Get("Cache-Control") != "no-store" ||
+		bobFileResp.Header.Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("unexpected /h/{token}/f redirect: status=%d headers=%v", bobFileResp.StatusCode, bobFileResp.Header)
 	}
 	// Read-only handoff token can fetch fresh links via Agent API, but cannot report or patch
 	resp, bobAgentHandoff := doJSON("GET", "/api/v1/agent/handoff", bobHandoffToken, nil, nil)
@@ -494,6 +553,14 @@ func TestEndToEndTeamServer(t *testing.T) {
 	resp, _ = doJSON("GET", "/api/v1/agent/items/"+itemID, bobHandoffToken, nil, nil)
 	if resp.StatusCode != 403 {
 		t.Fatalf("expected 403 after revoking share for existing handoff token, got %d", resp.StatusCode)
+	}
+	bobRevokedFileResp, err := noRedirectClient.Get(wantBobFileURL)
+	if err != nil {
+		t.Fatalf("GET revoked /h/{token}/f failed: %v", err)
+	}
+	_ = bobRevokedFileResp.Body.Close()
+	if bobRevokedFileResp.StatusCode != 403 {
+		t.Fatalf("expected 403 on /h/{token}/f after revoking share, got %d", bobRevokedFileResp.StatusCode)
 	}
 	// Restore Bob's read share for subsequent project-level upgrade check
 	resp, _ = doJSON("PUT", "/api/v1/items/"+itemID+"/shares", adminJWT, map[string]any{"target_user_id": bobID, "permission": "read"}, nil)
@@ -554,12 +621,53 @@ func TestEndToEndTeamServer(t *testing.T) {
 	if clientAfterHandoff["item"].(map[string]any)["state"] != "handed_off" {
 		t.Fatalf("expected owner handoff to mark handed_off, got %v", clientAfterHandoff["item"])
 	}
-	// Verify plaintext bearer token is NOT persisted inside OSS object storage
-	ossNoteKey := strings.TrimPrefix(ownerHandoff["url"].(string), "https://mock-oss.local/get/")
-	if noteBytes, _, err := ossMock.GetObject(ctx, ossNoteKey); err != nil {
-		t.Fatalf("expected handoff note stored in OSS at %s: %v", ossNoteKey, err)
-	} else if strings.Contains(string(noteBytes), ownerHandoffToken) {
-		t.Fatalf("OSS handoff note must not persist raw handoff bearer token")
+	// Verify short handoff URL serves the live note (no OSS note object needed) and strictly scopes attachment downloads
+	wantOwnerNoteURL := ts.URL + "/h/" + ownerHandoffToken
+	if ownerHandoff["url"].(string) != wantOwnerNoteURL {
+		t.Fatalf("expected short owner handoff URL %q, got %v", wantOwnerNoteURL, ownerHandoff["url"])
+	}
+	ownerNoteResp, err := noRedirectClient.Get(wantOwnerNoteURL)
+	if err != nil {
+		t.Fatalf("GET owner /h/{token} failed: %v", err)
+	}
+	ownerNoteBody, _ := io.ReadAll(ownerNoteResp.Body)
+	_ = ownerNoteResp.Body.Close()
+	if ownerNoteResp.StatusCode != 200 || !strings.Contains(string(ownerNoteBody), ownerHandoffToken) ||
+		!strings.Contains(string(ownerNoteBody), "/h/"+ownerHandoffToken+"/f/"+pendingFID+"/pending.png") {
+		t.Fatalf("unexpected owner /h/{token} body (%d):\n%s", ownerNoteResp.StatusCode, string(ownerNoteBody))
+	}
+	// In-scope file redirects to OSS (both with and without trailing filename)
+	for _, p := range []string{
+		ts.URL + "/h/" + ownerHandoffToken + "/f/" + pendingFID,
+		ts.URL + "/h/" + ownerHandoffToken + "/f/" + pendingFID + "/pending.png",
+	} {
+		fResp, err := noRedirectClient.Get(p)
+		if err != nil {
+			t.Fatalf("GET %s failed: %v", p, err)
+		}
+		_ = fResp.Body.Close()
+		if fResp.StatusCode != http.StatusFound || !strings.Contains(fResp.Header.Get("Location"), "https://mock-oss.local/get/") {
+			t.Fatalf("expected 302 to OSS for %s, got %d %v", p, fResp.StatusCode, fResp.Header)
+		}
+	}
+	// Out-of-scope file owned by the SAME user (admin) on a DIFFERENT item MUST be rejected with 403
+	oobFileResp, err := noRedirectClient.Get(ts.URL + "/h/" + ownerHandoffToken + "/f/" + fileID + "/bug.png")
+	if err != nil {
+		t.Fatalf("GET out-of-scope /h/{token}/f failed: %v", err)
+	}
+	_ = oobFileResp.Body.Close()
+	if oobFileResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for out-of-scope fileID owned by same user, got %d", oobFileResp.StatusCode)
+	}
+	// Private source_video_file_id (committed multipart recording owned by admin) MUST also be rejected with 403
+	privRecFID := mpPre["file_id"].(string)
+	privRecResp, err := noRedirectClient.Get(ts.URL + "/h/" + ownerHandoffToken + "/f/" + privRecFID + "/rec.mp4")
+	if err != nil {
+		t.Fatalf("GET source_video_file_id /h/{token}/f failed: %v", err)
+	}
+	_ = privRecResp.Body.Close()
+	if privRecResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for private recording fileID via /h/{token}/f, got %d", privRecResp.StatusCode)
 	}
 	// Verify scoped Agent HTTP API full lifecycle (no MCP required)
 	resp, agHandoff := doJSON("GET", "/api/v1/agent/handoff", ownerHandoffToken, nil, nil)
@@ -660,6 +768,18 @@ func TestEndToEndTeamServer(t *testing.T) {
 	resp, _ = doJSON("GET", "/api/v1/agent/handoff", ownerHandoffToken, nil, nil)
 	if resp.StatusCode != 401 {
 		t.Fatalf("expected 401 after revoking handoff token, got %d", resp.StatusCode)
+	}
+	// Revoked token on /h/{token} also returns 401 with security headers
+	revokedNoteResp, err := noRedirectClient.Get(wantOwnerNoteURL)
+	if err != nil {
+		t.Fatalf("GET revoked /h/{token} failed: %v", err)
+	}
+	_ = revokedNoteResp.Body.Close()
+	if revokedNoteResp.StatusCode != http.StatusUnauthorized ||
+		revokedNoteResp.Header.Get("Cache-Control") != "no-store" ||
+		revokedNoteResp.Header.Get("Referrer-Policy") != "no-referrer" ||
+		revokedNoteResp.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("expected 401 with security headers for revoked /h/{token}, got %d %v", revokedNoteResp.StatusCode, revokedNoteResp.Header)
 	}
 
 	// Upgrade project share to write -> Bob can edit via 2-level ACL (max of item=read, project=write -> write)
@@ -856,22 +976,32 @@ func TestEndToEndTeamServer(t *testing.T) {
 		t.Fatalf("expected 200 downloading shared frame voice_file_id, got %d %v", resp.StatusCode, bobVoiceDL)
 	}
 
-	// Cloud Handoff & Agent API include typed note, screenshot note, and presigned voice_file_id link
+	// Cloud Handoff & Agent API include typed note, screenshot note, and short voice_file_id link
 	resp, svHandoff := doJSON("POST", "/api/v1/handoff", bobJWT, map[string]any{"item_ids": []string{svItemID}, "lang": "zh"}, nil)
 	if resp.StatusCode != 200 || svHandoff["ok"] != true {
 		t.Fatalf("shot-voice handoff failed: %d %v", resp.StatusCode, svHandoff)
 	}
+	svToken := svHandoff["token"].(string)
+	wantSVVoiceURL := ts.URL + "/h/" + svToken + "/f/" + svVoiceFID + "/voice-1.wav"
 	svFull := svHandoff["full"].(string)
 	for _, want := range []string{
 		"- 文字备注: Modal stays open",
 		"> 截图备注: Save button contrast is too low in dark mode.",
-		"- 语音备注: https://mock-oss.local/get/",
+		"- 截图语音（上方截图备注的原始录音，已转写）: " + wantSVVoiceURL,
 	} {
 		if !strings.Contains(svFull, want) {
 			t.Fatalf("shot-voice cloud handoff missing %q:\n%s", want, svFull)
 		}
 	}
-	svToken := svHandoff["token"].(string)
+	// Frame voice_file_id is authorized and redirects via /h/{token}/f/{voice_file_id}/{filename}
+	svVoiceResp, err := noRedirectClient.Get(wantSVVoiceURL)
+	if err != nil {
+		t.Fatalf("GET shot voice /h/{token}/f failed: %v", err)
+	}
+	_ = svVoiceResp.Body.Close()
+	if svVoiceResp.StatusCode != http.StatusFound || !strings.Contains(svVoiceResp.Header.Get("Location"), "https://mock-oss.local/get/") {
+		t.Fatalf("expected 302 redirect for frame voice_file_id, got %d %v", svVoiceResp.StatusCode, svVoiceResp.Header)
+	}
 	resp, svAgentItem := doJSON("GET", "/api/v1/agent/items/"+svItemID, svToken, nil, nil)
 	if resp.StatusCode != 200 {
 		t.Fatalf("agent GET shot-voice item failed: %d %v", resp.StatusCode, svAgentItem)

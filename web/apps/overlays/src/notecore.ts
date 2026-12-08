@@ -19,6 +19,8 @@ export function kindForDigit(d: number): NoteKind | null | undefined {
 
 export type Key =
   | { k: 'return' }
+  | { k: 'ctrlReturn' }
+  | { k: 'ctrlK' }
   | { k: 'shiftReturn' }
   | { k: 'tab' }
   | { k: 'escape' }
@@ -28,21 +30,28 @@ export type Key =
   | { k: 'command'; d: number };
 
 export type Mode = 'fresh' | 'edit' | 'recording';
-/** none: no mic, or its words are in the field already; listening: nothing said yet; words: grey words (or set aside) */
+/** none: no mic, or its words are in the field already; listening: nothing said yet; words: spoken voice ready to transcribe */
 export type Voice = 'none' | 'listening' | 'words';
 
 export interface KeyState {
   mode: Mode;
   voice: Voice;
-  /** what the user typed (the words taken with Tab, untouched, are not typing) */
+  /** what the user typed (transcribed words in the field, untouched, are not typing) */
   typed: string;
   composing: boolean;
   picking: boolean;
   pickingKind: boolean;
+  /** fresh standalone snap that supports Copy Only (Ctrl+Enter) */
+  canCopy?: boolean;
+  /** field holds text — typed, or transcribed words */
+  hasText?: boolean;
+  /** in-bubble cloud transcription running after Tab / stop button */
+  transcribing?: boolean;
 }
 
 export type Action =
   | { a: 'commit' }
+  | { a: 'copyAndFinish' }
   | { a: 'newLine' }
   | { a: 'takeWords'; newLine: boolean }
   | { a: 'openPlaces' }
@@ -60,7 +69,7 @@ export type Action =
 
 const blank = (s: string) => s.trim() === '';
 
-export const wordsShowing = (s: KeyState) => s.voice === 'words' && blank(s.typed);
+export const wordsShowing = (s: KeyState) => !s.transcribing && s.voice === 'words' && blank(s.typed);
 
 /** Esc in two steps: the typed text first (a fresh snap only), then the snap. */
 export const noteEsc = (fresh: boolean, field: string): 'clearText' | 'close' => (fresh && !blank(field) ? 'clearText' : 'close');
@@ -70,6 +79,16 @@ export function noteAction(key: Key, s: KeyState): Action {
   if (key.k === 'command') {
     const kind = kindForDigit(key.d);
     return kind === undefined ? { a: 'pass' } : { a: 'setKind', kind };
+  }
+  if (key.k === 'ctrlK') {
+    if (s.mode === 'recording') return { a: 'ignore' };
+    return s.picking ? { a: 'closePlaces' } : { a: 'openPlaces' };
+  }
+  if (key.k === 'ctrlReturn') {
+    if (s.transcribing) return { a: 'ignore' };
+    if (s.picking || s.pickingKind) return { a: 'ignore' };
+    if (s.mode === 'fresh') return s.canCopy ? { a: 'copyAndFinish' } : { a: 'ignore' };
+    return { a: 'newLine' };
   }
   if (s.pickingKind) {
     switch (key.k) {
@@ -89,6 +108,18 @@ export function noteAction(key: Key, s: KeyState): Action {
     }
   }
   if (s.picking) return key.k === 'escape' ? { a: 'closePlaces' } : { a: 'pass' };
+  if (s.transcribing) {
+    switch (key.k) {
+      case 'return':
+      case 'shiftReturn':
+      case 'tab':
+      case 'escape':
+      case 'typing':
+        return { a: 'ignore' };
+      default:
+        return { a: 'pass' };
+    }
+  }
   switch (key.k) {
     case 'up':
     case 'down':
@@ -99,12 +130,11 @@ export function noteAction(key: Key, s: KeyState): Action {
       return noteEsc(s.mode === 'fresh', s.typed) === 'clearText' ? { a: 'clearText' } : { a: 'close' };
     case 'shiftReturn':
       if (s.mode !== 'fresh') return { a: 'newLine' };
-      if (wordsShowing(s)) return { a: 'takeWords', newLine: true };
-      return blank(s.typed) ? { a: 'ignore' } : { a: 'newLine' };
+      return (s.hasText ?? !blank(s.typed)) ? { a: 'newLine' } : { a: 'ignore' };
     case 'tab':
       if (s.mode === 'recording') return { a: 'pass' };
-      if (s.mode === 'edit') return s.voice === 'words' ? { a: 'takeWords', newLine: false } : { a: 'openPlaces' };
-      return wordsShowing(s) ? { a: 'takeWords', newLine: false } : { a: 'openPlaces' };
+      if (s.mode === 'edit') return s.voice === 'words' ? { a: 'takeWords', newLine: false } : { a: 'ignore' };
+      return wordsShowing(s) ? { a: 'takeWords', newLine: false } : { a: 'ignore' };
     case 'typing':
       if (s.mode !== 'fresh') return { a: 'pass' };
       return s.voice === 'words' ? { a: 'typeOver' } : s.voice === 'listening' ? { a: 'typedNote' } : { a: 'pass' };

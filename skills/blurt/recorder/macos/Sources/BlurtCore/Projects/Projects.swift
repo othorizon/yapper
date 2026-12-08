@@ -45,8 +45,8 @@ public struct Project: Equatable, Hashable, Identifiable {
     }
     public func hash(into h: inout Hasher) { h.combine(id) }
 
-    /// Whether the folder is still there (a cloud project's cache store is always available).
-    public var exists: Bool { isCloud || FileManager.default.fileExists(atPath: path.path) }
+    /// Cloud projects use a managed local cache directory recreated on demand, so a project is never "missing".
+    public var exists: Bool { true }
     public var canEdit: Bool { permission != "read" }
     public var isOwner: Bool { permission == "owner" }
     public var isSharedWithMe: Bool { isCloud && permission != "owner" }
@@ -141,7 +141,7 @@ public final class ProjectStore {
 
     public func reload() {
         let raw = (try? Data(contentsOf: registryURL)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
-        let list = (raw["projects"] as? [[String: Any]] ?? []).compactMap(Self.parse)
+        let list = (raw["projects"] as? [[String: Any]] ?? []).compactMap(Self.parse).filter(\.isCloud)
         projects = ProjectPick.recent(list)        // pinned, then recently used: every picker's order
         ordered = Self.userOrder(list)
         let cur = raw["current"] as? String
@@ -312,32 +312,28 @@ public final class ProjectStore {
         let t = captureTarget(current: current, inbox: inbox)
         return t.isInbox ? nil : t.id
     }
-    /// The current project when its folder can't be found (moved, renamed, deleted).
-    public var missingCurrent: Project? { current.flatMap { $0.exists ? nil : $0 } }
+    /// Always nil: cloud projects use managed local caches recreated on demand.
+    public var missingCurrent: Project? { nil }
 
-    /// The server project a dictation started now goes into (`X-Blurt-Project-Id`, finalize's `project_id`): the
-    /// current project when it is a cloud project this member can write to; nil (Unassigned) otherwise.
+    /// The server project a dictation or capture started now goes into (`X-Blurt-Project-Id`, finalize's `project_id`):
+    /// the current project when it is a cloud project this member can write to; nil (Unassigned) otherwise.
     public var dictationProjectID: String? { Self.serverProjectID(current) }
 
-    /// `project` as the server knows it: a cloud project this member can write to. A read-only project, a local
+    /// `project` as the server knows it: a cloud project this member can write to. A read-only project, a legacy local
     /// folder project and none at all are Unassigned (nil).
     public static func serverProjectID(_ project: Project?) -> String? {
-        guard let p = project, p.isCloud, p.canEdit, !p.id.isEmpty else { return nil }
+        guard let p = project, !p.isInbox, p.isCloud, p.canEdit, !p.id.isEmpty else { return nil }
         return p.id
     }
 
+    /// Unified with `serverProjectID`: captures, recordings and dictations all resolve the exact same writable cloud
+    /// project (falling back to Unassigned / inbox). Local cache folders are recreated on demand.
     public static func captureTarget(current: Project?, inbox: Project) -> Project {
-        current.flatMap { $0.canEdit && filing(project: $0.id, exists: $0.exists) == .file ? $0 : nil } ?? inbox
+        current.flatMap { Self.serverProjectID($0) != nil ? $0 : nil } ?? inbox
     }
 
-    /// May captures be filed into `project` now? Never into one whose folder is gone — moved, renamed, on a drive
-    /// that isn't plugged in: filing would make the old folder again, an empty twin whose ids clash with the project's
-    /// own when it is found (the captures stay cards; the island offers Locate…). `exists`: its folder is there (nil:
-    /// not a known project — the scripts decide). Unassigned ("inbox") always may.
     public enum Filing: Equatable { case file, keepAsCards }
-    public static func filing(project: String, exists: Bool?) -> Filing {
-        project == "inbox" || exists != false ? .file : .keepAsCards
-    }
+    public static func filing(project: String, exists: Bool?) -> Filing { .file }
 
     /// What a folder picked for "Locate…" is to the project `projectID`: it holds that project's store (opening it
     /// relocates the project: same id, key and items), another project's (refused), or no store yet.

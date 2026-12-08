@@ -530,9 +530,7 @@ final class IslandContent: NSView {
         return i.drawer == nil && i.currentToast.map { !i.open || $0.isQuestion || $0.overOpen } == true ? toastWidth : Island.openW
     }
 
-    /// `locate`: a project whose folder is gone — choosing it asks where the folder is now (never files into it: that
-    /// recreated the old folder with a fresh store, and its ids clashed with the moved project's).
-    enum Target: Equatable { case project(String), inbox, organize, none, newProject, more, locate(String), hang }
+    enum Target: Equatable { case project(String), inbox, organize, none, newProject, more, hang }
 
     private var rows: [IslandRow] = []
     private var selected: Int?
@@ -1182,17 +1180,6 @@ final class IslandContent: NSView {
         let matches = choices.compactMap(\.project)
         let shown = query.isEmpty && !showAll ? Array(matches.prefix(8)) : matches
         for p in shown {
-            guard p.exists else {
-                // its folder is gone (moved, renamed, on a drive that isn't there): said, dimmed, and chosen = Locate…
-                // — as the sidebar, the menu bar and Settings show it
-                let r = IslandRow(icon: folder(p), title: p.name, subtitle: Loc.t("capture.drawer.missing_sub", table: "Capture"), height: 44)
-                r.accessory = p.key
-                r.accessoryIsKey = true
-                r.checked = d == .switcher && checkedID == p.id
-                r.dimmed = true
-                add(r, .locate(p.id))
-                continue
-            }
             // the project's one identity: its folder in its colour (as the home chip shows it)
             let r = IslandRow(icon: folder(p), title: p.name, height: 36)
             r.accessory = p.key
@@ -1277,10 +1264,6 @@ final class IslandContent: NSView {
         case .project(let id): if let s = shots { snapper.assign(s, to: id) }
         case .inbox: if let s = shots { snapper.assign(s, to: "inbox") }
         case .organize: snapper.handToAI(shots: shots)
-        case .locate(let id):
-            // a card dropped on a project whose folder is gone: it stays a card; the island says so and offers Locate…
-            // (Snapper.assign refuses it, as every other way into that project)
-            if let s = shots { snapper.assign(s, to: id) }
         default: break
         }
     }
@@ -1299,21 +1282,10 @@ final class IslandContent: NSView {
             }
             island?.closeSwitcher()
             island?.setOpen(false)
-            MissingFolder.use(id, via: "switch")
+            ProjectRouting.shared.use(id, via: "switch")
         case .inbox, .organize:
             perform(t, shot: nil)
         case .hang: break                 // only ever a drop target (another app's drag)
-        case .locate(let id):
-            guard let p = ProjectStore.shared.project(id: id) else { return }
-            let pick = island?.pick
-            island?.closeSwitcher()
-            island?.setOpen(false)
-            emit(["event": "island_missing_project", "project": id, "via": pick == nil ? "switch" : "pick"])
-            // found again: the pick form files its one thing there, the switcher makes it current
-            MissingFolder.locate(p) { found in
-                if let pick = pick { pick.choose(found.id); return }
-                MissingFolder.use(found.id, via: "switch")
-            }
         }
     }
 

@@ -91,6 +91,7 @@ export interface ItemRow {
   project_by: string | null;
   quote: string;
   frame_count: number;
+  parse_error?: string | null;
 }
 
 export interface ItemQuery {
@@ -527,14 +528,10 @@ export const api = {
   summary: () => invoke<Summary>('index_summary'),
   rescan: () => invoke<void>('index_rescan'),
   projects: () => invoke<ProjectList>('projects_list'),
-  addProject: (path: string) => invoke<{ project: ProjectRow }>('projects_add', { path }),
   useProject: (id: string) => invoke('projects_use', { id }),
   setProject: (id: string, patch: Record<string, unknown>) => invoke('projects_set', { id, patch }),
   /** the user's order (the sidebar, dragged): these first — ⌘5–⌘9 follow it */
   orderProjects: (ids: string[]) => invoke('projects_order', { ids }),
-  openFolder: () => invoke<void>('projects_open_folder', { makeCurrent: false }),
-  /** Locate… a project whose folder is gone: only its own folder is taken (pick "same") */
-  locateProject: (id: string, title: string, near: string) => invoke<{ pick: 'same' | 'other' | 'empty' | 'cancel' }>('projects_locate', { id, title, near }),
   /** the user's K3 action on items (keep, done, send back, discard, …); hand off goes through handoff */
   state: (uids: string[], action: Action, note?: string) => invoke('items_state', { uids, action, note }),
   move: (uids: string[], project: string) => invoke('items_move', { uids, project }),
@@ -549,6 +546,7 @@ export const api = {
   /** a copy in the user's Downloads (the detail's ⤓); answers the file's name there */
   saveToDownloads: (path: string) => invoke<string>('save_to_downloads', { path }),
   handoff: (uids: string[], full: boolean) => invoke<{ id: string; path: string; text: string }>('handoff_create', { uids, full }),
+  copyContent: (uids: string[]) => invoke<boolean>('items_copy_content', { uids }),
   settings: () => invoke<Settings>('settings_get'),
   setSettings: (patch: Record<string, unknown>) => invoke<Record<string, any>>('settings_set', { patch }),
   setShortcut: (action: string, combo: string) => invoke<HotkeyResult>('shortcut_set', { action, combo }),

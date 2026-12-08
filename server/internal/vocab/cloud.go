@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -15,7 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A zero limit includes hidden words for editing/undo. Model requests only see active words.
+// A zero limit includes hidden words for editing/undo (with suggested words capped to the latest MaxSuggestedTerms).
+// Model requests only see active words.
 func (s *Service) cloudWords(ctx context.Context, uid uuid.UUID, hint string, limit int, relevantOnly bool) ([]ClientTermPayload, error) {
 	rows, err := s.pool.Query(ctx, `
         WITH seeds AS (
@@ -27,10 +30,10 @@ func (s *Service) cloudWords(ctx context.Context, uid uuid.UUID, hint string, li
                   SELECT FROM project_shares ps WHERE ps.project_id=p.id AND ps.target_user_id=$1)))
         ), candidates AS (
             SELECT term_key,term,CASE WHEN scope='team' THEN 'team' ELSE source END AS source,
-                   state,sounds_like,hits,seen FROM vocab_terms
+                   state,sounds_like,hits,seen,updated_at FROM vocab_terms
             WHERE scope='team' OR (scope='user' AND owner_id=$1)
             UNION ALL
-            SELECT regexp_replace(lower(term),'[[:space:]_-]','','g'),term,source,'active','[]'::jsonb,0,0 FROM seeds
+            SELECT regexp_replace(lower(term),'[[:space:]_-]','','g'),term,source,'active','[]'::jsonb,0,0,to_timestamp(0) FROM seeds
         ), chosen AS (
             SELECT DISTINCT ON (term_key) * FROM candidates WHERE term_key <> ''
             ORDER BY term_key,(state='active') DESC,CASE source WHEN 'manual' THEN 0 WHEN 'learned' THEN 1
@@ -39,18 +42,27 @@ func (s *Service) cloudWords(ctx context.Context, uid uuid.UUID, hint string, li
             SELECT coalesce(c.term,o.term) AS term,coalesce(c.source,'manual') AS source,
                 CASE WHEN o.state IN ('removed','rejected') THEN o.state ELSE coalesce(c.state,'removed') END AS state,
                 coalesce(nullif(c.sounds_like,'null'),'[]') || coalesce(nullif(o.extra_sounds_like,'null'),'[]') AS sounds_like,
-                greatest(c.hits,o.hits,0) AS hits,coalesce(c.seen,0) AS seen,coalesce(o.restore_revision,0) AS revision
+                greatest(c.hits,o.hits,0) AS hits,coalesce(c.seen,0) AS seen,coalesce(o.restore_revision,0) AS revision,
+                coalesce(c.updated_at,o.updated_at,to_timestamp(0)) AS updated_at
             FROM chosen c FULL JOIN (SELECT * FROM user_vocab_overrides WHERE user_id=$1) o USING(term_key)
         ), ranked AS (
             SELECT effective.*, (strpos(lower($2),lower(term))>0 OR EXISTS (
                 SELECT FROM jsonb_array_elements_text(sounds_like) alias(word)
                 WHERE word<>'' AND strpos(lower($2),lower(word))>0
-            )) AS mentioned FROM effective
+            )) AS mentioned,
+            CASE WHEN state='suggested' THEN row_number() OVER (
+                PARTITION BY (state='suggested') ORDER BY updated_at DESC, lower(term), term
+            ) ELSE 0 END AS sug_rank
+            FROM effective
         )
-        SELECT term,source,state,sounds_like,hits,seen,revision FROM ranked
+        SELECT term,source,state,sounds_like,hits,seen,revision,updated_at FROM ranked
         WHERE ($3::int=0 OR state='active') AND (NOT $4 OR mentioned)
-        ORDER BY mentioned DESC, CASE source WHEN 'manual' THEN 0 WHEN 'learned' THEN 1 WHEN 'team' THEN 2 WHEN 'auto' THEN 3 ELSE 4 END,
-        hits DESC, lower(term),term LIMIT nullif($3,0)`, uid, hint, limit, relevantOnly)
+          AND (state<>'suggested' OR sug_rank<=$5)
+        ORDER BY mentioned DESC,
+        CASE WHEN state='suggested' THEN 0 ELSE 1 END,
+        CASE WHEN state='suggested' THEN updated_at ELSE to_timestamp(0) END DESC,
+        CASE source WHEN 'manual' THEN 0 WHEN 'learned' THEN 1 WHEN 'team' THEN 2 WHEN 'auto' THEN 3 ELSE 4 END,
+        hits DESC, lower(term),term LIMIT nullif($3,0)`, uid, hint, limit, relevantOnly, MaxSuggestedTerms)
 	if err != nil {
 		return nil, err
 	}
@@ -58,13 +70,77 @@ func (s *Service) cloudWords(ctx context.Context, uid uuid.UUID, hint string, li
 	out := []ClientTermPayload{}
 	for rows.Next() {
 		var t ClientTermPayload
-		if err = rows.Scan(&t.Term, &t.Source, &t.State, &t.SoundsLike, &t.Hits, &t.Seen, &t.RestoreRevision); err != nil {
+		var updatedAt time.Time
+		if err = rows.Scan(&t.Term, &t.Source, &t.State, &t.SoundsLike, &t.Hits, &t.Seen, &t.RestoreRevision, &updatedAt); err != nil {
 			return nil, err
+		}
+		if updatedAt.Unix() > 0 {
+			t.Added = updatedAt.UTC().Format(time.RFC3339)
 		}
 		t.SoundsLike = MergeSoundsLike(nil, t.SoundsLike, MaxSoundsLike)
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+const pruneSuggestionsSQL = `
+	DELETE FROM vocab_terms
+	WHERE id IN (
+		SELECT id FROM vocab_terms
+		WHERE scope = 'user' AND owner_id = $1 AND state = 'suggested'
+		ORDER BY updated_at DESC, id DESC
+		OFFSET $2
+	)
+`
+
+func (s *Service) pruneUserSuggestions(ctx context.Context, uid uuid.UUID, limit int) error {
+	if limit <= 0 {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, pruneSuggestionsSQL, uid, limit)
+	return err
+}
+
+func pruneUserSuggestionsTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, limit int) error {
+	if limit <= 0 {
+		return nil
+	}
+	_, err := tx.Exec(ctx, pruneSuggestionsSQL, uid, limit)
+	return err
+}
+
+// capSuggestedTerms keeps all non-suggested terms and only the latest `limit` suggested terms (newest first).
+func capSuggestedTerms(merged map[string]Term, limit int) []Term {
+	var nonSug []Term
+	var sug []Term
+	for _, t := range merged {
+		if t.State == "suggested" {
+			sug = append(sug, t)
+		} else {
+			nonSug = append(nonSug, t)
+		}
+	}
+	sort.Slice(sug, func(i, j int) bool {
+		if !sug[i].UpdatedAt.Equal(sug[j].UpdatedAt) {
+			return sug[i].UpdatedAt.After(sug[j].UpdatedAt)
+		}
+		return sug[i].Term < sug[j].Term
+	})
+	if limit > 0 && len(sug) > limit {
+		sug = sug[:limit]
+	}
+	sort.Slice(nonSug, func(i, j int) bool {
+		pi := sourcePriority(nonSug[i].Source)
+		pj := sourcePriority(nonSug[j].Source)
+		if pi != pj {
+			return pi < pj
+		}
+		return nonSug[i].Term < nonSug[j].Term
+	})
+	out := make([]Term, 0, len(nonSug)+len(sug))
+	out = append(out, nonSug...)
+	out = append(out, sug...)
+	return out
 }
 
 func (s *Service) ModelWords(ctx context.Context, uid uuid.UUID, hint string, limit int, relevantOnly bool) ([]string, error) {
@@ -207,5 +283,8 @@ func writeMemberWord(ctx context.Context, tx pgx.Tx, uid uuid.UUID, t ClientTerm
         ON CONFLICT(owner_id,term_key) WHERE scope='user' DO UPDATE SET term=excluded.term,source=excluded.source,
         state=excluded.state,sounds_like=excluded.sounds_like,hits=greatest(vocab_terms.hits,excluded.hits),
         seen=greatest(vocab_terms.seen,excluded.seen),updated_at=now()`, httpx.NewULID(), uid, key, term, t.Source, t.State, sl, max(0, t.Hits), max(0, t.Seen))
-	return err
+	if err != nil || t.State != "suggested" {
+		return err
+	}
+	return pruneUserSuggestionsTx(ctx, tx, uid, MaxSuggestedTerms)
 }

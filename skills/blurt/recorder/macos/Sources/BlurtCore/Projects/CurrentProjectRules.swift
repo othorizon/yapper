@@ -75,6 +75,6 @@ public struct CurrentProjectRules: Equatable {
         return !usable(c)
     }
 
-    /// A project of this Mac's list this member can file into (a missing folder still counts: Locate… handles it).
-    public static func usable(_ project: Project?) -> Bool { project.map { !$0.isInbox && $0.canEdit } ?? false }
+    /// A project this member can file into: writable cloud project only (same rule as ProjectStore.serverProjectID).
+    public static func usable(_ project: Project?) -> Bool { ProjectStore.serverProjectID(project) != nil }
 }

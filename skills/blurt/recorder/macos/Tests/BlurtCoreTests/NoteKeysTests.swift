@@ -34,22 +34,44 @@ final class NoteKeysTests: XCTestCase {
         for s in states { XCTAssertEqual(NoteKeys.action(.returnKey, s), .commit, "\(s)") }
     }
 
-    // MARK: Tab — take the grey words, or the place list
+    // MARK: Tab — dedicated to voice transcription (never opens project picker)
 
-    func testTabTakesTheGreyWords() {
+    func testTabTranscribesSpokenVoice() {
         XCTAssertEqual(NoteKeys.action(.tab, S(mode: .fresh, voice: .words)), .takeWords(newLine: false))
-        // only spaces typed: the words still show, Tab still takes them
+        // only spaces typed: spoken voice is still ready to transcribe
         XCTAssertEqual(NoteKeys.action(.tab, S(mode: .fresh, voice: .words, typed: "  ")), .takeWords(newLine: false))
     }
 
-    func testTabWithoutWordsToTakeOpensThePlaces() {
-        XCTAssertEqual(NoteKeys.action(.tab, S(mode: .fresh, voice: .listening)), .openPlaces, "nothing said yet")
-        XCTAssertEqual(NoteKeys.action(.tab, S(mode: .fresh)), .openPlaces, "taken already, or a typed note")
-        XCTAssertEqual(NoteKeys.action(.tab, S(mode: .fresh, typed: "typed")), .openPlaces)
-        // typed over the words: they are hidden, so Tab doesn't bring them over the text
-        XCTAssertEqual(NoteKeys.action(.tab, S(mode: .fresh, voice: .words, typed: "my own words")), .openPlaces)
-        XCTAssertEqual(NoteKeys.action(.tab, S(mode: .edit, typed: "a note")), .openPlaces)
-        XCTAssertEqual(NoteKeys.action(.tab, S(mode: .edit, voice: .listening)), .openPlaces)
+    func testTabWithoutSpokenVoiceDoesNothing() {
+        XCTAssertEqual(NoteKeys.action(.tab, S(mode: .fresh, voice: .listening)), .ignore, "nothing said yet")
+        XCTAssertEqual(NoteKeys.action(.tab, S(mode: .fresh)), .ignore, "transcribed already, or a typed note")
+        XCTAssertEqual(NoteKeys.action(.tab, S(mode: .fresh, typed: "typed")), .ignore)
+        XCTAssertEqual(NoteKeys.action(.tab, S(mode: .fresh, voice: .words, typed: "my own words")), .ignore)
+        XCTAssertEqual(NoteKeys.action(.tab, S(mode: .edit, typed: "a note")), .ignore)
+        XCTAssertEqual(NoteKeys.action(.tab, S(mode: .edit, voice: .listening)), .ignore)
+    }
+
+    func testCommandKTogglesPlaces() {
+        XCTAssertEqual(NoteKeys.action(.commandK, S(mode: .fresh, voice: .listening)), .openPlaces)
+        XCTAssertEqual(NoteKeys.action(.commandK, S(mode: .fresh, voice: .words)), .openPlaces)
+        XCTAssertEqual(NoteKeys.action(.commandK, S(mode: .fresh, typed: "typed")), .openPlaces)
+        XCTAssertEqual(NoteKeys.action(.commandK, S(mode: .fresh, transcribing: true)), .openPlaces)
+        XCTAssertEqual(NoteKeys.action(.commandK, S(mode: .edit, typed: "a note")), .openPlaces)
+        XCTAssertEqual(NoteKeys.action(.commandK, S(mode: .fresh, picking: true)), .closePlaces)
+        XCTAssertEqual(NoteKeys.action(.commandK, S(mode: .fresh, pickingKind: true)), .openPlaces)
+        XCTAssertEqual(NoteKeys.action(.commandK, S(mode: .recording)), .ignore)
+        XCTAssertEqual(NoteKeys.action(.commandK, S(mode: .fresh, filing: false)), .ignore)
+        XCTAssertEqual(NoteKeys.action(.commandK, S(mode: .fresh, composing: true)), .pass)
+    }
+
+    func testTranscribingIgnoresRaceProneShortcuts() {
+        let s = S(mode: .fresh, voice: .none, canCopy: true, transcribing: true)
+        for k: NoteKeys.Key in [.returnKey, .shiftReturn, .tab, .escape, .commandReturn, .typing] {
+            XCTAssertEqual(NoteKeys.action(k, s), .ignore, "\(k)")
+        }
+        // project and kind pickers still work while transcribing
+        XCTAssertEqual(NoteKeys.action(.commandK, s), .openPlaces)
+        XCTAssertEqual(NoteKeys.action(.command(1), s), .setKind(.issue))
     }
 
     func testTabEndsEditNotesReRecordKept() {
@@ -69,8 +91,8 @@ final class NoteKeysTests: XCTestCase {
         XCTAssertEqual(NoteKeys.action(.shiftReturn, S(mode: .recording, typed: "a")), .newLine)
     }
 
-    func testShiftReturnOverTheGreyWordsTakesThemThenBreaksTheLine() {
-        XCTAssertEqual(NoteKeys.action(.shiftReturn, S(mode: .fresh, voice: .words)), .takeWords(newLine: true))
+    func testShiftReturnOnEmptyFreshNoteWithVoiceDoesNothing() {
+        XCTAssertEqual(NoteKeys.action(.shiftReturn, S(mode: .fresh, voice: .words)), .ignore)
     }
 
     func testShiftReturnOnAnEmptyFreshNoteDoesNothing() {
@@ -206,11 +228,11 @@ final class NoteKeysTests: XCTestCase {
         }
     }
 
-    func testWithoutFilingTabStillTakesTheWords() {
+    func testWithoutFilingTabStillTranscribesVoice() {
         XCTAssertEqual(NoteKeys.action(.tab, S(mode: .fresh, voice: .words, filing: false)), .takeWords(newLine: false))
         XCTAssertEqual(NoteKeys.action(.tab, S(mode: .edit, voice: .words, filing: false)), .takeWords(newLine: false),
                        "Edit Note's re-record still ends, kept")
-        XCTAssertEqual(NoteKeys.action(.shiftReturn, S(mode: .fresh, voice: .words, filing: false)), .takeWords(newLine: true))
+        XCTAssertEqual(NoteKeys.action(.shiftReturn, S(mode: .fresh, voice: .words, filing: false)), .ignore)
     }
 
     func testWithoutFilingCommandDigitsSetNoType() {

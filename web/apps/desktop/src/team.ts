@@ -31,6 +31,7 @@ export interface TeamBootstrap {
     provider: string;
     proxy_base_url: string;
     asr_base_url: string;
+    polish_base_url?: string;
     defaults: {
       asr: string;
       polish: string;
@@ -192,6 +193,7 @@ const MOCK_BOOT: TeamBootstrap = {
     provider: 'dashscope',
     proxy_base_url: 'http://localhost:8080/api/v1/proxy',
     asr_base_url: 'http://localhost:8080/api/v1/asr/transcribe',
+    polish_base_url: 'http://localhost:8080/api/v1/dictation/polish',
     defaults: {
       asr: 'qwen3-asr-flash',
       polish: 'deepseek-v4.1-flash',

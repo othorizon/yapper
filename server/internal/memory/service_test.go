@@ -266,12 +266,20 @@ func TestHTTPClientMentalModelsContract(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			var req struct {
-				Mode string `json:"mode"`
+			var raw map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&raw)
+			wireMode, hasMode := raw["mode"].(string)
+			if hasMode && wireMode != "full" {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"detail":[{"type":"literal_error","loc":["body","mode"],"msg":"Input should be 'full'"}]}`))
+				return
 			}
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			modes = append(modes, req.Mode)
-			content = "refreshed:" + req.Mode
+			modes = append(modes, wireMode)
+			effective := wireMode
+			if effective == "" {
+				effective = created.Trigger.Mode
+			}
+			content = "refreshed:" + effective
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(MentalModel{ID: "overview", Content: content})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/default/banks/project_p1/mental-models/overview/clear":
@@ -327,8 +335,8 @@ func TestHTTPClientMentalModelsContract(t *testing.T) {
 	if err := c.ClearMentalModel(ctx, ProjectBankID("missing"), "overview"); err != nil {
 		t.Fatalf("ClearMentalModel 404 should be idempotent, got %v", err)
 	}
-	if len(modes) != 2 || modes[0] != "full" || modes[1] != "delta" || cleared != 1 {
-		t.Fatalf("unexpected modes=%v cleared=%d", modes, cleared)
+	if len(modes) != 2 || modes[0] != "full" || modes[1] != "" || cleared != 1 {
+		t.Fatalf("unexpected wire modes=%v cleared=%d (delta must omit mode on wire)", modes, cleared)
 	}
 }
 

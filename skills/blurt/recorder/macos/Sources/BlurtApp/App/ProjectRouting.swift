@@ -101,6 +101,22 @@ final class ProjectRouting {
         }
     }
 
+    /// Make `id` the current project (nil: Unassigned) — every manual switcher (island, menu bar, main window, ⌘K)
+    /// comes here so `app_last_projects` and the island stay in sync.
+    func use(_ id: String?, via: String, failed: @escaping () -> Void = {
+        appDelegate?.toast(T("main.project.use_failed"))
+    }) {
+        Task {
+            do {
+                try await ProjectStore.shared.use(id)
+                await MainActor.run { self.picked(id) }
+            } catch {
+                await MainActor.run { failed() }
+            }
+            await MainActor.run { island.projectChanged() }
+        }
+    }
+
     /// A manual switch (island, menu bar, main window, Settings) to `id` (nil = Unassigned) succeeded: saved as the
     /// front app's last project while the setting is on.
     func picked(_ id: String?) {

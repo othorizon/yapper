@@ -347,10 +347,15 @@ async function run() {
     assert.equal(mcpReportRes.status, 200, `MCP get_project_daily_report failed: ${mcpReportRes.text}`);
     assert.ok(!mcpReportRes.json?.result?.isError, `MCP get_project_daily_report returned error: ${mcpReportRes.text}`);
 
-    // 7e. Verify Mock OSS actually received both uploaded attachment and handoff markdown
+    // 7e. Mock OSS received the uploaded attachment. The handoff note itself is not stored in OSS (since b6b9da61): the
+    //     server serves it at GET /h/{token}, its attachments at /h/{token}/f/{fileID}/{name}.
     const ossObjects = await apiJson(`${MOCK_OSS_URL}/_objects`);
     assert.equal(ossObjects.status, 200);
-    assert.ok(ossObjects.json.count >= 2, `expected >= 2 objects in Mock OSS, got ${ossObjects.json.count}`);
+    assert.ok(ossObjects.json.count >= 1, `expected the uploaded attachment in Mock OSS, got ${ossObjects.json.count}`);
+    assert.match(handoff.json.url, /\/h\/[^/]+$/, `expected a server short link from Cloud Handoff: ${handoff.json.url}`);
+    const handoffNote = await apiJson(handoff.json.url);
+    assert.equal(handoffNote.status, 200, `handoff note link failed: ${handoffNote.status} ${handoffNote.text.slice(0, 200)}`);
+    assert.ok(handoffNote.text.length > 0, 'expected the handoff note body');
 
     // Step 8: Verify Admin Console vs Member isolation (ticket #18):
     // Member creates a private project; admin cannot see it on member API or MCP,

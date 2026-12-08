@@ -60,12 +60,10 @@ func TestCloudVocabularyAtInference(t *testing.T) {
 	call := func(user visMember, format string, marked bool) string {
 		t.Helper()
 		if format == "polish" {
-			body := `{"messages":[{"role":"user","content":"field context about lookee"}]}`
-			req, _ := http.NewRequest("POST", e.ts.URL+"/api/v1/proxy/chat/completions", strings.NewReader(body))
+			body := `{"mode":"light","text":"field context about lookee","use_cloud_vocab":` + map[bool]string{true: "true", false: "false"}[marked] + `}`
+			req, _ := http.NewRequest("POST", e.ts.URL+"/api/v1/dictation/polish", strings.NewReader(body))
 			req.Header.Set("Authorization", "Bearer "+user.token)
-			if marked {
-				req.Header.Set("X-Yapper-Vocabulary", "cloud-v1")
-			}
+			req.Header.Set("Content-Type", "application/json")
 			res, err := http.DefaultClient.Do(req)
 			if err != nil {
 				t.Fatal(err)
@@ -146,4 +144,40 @@ func TestCloudVocabularyAtInference(t *testing.T) {
 		t.Fatalf("stale batch returned %d", code)
 	}
 	expect(call(alice, "compatible", true), []string{"LookEE"}, []string{"ShouldRollback", "LOOKee"})
+}
+
+func TestSuggestedVocabularyCappedToLatestTwenty(t *testing.T) {
+	e := newTeamVocabEnv(t, nil)
+	alice := e.login("alice@company.com", "Alice")
+	if code, body := e.do("PATCH", "/api/v1/vocab/words", alice.token, map[string]any{
+		"terms": []any{map[string]any{"term": "ActiveKeep", "source": "manual", "state": "active"}},
+	}); code != 200 {
+		t.Fatal(code, body)
+	}
+	for i := 1; i <= 25; i++ {
+		name := "SugWord" + string(rune('A'+(i-1)/26)) + string(rune('a'+(i-1)%26))
+		if code, body := e.do("PATCH", "/api/v1/vocab/words", alice.token, map[string]any{
+			"terms": []any{map[string]any{"term": name, "source": "learned", "state": "suggested"}},
+		}); code != 200 {
+			t.Fatal(code, body)
+		}
+	}
+	code, listed := e.do("GET", "/api/v1/vocab/words", alice.token, nil)
+	if code != http.StatusOK {
+		t.Fatal(code, listed)
+	}
+	var sugCount int
+	var hasActive bool
+	for _, row := range listed["terms"].([]any) {
+		word := row.(map[string]any)
+		if word["state"] == "suggested" {
+			sugCount++
+		}
+		if word["term"] == "ActiveKeep" && word["state"] == "active" {
+			hasActive = true
+		}
+	}
+	if !hasActive || sugCount != 20 {
+		t.Fatalf("expected ActiveKeep + 20 suggested terms, got hasActive=%v sugCount=%d", hasActive, sugCount)
+	}
 }

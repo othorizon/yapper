@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/blurt/team-server/internal/buildinfo"
 	"github.com/blurt/team-server/internal/config"
 	"github.com/blurt/team-server/internal/db"
 	"github.com/blurt/team-server/internal/server"
@@ -49,7 +50,7 @@ func main() {
 	}
 
 	go func() {
-		logger.Info("yapper team server listening", "addr", srv.Addr, "public_url", cfg.PublicBaseURL, "oidc_configured", cfg.OIDCConfigured(), "dev_local_auth", cfg.DevLocalAuth)
+		logger.Info("yapper team server listening", "commit", buildinfo.Get().Commit, "addr", srv.Addr, "public_url", cfg.PublicBaseURL, "oidc_configured", cfg.OIDCConfigured(), "dev_local_auth", cfg.DevLocalAuth)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("server exited with error", "err", err)
 			os.Exit(1)

@@ -23,7 +23,7 @@ use tauri_plugin_opener::OpenerExt;
 use crate::capture::{self, Control};
 
 #[path = "card_drop.rs"]
-mod card_drop;
+pub(crate) mod card_drop;
 #[cfg(windows)]
 #[path = "card_drag_win.rs"]
 mod card_drag_win;
@@ -343,11 +343,7 @@ pub fn state(app: &AppHandle) -> Value {
     // the current project (the chip, the switcher) is where dictations go too: shown while either is on
     let projects_on = recording_on || (cfg!(dict) && !off.contains(&crate::capabilities::Capability::Dictation));
     let active = if recording_on { jobs::list(true, 40) } else { vec![] };
-    let short = |p: &Value| {
-        let is_cloud = p["cloud"].as_bool().unwrap_or(false);
-        let exists = is_cloud || p["path"].as_str().is_some_and(|x| std::path::Path::new(x).is_dir());
-        json!({"id": p["id"], "name": p["name"], "key": p["key"], "exists": exists})
-    };
+    let short = |p: &Value| json!({"id": p["id"], "name": p["name"], "key": p["key"], "exists": true});
     let writable = |p: &&Value| p["permission"].as_str() != Some("read");
     let jobs_view: Vec<Value> = active
         .iter()
@@ -704,7 +700,7 @@ pub fn on_action(app: &AppHandle, v: &Value) {
     // the island's own capture buttons and switcher follow the capabilities as the keys do
     let gate = match action {
         "voice" => Some("voice"),
-        "project.use" | "project.open" | "project.locate" => Some("project"),
+        "project.use" | "project.open" | "project.new" => Some("project"),
         a @ ("record" | "snap") => Some(a),
         _ => None,
     };
@@ -721,6 +717,8 @@ pub fn on_action(app: &AppHandle, v: &Value) {
         "snap" => capture::snap_with_note(app),
         // "Snap discarded · Undo" (Esc in a snap's note)
         "snap.undo" => capture::snap_undo(app),
+        // "Copied · Save as Item" (Copy Only screenshot fallback)
+        "snap.save_ephemeral" => capture::snap_save_ephemeral(app),
         // a failed translation's Try Again (Copy Text from Screen)
         #[cfg(any(windows, target_os = "linux"))]
         "text.retry" => crate::screen_text::flow::retry(app),
@@ -759,19 +757,10 @@ pub fn on_action(app: &AppHandle, v: &Value) {
                 refresh(&app);
             });
         }
-        "project.new" => {
+        "project.new" | "project.open" => {
             crate::show_main(app);
             let _ = app.emit("nav", json!({"action": "new_project"}));
         }
-        "project.open" => {
-            if !crate::team_auth::gate_bypassed() {
-                crate::show_main(app);
-                let _ = app.emit("nav", json!({"action": "new_project"}));
-            } else {
-                open_folder(app, true);
-            }
-        }
-        "project.locate" => locate(app, v["id"].as_str().unwrap_or(""), v["use"] == true),
         "cards.history" => refresh_history(app),
         // the cards came down: a file card's file may have moved or gone since (its "Original file not found")
         "cards.check" => refresh_cards(app),
@@ -1255,11 +1244,11 @@ fn drag_out(_: &AppHandle, _: &Value, _: impl Fn(&AppHandle, &str) + Clone + Sen
 
 /// The clipboard's sequence number (Windows: changes with every copy, by anyone); 0 where there is none.
 #[cfg(windows)]
-fn clipboard_seq() -> u32 {
+pub(crate) fn clipboard_seq() -> u32 {
     unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
 }
 #[cfg(not(windows))]
-fn clipboard_seq() -> u32 {
+pub(crate) fn clipboard_seq() -> u32 {
     0
 }
 
@@ -1296,56 +1285,6 @@ fn clipboard_linux() -> drop_in::ClipRead {
     drop_in::ClipRead { paths, png, rich: text.is_some() && html.is_some() && size.is_some(), text, ours }
 }
 
-/// Locate… (the Mac's MissingFolder.locate): where is the folder of project `id` now? Only a folder holding this
-/// project's own store (`.blurt/store.json` naming it) is taken — `projects.py add` then reconnects it, so its id, key
-/// and items stay; any other folder is refused. Found, it stays current if it was (`make_current`: the switcher's
-/// choice, it becomes current), and its cards kept back meanwhile stay cards to file by hand.
-fn locate(app: &AppHandle, id: &str, make_current: bool) {
-    let reg = Registry::load();
-    let Some(p) = reg.project(id).cloned() else { return };
-    let (id, name) = (id.to_string(), p["name"].as_str().unwrap_or("").to_string());
-    let was_current = reg.current.as_deref() == Some(id.as_str());
-    let app = app.clone();
-    std::thread::spawn(move || {
-        // start where it was: the nearest folder of its old path that is still there
-        let mut start = p["path"].as_str().map(PathBuf::from);
-        while let Some(d) = start.clone() {
-            if d.is_dir() {
-                break;
-            }
-            start = d.parent().map(PathBuf::from);
-        }
-        let mut dialog = folder_dialog(&app).set_title(l10n::tf("island.locate.message", &[("name", name.clone())]));
-        if let Some(d) = start {
-            dialog = dialog.set_directory(d);
-        }
-        let Some(dir) = dialog.blocking_pick_folder() else { return };
-        let Ok(path) = dir.into_path() else { return };
-        let store = std::fs::read_to_string(path.join(".blurt").join("store.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
-        if store.as_ref().and_then(|s| s["project"].as_str()) != Some(id.as_str()) {
-            send(&app, json!({"op": "toast", "kind": "line", "msg": "island.locate.not_this", "vars": {"name": name}, "mark": "warning"}));
-            return;
-        }
-        let runner = app.state::<AppState>().runner();
-        match projects::add(&runner, &path.to_string_lossy()) {
-            Ok(r) => {
-                let found = r.pointer("/project/id").and_then(Value::as_str).unwrap_or(&id).to_string();
-                if was_current || make_current {
-                    let _ = projects::use_project(&runner, &found);
-                }
-                crate::watcher::refresh(&app);
-                let _ = app.emit("projects://changed", json!({}));
-                send(&app, json!({"op": "toast", "kind": "line", "msg": "island.locate.found", "vars": {"name": name}, "mark": "check"}));
-            }
-            Err(e) => {
-                eprintln!("blurt: projects.py add (locate): {e}");
-                send(&app, json!({"op": "toast", "kind": "line", "msg": "island.locate.failed", "mark": "warning"}));
-            }
-        }
-        refresh(&app);
-    });
-}
-
 /// The folder picker, over the main window when it shows (centred on it, owned by it) — else on its own, where the
 /// system puts it.
 pub fn folder_dialog(app: &AppHandle) -> tauri_plugin_dialog::FileDialogBuilder<tauri::Wry> {
@@ -1354,25 +1293,4 @@ pub fn folder_dialog(app: &AppHandle) -> tauri_plugin_dialog::FileDialogBuilder<
         Some(w) => d.set_parent(&w),
         None => d,
     }
-}
-
-/// "Open Folder…" (K2): the system folder picker, then `projects.py add`; `make_current` from the switcher.
-pub fn open_folder(app: &AppHandle, make_current: bool) {
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let Some(dir) = folder_dialog(&app).blocking_pick_folder() else { return };
-        let Ok(path) = dir.into_path() else { return };
-        let runner = app.state::<AppState>().runner();
-        match projects::add(&runner, &path.to_string_lossy()) {
-            Ok(r) => {
-                if let (true, Some(id)) = (make_current, r.pointer("/project/id").and_then(Value::as_str)) {
-                    let _ = projects::use_project(&runner, id);
-                }
-                crate::watcher::refresh(&app);
-                let _ = app.emit("projects://changed", json!({}));
-            }
-            Err(e) => eprintln!("blurt: projects.py add: {e}"),
-        }
-        refresh(&app);
-    });
 }

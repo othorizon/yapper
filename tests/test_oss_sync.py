@@ -423,9 +423,10 @@ def test_handoff_uses_oss_presigned_links_and_expiry_guidance(p2, mock_s3):
     assert out_zh["ttl_minutes"] == 15
     assert "/shares/" in out_zh["url"] and "/sources/" in out_zh["url"]
     assert "X-Amz-Expires=900" in out_zh["url"]
-    assert out_zh["url"] in out_zh["instruction"]
+    assert f'curl -sS "{out_zh["url"]}"' in out_zh["instruction"]
     assert out_zh["expires_at"] in out_zh["instruction"]
-    assert "先下载" in out_zh["instruction"]
+    assert "不要推送" not in out_zh["instruction"]
+    assert "-o " not in out_zh["instruction"]
     assert str(p2.home) not in out_zh["instruction"]
 
     # Fetch the uploaded handoff markdown via its presigned URL and verify embedded screenshot & attachment URLs work!
@@ -433,7 +434,8 @@ def test_handoff_uses_oss_presigned_links_and_expiry_guidance(p2, mock_s3):
 
     with urllib.request.urlopen(out_zh["url"], timeout=10) as resp:
         md_text = resp.read().decode("utf-8")
-    assert out_zh["expires_at"] in md_text and "先下载" in md_text
+    assert f"> 链接有效期至 {out_zh['expires_at']}。" in md_text
+    assert "项目文件夹" not in md_text and "items.py" not in md_text
     img_urls = re.findall(r"!\[[^\]]*\]\((https?://[^)]+)\)", md_text)
     assert len(img_urls) == 1 and "X-Amz-Expires=900" in img_urls[0]
     with urllib.request.urlopen(img_urls[0], timeout=10) as resp:
@@ -460,9 +462,10 @@ def test_handoff_uses_oss_presigned_links_and_expiry_guidance(p2, mock_s3):
         "--oss-stdin",
         stdin_obj=creds,
     )
-    assert out_en["url"] in out_en["instruction"]
+    assert f'curl -sS "{out_en["url"]}"' in out_en["instruction"]
     assert out_en["expires_at"] in out_en["instruction"]
-    assert "download this file" in out_en["instruction"].lower()
+    assert "don't push" not in out_en["instruction"].lower()
+    assert "-o " not in out_en["instruction"]
 
     # Missing credentials fails cleanly with oss_no_credentials
     no_cred = _run_cli(p2, "handoff.py", "create", "--items", it["uid"], "--lang", "zh", ok=False)
@@ -902,6 +905,36 @@ def test_handoff_keeps_confirmed_attachments_when_later_one_is_missing(p2, mock_
     paths[1].write_bytes(b"restored")
     assert _run_cli(p2, *args, stdin_obj=CREDS)["ok"]
     assert len([r for r in state.requests if r[0] == "PUT" and r[1].endswith("/first.pdf")]) == 1
+
+
+def test_capture_voice_note_waits_until_its_capture_keeps_it(p2, mock_s3):
+    endpoint, bucket = mock_s3
+    _write_oss_config(p2, endpoint)
+    batch = p2.ws / "inbox" / "sessions" / "20261207-142456-shots"
+    shots = batch / "shots"
+    jsonl = batch / "shots.jsonl"
+    _old_file(shots / "001.png", b"\x89PNGshot")
+    jsonl.write_text('{"n":1,"type":"shot","file":"shots/001.png","voice":null}\n', encoding="utf-8")
+    # still recording: the wav grows at its final name, the capture doesn't name it yet
+    recording = _old_file(shots / "001.wav", b"RIFFhalf")
+    retake = _old_file(shots / "002.retake.wav", b"RIFFretake")
+    res = _sync(p2)
+    assert res["failed"] == 0
+    assert not any(k.endswith(".wav") for k in bucket.objects)
+    assert _sync(p2, "--path", str(recording))["uploaded"] == 0
+    # kept: the capture names it (later lines win), and only then is it archived
+    with jsonl.open("a", encoding="utf-8") as f:
+        f.write('{"n":1,"voice":"shots/001.wav","said":"hello"}\n')
+    assert _sync(p2)["uploaded"] == 2                 # the wav and the shots.jsonl that names it
+    wav_puts = lambda: len([r for r in bucket.requests if r[0] == "PUT" and r[1].endswith("shots/001.wav")])
+    assert wav_puts() == 1
+    assert not any(k.endswith(retake.name) for k in bucket.objects)
+    # a voice dropped later (no speech, typed over) is not archived again
+    with jsonl.open("a", encoding="utf-8") as f:
+        f.write('{"n":1,"voice":null}\n')
+    recording.write_bytes(b"RIFFchanged")
+    assert _sync(p2)["uploaded"] == 1                 # shots.jsonl only
+    assert wav_puts() == 1
 
 
 def test_live_dictation_waits_until_audio_is_kept(p2, mock_s3):

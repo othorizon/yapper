@@ -44,6 +44,11 @@ pub fn handoff_dir() -> PathBuf {
     blurt_home().join("handoff")
 }
 
+/// Ephemeral cache for Copy Only screenshots (never indexed or synced; auto-swept after 24 h).
+pub fn ephemeral_cache_dir() -> PathBuf {
+    blurt_home().join("cache").join("ephemeral")
+}
+
 pub fn default_workspace() -> PathBuf {
     std::env::var_os("YAPPER_WORKSPACE")
         .or_else(|| std::env::var_os("BLURT_WORKSPACE"))

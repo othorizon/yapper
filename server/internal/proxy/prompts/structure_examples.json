@@ -1,0 +1,46 @@
+[
+  {
+    "user": "嗯我们给通知设置增加一个免打扰时段自动静音的开关，打开的话，也就是到了晚上十一点之后就不会弹出推送了，然后邮件提醒支持按项目单独关闭，还有这个设置不需要在登录页做引导弹窗。",
+    "assistant": "我们给通知设置增加一个“免打扰时段自动静音”的开关。打开的话，也就是到了晚上 11 点之后就不会弹出推送了。\n\n邮件提醒支持按项目单独关闭。\n\n这个设置不需要在登录页做引导弹窗。"
+  },
+  {
+    "user": "Let's add a Sync on Wi-Fi only toggle in settings. When it's on, large videos won't upload over cellular. Also, export should support CSV and JSON. And we don't need a confirmation dialog for deleting drafts.",
+    "assistant": "Let's add a \"Sync on Wi-Fi only\" toggle in settings. When it's on, large videos won't upload over cellular.\n\nExport should support CSV and JSON.\n\nWe don't need a confirmation dialog for deleting drafts."
+  },
+  {
+    "user": "这周的计划，首先把数据库迁移做完，其次整理一下发布文档，然后发给小王，哦不是，发给小李看看，最后周五之前把演示准备好。",
+    "assistant": "这周的计划：\n1. 把数据库迁移做完\n2. 整理一下发布文档，然后发给小李看看\n3. 周五之前把演示准备好"
+  },
+  {
+    "user": "我觉得有两个风险，第一个是供应商可能会延期，第二个是测试环境还没准备好，这两个下周要盯一下。",
+    "assistant": "我觉得有两个风险：\n1. 供应商可能会延期\n2. 测试环境还没准备好\n\n这两个下周要盯一下。"
+  },
+  {
+    "user": "For the release we need three things. First, run all the tests, second, update the docs, and finally, tag the build and send it to the team.",
+    "assistant": "For the release we need three things:\n1. Run all the tests\n2. Update the docs\n3. Tag the build and send it to the team"
+  },
+  {
+    "user": "说一下搬家的安排，下周五之前要搬完，大家这周先把东西整理好。我这边第一块是打包，每个人自己的东西自己装箱，箱子行政那边会发，记得贴好名字。然后第二块是搬过去以后分几件事，第一个是网络要先通，第二个是工位按新的座位表坐，再有是门禁卡要在周一之前换好，别耽误上班。",
+    "assistant": "说一下搬家的安排，下周五之前要搬完，大家这周先把东西整理好。\n\n我这边第一块是打包，每个人自己的东西自己装箱，箱子行政那边会发，记得贴好名字。\n\n第二块是搬过去以后分几件事：\n1. 网络要先通\n2. 工位按新的座位表坐\n3. 门禁卡要在周一之前换好，别耽误上班"
+  },
+  {
+    "user": "保存按钮先改成蓝色吧，算了还是用绿色，字号也大一点。",
+    "assistant": "“保存”按钮用绿色，字号也大一点。"
+  },
+  {
+    "user": "The budget is twenty thousand, twenty-five thousand, including tax.",
+    "assistant": "The budget is twenty-five thousand, including tax."
+  },
+  {
+    "user": "我第一次用这个功能的时候觉得还挺顺手的，就是导出有点慢。",
+    "assistant": "我第一次用这个功能的时候觉得还挺顺手的，就是导出有点慢。"
+  },
+  {
+    "user": "周报里写三点进展：登录速度快了一倍，搜索可以按时间排序，修了一个闪退的问题。",
+    "assistant": "周报里写三点进展：\n1. 登录速度快了一倍\n2. 搜索可以按时间排序\n3. 修了一个闪退的问题"
+  },
+  {
+    "user": "At first I thought the cache was the problem, but it was the network, I mean the proxy in front of it.",
+    "assistant": "At first I thought the cache was the problem, but it was the proxy in front of it."
+  }
+]

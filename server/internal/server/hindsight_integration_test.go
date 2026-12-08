@@ -40,12 +40,13 @@ type mockMentalModelClear struct {
 }
 
 type mockHindsightServer struct {
-	mu           sync.Mutex
-	docs         map[string]map[string]memory.DocumentItem // bank -> docID -> doc
-	mentalModels map[string]map[string]memory.MentalModel  // bank -> modelID -> model
-	mmCreates    []mockMentalModelCreate
-	mmRefreshes  []mockMentalModelRefresh
-	mmClears     []mockMentalModelClear
+	mu            sync.Mutex
+	docs          map[string]map[string]memory.DocumentItem // bank -> docID -> doc
+	mentalModels  map[string]map[string]memory.MentalModel  // bank -> modelID -> model
+	mmTriggerMode map[string]map[string]string              // bank -> modelID -> trigger.mode
+	mmCreates     []mockMentalModelCreate
+	mmRefreshes   []mockMentalModelRefresh
+	mmClears      []mockMentalModelClear
 	deletedCalls []string
 	bankDeletes  []string
 	// bankDeleteUnsupported answers DELETE /banks/{bank} with 405, like a
@@ -62,8 +63,9 @@ type mockHindsightServer struct {
 
 func newMockHindsightServer() *mockHindsightServer {
 	m := &mockHindsightServer{
-		docs:         map[string]map[string]memory.DocumentItem{},
-		mentalModels: map[string]map[string]memory.MentalModel{},
+		docs:          map[string]map[string]memory.DocumentItem{},
+		mentalModels:  map[string]map[string]memory.MentalModel{},
+		mmTriggerMode: map[string]map[string]string{},
 	}
 	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
@@ -89,6 +91,7 @@ func newMockHindsightServer() *mockHindsightServer {
 			}
 			delete(m.docs, bank)
 			delete(m.mentalModels, bank)
+			delete(m.mmTriggerMode, bank)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"success":true}`))
 			return
@@ -200,12 +203,20 @@ func newMockHindsightServer() *mockHindsightServer {
 			if m.mentalModels[bank] == nil {
 				m.mentalModels[bank] = map[string]memory.MentalModel{}
 			}
+			if m.mmTriggerMode[bank] == nil {
+				m.mmTriggerMode[bank] = map[string]string{}
+			}
 			if _, exists := m.mentalModels[bank][req.ID]; exists {
 				w.WriteHeader(http.StatusConflict)
 				_, _ = w.Write([]byte(`{"detail":"mental model already exists"}`))
 				return
 			}
 			m.mmCreates = append(m.mmCreates, mockMentalModelCreate{Bank: bank, Req: req})
+			triggerMode := strings.TrimSpace(req.Trigger.Mode)
+			if triggerMode == "" {
+				triggerMode = "full"
+			}
+			m.mmTriggerMode[bank][req.ID] = triggerMode
 			m.mentalModels[bank][req.ID] = memory.MentalModel{
 				ID:          req.ID,
 				BankID:      bank,
@@ -236,18 +247,29 @@ func newMockHindsightServer() *mockHindsightServer {
 				_, _ = w.Write([]byte(`{"detail":"mental model not found"}`))
 				return
 			}
-			var req struct {
-				Mode string `json:"mode"`
+			var raw map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&raw)
+			wireMode, hasMode := raw["mode"].(string)
+			if hasMode && wireMode != "full" {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"detail":[{"type":"literal_error","loc":["body","mode"],"msg":"Input should be 'full'"}]}`))
+				return
 			}
-			_ = json.NewDecoder(r.Body).Decode(&req)
+			effectiveMode := wireMode
+			if effectiveMode == "" {
+				effectiveMode = m.mmTriggerMode[bank][modelID]
+				if effectiveMode == "" {
+					effectiveMode = "full"
+				}
+			}
 			hook := m.onMentalModelRefresh
 			if hook != nil {
 				m.mu.Unlock()
-				hook(bank, modelID, req.Mode)
+				hook(bank, modelID, effectiveMode)
 				m.mu.Lock()
 			}
-			m.mmRefreshes = append(m.mmRefreshes, mockMentalModelRefresh{Bank: bank, ModelID: modelID, Mode: req.Mode})
-			mm.Content = fmt.Sprintf("Overview (%s) across %d docs in %s", req.Mode, len(m.docs[bank]), bank)
+			m.mmRefreshes = append(m.mmRefreshes, mockMentalModelRefresh{Bank: bank, ModelID: modelID, Mode: effectiveMode})
+			mm.Content = fmt.Sprintf("Overview (%s) across %d docs in %s", effectiveMode, len(m.docs[bank]), bank)
 			mm.LastRefreshedAt = time.Now().UTC().Format(time.RFC3339)
 			m.mentalModels[bank][modelID] = mm
 			w.Header().Set("Content-Type", "application/json")

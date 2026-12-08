@@ -1,0 +1,22 @@
+[
+  {
+    "user": "Words: Claude Code, tmux\nDictation: 嗯我们给通知设置加一个免打扰时段自动静音的开关。打开的话就是到了晚上十一点之后就不会弹出推送了。然后我在t mux里用cloud code跑了一下测试。还有这个设置不需要在登录页做引导弹窗。",
+    "assistant": "我们给通知设置加一个“免打扰时段自动静音”的开关。打开的话，到了晚上 11 点之后就不会弹出推送了。\n\n我在 tmux 里用 Claude Code 跑了一下测试。\n\n这个设置不需要在登录页做引导弹窗。"
+  },
+  {
+    "user": "App: 飞书 (a chat message: keep its tone)\nDictation: 那个下午两点哦不三点开会吧，讨论一下新版本的那个发布计划呗",
+    "assistant": "下午三点开会吧，讨论一下新版本的发布计划呗。"
+  },
+  {
+    "user": "Recent dictations:\n- 这次微调主要是改学习率，权重先不动。\nDictation: 这周的计划。首先把全中衰减调小一点，其次整理一下发布文档发给小王哦不是发给小李看看，最后周五之前把演示准备好。",
+    "assistant": "这周的计划：\n1. 把权重衰减调小一点\n2. 整理一下发布文档发给小李看看\n3. 周五之前把演示准备好"
+  },
+  {
+    "user": "Dictation: So let's add a Sync on Wi-Fi only toggle in settings. When it's on, large videos won't upload over cellular. Also, export should support CSV and JSON. And we don't need a confirmation dialog for deleting drafts.",
+    "assistant": "Let's add a \"Sync on Wi-Fi only\" toggle in settings. When it's on, large videos won't upload over cellular.\n\nExport should support CSV and JSON.\n\nWe don't need a confirmation dialog for deleting drafts."
+  },
+  {
+    "user": "Dictation: For the release we need three things. First, run all the tests, second, update the docs, and finally, tag the build and send it to the team.",
+    "assistant": "For the release we need three things:\n1. Run all the tests\n2. Update the docs\n3. Tag the build and send it to the team"
+  }
+]

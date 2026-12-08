@@ -602,7 +602,7 @@ def cmd_sync_cloud(payload: dict) -> dict:
             if pid in new_by_id:
                 ordered_out.append(new_by_id[pid])
                 seen.add(pid)
-            elif not prune:
+            elif not prune and existing_by_id[pid].get("cloud"):
                 ordered_out.append(existing_by_id[pid])
                 seen.add(pid)
         for pid, *_ in prepared:

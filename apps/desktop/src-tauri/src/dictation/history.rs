@@ -935,6 +935,7 @@ pub async fn dictation_rerecognize_preview(app: AppHandle, id: String, job_id: S
                     .to_string(),
                 app_bundle: entry_clone["bundle"].as_str().unwrap_or("").to_string(),
                 project_id: None,
+                ..Default::default()
             };
             let t0 = Instant::now();
             let rec = super::engine::recognise_preview(&runner, &wav_path, &asr_ctx, Some(&give_up))

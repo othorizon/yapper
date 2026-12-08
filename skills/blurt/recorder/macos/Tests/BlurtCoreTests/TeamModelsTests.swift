@@ -74,6 +74,7 @@ final class TeamModelsTests: XCTestCase {
             "provider":"dashscope",
             "proxy_base_url":"https://team.example.com/api/v1/proxy",
             "asr_base_url":"https://team.example.com/api/v1/asr/transcribe",
+            "polish_base_url":"https://team.example.com/api/v1/dictation/polish",
             "defaults":{"asr":"qwen3-asr-flash","polish":"deepseek-v4.1-flash","translate":"deepseek-v4.1-flash","vision":"qwen3.6-flash"},
             "available":[{"id":"qwen3-asr-flash","name":"Qwen3-ASR Flash","capabilities":["asr"],"default_for":["asr"]}]
           },
@@ -85,6 +86,7 @@ final class TeamModelsTests: XCTestCase {
         XCTAssertEqual(boot.models.defaults.asr, "qwen3-asr-flash")
         XCTAssertEqual(boot.models.defaults.polish, "deepseek-v4.1-flash")
         XCTAssertEqual(boot.models.defaults.vision, "qwen3.6-flash")
+        XCTAssertEqual(boot.models.polishBaseURL, "https://team.example.com/api/v1/dictation/polish")
         XCTAssertTrue(boot.storage.mandatory)
         XCTAssertEqual(boot.mcp.endpoint, "https://team.example.com/mcp")
     }

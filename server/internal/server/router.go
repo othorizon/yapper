@@ -14,6 +14,7 @@ import (
 
 	"github.com/blurt/team-server/internal/assets"
 	"github.com/blurt/team-server/internal/auth"
+	"github.com/blurt/team-server/internal/buildinfo"
 	"github.com/blurt/team-server/internal/collab"
 	"github.com/blurt/team-server/internal/config"
 	"github.com/blurt/team-server/internal/httpx"
@@ -65,6 +66,7 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 	collabSvc := collab.NewService(pool)
 	collabSvc.SetStorage(storeSvc)
 	collabSvc.SetHandoffConfig(authSvc, cfg.PublicBaseURL, cfg.HandoffTokenTTL)
+	collabSvc.SetPublicBaseURLFunc(func() string { return cfg.PublicBaseURL })
 	storeSvc.SetSharedFileChecker(collabSvc.CanUserAccessSharedFile)
 	orgSvc := organize.NewService(pool, proxySvc, collabSvc, storeSvc, cfg.OrganizeWorkers, logger)
 
@@ -120,11 +122,15 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 	r.Use(middleware.Recoverer)
 	r.Use(corsMiddleware)
 
+	build := buildinfo.Get()
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{
 			"ok":                true,
 			"hindsight_enabled": memSvc.Enabled(),
 			"time":              time.Now().UTC().Format(time.RFC3339),
+			// which source this deploy runs (internal/buildinfo): the image's GIT_COMMIT build arg
+			"commit":   build.Commit,
+			"built_at": build.BuiltAt,
 		})
 	})
 
@@ -175,10 +181,21 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 		collabSvc.RegisterAgentRoutes(ar)
 	})
 
-	// Embedded Admin & Member Web Portal (SPA); unmatched /api/* routes return JSON 404.
+	// Short token-authenticated hand-off note and attachment redirect routes (`/h/{token}...`)
+	collabSvc.RegisterPublicHandoffRoutes(r)
+
+	// Embedded Admin & Member Web Portal (SPA); unmatched /api/* and /h/* routes return JSON 404.
 	// Using NotFound preserves chi's 405 Method Not Allowed on real /api/* endpoints.
 	spa := webui.SPAHandler()
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/h/") || r.URL.Path == "/h" {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+			httpx.WriteError(w, http.StatusNotFound, "not_found", "endpoint not found")
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
 			httpx.WriteError(w, http.StatusNotFound, "not_found", "endpoint not found")
 			return

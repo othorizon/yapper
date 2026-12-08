@@ -1041,8 +1041,9 @@ async fn upload_local_attachments(item: &Value) -> Result<Vec<Value>, String> {
             } else {
                 "item_media"
             };
-            let kind = if cat == "voice_memo" { "voice" } else { "file" };
-            upload_one(path, cat, kind, None, None, None, None, None, &mut seen_file_ids, &mut result).await?;
+            // User-attached audio files stay kind="file" so Cloud Handoff distinguishes them
+            // from the item's own transcribed voice recording (source.voice, kind="voice").
+            upload_one(path, cat, "file", None, None, None, None, None, &mut seen_file_ids, &mut result).await?;
         }
     }
 

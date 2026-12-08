@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +46,9 @@ type Override struct {
 	UpdatedAt       time.Time `json:"updated_at"`
 }
 
+// MaxSuggestedTerms caps unreviewed suggested vocabulary terms per member to the most recent entries.
+const MaxSuggestedTerms = 20
+
 // ClientTermPayload is sent by clients during POST /api/v1/vocab/sync.
 type ClientTermPayload struct {
 	ExpectedRevision *int64   `json:"if_revision,omitempty"`
@@ -57,6 +59,7 @@ type ClientTermPayload struct {
 	State            string   `json:"state"`  // active | suggested | removed | rejected
 	Hits             int      `json:"hits,omitempty"`
 	Seen             int      `json:"seen,omitempty"`
+	Added            string   `json:"added,omitempty"`
 }
 
 // SyncRequest is uploaded by clients to synchronize vocabulary without conflict.
@@ -378,18 +381,7 @@ func (s *Service) Sync(ctx context.Context, userID uuid.UUID, req SyncRequest) (
 		mergedByKey[ut.TermKey] = ut
 	}
 
-	outTerms := make([]Term, 0, len(mergedByKey))
-	for _, t := range mergedByKey {
-		outTerms = append(outTerms, t)
-	}
-	sort.Slice(outTerms, func(i, j int) bool {
-		pi := sourcePriority(outTerms[i].Source)
-		pj := sourcePriority(outTerms[j].Source)
-		if pi != pj {
-			return pi < pj
-		}
-		return outTerms[i].Term < outTerms[j].Term
-	})
+	outTerms := capSuggestedTerms(mergedByKey, MaxSuggestedTerms)
 
 	return &SyncResponse{
 		Terms:      outTerms,
@@ -692,7 +684,10 @@ func (s *Service) upsertUserRoamingTerm(ctx context.Context, tx pgx.Tx, userID u
 			seen = GREATEST(vocab_terms.seen, EXCLUDED.seen),
 			updated_at = now()
 	`, httpx.NewULID(), userID, term, key, slBytes, source, state, hits, seen)
-	return err
+	if err != nil || state != "suggested" {
+		return err
+	}
+	return pruneUserSuggestionsTx(ctx, tx, userID, MaxSuggestedTerms)
 }
 
 func (s *Service) upsertAutoUserTerm(ctx context.Context, userID uuid.UUID, term, key string, soundsLike []string, strongEvidence bool) error {
@@ -731,7 +726,10 @@ func (s *Service) upsertAutoUserTerm(ctx context.Context, userID uuid.UUID, term
 			seen = EXCLUDED.seen,
 			updated_at = now()
 	`, httpx.NewULID(), userID, term, key, slBytes, newSource, newState, newSeen)
-	return err
+	if err != nil || newState != "suggested" {
+		return err
+	}
+	return s.pruneUserSuggestions(ctx, userID, MaxSuggestedTerms)
 }
 
 func (s *Service) maybePromoteTeamTerm(ctx context.Context, term, key string, soundsLike []string) error {

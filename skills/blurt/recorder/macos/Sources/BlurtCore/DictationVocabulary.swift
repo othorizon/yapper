@@ -75,6 +75,8 @@ public final class DictationVocabulary {
 
     /// The file format this code writes; an older file is migrated once by `seed`.
     public static let schema = 2
+    /// Keep only the newest suggested words so unreviewed suggestions never pile up.
+    public static let maxSuggestions = 20
 
     /// Sounds-likes shipped in schema 1, before aliases came only from corrections.
     static let retiredSoundsLikes: [String: [String]] = [
@@ -151,14 +153,17 @@ public final class DictationVocabulary {
     public func receiveCloud(_ terms: [TeamVocabTerm], acknowledged: [String: VocabTerm], account: String) {
         lock.lock(); defer { lock.unlock() }
         guard cloudAccount == account else { return }
-        confirmed = terms.map { t in
+        var loaded = terms.map { t in
+            let parsedAdded = t.added.flatMap { DictationEntry.iso.date(from: $0) } ?? Date(timeIntervalSince1970: 0)
             var word = VocabTerm(term: t.term, soundsLike: t.soundsLike,
                                  source: VocabTerm.Source(rawValue: t.source) ?? .manual,
                                  state: VocabTerm.State(rawValue: t.state) ?? .active,
-                                 added: Date(timeIntervalSince1970: 0), hits: t.hits, seen: t.seen)
+                                 added: parsedAdded, hits: t.hits, seen: t.seen)
             word.restoreRevision = t.restoreRevision
             return word
         }
+        Self.pruneSuggestions(&loaded)
+        confirmed = loaded
         finishEdits(acknowledged)
     }
 
@@ -243,8 +248,30 @@ public final class DictationVocabulary {
 
     /// The words in use (what ASR and polish get), most used first.
     public func active() -> [VocabTerm] { load().filter { $0.state == .active }.sorted { $0.hits > $1.hits } }
-    /// Learned once, waiting for the user (or a second sighting).
-    public func suggestions() -> [VocabTerm] { load().filter { $0.state == .suggested } }
+    /// Learned once, waiting for the user (or a second sighting), newest first, capped at `maxSuggestions`.
+    public func suggestions() -> [VocabTerm] { Self.latestSuggestions(load()) }
+
+    /// The newest `limit` suggested words (most recently added first; later entries win ties).
+    public static func latestSuggestions(_ all: [VocabTerm], limit: Int = maxSuggestions) -> [VocabTerm] {
+        guard limit > 0 else { return [] }
+        let indexed = all.enumerated().filter { $0.element.state == .suggested }
+        let sorted = indexed.sorted { a, b in
+            if a.element.added != b.element.added { return a.element.added > b.element.added }
+            return a.offset > b.offset
+        }
+        return Array(sorted.prefix(limit).map(\.element))
+    }
+
+    /// Drops older `.suggested` entries beyond the latest `limit` while keeping all non-suggested entries intact.
+    public static func pruneSuggestions(_ terms: inout [VocabTerm], limit: Int = maxSuggestions) {
+        let suggestedIndices = terms.enumerated().filter { $0.element.state == .suggested }
+        guard suggestedIndices.count > limit else { return }
+        let keep = Set(suggestedIndices.sorted { a, b in
+            if a.element.added != b.element.added { return a.element.added > b.element.added }
+            return a.offset > b.offset
+        }.prefix(max(0, limit)).map(\.offset))
+        terms = terms.enumerated().filter { $0.element.state != .suggested || keep.contains($0.offset) }.map(\.element)
+    }
     /// The active words the user sees as theirs (added, learned, their projects'), in the file's order.
     public func userWords() -> [VocabTerm] { load().filter { $0.state == .active && $0.source != .builtIn } }
     /// The Words tab's groups of the active words: the user's own (added, learned from their corrections, auto-mined)
@@ -388,10 +415,12 @@ public final class DictationVocabulary {
                     }
                 } else {
                     byKey[k] = all.count
-                    all.append(VocabTerm(term: t, soundsLike: st.soundsLike.filter { $0 != t }, source: src, state: state, added: now, hits: st.hits, seen: st.seen))
+                    all.append(VocabTerm(term: t, soundsLike: st.soundsLike.filter { $0 != t }, source: src, state: state,
+                                         added: st.added.flatMap { DictationEntry.iso.date(from: $0) } ?? now, hits: st.hits, seen: st.seen))
                     all[all.count - 1].restoreRevision = st.restoreRevision
                 }
             }
+            Self.pruneSuggestions(&all)
             return all != original
         }
     }
@@ -557,14 +586,17 @@ public final class DictationVocabulary {
                     return .known(f)
                 case .suggested:
                     all[i].seen += 1
+                    all[i].added = Date()
                     if !spelling && !all[i].soundsLike.contains(h) { all[i].soundsLike.append(h) }
                     if all[i].seen >= 2 || explicit { all[i].state = .active; return .learned(f) }
+                    if cloudAccount == nil { Self.pruneSuggestions(&all) }
                     return .suggested(f)
                 }
             }
             let active = spelling || explicit
             all.append(VocabTerm(term: f, soundsLike: spelling ? [] : [h], source: .learned,
                                  state: active ? .active : .suggested, seen: 1))
+            if !active && cloudAccount == nil { Self.pruneSuggestions(&all) }
             return active ? .learned(f) : .suggested(f)
         }
     }

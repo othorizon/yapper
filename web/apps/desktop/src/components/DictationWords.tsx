@@ -22,6 +22,14 @@ type Group = { id: string; name: string; key: string; terms: VocabTerm[] };
 
 /** One order in every language: by spelling (not the reader's collation). */
 const byName = (a: VocabTerm, b: VocabTerm) => a.term.localeCompare(b.term, 'en', { sensitivity: 'base', numeric: true });
+const MAX_SUGGESTIONS = 20;
+const latestSuggestions = (ts: VocabTerm[]) =>
+  ts
+    .map((term, idx) => ({ term, idx }))
+    .filter(({ term }) => term.state === 'suggested')
+    .sort((a, b) => (b.term.added ?? '').localeCompare(a.term.added ?? '') || b.idx - a.idx)
+    .slice(0, MAX_SUGGESTIONS)
+    .map(({ term }) => term);
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 /** What the field would add: one word per comma (or 、 ; a line) — as words.rs `add` splits it. */
 const entriesOf = (s: string) => s.split(/[,，、;；\n]/).map((x) => x.trim()).filter(Boolean);
@@ -61,7 +69,7 @@ export function DictationWords({ header, onToast, onCount, teamManaged }: { head
   const teamWords = active.filter((x) => x.source === 'team').sort(byName);
   const projectWords = active.filter((x) => x.source === 'project').sort(byName);
   const builtIn = active.filter((x) => x.source === 'default').sort(byName);
-  const suggestions = all.filter((x) => x.state === 'suggested');
+  const suggestions = latestSuggestions(all);
   // the page header's "26 words" (the Mac's subtitle on this tab too)
   useEffect(() => {
     if (terms) onCount?.(active.length);

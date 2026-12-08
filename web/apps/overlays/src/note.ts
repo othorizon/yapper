@@ -22,7 +22,6 @@ import {
   clock,
   dock,
   inkWidth,
-  joined,
   noteAction,
   placeChoices,
   snapTool,
@@ -57,14 +56,17 @@ const bgPath = $<SVGPathElement>('.bg path');
 const bgSvg = $<SVGSVGElement>('.bg');
 const card = $<HTMLElement>('.card');
 const shotImg = $<HTMLImageElement>('.shot');
-const bars = $<HTMLElement>('.bars');
+const bars = $<HTMLButtonElement>('.bars');
+const spinner = $<HTMLElement>('.glyph .spinner');
 const icon = $<HTMLElement>('.icon');
 const live = $<HTMLElement>('.live');
 const field = $<HTMLTextAreaElement>('textarea');
+const copyOnlyBtn = $<HTMLButtonElement>('.chip.copyonly');
 const placeChip = $<HTMLButtonElement>('.chip.place');
 const kindChip = $<HTMLButtonElement>('.chip.kind');
 const tools = $<HTMLElement>('.tools');
 const status = $<HTMLElement>('.status');
+const cancelTranscribeBtn = $<HTMLButtonElement>('.cancel-transcribe');
 const doneBtn = $<HTMLButtonElement>('.done');
 const places = $<HTMLElement>('.list.places');
 const filter = $<HTMLInputElement>('.filter input');
@@ -86,15 +88,11 @@ document.body.classList.toggle('snap', snapMode);
 
 /** The footer line the way menus set their keys: keys semibold, the words regular, both secondary. */
 function keyLine(s: string) {
-  return esc(s).replace(/(↑↓|↩|Esc|Tab|Ctrl\+Z|Shift)/g, '<b>$1</b>');
+  return esc(s).replace(/(↑↓|Ctrl\+↩|Ctrl\+K|↩|Esc|Tab|Ctrl\+Z|Shift)/g, '<b>$1</b>');
 }
 
 /** The primary's key: a thin return arrow at the label's stroke (a font's ↩ renders as a heavy blob in Segoe UI). */
 const RET = '<svg class="ret" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M10 2.5v3.2a1.8 1.8 0 0 1-1.8 1.8H2.6M4.6 5.3 2.3 7.5l2.3 2.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-
-/** A sentence's end on words still being said is the speech model guessing: it shows once the next words (or Tab,
-    Enter) settle it, so a stop never flashes in mid-phrase. */
-const liveTail = (s: string) => s.replace(/[。．.！!？?]\s*$/u, '');
 
 let measureCtx: CanvasRenderingContext2D | null = null;
 function fitField(max: number) {
@@ -209,6 +207,8 @@ interface SnapDone {
   kind: NoteKind | null;
   /** project id; null = Unassigned (a card) */
   place: string | null;
+  /** true: copy image (+ note) to clipboard without creating an item or card */
+  copyOnly?: boolean;
   strokes: number[][][];
   /** the "Saved" moment: Rust closes the window after it */
   flash: boolean;
@@ -227,8 +227,9 @@ type NoteOp =
   | { op: 'level'; v: number }
   | { op: 'speech' }
   | { op: 'live'; committed: string; pending?: string }
+  | { op: 'stage'; stage: 'asr' | 'polish' }
   | { op: 'ended'; why: 'nospeech' | 'maxed' | 'lost' }
-  | { op: 'words'; said: string | null }
+  | { op: 'words'; said: string | null; empty?: boolean }
   | { op: 'commit' }
   | { op: 'failed' };
 
@@ -273,6 +274,9 @@ function snapNote() {
   const unassigned = t('project.inbox');
 
   // ---- state (NoteBubble's)
+  const inTake = params.get('inTake') === '1';
+  const canCopyOnly = !editMode && !inTake;
+  let copyOnly = false;
   let place: string | null = params.get('place') || null;
   let chosenKind: NoteKind | null = (params.get('kind') as NoteKind | null) || null;
   const v0 = editMode ? 'none' : (params.get('voice') ?? 'nomic');
@@ -290,6 +294,10 @@ function snapNote() {
   let voiceDone = false;
   let waitingWords = false;
   let accepted = false;
+  let transcribeStage: 'idle' | 'recognizing' | 'polishing' = 'idle';
+  let voiceFailedNotice = false;
+  let voiceFailedKeep = false;
+  const isTranscribing = () => !editMode && accepted && waitingWords;
   let wordsInField: string | null = null;
   let takenRaw: string | null = null;
   let finalWords: string | null = null;
@@ -443,8 +451,28 @@ function snapNote() {
   }
 
   // ---- the bubble's pieces
-  doneBtn.innerHTML = `<span>${esc(t(editMode ? 'note.save' : 'note.done'))}</span>${RET}`;
-  doneBtn.title = t(editMode ? 'note.save_tip' : 'note.done_tip');
+  copyOnlyBtn.hidden = !canCopyOnly;
+  copyOnlyBtn.innerHTML = `<span class="cg">${ic('copy', 14)}</span><span class="nm">${esc(t('note.copy_only'))}</span>`;
+  copyOnlyBtn.title = t('note.copy_only_tip');
+  cancelTranscribeBtn.textContent = t('note.cancel_transcribe');
+  cancelTranscribeBtn.title = t('note.cancel_transcribe_tip');
+  let doneBuilt = '';
+  const syncDoneBtn = () => {
+    const label = editMode ? t('note.save') : copyOnly ? t('note.copy') : t('note.done');
+    const html = `<span>${esc(label)}</span>${isTranscribing() ? '' : RET}`;
+    if (doneBuilt !== html) doneBtn.innerHTML = doneBuilt = html;
+    const tipKey = editMode
+      ? 'note.save_tip'
+      : isTranscribing()
+        ? copyOnly
+          ? 'note.copy_done_transcribing_tip'
+          : 'note.done_transcribing_tip'
+        : copyOnly
+          ? 'note.copy_done_tip'
+          : 'note.done_tip';
+    doneBtn.title = t(tipKey);
+  };
+  syncDoneBtn();
   if (editMode) {
     field.value = params.get('text') ?? '';
     field.setSelectionRange(field.value.length, field.value.length);
@@ -472,26 +500,29 @@ function snapNote() {
   const kindGlyph = (k: NoteKind | null) => (k ? `<span class="kg k-${k}">${ic(k, 16)}</span>` : `<span class="kg none">${ic('tag', 14)}</span>`);
 
   function chips() {
+    copyOnlyBtn.classList.toggle('active', copyOnly);
+    copyOnlyBtn.setAttribute('aria-pressed', String(copyOnly));
     const p = placeRef(place);
     const pname = p?.name ?? unassigned;
     placeChip.innerHTML = `${placeGlyph(p)}<span class="nm">${esc(pname)}</span>${chevrons}`;
     placeChip.classList.toggle('open', picking);
     placeChip.classList.toggle('missing', !!p?.missing);
+    placeChip.classList.toggle('dimmed', copyOnly);
     placeChip.setAttribute('aria-label', t('note.chip_ax', { name: pname + (p?.missing ? `, ${t('note.missing_short')}` : '') }));
     placeChip.title = [p?.missing ? t('note.missing_short') : '', t('note.chip_tip')].filter(Boolean).join('\n');
     kindChip.innerHTML = `${kindGlyph(chosenKind)}<span class="nm">${esc(chosenKind ? kindName(chosenKind) : t('note.kind_chip'))}</span>${chevrons}`;
     kindChip.classList.toggle('open', pickingKind);
+    kindChip.classList.toggle('dimmed', copyOnly);
     kindChip.setAttribute('aria-label', t('note.kind_ax', { kind: chosenKind ? kindName(chosenKind) : t('note.kind_none') }));
+    syncDoneBtn();
   }
 
   // ---- the voice
   const keyState = (): KeyState => {
-    const heardAny = (heard.committed + heard.pending).trim() !== '';
     let voice: KeyState['voice'] = 'none';
     if (editMode) voice = listening ? (speechStarted ? 'words' : 'listening') : 'none';
     else if (!accepted) {
-      if (listening) voice = speechStarted || heardAny ? 'words' : 'listening';
-      else if (voiceKept) voice = 'words';
+      if (listening) voice = speechStarted ? 'words' : 'listening';
     }
     return {
       mode: editMode ? 'edit' : 'fresh',
@@ -500,14 +531,17 @@ function snapNote() {
       composing,
       picking,
       pickingKind,
+      canCopy: canCopyOnly,
+      hasText: field.value.trim() !== '',
+      transcribing: isTranscribing(),
     };
   };
 
-  /** Stops the mic now (Tab, typing): what was said is kept; with nothing said, nothing is. */
+  /** Stops the mic now (Tab / stop button keeps and transcribes; typing discards voice for manual input). */
   function stopListening(via: string) {
     if (!listening) return;
     listening = false;
-    const keep = speechStarted || (heard.committed + heard.pending).trim() !== '';
+    const keep = via !== 'typing' && speechStarted;
     voiceDone = true;
     void host.emit(EV.action, { action: 'note.mic', keep, via, g: gen });
     if (keep) {
@@ -519,22 +553,51 @@ function snapNote() {
     }
   }
 
-  /** The final words of what was said are in (NoteBubble.wordsIn). */
-  function wordsIn(said: string | null) {
+  /** The final polished words of what was said are in. */
+  function wordsIn(said: string | null, empty = false) {
+    if (!waitingWords) return;
     waitingWords = false;
+    transcribeStage = 'idle';
+    field.readOnly = false;
     if (editMode) return render(); // a re-record's words are the card's, once it is saved
     const w = clean(said);
     if (!w) {
-      if (!(heard.committed + heard.pending).trim() && !accepted) voiceKept = false;
+      accepted = false;
+      if (empty) {
+        // Truly no speech (e.g. too short / silence): nothing to keep.
+        voiceKept = false;
+        voiceFailedNotice = false;
+        voiceFailedKeep = false;
+      } else {
+        // Recognition/network failure: preserve voiceKept (even if user types) so the audio WAV survives on the card for Retry.
+        voiceFailedNotice = true;
+        voiceFailedKeep = true;
+      }
+      if (!picking && !pickingKind) field.focus({ preventScroll: true });
       return render();
     }
     finalWords = w;
     heard = { committed: w, pending: '' };
-    if (accepted && takenRaw !== null) {
-      if (field.value.startsWith(takenRaw)) settleTaken(takenRaw, w);
-    } else if (accepted) {
-      setField(joined(w, field.value));
+    voiceFailedNotice = false;
+    voiceFailedKeep = false;
+    if (accepted) {
+      setField(w);
+      if (!picking && !pickingKind) field.focus({ preventScroll: true });
     }
+    render();
+  }
+
+  function cancelTranscribe() {
+    if (!isTranscribing()) return;
+    waitingWords = false;
+    accepted = false;
+    voiceKept = false;
+    transcribeStage = 'idle';
+    voiceFailedNotice = false;
+    voiceFailedKeep = false;
+    field.readOnly = false;
+    void host.emit(EV.action, { action: 'note.mic', keep: false, via: 'cancel_transcribe', g: gen });
+    if (!picking && !pickingKind) field.focus({ preventScroll: true });
     render();
   }
 
@@ -545,24 +608,14 @@ function snapNote() {
     field.setSelectionRange(w.length, w.length);
   }
 
-  function settleTaken(raw: string, w: string) {
-    const old = field.value;
-    const tail = old.slice(raw.length);
-    const caret = field.selectionStart ?? old.length;
-    field.value = w + tail;
-    takenRaw = w;
-    wordsInField = clean(w) ?? w;
-    const at = caret >= raw.length ? caret - raw.length + w.length : Math.min(caret, w.length);
-    field.setSelectionRange(at, at);
-    typed = clean(field.value) !== null && clean(field.value) !== wordsInField;
-  }
-
-  function takeWords() {
-    const w = clean(heard.committed + heard.pending);
+  function takeWords(via = 'tab') {
     // Edit Note: Tab ends the re-record, kept (its words replace the note's on Save)
-    if (!editMode) accepted = true;
-    stopListening('tab');
-    if (w && !editMode) setField(w);
+    if (!editMode) {
+      accepted = true;
+      transcribeStage = 'recognizing';
+      voiceFailedNotice = false;
+    }
+    stopListening(via);
     render();
   }
 
@@ -651,8 +704,10 @@ function snapNote() {
     if (!picking) return;
     picking = false;
     render();
-    field.focus();
-    field.setSelectionRange(field.value.length, field.value.length);
+    if (!isTranscribing()) {
+      field.focus();
+      field.setSelectionRange(field.value.length, field.value.length);
+    }
   }
   function picked(p: PlaceRef | null) {
     // a project whose folder can't be found takes nothing: the snap stays a card
@@ -723,12 +778,44 @@ function snapNote() {
       setKind(kindList[Number(r.dataset.i)]);
     }
   });
-  placeChip.addEventListener('click', () => (picking ? closePick() : openPick()));
-  kindChip.addEventListener('click', () => (pickingKind ? closeKinds() : openKinds()));
+  function setCopyOnly(on: boolean) {
+    const next = canCopyOnly && on;
+    if (copyOnly === next) return;
+    copyOnly = next;
+    if (copyOnly) {
+      if (picking) closePick();
+      if (pickingKind) closeKinds();
+    }
+    render();
+  }
+  copyOnlyBtn.addEventListener('mousedown', (e) => e.preventDefault());
+  copyOnlyBtn.addEventListener('click', () => setCopyOnly(!copyOnly));
+  placeChip.addEventListener('click', () => {
+    if (copyOnly) {
+      setCopyOnly(false);
+      openPick();
+    } else {
+      picking ? closePick() : openPick();
+    }
+  });
+  kindChip.addEventListener('click', () => {
+    if (copyOnly) {
+      setCopyOnly(false);
+      openKinds();
+    } else {
+      pickingKind ? closeKinds() : openKinds();
+    }
+  });
   placeChip.addEventListener('mousedown', (e) => e.preventDefault());
   kindChip.addEventListener('mousedown', (e) => e.preventDefault());
   doneBtn.addEventListener('mousedown', (e) => e.preventDefault());
   doneBtn.addEventListener('click', () => commit());
+  cancelTranscribeBtn.addEventListener('mousedown', (e) => e.preventDefault());
+  cancelTranscribeBtn.addEventListener('click', () => cancelTranscribe());
+  bars.addEventListener('mousedown', (e) => e.preventDefault());
+  bars.addEventListener('click', () => {
+    if (listening && speechStarted) takeWords('stop_button');
+  });
 
   // ---- what the bubble says now (NoteBubble.refreshStatus + layout)
   let caret: Caret = 'left';
@@ -740,10 +827,15 @@ function snapNote() {
   let toolsBuilt = '';
   function render() {
     if (closed) return;
+    const busyTranscribing = isTranscribing();
     chips();
-    // the glyph column: the level while it listens; the keyboard once the keyboard has the note; a waveform for words
-    // said and waiting; the mic struck through when it can't or doesn't listen
+    // the glyph column: clickable live level while listening, spinner while transcribing, keyboard once editable, mic-off otherwise
     bars.hidden = !listening;
+    const canStop = listening && speechStarted;
+    bars.classList.toggle('stoppable', canStop);
+    bars.title = canStop ? t(editMode ? 'note.stop_rerecord_tip' : 'note.stop_transcribe_tip') : '';
+    spinner.hidden = !busyTranscribing;
+    field.readOnly = busyTranscribing;
     if (editMode) {
       // Edit Note: the glyph column is a button — play the voice it has, else record one (brand ink)
       icon.hidden = listening;
@@ -752,43 +844,41 @@ function snapNote() {
       if (glyphHtml !== html) icon.innerHTML = glyphHtml = html; // (never rebuilt under a click)
       icon.className = 'icon';
     } else {
-      const sym = listening ? null : accepted || typed ? 'keyboard' : voiceKept ? 'waveform' : 'mic-off';
+      const sym = listening || busyTranscribing ? null : accepted || typed || voiceFailedNotice ? 'keyboard' : 'mic-off';
       icon.hidden = !sym;
       icon.innerHTML = sym === 'mic-off' ? `${ic('mic', 16)}<i class="slash"></i>` : sym ? ic(sym, 16) : '';
       icon.className = 'icon';
     }
-    // the placeholder says what to do — or, in grey, the words heard
+    // the placeholder says what the bubble is doing (no local live ghost text)
     let ph = '';
-    const heardAny = (heard.committed + heard.pending).trim() !== '';
     if (editMode) ph = t('note.placeholder');
-    else if (accepted) ph = wordsInField === null && waitingWords ? '' : t('note.placeholder_optional');
-    else if (listening || voiceKept) ph = heardAny ? '' : t('note.listening');
+    else if (busyTranscribing) ph = t(transcribeStage === 'polishing' ? 'note.polishing' : 'note.recognizing');
+    else if (accepted) ph = t('note.placeholder_optional');
+    else if (listening) ph = t('note.listening');
     else if (voiceBusy) ph = t('note.ph_voice_busy');
     else if (micGone) ph = t('note.ph_mic_gone');
     else if (!voiceDone) ph = t('note.ph_no_mic');
     else ph = t('note.placeholder_optional');
     field.placeholder = ph;
-    live.hidden = editMode || accepted || !(listening || voiceKept) || !heardAny || field.value !== '';
-    // settled words in secondary ink, the newest piece lighter until the next lands (no guessed full stop on it)
-    const pend = listening ? liveTail(heard.pending) : heard.pending;
-    const comm = listening && !pend ? liveTail(heard.committed) : heard.committed;
-    live.innerHTML = `<span>${esc(comm)}</span><span class="pending">${esc(pend)}</span>`;
-    // the status slot: state, and the keys only for the grey words
-    const ks = keyState();
+    live.hidden = true;
+    live.innerHTML = '';
+    // the status slot: elapsed clock + Tab to transcribe while speaking; inline Cancel button while transcribing
     let line = '';
-    if (picking || pickingKind) line = '';
+    if (picking || pickingKind || busyTranscribing) line = '';
     else if (editMode) {
       // a re-record: the running time; once something was said, Tab ends it (kept) — Save ↩ keeps it too
       line = listening ? keyLine(t(speechStarted ? 'note.st_rerecord_tab' : 'note.st_rerecord', { t: clock((performance.now() - listenSince) / 1000) })) : '';
-    } else if (ks.voice === 'words' && ks.typed.trim() === '' && (heardAny || !listening)) {
-      // the time keeps running in front of the keys while it still listens (the Mac's 0:07 · Tab accept)
-      line = (listening ? `${clock((performance.now() - listenSince) / 1000)} · ` : '') + keyLine(t('note.st_voice'));
+    } else if (listening && speechStarted) {
+      line = `${clock((performance.now() - listenSince) / 1000)} · ${keyLine(t('note.st_voice'))}`;
+    } else if (listening) {
+      line = clock((performance.now() - listenSince) / 1000);
+    } else if (voiceFailedNotice) {
+      line = esc(t('note.voice_failed'));
+    } else if (voiceBusy && !typed && !accepted) {
+      line = esc(t('note.st_voice_busy'));
     }
-    // talking, no words yet: the running time (a Tab hint with nothing to take would be a promise it can't keep)
-    else if (listening) line = clock((performance.now() - listenSince) / 1000);
-    // the mic is a voice note's: why it doesn't listen, where the time would be
-    else if (voiceBusy && !typed && !accepted) line = esc(t('note.st_voice_busy'));
     status.innerHTML = line;
+    cancelTranscribeBtn.hidden = !busyTranscribing || picking || pickingKind;
     // the hover tools: the stroke undo (with ink), the bin
     const want = hovering && !picking && !pickingKind;
     const toolsHtml = want
@@ -846,10 +936,11 @@ function snapNote() {
     );
     chosenKind = kept;
     chips();
-    const need = 12 + Math.min(200, placeChip.offsetWidth - 6) + 2 + widest + 4 + 26 + 6 + probe.offsetWidth + 10 + doneBtn.offsetWidth + 12;
+    const copyW = canCopyOnly ? copyOnlyBtn.offsetWidth + 4 : 0;
+    const need = 12 + copyW + Math.min(200, placeChip.offsetWidth - 6) + 2 + widest + 4 + 26 + 6 + probe.offsetWidth + 10 + doneBtn.offsetWidth + 12;
     probe.remove();
-    // (the Mac caps it at 440 pt; Segoe UI sets the same words ~6 % wider, so the footer may take a little more here)
-    return Math.max(editMode ? Math.max(400, sel.w + 24) : 360, Math.min(470, Math.ceil(need)));
+    // (the Mac caps it at 480 pt; Segoe UI sets the same words ~6 % wider, so the footer may take a little more here)
+    return Math.max(editMode ? Math.max(400, sel.w + 24) : 380, Math.min(520, Math.ceil(need)));
   }
 
   function layout() {
@@ -917,6 +1008,10 @@ function snapNote() {
       case 'commit':
         commit();
         break;
+      case 'copyAndFinish':
+        copyOnly = true;
+        close(true, false);
+        break;
       case 'newLine':
         lineBreak();
         break;
@@ -925,6 +1020,7 @@ function snapNote() {
         if (a.newLine) lineBreak();
         break;
       case 'openPlaces':
+        if (copyOnly) copyOnly = false;
         openPick();
         break;
       case 'closePlaces':
@@ -941,6 +1037,7 @@ function snapNote() {
         stopListening('typing');
         break;
       case 'setKind':
+        if (copyOnly) copyOnly = false;
         setKind(a.kind);
         break;
       case 'moveKind':
@@ -959,8 +1056,9 @@ function snapNote() {
   function keyOf(e: KeyboardEvent): Key | null {
     const mods = (e.ctrlKey ? 1 : 0) + (e.altKey ? 2 : 0) + (e.shiftKey ? 4 : 0) + (e.metaKey ? 8 : 0);
     if (e.key === 'Escape') return { k: 'escape' };
-    if (e.key === 'Enter') return mods === 0 ? { k: 'return' } : mods === 4 || mods === 1 || mods === 2 ? { k: 'shiftReturn' } : null;
+    if (e.key === 'Enter') return mods === 0 ? { k: 'return' } : mods === 1 ? { k: 'ctrlReturn' } : mods === 4 || mods === 2 ? { k: 'shiftReturn' } : null;
     if (e.key === 'Tab') return mods === 0 ? { k: 'tab' } : null;
+    if ((e.code === 'KeyK' || e.key.toLowerCase() === 'k') && mods === 1) return { k: 'ctrlK' };
     if (e.key === 'ArrowUp' && mods === 0) return { k: 'up' };
     if (e.key === 'ArrowDown' && mods === 0) return { k: 'down' };
     const digit = /^(Digit|Numpad)([0-9])$/.exec(e.code);
@@ -975,8 +1073,8 @@ function snapNote() {
       const k = keyOf(e);
       const st = { ...keyState(), composing: composing || e.isComposing || e.keyCode === 229 };
       if (k) {
-        // the place list's filter keeps its keys (↑↓ ↩ Esc there): only Ctrl+digits reach the bubble from it
-        if (picking && document.activeElement === filter && k.k !== 'command') return;
+        // the place list's filter keeps its keys (↑↓ ↩ Esc there): Ctrl+digits and Ctrl+K reach the bubble from it
+        if (picking && document.activeElement === filter && k.k !== 'command' && k.k !== 'ctrlK') return;
         if (perform(noteAction(k, st))) {
           e.preventDefault();
           e.stopPropagation();
@@ -1001,12 +1099,7 @@ function snapNote() {
     // typing over the grey words replaces them; before anything was said it makes a typed note
     if (now && !typed) perform(noteAction({ k: 'typing' }, keyState()));
     if (pickingKind) closeKinds();
-    // the words taken, all deleted: they are the grey words again
-    if (accepted && wordsInField !== null && committed.trim() === '') {
-      accepted = false;
-      wordsInField = null;
-      takenRaw = null;
-    }
+    if (now) voiceFailedNotice = false;
     if (field.value !== (wordsInField ?? '')) inkUndoFirst = false;
     typed = now;
     render();
@@ -1049,7 +1142,7 @@ function snapNote() {
   // ---- closing (NoteBubble.close)
   function commit() {
     if (closed) return;
-    close(true, listening || (voiceKept && !accepted && !typed));
+    close(true, listening || isTranscribing() || (voiceKept && !accepted && !typed));
   }
   function cancel() {
     if (!closed) close(false, false);
@@ -1059,7 +1152,7 @@ function snapNote() {
     player?.pause();
     if (editMode) return closeEdit(save, flash);
     const discard = !save;
-    const hadTyping = !accepted && wordsInField === null && typed && field.value.trim() !== '';
+    const hadTyping = !accepted && !voiceFailedKeep && wordsInField === null && typed && field.value.trim() !== '';
     const voice = snapVoice(listening, voiceKept, hadTyping);
     let text: string | null = clean(field.value);
     let said: string | null = null;
@@ -1072,16 +1165,18 @@ function snapNote() {
         text = clean(field.value) ?? wordsInField;
       }
     }
+    const isCopyOnly = save && canCopyOnly && copyOnly;
     const out: SnapDone = {
       n: shotN,
       save,
       text,
       said,
       voice,
-      kind: chosenKind,
-      place,
+      kind: isCopyOnly ? null : chosenKind,
+      place: isCopyOnly ? null : place,
+      copyOnly: isCopyOnly,
       strokes: strokes.map((s) => s.map((p) => [p.x, p.y])),
-      flash: flash && !discard,
+      flash: flash && !discard && !isCopyOnly,
       heard: clean(heard.committed + heard.pending),
       g: gen,
       lw,
@@ -1097,6 +1192,8 @@ function snapNote() {
       // "Saved": the words turn primary (they are the note now), the ok check in the glyph column, Done stands down;
       // the caret goes with the picture (nothing left to point at)
       bars.hidden = true;
+      spinner.hidden = true;
+      cancelTranscribeBtn.hidden = true;
       icon.hidden = false;
       icon.className = 'icon ok';
       icon.innerHTML = ic('check', 16);
@@ -1185,28 +1282,35 @@ function snapNote() {
         speechStarted = true;
         break;
       case 'live':
-        if (!listening && !voiceKept) return;
-        if (accepted) return;
-        heard = { committed: op.committed, pending: op.pending ?? '' };
+        // No local live ghost text in screenshot bubble
+        return;
+      case 'stage':
+        if (!isTranscribing()) return;
+        transcribeStage = op.stage === 'polish' ? 'polishing' : 'recognizing';
         break;
       case 'ended':
         if (!listening) return;
         listening = false;
         voiceDone = true;
-        if (op.why === 'lost' && !speechStarted && !(heard.committed + heard.pending).trim()) {
+        if (op.why === 'lost' && !speechStarted) {
           micGone = true;
           heard = { committed: '', pending: '' };
         } else if (op.why === 'nospeech') {
           heard = { committed: '', pending: '' };
           retakeFell();
         } else {
+          if (!editMode) {
+            accepted = true;
+            transcribeStage = 'recognizing';
+            voiceFailedNotice = false;
+          }
           voiceKept = true;
           waitingWords = true;
         }
         break;
       case 'words':
         if (closed) return;
-        return wordsIn(op.said);
+        return wordsIn(op.said, op.empty === true);
       case 'commit':
         return commit();
       case 'failed':

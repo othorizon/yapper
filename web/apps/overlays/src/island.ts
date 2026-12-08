@@ -1124,13 +1124,6 @@ function choose(id: string) {
     return render();
   }
   const pid = id === 'none' ? 'auto' : id.slice('project:'.length);
-  if (S.projects.find((p) => p.id === pid)?.exists === false) {
-    // its folder is gone: where is it now? (becomes current once found; Cancel changes nothing)
-    void host.emit(EV.action, { action: 'project.locate', id: pid, use: true });
-    closeSwitcher();
-    open = false;
-    return render();
-  }
   void host.emit(EV.action, { action: 'project.use', id: pid });
   S = { ...S, project: pid === 'auto' ? null : (S.projects.find((p) => p.id === pid) ?? S.project) };
   closeSwitcher();
@@ -1530,13 +1523,6 @@ function fileCard(l: Live, target: string) {
  *  whose folder is gone takes nothing — the cards stay, and the island offers Locate… (MissingFolder.warn). */
 function fileCards(ls: Live[], target: string) {
   const refs = ls.map((l) => cardRef(l.card));
-  if (target.startsWith('project:')) {
-    const p = S.projects.find((x) => x.id === target.slice('project:'.length));
-    if (p && p.exists === false) {
-      for (const l of ls) if (l.phase !== 'hang' && l.phase !== 'fly') backOnThread(l);
-      return missingToast(p);
-    }
-  }
   if (target === 'organize') void host.emit(EV.action, { action: 'card.organize', ...refs[0], cards: refs });
   else if (target === 'inbox') void host.emit(EV.action, { action: 'card.inbox', ...refs[0], cards: refs });
   else void host.emit(EV.action, { action: 'card.assign', ...refs[0], cards: refs, project: target.slice('project:'.length) });
@@ -1545,11 +1531,6 @@ function fileCards(ls: Live[], target: string) {
     if (l.phase !== 'hang') l.phase = 'hang';
     setTimeout(() => drop(l, 'pull'), i * 70);
   });
-}
-
-/** "“X” folder not found · Card kept", with Locate… (MissingFolder.warn). */
-function missingToast(p: ProjectRef) {
-  postToast({ key: 'missing-folder', text: t('island.missing.card_kept', { name: p.name }), mark: 'warning', overOpen: true, ms: 8000, action: { a: 'project.locate', label: 'island.locate', extra: { id: p.id } } });
 }
 
 // --- the selection (the Mac's ⌘-click; drag-drop.md §2, rules in selection.ts): Ctrl-click toggles, Shift-click adds
@@ -3507,7 +3488,6 @@ await ready(host, 'island', (push) => {
     { id: 'p1', name: 'bug-agent', key: 'BA' },
     { id: 'p2', name: 'airank', key: 'AIR' },
     { id: 'p3', name: zh ? '官网改版' : 'website-refresh', key: 'WR' },
-    ...(demo === 'missing' ? [{ id: 'p4', name: 'billing-api', key: 'BIL', exists: false }] : []),
   ];
   const base: IslandState = {
     project: ['auto', 'drop', 'ears', 'many'].includes(demo) ? null : projects[0],

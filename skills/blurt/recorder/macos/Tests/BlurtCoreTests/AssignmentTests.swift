@@ -142,35 +142,28 @@ final class AssignmentTests: XCTestCase {
         XCTAssertEqual(u.movesFrom, [])
     }
 
-    // MARK: a current project whose folder moved
+    // MARK: unified cloud-only capture target
 
-    /// dogfood v0.9-2: a snap with a current project whose folder had been moved made the folder again at the old
-    /// path (and its items started at BA-1 there). Captures go to Unassigned until the folder is located.
-    func testACurrentProjectWhoseFolderIsGoneTakesNoCaptures() throws {
+    /// Dictation and captures share the exact same writable cloud project rule; local directories are pure caches.
+    func testCaptureTargetMatchesWritableCloudProjectsOnly() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("blurt-target-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        func project(_ id: String, at u: URL, inbox: Bool = false) -> Project {
+        func project(_ id: String, at u: URL, inbox: Bool = false, cloud: Bool = true, permission: String = "owner") -> Project {
             Project(id: id, name: id, key: id.uppercased(), slug: id, description: "", path: u, store: u.appendingPathComponent(".blurt"),
-                    isInbox: inbox, isGitRepo: false, modules: [], lastUsed: nil, pinned: false)
+                    isInbox: inbox, isGitRepo: false, modules: [], lastUsed: nil, pinned: false, isCloud: cloud, permission: permission)
         }
-        let inbox = project("inbox", at: dir.appendingPathComponent("inbox"), inbox: true)
-        let here = project("ba", at: dir)
-        let gone = project("ba", at: dir.appendingPathComponent("billing-api"))
-        XCTAssertEqual(ProjectStore.captureTarget(current: here, inbox: inbox).id, "ba")
-        XCTAssertEqual(ProjectStore.captureTarget(current: gone, inbox: inbox).id, "inbox")
+        let inbox = project("inbox", at: dir.appendingPathComponent("inbox"), inbox: true, cloud: false)
+        let writable = project("ba", at: dir.appendingPathComponent("not-yet-cached"), cloud: true, permission: "write")
+        let readOnly = project("ro", at: dir, cloud: true, permission: "read")
+        let legacyLocal = project("loc", at: dir, cloud: false, permission: "owner")
+        XCTAssertEqual(ProjectStore.captureTarget(current: writable, inbox: inbox).id, "ba")
+        XCTAssertEqual(ProjectStore.captureTarget(current: readOnly, inbox: inbox).id, "inbox")
+        XCTAssertEqual(ProjectStore.captureTarget(current: legacyLocal, inbox: inbox).id, "inbox")
         XCTAssertEqual(ProjectStore.captureTarget(current: nil, inbox: inbox).id, "inbox")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: gone.path.path))
-        // Organize (the island's button and its menu alike): into the project only while its folder is there
-        XCTAssertEqual(ProjectStore.organizeTarget(current: here, inbox: inbox), "ba")
-        XCTAssertNil(ProjectStore.organizeTarget(current: gone, inbox: inbox))
+        XCTAssertEqual(ProjectStore.organizeTarget(current: writable, inbox: inbox), "ba")
+        XCTAssertNil(ProjectStore.organizeTarget(current: readOnly, inbox: inbox))
+        XCTAssertNil(ProjectStore.organizeTarget(current: legacyLocal, inbox: inbox))
         XCTAssertNil(ProjectStore.organizeTarget(current: nil, inbox: inbox))
-        // Locate…: the moved folder holds this project's store; another project's is refused
-        let moved = dir.appendingPathComponent("billing-api-moved")
-        XCTAssertEqual(ProjectStore.locatePick(moved, projectID: "ba"), .empty)
-        try FileManager.default.createDirectory(at: moved.appendingPathComponent(".blurt"), withIntermediateDirectories: true)
-        try Data(#"{"project": "ba", "key": "BA", "next": 13}"#.utf8).write(to: moved.appendingPathComponent(".blurt/store.json"))
-        XCTAssertEqual(ProjectStore.locatePick(moved, projectID: "ba"), .same)
-        XCTAssertEqual(ProjectStore.locatePick(moved, projectID: "aw"), .other)
     }
 }

@@ -765,6 +765,32 @@ def _saved_dictation_audio() -> set[Path]:
             if isinstance(e.get("audio"), str) and e["audio"]}
 
 
+def _kept_shot_voices(batch_dir: Path, cache: dict[Path, set[str]] | None = None) -> set[str]:
+    """The voice notes a capture batch kept: shots.jsonl's `voice` per capture (later lines win, key by key; a
+    dropped voice is written back as null). A note records straight into shots/NNN.wav (an edit's re-record into
+    shots/NNN.retake.wav) and the capture names it only once the recording is kept, so an unnamed wav is one still
+    being written, or one about to be deleted."""
+    key = real(batch_dir)
+    if cache is not None and key in cache:
+        return cache[key]
+    voices: dict[object, object] = {}
+    try:
+        lines = (batch_dir / "shots.jsonl").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        lines = []
+    for line in lines:
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(o, dict) and "n" in o and "voice" in o:
+            voices[o["n"]] = o["voice"]
+    kept = {v for v in voices.values() if isinstance(v, str) and v}
+    if cache is not None:
+        cache[key] = kept
+    return kept
+
+
 def _archive_original_video_setting() -> bool:
     raw = (global_config().get("storage") or {}).get("oss") or {}
     v = raw.get("archive_original_video", True)
@@ -828,9 +854,15 @@ def _should_skip_file(rel: Path, abs_path: Path, active_session: Path | None,
                       saved_audio: set[Path] | None = None, *,
                       apply_video_policy: bool = False,
                       archive_original_video: bool = True,
-                      discarded_cache: dict[Path, bool] | None = None) -> bool:
+                      discarded_cache: dict[Path, bool] | None = None,
+                      voices_cache: dict[Path, set[str]] | None = None) -> bool:
     name = abs_path.name
     if not rel.parts:
+        return True
+    # A capture's voice note is archived once its capture keeps it (as dictation's take below): a sweep during the
+    # recording read a growing file ("File changed during upload", every 8 s debounced sync while a note was said)
+    if (len(rel.parts) >= 3 and rel.parent.name == "shots" and name.lower().endswith(".wav")
+            and f"shots/{name}" not in _kept_shot_voices(abs_path.parent.parent, voices_cache)):
         return True
     # The recorder creates a named take and its working pieces before deciding whether to keep audio.
     if (rel.parent == Path("audio") and re.match(r"d-\d{8}-\d{6}-[0-9a-f]{4}[-.]", name)
@@ -911,6 +943,7 @@ def collect_sync_files(only_paths: list[Path] | None = None, *,
     saved_audio = _saved_dictation_audio()
     archive_video = _archive_original_video_setting() if archive_original_video is None else bool(archive_original_video)
     discarded_cache: dict[Path, bool] = {}
+    voices_cache: dict[Path, set[str]] = {}
     selected = None
     if only_paths:
         selected = {real(p) for p in only_paths if not p.is_symlink()}
@@ -928,6 +961,7 @@ def collect_sync_files(only_paths: list[Path] | None = None, *,
             if path == real(path) and not _should_skip_file(
                 rel, path, active, saved_audio,
                 apply_video_policy=True, archive_original_video=archive_video, discarded_cache=discarded_cache,
+                voices_cache=voices_cache,
             ):
                 files.setdefault(path, _join_key(subprefix, rel.as_posix()))
 

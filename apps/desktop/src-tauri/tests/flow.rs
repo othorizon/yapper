@@ -6,13 +6,12 @@
 //!   cargo test --test flow                      (BLURT_SCRIPTS=<dir> to test other scripts than the repo's)
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use blurt_desktop_lib::index::{Index, ItemQuery, SessionQuery};
 use blurt_desktop_lib::items::{self, DocCache};
 use blurt_desktop_lib::scripts::Runner;
 use blurt_desktop_lib::{paths, projects};
-use serde_json::{json, Value};
+use serde_json::json;
 
 fn root() -> PathBuf {
     paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
@@ -42,8 +41,8 @@ fn open_migrate_search_edit() {
         eprintln!("skipped: no uv");
         return;
     };
-    if !scripts.join("projects.py").is_file() || which("git").is_none() {
-        eprintln!("skipped: the v0.7 scripts (projects.py) or git are missing in {}", scripts.display());
+    if !scripts.join("projects.py").is_file() {
+        eprintln!("skipped: the v0.7 scripts (projects.py) are missing in {}", scripts.display());
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
@@ -53,21 +52,29 @@ fn open_migrate_search_edit() {
     std::env::set_var("BLURT_HOME", &home);
     std::env::set_var("BLURT_WORKSPACE", &ws);
     std::env::set_var("BLURT_NO_LOGIN_SHELL", "1");
-    let repo = tmp.path().join("storefront");
-    std::fs::create_dir_all(repo.join("web")).unwrap();
-    std::fs::write(repo.join("web/cart.ts"), "export const cart = 1;\n").unwrap();
-    let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success(), "git {args:?}");
-    git(&["init", "-q"]);
-    git(&["add", "-A"]);
-    git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
 
     let runner = Runner { scripts: Some(scripts), uv: Some(uv) };
-    let added = projects::add(&runner, &repo.to_string_lossy()).expect("projects.py add");
-    let pid = added.pointer("/project/id").and_then(Value::as_str).unwrap().to_string();
+    let pid = "01JFLOW0000000000000000001".to_string();
+    let sync_payload = json!({
+        "prune": true,
+        "projects": [{"id": pid, "name": "storefront", "key": "STO", "permission": "owner", "visibility": "private"}]
+    })
+    .to_string();
+    let synced = runner
+        .run("projects.py", &["sync-cloud".into(), "--stdin".into()], Some(sync_payload.as_bytes()), std::time::Duration::from_secs(30))
+        .expect("projects.py sync-cloud");
+    let cache_path = synced["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == pid.as_str())
+        .and_then(|p| p["path"].as_str())
+        .map(PathBuf::from)
+        .expect("synced cloud project cache path");
     let fx = root().join("tests/fixtures/sessions");
     for e in std::fs::read_dir(&fx).unwrap().flatten() {
         let name = e.file_name();
-        let dest = if name.to_string_lossy().ends_with("-shots") { ws.join("recordings") } else { repo.join(".blurt/sessions") };
+        let dest = if name.to_string_lossy().ends_with("-shots") { ws.join("recordings") } else { cache_path.join(".blurt/sessions") };
         copy_dir(&e.path(), &dest.join(&name));
     }
     runner.run("items.py", &["migrate".into(), "--all".into()], None, std::time::Duration::from_secs(120)).expect("migrate");
@@ -78,7 +85,7 @@ fn open_migrate_search_edit() {
     assert!(ix.ready(), "index.db is schema v3");
     let list = projects::list(&ix);
     let row = list["projects"].as_array().unwrap().iter().find(|p| p["id"] == pid.as_str()).cloned().unwrap();
-    assert_eq!((row["key"].as_str(), row["kind"].as_str()), (Some("STO"), Some("repo")));
+    assert_eq!((row["key"].as_str(), row["kind"].as_str()), (Some("STO"), Some("cloud")));
     assert!(row["open_items"].as_i64().unwrap() > 0, "{row}");
     assert_eq!(list["inbox"]["key"], "IN");
 
@@ -104,7 +111,4 @@ fn open_migrate_search_edit() {
     let md = std::fs::read_to_string(item["path"].as_str().unwrap()).unwrap();
     assert!(md.contains("Avatar upload fails (flow test)"), "{md}");
     assert!(items::poll(&runner, &cache, &scope, &etag).unwrap().get("doc").is_some());
-    // nothing of the store shows up in git
-    let st = Command::new("git").args(["status", "--porcelain"]).current_dir(&repo).output().unwrap();
-    assert!(String::from_utf8_lossy(&st.stdout).trim().is_empty(), "{}", String::from_utf8_lossy(&st.stdout));
 }

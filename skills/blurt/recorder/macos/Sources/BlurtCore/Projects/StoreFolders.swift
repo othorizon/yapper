@@ -1,12 +1,6 @@
-// Folders inside a store (<store>/sessions/<ts>[-shots|-voice] and its shots/) are made only while the folder that
-// holds the store is there (v0.9-fix2 review). A project folder that was moved or renamed must never come back at
-// its old path: the app used to keep the open shots batch by project id, so after Locate… the next snap still wrote
-// into the old <folder>/.blurt/sessions/…-shots — creating the old folder again, and captures.py then found a folder
-// there and made a second store with the same project id (a "ghost"). Now:
-//   • the open batch is kept by its store's path (`batchKey`) — a relocated project has a new store, so a new batch;
-//   • a kept batch is reused only while its folder is still on disk under that store (`stillUsable`);
-//   • every folder made below a store goes through `make`, which refuses (and makes nothing) when the folder holding
-//     the store is gone.
+// Folders inside a store (<store>/sessions/<ts>[-shots|-voice] and its shots/). Cloud projects store local assets
+// under $BLURT_HOME/cloud/projects/<id>/.blurt as a managed cache, so missing cache directories are recreated on
+// demand by `make`.
 import Foundation
 
 public enum StoreFolders {
@@ -29,14 +23,10 @@ public enum StoreFolders {
         return nil
     }
 
-    /// Makes `dir` with any missing parents — but inside a project's store (<folder>/.blurt), only while that project
-    /// folder is still there. Unassigned's store (the workspace's inbox) is always made. False when refused or failed.
+    /// Makes `dir` with any missing parent cache directories. False only on filesystem error.
     @discardableResult
     public static func make(_ dir: URL) -> Bool {
-        let fm = FileManager.default
-        if let store = store(of: dir), store.lastPathComponent == ".blurt",
-           !fm.fileExists(atPath: store.deletingLastPathComponent().path) { return false }
-        do { try fm.createDirectory(at: dir, withIntermediateDirectories: true) } catch { return false }
+        do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) } catch { return false }
         return true
     }
 }

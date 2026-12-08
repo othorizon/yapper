@@ -130,6 +130,7 @@ type Service struct {
 	storage           *storage.Service
 	auth              *auth.Service
 	publicBaseURL     string
+	publicBaseURLFunc func() string
 	handoffTokenTTL   time.Duration
 	onItemChange      ItemChangeHook
 	onProjectChange   ProjectChangeHook
@@ -168,6 +169,20 @@ func (s *Service) SetHandoffConfig(authSvc *auth.Service, publicBaseURL string, 
 	s.auth = authSvc
 	s.publicBaseURL = strings.TrimRight(strings.TrimSpace(publicBaseURL), "/")
 	s.handoffTokenTTL = tokenTTL
+}
+
+// SetPublicBaseURLFunc installs a dynamic public base URL getter (used when config updates after router wiring).
+func (s *Service) SetPublicBaseURLFunc(fn func() string) {
+	s.publicBaseURLFunc = fn
+}
+
+func (s *Service) effectivePublicBaseURL() string {
+	if s.publicBaseURLFunc != nil {
+		if u := strings.TrimRight(strings.TrimSpace(s.publicBaseURLFunc()), "/"); u != "" {
+			return u
+		}
+	}
+	return s.publicBaseURL
 }
 
 // SetMemoryHooks registers callbacks invoked when items or project shares mutate.

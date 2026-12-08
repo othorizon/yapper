@@ -50,13 +50,13 @@ import {
 } from './places';
 import { EmptyState } from './components/EmptyState';
 import { Tooltip } from './components/Tooltip';
-import { FilterGlyph, MissingFolderGlyph, PinGlyph, ProgressGlyph, ProjectGlyph, ScopeGlyph, SidebarGlyph, UnassignedGlyph } from './components/glyphs';
+import { FilterGlyph, PinGlyph, ProgressGlyph, ProjectGlyph, ScopeGlyph, SidebarGlyph, UnassignedGlyph } from './components/glyphs';
 import { ItemBanner, bannerTitle } from './components/ItemBanner';
 import { ItemList, stateText } from './components/ItemList';
 import { JobDetail, RecordingDetail, type RecDetail } from './components/JobDetail';
 import { recLength, RecordingsSection, useAgentReady, useRecordingInfos, type RecHandlers } from './components/Recordings';
 import { emptyStateShown, placeJobList, placeRecordings, recordings, samePath, type Recording } from './recordings';
-import { CapturesBanner, FilterBar, JobsSection, ListHeading, MissingFolderBanner, SearchField, SuggestionsBanner } from './components/ListHeading';
+import { CapturesBanner, FilterBar, JobsSection, ListHeading, SearchField, SuggestionsBanner } from './components/ListHeading';
 import { tidy, useMenu, type MenuEntry, type MenuItem } from './components/Menu';
 import { MovePopover } from './components/MovePopover';
 import { NewItemSheet, prefillFromText, type Prefill } from './components/NewItemSheet';
@@ -790,6 +790,16 @@ export default function App() {
       showToast(`${t('main.handoff.failed')} — ${errText(e)}`);
     }
   }
+  const copyContent = async (uids: string[]) => {
+    const its = itemsOf(uids).filter((i) => !i.parse_error);
+    if (!its.length) return;
+    try {
+      const ok = await api.copyContent(its.map((i) => i.uid));
+      if (ok) showToast(t('main.copied.content'), { mark: 'ok' });
+    } catch (e) {
+      fail(e);
+    }
+  };
   const copyLines = (lines: string[], what: string) => api.copyText(lines.join('\n')).then(() => showToast(what), fail);
   const pathOf = (r: ItemRow) => r.primary_frame || r.path;
   const revealItems = (its: ItemRow[]) => !signedIn && its[0] && api.reveal(pathOf(its[0])).catch(fail);
@@ -1127,13 +1137,6 @@ export default function App() {
   const openFolders = async (_paths: string[]) => {
     showToast(t('main.drop.folders'), { mark: 'warn' });
   };
-  /** Locate… (the Mac's MissingFolder.ask): another project's folder, or one with no Blurt store, is refused, saying
-      whose folder it is not — before, any pick was taken silently (a stray project, the missing one still missing). */
-  const locate = (p: ProjectRow) =>
-    api.locateProject(p.id, t('main.missing.locate.message', { a: p.name }), p.path).then((r) => {
-      if (r.pick === 'other' || r.pick === 'empty') showToast(t('main.missing.not_this', { a: p.name }));
-      else if (r.pick === 'same') refresh();
-    }, fail);
 
   // ---------------------------------------------------------------- capture
   const record = () => api.captureStart().catch((e) => String(e) !== 'cancelled' && fail(e));
@@ -1164,10 +1167,10 @@ export default function App() {
         const isHere = here.size === 1 && here.has(p.id);
         return {
           label: p.name,
-          icon: p.exists ? <ProjectGlyph id={p.id} size={14} /> : <MissingFolderGlyph size={14} />,
+          icon: <ProjectGlyph id={p.id} size={14} />,
           keys: isHere ? t('main.move.current') : undefined,
-          disabled: isHere || !p.exists || !items.some((i) => i.project_id !== p.id),
-          tip: !p.exists ? t('main.sidebar.missing') : p.name,
+          disabled: isHere || !items.some((i) => i.project_id !== p.id),
+          tip: p.name,
           run: () => moveItems(items.map((i) => i.uid), p.id),
         };
       }),
@@ -1177,6 +1180,7 @@ export default function App() {
     ]);
   };
   const copyMenu = (items: ItemRow[]): MenuEntry[] => [
+    { label: t('main.cmd.copy_content'), keys: mac ? '⌘C' : 'Ctrl+C', disabled: items.every((i) => !!i.parse_error), run: () => void copyContent(items.map((i) => i.uid)) },
     { label: t('main.cmd.copy_full'), keys: mac ? '⇧⌘C' : 'Ctrl+Shift+C', disabled: !!handOffBlock(items, teamSync.items), run: () => void handOff(items.map((i) => i.uid), true) },
     { label: t('main.menu.copy_link'), run: () => copyLines(items.map((i) => `yapper://item/${i.uid}`), t('mw.copied.link')) },
   ];
@@ -1447,13 +1451,6 @@ export default function App() {
       );
     if (place === 'unassigned') return <EmptyState title={t('main.empty.all_filed')} body={t('main.empty.all_filed.detail')} testId="empty-unassigned" />;
     if (place === 'shared') return <EmptyState title={t('main.empty.shared')} body={t('main.empty.shared.detail')} testId="empty-shared" />;
-    if (shownProject && !shownProject.exists)
-      return (
-        <EmptyState tone="trouble" icon={<MissingFolderGlyph size={34} />} title={t('main.missing.title_named', { a: shownProject.name })} body={t(current === shownProject.id ? 'main.missing.detail_current' : 'main.missing.detail_named')} path={signedIn || shownProject.cloud ? undefined : shownProject.path} testId="empty-missing">
-          <button className="primary" onClick={() => locate(shownProject)}>{t('main.missing.locate_folder')}</button>
-          <button className="link" onClick={() => removeProject(shownProject.id)}>{t('main.missing.remove')}</button>
-        </EmptyState>
-      );
     if (shownProject) {
       const cur = current === shownProject.id;
       return (
@@ -1735,7 +1732,7 @@ export default function App() {
     if (ctrl && e.key === 'Enter') return stop(() => sel.length && void handOff(sel.map((i) => i.uid), false));
     if (ctrl && e.shiftKey && key === 'c') return stop(() => sel.length && void handOff(sel.map((i) => i.uid), true));
     if (ctrl && e.altKey && !signedIn && key === 'c') return stop(() => copyLines(sel.map(pathOf), t('mw.copied.path')));
-    if (ctrl && !e.shiftKey && !e.altKey && !signedIn && key === 'c' && sel.length && !window.getSelection()?.toString()) return stop(() => copyLines(sel.map(pathOf), t('mw.copied.path')));
+    if (ctrl && !e.shiftKey && !e.altKey && key === 'c' && sel.length && !window.getSelection()?.toString()) return stop(() => void copyContent(sel.map((i) => i.uid)));
     if (ctrl && key === 'a') return stop(() => setSelected(new Set(order)));
     if (ctrl && (e.key === 'Delete' || e.key === 'Backspace')) return stop(() => act('Delete'));
     if (ctrl || e.altKey) return;
@@ -1849,6 +1846,7 @@ export default function App() {
       const b = handOffBlock(items, teamSync.items);
       out.push(
         { id: 'hand_off', title: t('main.menu.hand_off'), icon: <StatusRing state="handed_off" size={14} />, keys: 'Ctrl+Enter', disabled: !!b, hint: b ? blockText(b) : t('main.palette.hint.copy_instruction'), section: 'selected', pinned: true, run: () => void handOff(items.map((i) => i.uid)) },
+        { id: 'copy_content', title: t('main.cmd.copy_content'), icon: ic('copy'), keys: mac ? '⌘C' : 'Ctrl+C', disabled: items.every((i) => !!i.parse_error), hint: t('main.palette.hint.copy_content'), section: 'selected', run: () => void copyContent(items.map((i) => i.uid)) },
         { id: 'copy_full', title: t('main.cmd.copy_full'), icon: ic('align-left'), disabled: !!b, hint: b ? blockText(b) : t('main.palette.hint.copy_full'), section: 'selected', run: () => void handOff(items.map((i) => i.uid), true) },
         ...(editable.length ? actionsFor(editable, false).map((a): PaletteEntry => ({ id: `state:${a}`, title: menuCase(t(`action.${a}`)), icon: <StatusRing state={stateTarget(a, editable)} size={14} />, keys: actionKey(a, mac), hint: t(`action.${a}.hint`), section: 'selected', pinned: true, run: () => apply(a, editable) })) : []),
         ...(movable.length ? [{ id: 'move_pick', title: t('main.palette.move_pick'), icon: ic('move'), keys: 'M', hint: plural('main.selection.move.tip', movable.length), section: 'selected', pinned: true, run: () => setTimeout(() => pickProject(movable.map((i) => i.uid))) } as PaletteEntry] : []),
@@ -2166,7 +2164,6 @@ export default function App() {
               }}
             />
           )}
-          {shownProject && !shownProject.exists && rows.length > 0 && <MissingFolderBanner onLocate={() => locate(shownProject)} />}
           {place === 'inbox' && <CapturesBanner count={cardsWaiting} onChoose={() => void api.revealCards().catch(() => {})} />}
           <RecordingsSection recs={placeRecs} agent={agentReady} selectedJob={detail?.kind === 'job' ? detail.id : null} selectedDir={detail?.kind === 'recording' ? detail.dir : null} handlers={recHandlers}
             onMenu={(entries, at) => menu.open(entries, at)} />
@@ -2267,12 +2264,6 @@ export default function App() {
                 })
               }
             />
-          ) : current1 && projectRow(current1.project_id)?.exists === false ? (
-            // its project's folder is gone: say that, with the one way back (the generic "couldn't load" is for real
-            // read errors — restarting wouldn't help here)
-            <EmptyState tone="trouble" icon={<MissingFolderGlyph size={40} />} title={t('main.item.folder_missing.title')} body={t('main.item.folder_missing.detail', { a: current1.project_name })} path={signedIn || projectRow(current1.project_id)?.cloud ? undefined : projectRow(current1.project_id)?.path} testId="detail-missing">
-              <button className="primary" onClick={() => locate(projectRow(current1.project_id)!)}>{t('main.missing.locate_folder')}</button>
-            </EmptyState>
           ) : current1 && host ? (
             <>
               {banner && (

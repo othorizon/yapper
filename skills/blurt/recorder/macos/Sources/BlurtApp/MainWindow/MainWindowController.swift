@@ -1172,6 +1172,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         detail.pollNow()
     }
 
+    func copyContent() {
+        let items = list.selectedItems
+        guard !items.isEmpty, let copied = CardExport.copy(items: items) else { NSSound.beep(); return }
+        emit(["event": "item_content_copied", "count": items.count, "types": (copied.first?.types ?? []).map(\.rawValue)])
+        appDelegate?.toast(T("main.copied.content"), icon: .check)
+    }
+
+    func copyContent(uids: [String], reply: @escaping (Bool) -> Void) {
+        var items = model.items(uids: uids)
+        if items.isEmpty, let cur = detail.currentItem, uids.contains(cur.uid) { items = [cur] }
+        let copied = CardExport.copy(items: items)
+        emit(["event": "item_content_copied", "count": items.count, "ok": copied != nil,
+              "types": (copied?.first?.types ?? []).map(\.rawValue)])
+        reply(copied != nil)
+    }
+
     func copyPaths() {
         let paths = list.selectedItems.map { $0.primaryFrame.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil } ?? $0.fileURL.path }
         guard !paths.isEmpty else { return }
@@ -1196,30 +1212,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case 4: snap()
         case 5: newProject()
         case 6: if case .project(let p) = model.scope { useProject(p) }
-        case 7: if case .project(let p) = model.scope { locateFolder(p) }
         case 8: list.elsewhereUID.map(reveal(uid:))
         case 9: go(.all)                // the search stays: the same words over every item
         case 10: if case .project(let p) = model.scope { removeProject(p) }
         case 11: go(.inbox)
         case 12: NSWorkspace.shared.open(YapperProjectLinks.releases)
         default: break
-        }
-    }
-
-    /// A project whose folder is gone: pick where it is now (MissingFolder.ask, the island's Locate… too). Only a
-    /// folder that holds this project's store is taken (the panel refuses another), and opening it is the same project
-    /// again (projects.py add relocates a store whose registered folder has disappeared); the index follows.
-    func locateFolder(_ id: String) {
-        guard let p = model.project(id: id) else { return }
-        MissingFolder.ask(id: p.id, name: p.name, path: p.path, on: window) { [weak self] r in
-            guard let self = self else { return }
-            switch r {
-            case .found(let f):
-                self.model.reloadSidebar()
-                self.reveal(project: f.id)
-            case .failed(let why):
-                self.alert(T("main.open.failed", p.name), why)
-            }
         }
     }
 
@@ -1536,8 +1534,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     /// The current project — where new captures go — set by the user (nil = none: Unassigned).
     func useProject(_ id: String?) {
-        // a project whose folder is gone asks where it is first (MissingFolder.use)
-        MissingFolder.use(id, via: "main_window")
+        ProjectRouting.shared.use(id, via: "main_window")
     }
 
     // MARK: handing off (K6: to your own agent)
@@ -1633,6 +1630,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     @objc func mCopyInstruction() { handOffSelection(what: "instruction") }
     @objc func mCopyFull() { handOffSelection(what: "full") }
+    @objc func mCopyContent() { copyContent() }
     @objc func mExportBundle() { exportBundle(uids: list.selectedItems.map(\.uid)) }
     /// The app's own sentence for a script's error code ("main.error.<code>"), nil when it has none.
     static func errorSentence(_ code: String) -> String? {
@@ -1764,7 +1762,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if bar || one { _ = add(m, T("main.menu.rename"), #selector(mRename), "pencil", key: "e", mods: []) }
         _ = add(m, T("main.menu.enrich"), #selector(mEnrich), "text.badge.plus")
         m.addItem(.separator())
-        m.addItem(submenu(T("menu.copy"), "doc.on.doc", copyMenu()))
+        m.addItem(submenu(T("menu.copy"), "doc.on.doc", copyMenu(forBar: bar)))
         _ = add(m, T("main.menu.export_bundle"), #selector(mExportBundle), "archivebox")
         m.addItem(.separator())
         _ = add(m, T("main.menu.quick_look"), #selector(mQuickLook), "eye", key: "y")
@@ -1777,8 +1775,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
     }
 
-    func copyMenu() -> NSMenu {
+    func copyMenu(forBar: Bool = false) -> NSMenu {
         let m = NSMenu()
+        _ = add(m, T("main.cmd.copy_content"), #selector(mCopyContent), key: forBar ? "" : "c", mods: forBar ? [] : .command)
         _ = add(m, T("main.cmd.copy_full"), #selector(mCopyFull), key: "c", mods: [.command, .shift])
         _ = add(m, T("main.menu.copy_link"), #selector(mCopyLink))
         if TeamAuthStore.currentCredentials() == nil {
@@ -1948,7 +1947,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc func mOpenURLInEditor(_ i: NSMenuItem) { (i.representedObject as? URL).map { Editor.open(folder: $0) } }
     @objc func mUseProject(_ i: NSMenuItem) { useProject(i.representedObject as? String) }
     @objc func mProjectSettings(_ i: NSMenuItem) { (i.representedObject as? String).map(projectSettings) }
-    @objc func mLocate(_ i: NSMenuItem) { (i.representedObject as? String).map(locateFolder) }
     @objc func mRemoveProject(_ i: NSMenuItem) { (i.representedObject as? String).map(removeProject) }
 
     /// This item is being validated because its own unmodified key was pressed (key-equivalent matching), not because
@@ -1982,6 +1980,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             let why = handOffBlocker(items)
             item.toolTip = why
             return why == nil && items.contains { copyable($0) }
+        case #selector(mCopyContent):
+            return items.contains { !$0.unreadable }
         case #selector(mShareItem):
             guard items.count == 1, let it = items.first, !it.discarded else { return false }
             return MainActor.assumeIsolated { TeamSyncStore.shared.canManageShares(item: it.uid) }

@@ -27,6 +27,7 @@ type HandoffTokenInfo struct {
 	TokenPrefix string     `json:"token_prefix"`
 	ItemIDs     []string   `json:"item_ids"`
 	AllowWrite  bool       `json:"allow_write"`
+	Lang        string     `json:"lang,omitempty"`
 	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
 	ExpiresAt   time.Time  `json:"expires_at"`
 	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
@@ -41,6 +42,7 @@ type HandoffPrincipal struct {
 	ItemIDs    []string
 	ItemSet    map[string]struct{}
 	AllowWrite bool
+	Lang       string
 	ExpiresAt  time.Time
 }
 
@@ -53,6 +55,14 @@ func (h *HandoffPrincipal) HasItem(itemID string) bool {
 	return ok
 }
 
+// NormalizeHandoffLang normalizes a handoff language tag to "zh" or "en".
+func NormalizeHandoffLang(raw string) string {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "zh") {
+		return "zh"
+	}
+	return "en"
+}
+
 // CreateHandoffToken mints a scoped `blt_ho_...` temporary token bound to specific item IDs
 // and stores only its SHA-256 hash in PostgreSQL.
 func (s *Service) CreateHandoffToken(
@@ -61,6 +71,7 @@ func (s *Service) CreateHandoffToken(
 	handoffID string,
 	itemIDs []string,
 	allowWrite bool,
+	lang string,
 	ttl time.Duration,
 ) (string, *HandoffTokenInfo, error) {
 	handoffID = strings.TrimSpace(handoffID)
@@ -111,13 +122,15 @@ func (s *Service) CreateHandoffToken(
 	id := httpx.NewULID()
 	exp := time.Now().UTC().Truncate(time.Second).Add(ttl)
 
+	lang = NormalizeHandoffLang(lang)
+
 	var info HandoffTokenInfo
 	err = s.pool.QueryRow(ctx, `
-		INSERT INTO handoff_tokens (id, handoff_id, user_id, token_prefix, token_hash, item_ids, allow_write, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING id, handoff_id, token_prefix, item_ids, allow_write, last_used_at, expires_at, revoked_at, created_at
-	`, id, handoffID, userID, prefix, hash, cleanIDs, allowWrite, exp).Scan(
-		&info.ID, &info.HandoffID, &info.TokenPrefix, &info.ItemIDs, &info.AllowWrite,
+		INSERT INTO handoff_tokens (id, handoff_id, user_id, token_prefix, token_hash, item_ids, allow_write, lang, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		RETURNING id, handoff_id, token_prefix, item_ids, allow_write, lang, last_used_at, expires_at, revoked_at, created_at
+	`, id, handoffID, userID, prefix, hash, cleanIDs, allowWrite, lang, exp).Scan(
+		&info.ID, &info.HandoffID, &info.TokenPrefix, &info.ItemIDs, &info.AllowWrite, &info.Lang,
 		&info.LastUsedAt, &info.ExpiresAt, &info.RevokedAt, &info.CreatedAt,
 	)
 	if err != nil {
@@ -129,7 +142,7 @@ func (s *Service) CreateHandoffToken(
 // ListHandoffTokens returns active (non-revoked, non-expired) scoped hand-off tokens issued by userID.
 func (s *Service) ListHandoffTokens(ctx context.Context, userID uuid.UUID) ([]HandoffTokenInfo, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, handoff_id, token_prefix, item_ids, allow_write, last_used_at, expires_at, revoked_at, created_at
+		SELECT id, handoff_id, token_prefix, item_ids, allow_write, lang, last_used_at, expires_at, revoked_at, created_at
 		FROM handoff_tokens
 		WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now()
 		ORDER BY created_at DESC
@@ -144,7 +157,7 @@ func (s *Service) ListHandoffTokens(ctx context.Context, userID uuid.UUID) ([]Ha
 	for rows.Next() {
 		var it HandoffTokenInfo
 		if err := rows.Scan(
-			&it.ID, &it.HandoffID, &it.TokenPrefix, &it.ItemIDs, &it.AllowWrite,
+			&it.ID, &it.HandoffID, &it.TokenPrefix, &it.ItemIDs, &it.AllowWrite, &it.Lang,
 			&it.LastUsedAt, &it.ExpiresAt, &it.RevokedAt, &it.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -185,13 +198,13 @@ func (s *Service) AuthenticateHandoffToken(ctx context.Context, plain string) (*
 	var hp HandoffPrincipal
 	var revokedAt *time.Time
 	err := s.pool.QueryRow(ctx, `
-		SELECT t.id, t.handoff_id, t.item_ids, t.allow_write, t.expires_at, t.revoked_at,
+		SELECT t.id, t.handoff_id, t.item_ids, t.allow_write, t.lang, t.expires_at, t.revoked_at,
 		       u.id, u.oidc_issuer, u.oidc_sub, u.email, u.display_name, u.avatar_url, u.role, u.status
 		FROM handoff_tokens t
 		JOIN users u ON u.id = t.user_id
 		WHERE t.token_hash = $1
 	`, hash).Scan(
-		&hp.TokenID, &hp.HandoffID, &hp.ItemIDs, &hp.AllowWrite, &hp.ExpiresAt, &revokedAt,
+		&hp.TokenID, &hp.HandoffID, &hp.ItemIDs, &hp.AllowWrite, &hp.Lang, &hp.ExpiresAt, &revokedAt,
 		&hp.User.UserID, &hp.User.OIDCIssuer, &hp.User.OIDCSub, &hp.User.Email,
 		&hp.User.DisplayName, &hp.User.AvatarURL, &hp.User.Role, &hp.User.Status,
 	)
@@ -207,6 +220,7 @@ func (s *Service) AuthenticateHandoffToken(ctx context.Context, plain string) (*
 	if hp.User.Status != "active" {
 		return nil, errors.New("user account is disabled")
 	}
+	hp.Lang = NormalizeHandoffLang(hp.Lang)
 	hp.ItemSet = make(map[string]struct{}, len(hp.ItemIDs))
 	for _, id := range hp.ItemIDs {
 		hp.ItemSet[id] = struct{}{}

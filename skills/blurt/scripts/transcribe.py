@@ -2494,11 +2494,12 @@ class DashScope:
 
     def archive_team_multichunk(self, samples: np.ndarray, raw_text: str, meta: dict) -> None:
         """Best-effort full-WAV OSS upload + /api/v1/assets/voice/finalize for multi-chunk
-        non-dictation audio (voice_memo / recording > 50 s) where chunks used stage="chunk"."""
+        non-interactive recordings (> 50 s) where chunks used stage="chunk". Both `dictation`
+        and `voice_memo` own their own full-WAV upload + finalize in the desktop client."""
         if not self.team_mode or not raw_text.strip():
             return
         source_type = (meta.get("source_type") or os.environ.get("BLURT_SOURCE_TYPE") or "").strip().lower()
-        if source_type == "dictation":
+        if source_type in ("dictation", "voice_memo"):
             return
         if not source_type:
             source_type = "voice_memo"

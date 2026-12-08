@@ -12,7 +12,7 @@
 //  • record.voice.mode: auto (both, default) | toggle | hold.
 //  • the snap's spoken note (⌥A, NoteBubble) has no silence end either (2026-10-31): ⏎, Done or Tab ends it
 //    (BlurtCore NoteKeys).
-//  • the words while you talk (record.live_text, on — "Show text while I talk"): VoiceNoteStream cuts the audio at
+//  • the words while you talk (record.live_text, on — "Show text while I talk"): DictationStream cuts the audio at
 //    pauses as it comes in (BlurtCore's DictationSegmenter, as dictation does) and each piece goes to the warm speech
 //    server as soon as it is complete (`note`, the voice-note model, the text so far as context); about once a second
 //    the piece still being said is decoded as an interim request (v0.9, as dictation's live text: quieter until its
@@ -65,7 +65,8 @@ final class VoiceInput {
     /// the words so far (the pieces transcribed while talking)
     private(set) var liveText: String?
     private var voice: NoteVoice?
-    private var stream: VoiceNoteStream?
+    private var stream: DictationStream?
+    private var streamStyle: DictationStyle = .light
     private var batch: ShotBatch?
     private var n = 0
     private var pressedAt: CFTimeInterval?
@@ -230,7 +231,6 @@ final class VoiceInput {
             return
         }
         if NoteBubble.shared.isOpen { NoteBubble.shared.commit() }
-        MissingFolder.warnIfCurrentMissing()      // the current project's folder is gone: a card meanwhile
         let b = snapper.openBatch(for: snapper.target)
         let k = b.reserve()
         let url = b.dir.appendingPathComponent("shots/\(ShotBatch.name(k)).wav")
@@ -257,9 +257,11 @@ final class VoiceInput {
         let live = LiveTranscript.shared.begin(.voice)
         liveSession = live
         let voiceTakeID = "v-\(b.dir.lastPathComponent)-\(ShotBatch.name(k))"
-        let st = streams ? VoiceNoteStream(id: "\(ShotBatch.name(k))-\(Int(Date().timeIntervalSince1970))",
-                                           takeID: voiceTakeID,
-                                           interim: VoiceInput.liveWords, rehear: rehears) : nil
+        let built = streams ? Dictation.shared.makeVoiceMemoStream(id: voiceTakeID, wholeWav: url,
+                                                                   projectID: ProjectRouting.shared.dictationProjectID,
+                                                                   interim: VoiceInput.liveWords) : nil
+        let st = built?.stream
+        streamStyle = built?.style ?? .light
         st?.onLive = { [weak self] committed, pending in
             if let self = self, self.stream === st { self.liveText = committed + pending }
             LiveTranscript.shared.update(committed, pending: pending, session: live)
@@ -278,7 +280,7 @@ final class VoiceInput {
         startedAt = Date()
         active = true
         watchKeys()
-        Self.warmSpeechModel()
+        Self.warmSpeechModel(dictation: true)
         if !NoteBubble.shared.isOpen { registerHotkey(.voiceEsc, key: kVK_Escape, mods: 0) }
         escCancels = true
         escTimer?.invalidate()
@@ -434,69 +436,15 @@ final class VoiceInput {
         return false
     }
 
-    /// Voice-note pieces waiting on the speech server now (dictation doesn't end a server a note is using).
+    /// Voice-note transcriptions currently in flight (dictation / memory pressure checks won't kill an active server).
     private static let notesLock = NSLock()
     private static var notesInFlight = 0
     static var notesWaiting: Int { notesLock.lock(); defer { notesLock.unlock() }; return notesInFlight }
-    /// Why the last piece came back without words (transcribe.py's code: model_missing, auth, quota, network …; nil:
-    /// not known) — a voice note's island line says it rather than a bare "Couldn't transcribe" (Snapper.wordsArrived).
-    private static var pieceFailure: String?
-    static var lastPieceFailure: String? { notesLock.lock(); defer { notesLock.unlock() }; return pieceFailure }
-    private static func failed(_ code: String?) -> [String: Any]? {
-        notesLock.lock(); pieceFailure = code; notesLock.unlock()
-        return nil
-    }
+    static func beginNoteWork() { notesLock.lock(); notesInFlight += 1; notesLock.unlock() }
+    static func endNoteWork() { notesLock.lock(); notesInFlight = max(0, notesInFlight - 1); notesLock.unlock() }
 
     /// Our server process runs but hasn't written its address yet (dictation's pieces wait for it, not for a CLI).
     static var serverStarting: Bool { replacing || (server?.isRunning == true && !WarmServer.running("asr-serve")) }
-
-    /// One piece of a voice note → its words: the warm server (`note`, the voice-note model), else the CLI (which
-    /// asks the server itself, or loads the model). Blocking: off the main thread.
-    static func transcribePiece(_ wav: URL, prior: String, takeID: String? = nil, sourceType: String? = "voice_memo",
-                                projectID: String? = nil) -> [String: Any]? {
-        // no local model: macOS's recogniser, in this process (first-minute-speech.md)
-        if AppleSpeech.forNotes {
-            let r = AppleSpeech.transcribe(wav, language: "auto", purpose: "note")
-            return r["ok"] as? Bool == true ? r : nil
-        }
-        notesLock.lock(); notesInFlight += 1; notesLock.unlock()
-        defer { notesLock.lock(); notesInFlight -= 1; notesLock.unlock() }
-        var req: [String: Any] = ["cmd": "note", "wav": wav.path, "language": "auto"]
-        if !prior.isEmpty { req["prior"] = String(prior.suffix(200)) }
-        if let takeID, !takeID.isEmpty { req["take_id"] = takeID }
-        if let sourceType, !sourceType.isEmpty { req["source_type"] = sourceType }
-        if let projectID, !projectID.isEmpty { req["project_id"] = projectID }
-        let until = Date().addingTimeInterval(15)
-        while !WarmServer.running("asr-serve") && Date() < until && serverStarting { usleep(50_000) }
-        var code: String?
-        if let r = WarmServer.call("asr-serve", req, timeout: 60) {
-            if r["ok"] as? Bool == true { return r }
-            code = r["code"] as? String
-        }
-        let sem = DispatchSemaphore(value: 0)
-        var out: [String: Any]?
-        Task.detached {
-            do {
-                var args = ["note", wav.path, "--language", "auto"]
-                if let takeID, !takeID.isEmpty { args += ["--take-id", takeID] }
-                if let sourceType, !sourceType.isEmpty { args += ["--source-type", sourceType] }
-                if let projectID, !projectID.isEmpty { args += ["--project-id", projectID] }
-                out = try await ScriptRunner.shared.json("transcribe.py", args, timeout: 120)
-            } catch ScriptError.failed(_, let stdout, _) {
-                out = Scripts.json(stdout)      // a non-zero exit still printed its {"ok": false, "code": …} line
-            } catch ScriptError.timeout {
-                out = ["ok": false, "code": "timeout"]
-            } catch {}
-            sem.signal()
-        }
-        sem.wait()
-        if let o = out, o["ok"] as? Bool ?? true { return o }
-        code = out?["code"] as? String ?? code
-        // the speech tools couldn't run (no uv yet) or had no model: macOS's recogniser when it is ready
-        guard AppleSpeech.ready() else { return failed(code) }
-        let r = AppleSpeech.transcribe(wav, language: "auto", purpose: "note_fallback")
-        return r["ok"] as? Bool == true ? r : failed(code)
-    }
 
     /// Tests (test commands only): the microphone stops delivering mid-note.
     func testStall() { voice?.testStall() }
@@ -537,6 +485,7 @@ final class VoiceInput {
         // or the app quits
         if via == "esc" { DictationSound.cancel.play() } else if via != "no_mic" && via != "quit" { DictationSound.stop.play() }
         let st = stream
+        let style = streamStyle
         voice = nil
         stream = nil
         batch = nil
@@ -546,7 +495,7 @@ final class VoiceInput {
         unwatchKeys()
         let structure = structured
         emit(["event": "voice_end", "kept": kept, "duration": (dur * 100).rounded() / 100, "via": via,
-              "pieces": st?.count ?? 0, "heard_speech": heardSpeech, "peak_db": Double((v.peakDB * 10).rounded() / 10),
+              "pieces": st?.pieceCount ?? 0, "heard_speech": heardSpeech, "peak_db": Double((v.peakDB * 10).rounded() / 10),
               "sound": (v.soundSeconds * 100).rounded() / 100, "stream_heard": st?.heardSpeech ?? false, "unsure": unsure,
               "structured": structure,
               "wall": Date().timeIntervalSince1970])
@@ -557,25 +506,26 @@ final class VoiceInput {
         island.voiceChanged()
         let live = liveSession
         if kept {
+            var onFinished: ((String?) -> Void)? = nil
             if targetProject == nil {
                 // a card: it shows the words heard so far at once, then its own (CardNote.heard) — the panel goes now,
                 // where it is, instead of lingering over the card row; the last piece's words go to the card only
                 st?.onLive = nil
                 LiveTranscript.shared.end(session: live, after: 0.3)
             } else {
-                // filed: the words stay a moment once the last piece is in
-                st?.onFinished = { t in
+                // filed: the words stay a moment once the final polished text is in
+                onFinished = { t in
                     if let t = t, !t.isEmpty { LiveTranscript.shared.update(t, session: live) }
                     LiveTranscript.shared.end(session: live, after: 1.2)
                 }
                 if st == nil { LiveTranscript.shared.end(session: live, after: 0.4) }
             }
-            snapper.voiceFinished(batch: b, n: n, duration: dur, project: targetProject, stream: st,
-                                  heard: liveText, structured: structure)
+            snapper.voiceFinished(batch: b, n: n, duration: dur, project: targetProject, stream: st, style: style,
+                                  heard: liveText, structured: structure, onFinished: onFinished)
         } else if undoable {
             LiveTranscript.shared.end(session: live)
-            st?.onText = nil
-            discarded(batch: b, n: n, duration: dur, project: targetProject, stream: st, wav: v.url,
+            st?.onLive = nil
+            discarded(batch: b, n: n, duration: dur, project: targetProject, stream: st, style: style, wav: v.url,
                       unsure: unsure, structured: structure)
         } else {
             st?.cancel()
@@ -601,24 +551,8 @@ final class VoiceInput {
         }
     }
 
-    /// The voice-note model on the piece still being said (the live text): the warm server only, never a CLI — an
-    /// interim answer that has to load a model isn't worth it. Blocking: off the main thread.
-    static func transcribeInterim(_ wav: URL, prior: String) -> [String: Any]? {
-        if AppleSpeech.forLiveText { return AppleSpeech.transcribe(wav, language: "auto", purpose: "note_interim") }
-        guard WarmServer.running("asr-serve") else { return ["ok": false, "code": "no_server"] }
-        var req: [String: Any] = ["cmd": "note", "wav": wav.path, "language": "auto", "interim": true]
-        if !prior.isEmpty { req["prior"] = prior }
-        return WarmServer.call("asr-serve", req, timeout: 15)
-    }
-
-    /// A cancelled voice note: "Voice note discarded · Undo" for `undoSeconds` — Undo files it as if it had been
-    /// finished (Snapper.voiceFinished); else its audio goes. `unsure`: a take the user ended in which nothing was
-    /// heard — "Didn't hear anything · Keep", for `unsureSeconds`; Keep files it and the speech model decides (no
-    /// words: a card that says "No words recognized" with Retry). Unkept, its audio goes to the Trash, never deleted:
-    /// Blurt judged it, not the user. Either way it goes when the toast goes (its clock stops while pointed at), not
-    /// on a timer of its own — the dogfood's pointer on Keep lost the take at 5.5 s.
-    private func discarded(batch b: ShotBatch, n: Int, duration: Double, project: String?, stream st: VoiceNoteStream?, wav: URL,
-                           unsure: Bool = false, structured: Bool = false) {
+    private func discarded(batch b: ShotBatch, n: Int, duration: Double, project: String?, stream st: DictationStream?,
+                           style: DictationStyle, wav: URL, unsure: Bool = false, structured: Bool = false) {
         var settled = false
         // waiting for its Undo under another name: a quit or a crash now never brings it back as a note
         let parked = VoiceDiscard.parked(wav)
@@ -630,7 +564,7 @@ final class VoiceInput {
             settled = true
             if moved { try? FileManager.default.moveItem(at: parked, to: wav) }
             emit(["event": "voice_undo", "n": n])
-            snapper.voiceFinished(batch: b, n: n, duration: duration, project: project, stream: st, structured: structured)
+            snapper.voiceFinished(batch: b, n: n, duration: duration, project: project, stream: st, style: style, structured: structured)
         }
         t.seconds = unsure ? VoiceInput.unsureSeconds : VoiceInput.undoSeconds
         let settle = {
@@ -660,262 +594,5 @@ final class VoiceInput {
             return
         }
         NSWorkspace.shared.recycle([url], completionHandler: nil)
-    }
-}
-
-/// A voice note transcribed while it is being said: the audio is cut at pauses (DictationSegmenter, as dictation
-/// does: ≥ 0.5 s of quiet, pieces of ≥ 3 s, at most 20 s) and each piece goes to the speech model as soon as it is
-/// complete, on one serial queue, the text so far as context. `finish` sends the rest and answers with the whole
-/// text (DictationStitch.joinPieces) — nil when a piece failed (the caller transcribes the whole wav then).
-/// Live text (`interim`, v0.9 — the same as dictation's, docs/design/dictation.md §Live text): about once a second the
-/// piece still being said is decoded by the warm server as an *interim* request (BlurtCore DictationLiveDecode decides
-/// when; a final piece always goes first) and `onLive` gets the finished pieces' text and, after it, the interim
-/// text. The ⌥V panel and the snap's note bubble show it; nothing filed comes from an interim answer.
-final class VoiceNoteStream {
-    let id: String
-    /// the finished pieces' text so far, on the main queue, after each piece
-    var onText: ((String) -> Void)?
-    /// the live text (main queue): the finished pieces' text, then the interim text of the piece still being said
-    var onLive: ((_ committed: String, _ pending: String) -> Void)?
-    /// the whole text (nil: a piece failed), on the main queue, just before `finish`'s own answer
-    var onFinished: ((String?) -> Void)?
-    private var segmenter = DictationSegmenter(sampleRate: NoteVoice.rate)
-    private var audio: [Float] = []         // main thread; audio[0] is sample `base` of the take
-    private var base = 0
-    private var total = 0
-    private var pieceStart = 0
-    private var pieceHard = false
-    private var queued = 0
-    private let q = DispatchQueue(label: "blurt.voice.pieces", qos: .userInitiated)
-    private let liveQ = DispatchQueue(label: "blurt.voice.live", qos: .userInitiated)
-    private let lock = NSLock()
-    private var texts: [String] = []        // q
-    private var pauses: [Double?] = []      // under lock
-    private var failed = false              // q
-    private var cancelled = false           // under lock
-    private let dir: URL
-    // the live text (main thread)
-    private var live: DictationLiveDecode
-    private var finals: [Int: String] = [:]
-    private var hards: [Int: Bool] = [:]
-    private var interims: [Int: String] = [:]
-    // hearing again (docs/design/dictation.md §Hearing again): the open window's first sample and first piece (main
-    // thread); the windows' texts and the piece each ends with (q)
-    private let rehear: Bool
-    private var windowStart = 0, windowFirst = 0
-    private var windowTexts: [String] = []
-    private var windowLast: [Int] = []
-
-    var count: Int { queued }
-
-    private let takeID: String
-    /// the note's server project: the current project as the note starts (nil = Unassigned)
-    private let projectID: String?
-
-    init(id: String, takeID: String? = nil, interim: Bool = false, rehear: Bool = true) {
-        self.id = id
-        self.takeID = takeID ?? id
-        ProjectRouting.shared.syncFront()
-        self.projectID = ProjectRouting.shared.dictationProjectID
-        self.rehear = rehear
-        live = DictationLiveDecode(sampleRate: NoteVoice.rate, off: interim ? nil : .setting)
-        dir = BlurtPaths.home.appendingPathComponent("tmp/voice", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    }
-
-    // MARK: while talking (main thread)
-
-    func append(_ x: [Float]) {
-        audio += x
-        total += x.count
-        let cuts = segmenter.feed(x)
-        let known = segmenter.pauses
-        lock.lock(); pauses = known; lock.unlock()
-        for cut in cuts {
-            enqueue(start: pieceStart, end: cut.end, hard: pieceHard)
-            pieceStart = cut.nextStart
-            pieceHard = cut.hard
-            if rehear, DictationStitch.closesWindow(start: windowStart, end: cut.end, hardCut: cut.hard, sampleRate: NoteVoice.rate) {
-                closeWindow(end: cut.end)
-            }
-            // what no piece or window will need again (a hard cut's next piece starts 0.8 s back, never before this)
-            let drop = (rehear ? min(pieceStart, windowStart) : pieceStart) - base
-            if drop > 0 { audio.removeFirst(min(drop, audio.count)); base = pieceStart }
-        }
-        interimIfDue()
-    }
-
-    private func enqueue(start: Int, end: Int, hard: Bool) {
-        guard end > start else { return }
-        let samples = Array(audio[max(0, start - base)..<max(0, min(end - base, audio.count))])
-        let i = queued
-        queued += 1
-        hards[i] = hard
-        live.finalQueued()          // no interim goes out until this piece's text is in
-        emit(["event": "voice_piece", "id": id, "index": i, "start": Double(start) / NoteVoice.rate, "end": Double(end) / NoteVoice.rate,
-              "hard": hard])
-        q.async { self.transcribe(i, samples, hard: hard) }
-    }
-
-    /// The open window ends here (main thread): its pieces heard once more in one request, after their own.
-    private func closeWindow(end: Int) {
-        let first = windowFirst, n = queued
-        windowFirst = n
-        let start = windowStart
-        windowStart = end
-        guard n > first else { return }
-        let samples = n - first > 1 ? Array(audio[max(0, start - base)..<max(0, min(end - base, audio.count))]) : []
-        q.async { self.hearAgain(pieces: first..<n, samples) }
-    }
-
-    private func hearAgain(pieces: Range<Int>, _ samples: [Float]) {
-        guard !isCancelled else { return }
-        lock.lock(); let gaps = pauses; lock.unlock()
-        let mine = pieces.map { $0 < gaps.count ? gaps[$0] : nil }
-        let said = DictationStitch.joinPieces(pieces.map { $0 < texts.count ? texts[$0] : "" }, pauses: mine)
-        var text = said
-        if !samples.isEmpty {
-            let url = dir.appendingPathComponent("\(id)-w\(windowTexts.count).wav")
-            DictationStream.writeWav(samples, to: url)
-            let wgaps = windowLast.map { $0 < gaps.count ? gaps[$0] : nil }
-            let t0 = CACurrentMediaTime()
-            let r = VoiceInput.transcribePiece(url, prior: DictationStitch.joinPieces(windowTexts, pauses: wgaps),
-                                               takeID: takeID, sourceType: "voice_memo", projectID: projectID)
-            try? FileManager.default.removeItem(at: url)
-            let again = (r?["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            // nothing back, or an answer that lost what the pieces heard (a language half of a mixed window): the
-            // pieces' own text, never worse than before
-            let lost = again.isEmpty ? nil : DictationStitch.rehearLoss(said: said, answer: again)
-            if !again.isEmpty, lost == nil { text = again }
-            emit(["event": "voice_rehear", "id": id, "pieces": pieces.count, "ms": Int((CACurrentMediaTime() - t0) * 1000),
-                  "audio_s": (Double(samples.count) / NoteVoice.rate * 100).rounded() / 100, "ok": !again.isEmpty,
-                  "changed": !again.isEmpty && lost == nil && again != said, "lost": lost ?? NSNull()])
-        }
-        windowTexts.append(text)
-        windowLast.append(pieces.upperBound - 1)
-    }
-
-    private var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
-    /// The segmenter heard speech in some piece of this take (a looser test than NoteEndpointer's: VoiceKeep).
-    var heardSpeech: Bool { queued > 0 || segmenter.pieceHasSpeech }
-
-    // MARK: the work (q)
-
-    private func transcribe(_ i: Int, _ samples: [Float], hard: Bool) {
-        guard !isCancelled else { return }
-        let url = dir.appendingPathComponent("\(id)-p\(i).wav")
-        DictationStream.writeWav(samples, to: url)
-        let gaps = { () -> [Double?] in self.lock.lock(); defer { self.lock.unlock() }; return self.pauses }
-        let prior = DictationStitch.joinPieces(texts, pauses: gaps())
-        let t0 = CACurrentMediaTime()
-        let r = VoiceInput.transcribePiece(url, prior: prior, takeID: takeID, sourceType: "voice_memo", projectID: projectID)
-        try? FileManager.default.removeItem(at: url)
-        if r == nil { failed = true }
-        var text = (r?["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if hard, let prev = texts.last { text = DictationStitch.dropOverlap(previous: prev, next: text) }
-        texts.append(text)
-        let joined = DictationStitch.joinPieces(texts, pauses: gaps())
-        emit(["event": "voice_piece_text", "id": id, "index": i, "ok": r != nil, "chars": text.count,
-              "ms": Int((CACurrentMediaTime() - t0) * 1000), "audio_s": (Double(samples.count) / NoteVoice.rate * 100).rounded() / 100])
-        guard !isCancelled else { return }
-        DispatchQueue.main.async {
-            if !joined.isEmpty { self.onText?(joined) }
-            self.finalLanded(i, text)
-        }
-    }
-
-    // MARK: live text (main thread; the interim requests on liveQ)
-
-    /// As audio arrives: the open piece's audio so far to the warm server when DictationLiveDecode says so.
-    private func interimIfDue() {
-        guard onLive != nil, !isCancelled else { return }
-        guard let t = live.next(now: CACurrentMediaTime(), piece: queued, pieceStart: pieceStart, audioEnd: total,
-                                hasSpeech: segmenter.pieceHasSpeech) else { return }
-        let lo = max(0, t.start - base), hi = max(lo, min(audio.count, t.end - base))
-        let samples = Array(audio[lo..<hi])
-        let prior = String(DictationStitch.joinPieces((0..<queued).compactMap { finals[$0] }, pauses: segmenter.pauses).suffix(200))
-        let url = dir.appendingPathComponent("\(id)-live.wav")
-        liveQ.async { [weak self] in
-            guard let self = self, !self.isCancelled else { return }
-            DictationStream.writeWav(samples, to: url)
-            let t0 = CACurrentMediaTime()
-            let r = VoiceInput.transcribeInterim(url, prior: prior)
-            let secs = CACurrentMediaTime() - t0
-            try? FileManager.default.removeItem(at: url)
-            DispatchQueue.main.async { self.interimDone(t, r, seconds: secs) }
-        }
-    }
-
-    private func interimDone(_ t: DictationLiveDecode.Ticket, _ r: [String: Any]?, seconds: Double) {
-        let code = r?["code"] as? String
-        let load = Double(r?["load_ms"] as? Int ?? 0) / 1000
-        let a: DictationLiveDecode.Answer = r?["ok"] as? Bool == true ? .text(seconds: max(0, seconds - load))
-            : code == "interrupted" || code == "no_server" ? .interrupted : code == "interim_unsupported" ? .unsupported : .failed
-        let show = !isCancelled && live.done(t, a)
-        let text = (r?["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        emit(["event": "voice_interim", "id": id, "piece": t.piece, "ms": Int(seconds * 1000),
-              "result": r?["ok"] as? Bool == true ? "text" : code ?? "failed", "shown": show && !text.isEmpty, "chars": text.count])
-        if show, !text.isEmpty {
-            interims[t.piece] = text
-            publish()
-        }
-    }
-
-    /// A final piece's transcript is in: it replaces its interim text (and interim requests may go again).
-    private func finalLanded(_ i: Int, _ text: String) {
-        finals[i] = text
-        interims[i] = nil
-        live.finalDone(piece: i)
-        publish()
-        if !live.stopped { interimIfDue() }
-    }
-
-    private func publish() {
-        guard let f = onLive, !isCancelled else { return }
-        var items: [DictationLiveDecode.Piece] = []
-        for i in 0..<queued {
-            if let t = finals[i] { items.append(.final(t)) }
-            else if let t = interims[i] { items.append(.interim(t, hard: hards[i] ?? false)) }
-            else { items.append(.none) }
-        }
-        if let t = interims[queued] { items.append(.interim(t, hard: pieceHard)) }
-        let (committed, pending) = DictationLiveDecode.compose(items, pauses: segmenter.pauses)
-        if !(committed + pending).isEmpty { f(committed, pending) }
-    }
-
-    // MARK: stop
-
-    /// The rest of the audio as the last piece, then the whole text (main queue). nil: a piece failed.
-    func finish(_ done: @escaping (String?) -> Void) {
-        live.stop()             // no more interim requests: one under way still shows until its piece is in
-        let tail = total - pieceStart
-        if queued == 0 || (tail > Int(0.3 * NoteVoice.rate) && segmenter.pieceHasSpeech) {
-            enqueue(start: pieceStart, end: total, hard: pieceHard)
-        }
-        if rehear { closeWindow(end: total) }
-        audio = []
-        q.async {
-            let lock = self.lock
-            lock.lock(); let gaps = self.pauses; lock.unlock()
-            let text = self.failed ? nil : self.rehear && !self.windowTexts.isEmpty
-                ? DictationStitch.joinPieces(self.windowTexts, pauses: self.windowLast.map { $0 < gaps.count ? gaps[$0] : nil })
-                : DictationStitch.joinPieces(self.texts, pauses: gaps)
-            DispatchQueue.main.async {
-                self.onFinished?(text)
-                self.onFinished = nil
-                self.onText = nil           // (its closures hold the stream)
-                self.onLive = nil
-                done(text)
-            }
-        }
-    }
-
-    func cancel() {
-        lock.lock(); cancelled = true; lock.unlock()
-        live.stop()
-        onText = nil
-        onLive = nil
-        onFinished = nil
-        audio = []
     }
 }
