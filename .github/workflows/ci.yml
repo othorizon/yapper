@@ -90,7 +90,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Check user-facing copy rules
-        run: python3 tools/copy-check.py
+        run: |
+          python3 -m unittest tests/test_copy_check.py
+          python3 tools/copy-check.py
 
   desktop-rust:
     name: Desktop Rust (Unit tests & Remote vectors)

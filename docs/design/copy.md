@@ -61,9 +61,10 @@ Run `python3 tools/copy-check.py` with the base that covers the work under revie
 | Pull request | Pass the PR target (e.g. `origin/main` for `dev` → `main`). PR CI selects the target automatically. Cover the full PR diff. |
 | Release | Pass the last release tag and cover all copy changes since that release. |
 
-The script checks added lines in the selected catalogs and files for banned words, including new files Git has
-yet to track. It checks the Team Web Portal's English and Chinese catalogs and lists other changed portal files
-for inline copy review. Inspect any user-visible strings outside the checked paths in both languages.
+The script checks added lines in the selected catalogs and files for banned words (including glossary `_Avoid_`
+terms and removed Keychain wording), including new files Git has yet to track. It also checks the Team Web Portal's
+English and Chinese catalogs and rejects hardcoded Chinese copy added outside `web/apps/admin/src/locales/*.json`.
+Inspect any user-visible strings outside the checked paths in both languages.
 Use the diff to pair old and new wording. Reuse existing wording where it fits.
 
 ## The judge
