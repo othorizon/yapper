@@ -255,9 +255,13 @@ fn platform() -> &'static str {
 
 fn dictation_keys() -> &'static str {
     #[cfg(all(dict, target_os = "linux"))]
-    return if dictation::keys::evdev_available() { "evdev" } else { "portal" };
-    #[allow(unreachable_code)]
-    "hook"
+    {
+        if dictation::keys::evdev_available() { "evdev" } else { "portal" }
+    }
+    #[cfg(not(all(dict, target_os = "linux")))]
+    {
+        "hook"
+    }
 }
 
 /// Linux: GNOME's screenshot question for Copy Text from Screen, asked with Blurt's window in front (Settings' Allow…;
@@ -265,11 +269,13 @@ fn dictation_keys() -> &'static str {
 #[tauri::command(async)]
 fn screen_text_allow(app: AppHandle) -> Value {
     #[cfg(target_os = "linux")]
-    return match screen_text::grab_linux::allow(&app) {
-        Ok(()) => json!({"ok": true}),
-        Err(e) => json!({"ok": false, "code": if e == "denied" { "denied" } else { "failed" }, "error": e}),
-    };
-    #[allow(unreachable_code)]
+    {
+        match screen_text::grab_linux::allow(&app) {
+            Ok(()) => json!({"ok": true}),
+            Err(e) => json!({"ok": false, "code": if e == "denied" { "denied" } else { "failed" }, "error": e}),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
     {
         let _ = app;
         json!({"ok": true})
@@ -280,9 +286,13 @@ fn screen_text_allow(app: AppHandle) -> Value {
 #[tauri::command]
 fn screen_text_allowed() -> bool {
     #[cfg(target_os = "linux")]
-    return screen_text::grab_linux::allowed();
-    #[allow(unreachable_code)]
-    true
+    {
+        screen_text::grab_linux::allowed()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
 }
 
 #[tauri::command]

@@ -248,6 +248,7 @@ fn mutable_playing(e: &gst::Element, prop: &str) -> bool {
 impl Encoder {
     /// A pipeline for `element` (math::choose_encoder) at the output size, frames to `sink`: (unit, crop, captured, encode ms).
     /// `repairs`: the phone repairs the picture (no periodic keyframes).
+    // Pipeline constructor takes each GStreamer encoder parameter explicitly.
     #[allow(clippy::too_many_arguments)]
     pub fn new(element: &str, codec: Codec, width: u32, height: u32, bitrate: u32, fps: u32, repairs: bool, sink: UnitSink) -> Result<Encoder, String> {
         init()?;

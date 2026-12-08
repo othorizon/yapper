@@ -720,7 +720,6 @@ fn session_from(v: &Value) -> Option<SessionInfo> {
 }
 
 /// `fileBegin`, either way: the optional fields left out when nil.
-#[allow(clippy::too_many_arguments)]
 fn begin_json(id: &str, name: &str, size: i64, clip: Option<bool>, index: Option<i64>, count: Option<i64>, total: Option<i64>) -> Value {
     let mut f = vec![("id", json!(id)), ("name", json!(name)), ("size", json!(size))];
     if let Some(c) = clip {

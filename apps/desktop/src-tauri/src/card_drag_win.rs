@@ -108,6 +108,7 @@ struct Source {
 /// MK_ALT in a drag's key state (OLE's own flag; the windows crate names only the mouse-message ones)
 const MK_ALT: MODIFIERKEYS_FLAGS = MODIFIERKEYS_FLAGS(0x20);
 
+// Win32 COM IDropSource_Impl trait methods are PascalCase.
 #[allow(non_snake_case)]
 impl IDropSource_Impl for Source_Impl {
     fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
@@ -380,6 +381,7 @@ fn bytes_medium(bytes: &[u8]) -> windows::core::Result<STGMEDIUM> {
     }
 }
 
+// Win32 COM IDataObject_Impl trait methods are PascalCase.
 #[allow(non_snake_case)]
 impl IDataObject_Impl for CardData_Impl {
     fn GetData(&self, fmt: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {

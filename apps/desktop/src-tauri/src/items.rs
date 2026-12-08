@@ -197,7 +197,7 @@ pub fn poll(runner: &Runner, cache: &DocCache, scope: &Value, etag: &str) -> Res
     if crate::team_auth::is_signed_in() && !crate::team_auth::gate_bypassed() {
         let changed = cache
             .uids_for(scope)
-            .map_or(true, |uids| with_sync_etag(&base_now, &uids) != etag);
+            .is_none_or(|uids| with_sync_etag(&base_now, &uids) != etag);
         if changed {
             let fresh = doc(runner, cache, scope)?;
             let fresh_etag = fresh.get("etag").and_then(Value::as_str).unwrap_or("");

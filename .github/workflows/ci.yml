@@ -120,6 +120,8 @@ jobs:
             libclang-dev \
             libwayland-dev
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -130,6 +132,11 @@ jobs:
         run: |
           mkdir -p web/apps/desktop/dist
           touch web/apps/desktop/dist/index.html
+      - name: Run clippy (blurt-desktop, blurt-capture, blurt-remote)
+        run: |
+          cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path crates/blurt-capture/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path crates/blurt-remote/Cargo.toml --all-targets -- -D warnings
       - name: Run desktop unit tests (blurt-desktop)
         run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
       - name: Run capture unit tests (blurt-capture)

@@ -93,6 +93,7 @@ impl Rate {
     }
 
     /// One report's worth, with no resends having gone faster than the rate.
+    // Public rate-controller update takes each telemetry counter directly.
     #[allow(clippy::too_many_arguments)]
     pub fn update(&mut self, frames: i64, lost: i64, busy: i64, backed_up: bool, rtt: Option<f64>, sent: i64, delivered: i64) -> bool {
         self.update_probed(frames, lost, busy, backed_up, rtt, sent, delivered, None)
@@ -101,6 +102,7 @@ impl Rate {
     /// One report's worth. `busy`: frames skipped because the way out was full. `backed_up`: more on its way than should be.
     /// `sent`, `delivered`: bits a second out of here and into the phone. `probed`: since the last report a still picture's resends
     /// went faster than the rate, at this many bits a second while they went (`Probe`). True if anything changed.
+    // Mirrors `update` plus the optional resend-probe throughput sample.
     #[allow(clippy::too_many_arguments)]
     pub fn update_probed(
         &mut self, frames: i64, lost: i64, busy: i64, backed_up: bool, rtt: Option<f64>, sent: i64, delivered: i64, probed: Option<i64>,

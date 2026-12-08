@@ -788,11 +788,11 @@ fn finished(app: &AppHandle, session: &str, res: Result<StatusEvent, blurt_captu
                 obj.insert("organize".into(), org);
                 if let Ok(s) = serde_json::to_string_pretty(&m) {
                     let tmp = meta_path.with_extension("json.tmp");
-                    if std::fs::write(&tmp, &s).is_ok() {
-                        if std::fs::rename(&tmp, &meta_path).is_err() {
-                            let _ = std::fs::write(&meta_path, &s);
-                            let _ = std::fs::remove_file(&tmp);
-                        }
+                    if std::fs::write(&tmp, &s).is_ok()
+                        && std::fs::rename(&tmp, &meta_path).is_err()
+                    {
+                        let _ = std::fs::write(&meta_path, &s);
+                        let _ = std::fs::remove_file(&tmp);
                     }
                 }
             }
@@ -1251,8 +1251,6 @@ pub fn voice_start(app: &AppHandle, hold: bool) {
         }
     };
     *cap.voice.lock().unwrap() = Some(Voice { stdin: child.stdin.take(), started: Instant::now(), hold });
-    // the server project the note's words go into: the note's project at its start (None = Unassigned)
-    let server_project = project.as_deref().and_then(|p| reg.server_project_id(p));
     let job = Arc::new(JobWriter::new("voice", project.as_deref(), Some(&session), None, None, &["listen", "transcribe", "file"]));
     job.step("listen", "running", None);
     island::refresh(app);
@@ -1289,29 +1287,11 @@ pub fn voice_start(app: &AppHandle, hold: bool) {
         job.set_captures(&[n]);
         let wav = session.join(d["file"].as_str().unwrap_or(""));
         let runner = app.state::<AppState>().runner();
-        let said = {
-            #[cfg(dict)]
-            {
-                let tid = format!(
-                    "v-{}-{n:03}",
-                    session.file_name().and_then(|s| s.to_str()).unwrap_or("note")
-                );
-                crate::dictation::engine::transcribe_and_polish_voice_memo_file(
-                    &runner,
-                    &wav,
-                    &tid,
-                    server_project.as_deref(),
-                )
-            }
-            #[cfg(not(dict))]
-            {
-                runner
-                    .run("transcribe.py", &["note".into(), scripts::s(&wav), "--language".into(), "auto".into()], None, Duration::from_secs(120))
-                    .ok()
-                    .and_then(|r| r["text"].as_str().map(str::to_owned))
-                    .filter(|t| !t.trim().is_empty())
-            }
-        };
+        let said = runner
+            .run("transcribe.py", &["note".into(), scripts::s(&wav), "--language".into(), "auto".into()], None, Duration::from_secs(120))
+            .ok()
+            .and_then(|r| r["text"].as_str().map(str::to_owned))
+            .filter(|t| !t.trim().is_empty());
         if let Some(t) = &said {
             append_line(&session, &json!({"n": n, "said": t}));
         }

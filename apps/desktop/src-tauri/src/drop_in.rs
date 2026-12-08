@@ -131,7 +131,7 @@ pub fn file_group_names(bytes: &[u8]) -> Vec<String> {
     (0..n.min(256))
         .filter_map(|i| {
             let rec = bytes.get(4 + i * REC..4 + (i + 1) * REC)?;
-            let units: Vec<u16> = rec[NAME..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
+            let units: Vec<u16> = rec[NAME..].as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).take_while(|u| *u != 0).collect();
             let name = String::from_utf16_lossy(&units);
             // a name, never a path the source made up
             let name = name.rsplit(['\\', '/']).next().unwrap_or("").trim().to_string();
@@ -158,7 +158,7 @@ pub fn dib_rgba(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let stride = (w * bits as usize / 8).div_ceil(4) * 4;
     let px = dib.get(start..start + stride * h)?;
     // an all-zero alpha channel means none (most CF_DIBs): opaque
-    let alpha = bits == 32 && px.chunks_exact(4).any(|p| p[3] != 0);
+    let alpha = bits == 32 && px.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
     let mut out = Vec::with_capacity(w * h * 4);
     for y in 0..h {
         let row = &px[(if top_down { y } else { h - 1 - y }) * stride..][..stride];
@@ -454,8 +454,8 @@ pub const THUMB: (u32, u32) = (FACE.0 - 32, FACE.1 - BAND - 24);
 /// none: an opaque thumbnail) and whether its colours are premultiplied (no channel above its alpha — what
 /// AlphaBlend-ready bitmaps hold; an icon may come straight).
 pub fn alpha_kind(bgra: &[u8]) -> (bool, bool) {
-    let any = bgra.chunks_exact(4).any(|p| p[3] != 0);
-    let straight = any && bgra.chunks_exact(4).any(|p| p[0] > p[3] || p[1] > p[3] || p[2] > p[3]);
+    let any = bgra.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
+    let straight = any && bgra.as_chunks::<4>().0.iter().any(|p| p[0] > p[3] || p[1] > p[3] || p[2] > p[3]);
     (any, !straight)
 }
 
@@ -484,12 +484,12 @@ pub fn compose_face(thumb: Option<(u32, u32, &[u8])>, band: Option<&[u8]>) -> Ve
     let top = fh - BAND as usize;
     match band.filter(|b| b.len() >= fw * BAND as usize * 4) {
         Some(b) => {
-            for (i, p) in b.chunks_exact(4).take(fw * BAND as usize).enumerate() {
+            for (i, p) in b.as_chunks::<4>().0.iter().take(fw * BAND as usize).enumerate() {
                 out[(top * fw + i) * 4..][..4].copy_from_slice(&[p[2], p[1], p[0], 255]);
             }
         }
         // no text drawn (not Windows): the band alone
-        None => out[top * fw * 4..].chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&BAND_RGB)),
+        None => out[top * fw * 4..].as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.copy_from_slice(&BAND_RGB)),
     }
     out
 }

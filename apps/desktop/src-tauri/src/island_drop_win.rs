@@ -239,6 +239,7 @@ fn now(c: &Ctx) -> f64 {
     c.t0.elapsed().as_secs_f64()
 }
 
+// Win32 COM IDropTarget_Impl trait methods are PascalCase.
 #[allow(non_snake_case)]
 impl IDropTarget_Impl for Catcher_Impl {
     fn DragEnter(&self, obj: Ref<IDataObject>, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {

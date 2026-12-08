@@ -354,16 +354,22 @@ fn settle(app: &AppHandle, kind: &str, subject: &str, state: &str) {
 fn machine() -> Value {
     let loc = sys_locale::get_locale().unwrap_or_default();
     let region = loc.split(['-', '_']).nth(1).filter(|r| r.len() == 2).map(|r| r.to_uppercase());
-    #[allow(unused_mut)]
-    let mut ram_gb: Option<f64> = None;
-    #[cfg(windows)]
-    unsafe {
-        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-        let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-        if GlobalMemoryStatusEx(&mut m).is_ok() {
-            ram_gb = Some((m.ullTotalPhys as f64 / 1073741824.0 * 10.0).round() / 10.0);
+    let ram_gb: Option<f64> = {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+            let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+            if GlobalMemoryStatusEx(&mut m).is_ok() {
+                Some((m.ullTotalPhys as f64 / 1073741824.0 * 10.0).round() / 10.0)
+            } else {
+                None
+            }
         }
-    }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    };
     // the protocol's field is "mac" (setup.py reads it); "os" says which this is
     json!({"chip": std::env::var("PROCESSOR_IDENTIFIER").ok(), "ram_gb": ram_gb, "apple_silicon": false,
            "os": std::env::consts::OS, "macos": null, "languages": [loc], "region": region, "ui_language": crate::l10n::lang()})

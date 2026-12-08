@@ -386,6 +386,7 @@ fn refused(e: &str) -> bool {
 /// Opens a session with the host by the first path that works, in the phone's order: the same network (and overlays) over TCP,
 /// then its relay or the public connection service. → the phone end, and the path. `go_between_at`: tests point the public
 /// connection service at a local relay.
+// Public connection API mirrors the fields stored per paired host.
 #[allow(clippy::too_many_arguments)]
 pub async fn open(
     device: &str,
@@ -402,6 +403,7 @@ pub async fn open(
 
 /// `fallback`: the computer's own relay has been down; when it still doesn't answer, the public connection service is tried, where its
 /// host waits meanwhile.
+// Public connection API mirrors `open` plus the relay fallback flag.
 #[allow(clippy::too_many_arguments)]
 pub async fn open_with(
     device: &str,
@@ -549,7 +551,6 @@ pub async fn pair(
 /// host turns up and asks, its digits replace that (the caller ends it by dropping or aborting the future). `question_life`: the
 /// host's (tests shorten it). `confirms`: this side's user's Pair; the host's key is taken only after the question and that, in
 /// either order (join_gate.rs). Cancel is the caller dropping the future, as for a no.
-#[allow(clippy::too_many_arguments)]
 pub async fn pair_steps(
     with: PairWith,
     device: &str,
@@ -1215,6 +1216,7 @@ struct Picture {
     frames: i64,
 }
 
+// Event loop borrows each session channel/callback directly to avoid an extra wrapper struct.
 #[allow(clippy::too_many_arguments)]
 async fn live(
     mut phone: Phone,

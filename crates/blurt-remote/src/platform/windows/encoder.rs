@@ -169,6 +169,7 @@ impl<T> Encoder<T> {
         Self::setup(mft, None, Codec::H264, w, h, fps, bitrate, "Microsoft H.264 (software)".into(), false)
     }
 
+    // Media Foundation MFT setup takes codec, geometry, rate, and D3D11 handles directly.
     #[allow(clippy::too_many_arguments)]
     fn setup(
         mft: IMFTransform,

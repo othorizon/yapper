@@ -999,9 +999,9 @@ pub fn free_bytes(p: &Path) -> Option<u64> {
         let q = scripts::s(p).replace('\'', "''");
         let script = format!("[System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot('{q}')).AvailableFreeSpace");
         let out = scripts::command(&["powershell".into(), "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), script]).output().ok()?;
-        return String::from_utf8_lossy(&out.stdout).trim().parse().ok();
+        String::from_utf8_lossy(&out.stdout).trim().parse().ok()
     }
-    #[allow(unreachable_code)]
+    #[cfg(not(windows))]
     {
         let out = std::process::Command::new("df").args(["-Pk"]).arg(p).output().ok()?;
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
