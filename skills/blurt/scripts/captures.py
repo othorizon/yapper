@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-import items  # noqa: E402
+import items
 
 TITLE_MAX = 80
 _SENTENCE_END = re.compile(r"[.!?](?=\s|$)|[。！？；;]")
@@ -84,9 +84,9 @@ LABELS = {"en": {"shot": "Screenshot", "voice": "Voice note"}, "zh": {"shot": "�
 
 def _lang(lang: str | None) -> str:
     try:
-        import handoff  # noqa: PLC0415
+        import handoff
         return handoff.ui_lang(lang)
-    except Exception:  # noqa: BLE001 — the title still needs a language
+    except Exception:  # the title still needs a language
         return "zh" if (lang or "").lower().startswith("zh") else "en"
 
 

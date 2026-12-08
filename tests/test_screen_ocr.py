@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "blurt" / "scripts"))
-import screen_ocr  # noqa: E402
+import screen_ocr
 
 
 def test_cjk_and_latin_get_their_space_back():

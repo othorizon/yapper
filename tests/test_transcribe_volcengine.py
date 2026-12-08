@@ -105,7 +105,7 @@ class FakeVolc:
                 p, op = self.frame(c, buf)
                 if op == 0x8:
                     break
-                kind, flags = p[1] >> 4, p[1] & 0x0F
+                kind, _flags = p[1] >> 4, p[1] & 0x0F
                 seq = struct.unpack(">i", p[4:8])[0]
                 n = struct.unpack(">I", p[8:12])[0]
                 body = p[12:12 + n]

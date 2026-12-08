@@ -1,0 +1,8 @@
+mcp==1.26.0
+numpy==2.3.4
+opencc-python-reimplemented==0.1.7
+pillow==12.1.0
+pypinyin==0.55.0
+pytest==9.2.0
+pytest-xdist==3.8.0
+ruff==0.17.6

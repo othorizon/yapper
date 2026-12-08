@@ -59,7 +59,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _common import blurt_home, global_config, parse_config_text  # noqa: E402
+from _common import blurt_home, global_config, parse_config_text
 
 REGISTRY = Path(__file__).with_name("agents.json")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -241,7 +241,7 @@ def skill_root(scripts: Path = SCRIPTS) -> Path:
     without SKILL.md — install() refuses to link a folder that has none."""
     if has_skill(scripts.parent):
         return scripts.parent
-    from _common import blurt_home  # noqa: PLC0415
+    from _common import blurt_home
     app = blurt_home() / "skill"
     return app if has_skill(app) else scripts.parent
 
@@ -311,7 +311,7 @@ def expand(path: str, env: dict | None = None) -> Path:
 def sandbox_uv_cache() -> Path:
     """uv's cache for sandboxed runs only. The shared one stays read-only to them: an environment planted there would
     run, unsandboxed, the next time the app calls a script."""
-    from _common import blurt_home  # noqa: PLC0415
+    from _common import blurt_home
     return blurt_home() / "sandbox" / "uv-cache"
 
 
@@ -329,12 +329,12 @@ def writable_dirs() -> list[str]:
     exists (ingest files an item straight into the project the agent is sure of; set-frames / patch follow it) and
     its own uv cache. Never $BLURT_HOME (config.json and its agent_defs, the jobs, the index) nor the
     shared uv cache: a write there would run outside the sandbox later. Mirrors UnattendedRun.writableDirs (Swift)."""
-    import projects  # noqa: PLC0415 — projects imports agents
-    import store as st  # noqa: PLC0415
+    import projects  # projects imports agents
+    import store as st
     dirs = [str(st.inbox_root())]
     try:
         dirs += [str(Path(e["path"]) / ".blurt") for e in projects.entries()]
-    except Exception:  # noqa: BLE001 — no registry yet: the inbox
+    except Exception:  # no registry yet: the inbox
         pass
     dirs = [d for d in dirs if Path(d).is_dir()] + [str(sandbox_uv_cache())]  # a moved project's old path: nothing
     return list(dict.fromkeys(dirs))
@@ -371,7 +371,7 @@ def uv_path(env: dict | None = None) -> str:
     found = shutil.which("uv", path=env.get("PATH"))
     if found:
         return found
-    from _common import blurt_home  # noqa: PLC0415
+    from _common import blurt_home
     p = blurt_home() / "bin" / ("uv.exe" if os.name == "nt" else "uv")
     return str(p) if p.is_file() else "uv"
 
@@ -455,7 +455,7 @@ def mac_app_dirs(home: Path | None = None) -> list[Path]:
 
 def mac_bundles(dirs: list[Path]) -> dict[str, str]:
     """bundle id → .app path for the apps in these folders (one level, and one folder deeper: /Applications/Foo/Foo.app)."""
-    import plistlib  # noqa: PLC0415
+    import plistlib
     out: dict[str, str] = {}
 
     def one(app: Path):
@@ -511,7 +511,7 @@ def exe_stem(path: str) -> str | None:
 def lnk_target(data: bytes) -> str | None:
     """The local path a Windows shortcut (.lnk, MS-SHLLINK) points at: its LinkInfo's LocalBasePath (Unicode when
     there is one). None for a shortcut without one (a URL, an MSI advertised shortcut)."""
-    import struct  # noqa: PLC0415
+    import struct
     try:
         if len(data) < 0x4C or struct.unpack_from("<I", data, 0)[0] != 0x4C:
             return None
@@ -539,7 +539,7 @@ def lnk_target(data: bytes) -> str | None:
 def windows_uninstall_entries() -> list[dict]:
     """DisplayName / DisplayIcon / InstallLocation of every Uninstall key: HKCU, HKLM and HKLM's WOW6432Node."""
     try:
-        import winreg  # noqa: PLC0415
+        import winreg
     except ImportError:
         return []
     out = []
@@ -570,7 +570,7 @@ def windows_uninstall_entries() -> list[dict]:
 def windows_app_paths() -> list[str]:
     """The App Paths keys' names (Cursor.exe…), HKCU and HKLM."""
     try:
-        import winreg  # noqa: PLC0415
+        import winreg
     except ImportError:
         return []
     out = []
@@ -654,7 +654,7 @@ def desktop_entry(text: str) -> dict:
             out.setdefault(k, v)
     exe = out.get("Exec", "")
     if exe:
-        import shlex  # noqa: PLC0415
+        import shlex
         try:
             words = [w for w in shlex.split(exe) if not w.startswith("%")]
         except ValueError:
@@ -704,7 +704,7 @@ def linux_found(env: dict) -> dict[str, str]:
 
 
 def _app_cache_file() -> Path:
-    from _common import blurt_home  # noqa: PLC0415
+    from _common import blurt_home
     return blurt_home() / "run" / "agents-apps.json"
 
 
@@ -712,7 +712,7 @@ def found_apps(defs: list[dict], env: dict | None = None, fresh: bool = False, n
                cache: bool = True) -> dict[str, str | None]:
     """agent id → the app found for it on this OS (a path), or None. Kept APP_CACHE_TTL in run/agents-apps.json
     (looking through the registry or every .desktop file takes a moment); `fresh` looks again (Check Again)."""
-    import time  # noqa: PLC0415
+    import time
     env = os.environ if env is None else env
     now = time.time() if now is None else now
     osk = os_key()
@@ -772,7 +772,7 @@ def app_path(defn: dict, env: dict | None = None, fresh: bool = False) -> str | 
 
 # ------------------------------------------------------------------ connected? (mcp-clients.json)
 def mcp_clients_file() -> Path:
-    from _common import blurt_home  # noqa: PLC0415
+    from _common import blurt_home
     return blurt_home() / "run" / "mcp-clients.json"
 
 
@@ -781,13 +781,13 @@ def record_mcp_client(name: str | None, version: str | None = None, now: float |
     """The blurt MCP server was started by an agent: its clientInfo.name and when (mcp_server.py, at initialize and
     on hello). The proof that an agent really reads Blurt — not that a config file names it. A run the app started
     (via="app") goes in `app_at` beside the user's own `at`, never over it."""
-    import time  # noqa: PLC0415
+    import time
     name = " ".join(str(name or "").split())[:80]
     if not name:
         return
     f = mcp_clients_file()
     try:
-        from _common import file_lock  # noqa: PLC0415
+        from _common import file_lock
         f.parent.mkdir(parents=True, exist_ok=True)
         with file_lock(f.with_name(f.name + ".lock"), timeout=3):
             try:
@@ -809,7 +809,7 @@ def record_mcp_client(name: str | None, version: str | None = None, now: float |
             tmp = f.with_name(f.name + f".{os.getpid()}.tmp")
             tmp.write_text(json.dumps({"clients": clients}, ensure_ascii=False, indent=1), encoding="utf-8")
             os.replace(tmp, f)
-    except Exception:  # noqa: BLE001 — a log, never in the way of the server
+    except Exception:  # a log, never in the way of the server
         pass
 
 
@@ -983,7 +983,7 @@ def detect(ids: list[str] | None = None, login: bool = True, version: bool = Tru
 
     # every agent at once: each probe is a CLI start-up (node on Windows: seconds), one after another they added up
     # past the app's limit. Rows stay in `todo`'s order.
-    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+    from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=max(1, min(8, len(todo)))) as pool:
         rows = list(pool.map(one, todo))
     # in the configured order, not the rows' (`ids` may list them in another order, e.g. Settings asks in registry order)
@@ -1082,7 +1082,7 @@ def _toml_get(path: Path, keys: list[str]) -> str | None:
     """A string setting of a TOML file by its key path (["profiles", "work", "model_provider"]): tomllib when there
     is one (Python 3.11+: quoted keys, literal strings), else _toml_top."""
     try:
-        import tomllib  # noqa: PLC0415
+        import tomllib
     except ImportError:
         return _toml_top(path, ".".join(keys))
     try:
@@ -1253,7 +1253,7 @@ def _link_dir(target: Path, source: Path, copy: bool = False) -> str:
         return "symlink"
     if not copy:
         try:
-            import _winapi  # noqa: PLC0415 — Windows only
+            import _winapi  # Windows only
             _winapi.CreateJunction(str(source), str(target))
             return "junction"
         except OSError:
@@ -1303,7 +1303,7 @@ def _approve_lines(server: str, tools: list[str]) -> list[str]:
 def _approvals_missing(text: str, server: str, tools: list[str]) -> list[str]:
     """The tools of `server` a Codex config.toml doesn't set to approval_mode = "approve" yet."""
     try:
-        import tomllib  # noqa: PLC0415
+        import tomllib
         try:
             node = tomllib.loads(text)
         except ValueError:
@@ -1550,7 +1550,7 @@ def manual(lang: str = "en", env: dict | None = None) -> dict:
 def zip_skill(out: str | Path) -> dict:
     """The skill folder as a .zip with `blurt/` at its top (for an agent that imports a skill from a file: WorkBuddy's
     技能 → 导入技能), without caches. → {"path"}"""
-    import zipfile  # noqa: PLC0415
+    import zipfile
     out = Path(out).expanduser()
     if out.suffix.lower() != ".zip":
         out = out.with_suffix(".zip")
@@ -1582,7 +1582,7 @@ def add_custom(name: str, home: str | None = None, app: dict | None = None, drop
     """"Other Agent…" → Save: an entry in config record.agent_defs (definitions() merges it): a connect-only agent
     (headless: false) with its name, and its config folder or app when given (app: {os: [id]}, drop: composer |
     terminal: a card-drag target too). → {"id", "def"}."""
-    from _common import update_global_config  # noqa: PLC0415
+    from _common import update_global_config
     name = " ".join((name or "").split())
     if not name:
         raise ValueError("a name is needed")
@@ -1603,7 +1603,7 @@ def add_custom(name: str, home: str | None = None, app: dict | None = None, drop
 
 
 def remove_custom(aid: str) -> bool:
-    from _common import global_config, save_config_if_readable  # noqa: PLC0415
+    from _common import global_config, save_config_if_readable
     rec = global_config().get("record") or {}
     cur = dict(rec.get("agent_defs") or {})
     if not (isinstance(cur.get(aid), dict) and cur[aid].get("custom")):
@@ -1869,7 +1869,7 @@ def main():
             return
     except ValueError as e:
         _fail(str(e))
-    except Exception as e:  # noqa: BLE001 — handoff.CliError / jobs.JobError carry a machine code
+    except Exception as e:  # handoff.CliError / jobs.JobError carry a machine code
         if not hasattr(e, "code"):
             raise
         _emit({"ok": False, "error": str(e), "code": e.code})

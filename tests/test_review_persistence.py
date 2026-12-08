@@ -11,10 +11,10 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).parent))
-from test_store import TmpCase, ok  # noqa: E402
+from test_store import TmpCase, ok
 
-import items  # noqa: E402
-import review  # noqa: E402
+import items
+import review
 
 
 class ReviewPersistence(TmpCase):

@@ -9,11 +9,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from test_items_v2 import Base  # noqa: E402
-from test_store import FIXTURES, ok, run_cli  # noqa: E402
+from test_items_v2 import Base
+from test_store import FIXTURES, ok
 
-import _common  # noqa: E402
-import store as st  # noqa: E402
+import _common
+import store as st
 
 LIFE = json.loads((FIXTURES / "lifecycle.json").read_text(encoding="utf-8"))
 UID = "01JB7ZK3Q4M8W2E5R6T9Y0ABCD"
@@ -123,7 +123,7 @@ class Files(Base):
     def test_a_v06_session_migrates_to_states(self):
         sessions = self.proj / ".blurt" / "sessions"
         for name in ("20261019-093000", "20261021-101500"):
-            import shutil  # noqa: PLC0415
+            import shutil
             shutil.copytree(FIXTURES / "sessions" / name, sessions / name)
         self.ok("migrate", "--all")
         every = [x for s in _common.STATES for x in ("--state", s)]

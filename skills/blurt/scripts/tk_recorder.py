@@ -43,7 +43,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _common import (IS_LINUX, IS_MAC, IS_WIN, ffmpeg_bin, fix_tcl_env, hotkey_label,  # noqa: E402
+from _common import (IS_LINUX, IS_MAC, IS_WIN, ffmpeg_bin, fix_tcl_env, hotkey_label,
                      hotkeys_from_config, run)
 
 ACCENT = "#ff5c3d"

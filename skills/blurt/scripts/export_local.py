@@ -30,8 +30,8 @@ from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _common import STATES, die, fmt_ts, state_of  # noqa: E402
-import items as items_mod  # noqa: E402
+from _common import STATES, die, fmt_ts, state_of
+import items as items_mod
 
 LABELS = {
     "zh": {"id": "编号", "title": "标题", "module": "所属模块", "owner": "负责人", "severity": "严重程度", "type": "类型",
@@ -297,7 +297,7 @@ def _lang(items: list[dict], lang: str | None) -> str:
     spoken = [str(i.get("language")) for i in items if i.get("language")]
     if spoken:
         return "zh" if 2 * sum(s.startswith("zh") for s in spoken) >= len(spoken) else "en"
-    import handoff  # noqa: PLC0415
+    import handoff
     return handoff.ui_lang()
 
 
@@ -447,7 +447,7 @@ def bundle(items: list[dict], out: Path, *, title: str | None = None, lang: str 
         raise BundleError("no items to bundle", "no_items")
     lang, day = _lang(items, lang), day or date.today()
     t, L = B[lang], LABELS[lang]
-    import projects  # noqa: PLC0415
+    import projects
     for i in items:  # "Unassigned" / "未归类" follows the UI language; the bundle says it in its own
         if i.get("project") == items_mod.st.INBOX and isinstance(i.get("_project"), dict):
             i["_project"] = {**i["_project"], "name": projects.INBOX_NAMES.get(lang, projects.INBOX_NAMES["en"])}

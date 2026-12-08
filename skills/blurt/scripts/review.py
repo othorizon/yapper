@@ -32,7 +32,6 @@ import json
 import mimetypes
 import os
 import secrets
-import shutil
 import subprocess
 import sys
 import threading
@@ -43,9 +42,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _common import BLURT_HOME, IS_LINUX, IS_MAC, blurt_home, die, file_etag, global_config, load_json, parent_alive, real  # noqa: E402
-import items as items_mod  # noqa: E402
-import store as st  # noqa: E402
+from _common import BLURT_HOME, IS_LINUX, IS_MAC, blurt_home, die, file_etag, global_config, load_json, parent_alive, real
+import items as items_mod
+import store as st
 
 HTML = Path(__file__).with_name("review.html")
 RANGE_CAP = 8 * 2**20

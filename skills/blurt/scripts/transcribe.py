@@ -104,12 +104,12 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-import dictation_vocab  # noqa: E402
-from _common import uv_bin  # noqa: E402
-from _common import (BLURT_HOME, CPU_SERVE_IDLE, IS_MAC, IS_WIN, MODELS_DIR, SERVE_IDLE, die, ffmpeg_bin, fmt_ts, global_config,  # noqa: E402
+import dictation_vocab
+from _common import uv_bin
+from _common import (BLURT_HOME, CPU_SERVE_IDLE, IS_MAC, IS_WIN, MODELS_DIR, SERVE_IDLE, die, ffmpeg_bin, fmt_ts, global_config,
                      landed_in, load_json, probe_duration, progress_line, save_config_if_readable, save_json,
                      server_exit, serve_exit_reason, serve_said, use_system_certs, disk_full)
-from _common import (begin_download, download_lock, download_path, end_download, fetch, folder_complete,  # noqa: E402
+from _common import (begin_download, download_lock, download_path, end_download, fetch, folder_complete,
                      read_stdin_utf8, replace_atomic, safetensors_complete, watch_parent, write_text_atomic)
 
 use_system_certs()
@@ -264,7 +264,7 @@ def _cpu_key(mid: str) -> str:
     try:
         from importlib.metadata import version
         runtime = version("sherpa-onnx")
-    except Exception:  # noqa: BLE001 — a script without sherpa-onnx (feedback.py) still reads the file
+    except Exception:  # a script without sherpa-onnx (feedback.py) still reads the file
         runtime = "?"
     return f"{mid}|{runtime}|{_cpu_name()}"
 
@@ -523,7 +523,7 @@ def to_user_script(text: str, lang: str | None, script: str | None = None) -> st
         try:
             from opencc import OpenCC
             conv = OpenCC("t2s").convert
-        except Exception as e:  # noqa: BLE001 — the package missing must not cost the words
+        except Exception as e:  # the package missing must not cost the words
             print(f"script conversion unavailable: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
             conv = False
         _script["t2s"] = conv
@@ -673,7 +673,7 @@ def cap_mlx_memory(fraction: float) -> int | None:
         if f:
             try:
                 f(val)
-            except Exception:  # noqa: BLE001 — an older MLX without the call
+            except Exception:  # an older MLX without the call
                 pass
     return limit
 
@@ -808,7 +808,7 @@ def peak_memory_mb() -> float | None:
             return round(c.PeakWorkingSetSize / 2**20, 1)
         import resource
         return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
-    except Exception:  # noqa: BLE001 — measurement only
+    except Exception:  # measurement only
         return None
 
 
@@ -850,7 +850,7 @@ def _download_url(urls: list[str], dest: Path, label: str, aux: str | None = Non
             fetch(url, tmp, progress=progress, timeout=30)
             replace_atomic(tmp, dest)
             return dest
-        except Exception as e:  # noqa: BLE001 — try the next mirror
+        except Exception as e:  # try the next mirror
             last = e
             print(f"  failed: {e}", file=sys.stderr)
     raise Fail(f"could not download {label}: {last}. Set BLURT_HF_MIRROR=1 or download manually to {dest}", "network")
@@ -1165,7 +1165,7 @@ def _install_unlocked(m: dict) -> Path:
                 # it finished: what it brought is the model (hf_snapshot checks against this list from now on)
                 write_text_atomic(_hf_record(inst["hf"]), json.dumps(
                     {"snapshot": snap.name, "files": sorted(str(f.relative_to(snap)) for f in snap.rglob("*") if f.is_file())}))
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 if not mirrored:
                     raise Fail(f"could not download {inst['hf']}: {e}", "network")
                 print(f"  Hugging Face failed ({e}); trying ModelScope", file=sys.stderr, flush=True)
@@ -1194,7 +1194,7 @@ def _modelscope(repo: str, total_mb: float, *, dest: Path | None = None,
     try:
         with urllib.request.urlopen(urllib.request.Request(api, headers={"User-Agent": "blurt"}), timeout=30) as r:
             listing = json.load(r)["Data"]["Files"]
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         raise Fail(f"could not download {repo} from ModelScope: {e}", "network")
     blobs = {x["Path"]: x for x in listing if x.get("Type") == "blob" and not x["Path"].endswith((".md", ".gitattributes"))}
     want = {local: spec["path"] for local, spec in files.items()} if files is not None else {name: name for name in blobs}
@@ -1226,7 +1226,7 @@ def _modelscope(repo: str, total_mb: float, *, dest: Path | None = None,
         for attempt in range(3):
             try:
                 got = fetch(url, tmp, size, progress)       # each try continues the last one's bytes
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 if attempt == 2:
                     raise Fail(f"could not download {repo} from ModelScope: {e}", "network")
                 continue
@@ -1545,7 +1545,7 @@ class Qwen3Onnx:
         if self.hotwords:
             try:
                 st.set_option("hotwords", self.hotwords)
-            except Exception:  # noqa: BLE001 — an older sherpa-onnx: no per-stream hotwords
+            except Exception:  # an older sherpa-onnx: no per-stream hotwords
                 pass
         st.accept_waveform(SR, x)
         self.rec.decode_stream(st)
@@ -1699,7 +1699,7 @@ class MlxBackend:
     def close(self):
         try:
             self._ex.submit(self.release).result(timeout=10)   # before the next model loads, not racing it
-        except Exception:  # noqa: BLE001 — a decode still running: the process ending frees it all the same
+        except Exception:  # a decode still running: the process ending frees it all the same
             pass
         self._ex.shutdown(wait=False)
 
@@ -1711,7 +1711,7 @@ class MlxBackend:
                 cache._data.clear()
             import mlx.core as mx
             getattr(mx, "clear_cache", None) and mx.clear_cache()
-        except Exception:  # noqa: BLE001 — best effort: the process ending frees it all the same
+        except Exception:  # best effort: the process ending frees it all the same
             pass
 
 
@@ -1743,7 +1743,7 @@ class MlxWhisper(MlxBackend):
         if len(self.langs) > 1 and len(x) > 4 * SR and syllables(" ".join(r[2] for r in out)) < 2.5 * len(x) / SR:
             try:
                 runs = self.language_runs(x)
-            except Exception as e:  # noqa: BLE001 — an MLX / library change must not cost the chunk
+            except Exception as e:  # an MLX / library change must not cost the chunk
                 print(f"language split skipped: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
                 runs = []
             if len(runs) > 1:
@@ -1876,7 +1876,7 @@ class Qwen3Mlx(MlxBackend):
                 return self._decode_tagged(x, ctx, prefer)
             except Interrupted:
                 raise
-            except Exception as e:  # noqa: BLE001 — another mlx-qwen3-asr: its own transcribe, as before
+            except Exception as e:  # another mlx-qwen3-asr: its own transcribe, as before
                 self.tagged = False
                 print(f"qwen3-asr: tag-aware decode unavailable ({type(e).__name__}: {e}); plain decode", file=sys.stderr, flush=True)
         r = self.m.transcribe(x, model=self.repo, context=ctx, language=self.args.language)
@@ -2564,7 +2564,7 @@ class DashScope:
                             team=True,
                         )
                 audio_file_id = fid
-        except Exception:  # noqa: BLE001 — archival must never fail transcription
+        except Exception:  # archival must never fail transcription
             audio_file_id = None
         fin_payload: dict = {
             "take_id": take_id,
@@ -3685,7 +3685,7 @@ def structure_note(text: str) -> str | None:
         import polish
         timeout = polish.structure_timeout_s()
         r = polish._server_call({"cmd": "structure", "text": text, "timeout": timeout}, timeout + 5)
-    except Exception:  # noqa: BLE001 — no polish: the transcript stays the note
+    except Exception:  # no polish: the transcript stays the note
         return None
     if not isinstance(r, dict) or not r.get("ok") or r.get("fell_back"):
         return None
@@ -4138,7 +4138,7 @@ class Voiceprint:
         for s in spk:
             v = s["sim"]
             short = s["seconds"] < VP_MARGIN_MIN
-            s["keep"] = (interim and s["seconds"] < VP_INTERIM_MIN) or (v is None and (long_mine or not judged)) or (v is not None and 
+            s["keep"] = (interim and s["seconds"] < VP_INTERIM_MIN) or (v is None and (long_mine or not judged)) or (v is not None and
                 v >= threshold and (v >= best - VP_MARGIN or v >= VP_SURE or short)
                 and (not short or long_mine or not any_long))
         # a fragment too short to score (< 0.5 s) goes with the piece: kept beside the user, dropped beside others
@@ -4790,7 +4790,7 @@ def _serve_team_note(conn: socket.socket, eng: NoteEngine, req: dict) -> None:
                 )
         except Fail as e:
             resp = {"ok": False, "error": str(e), "code": e.code}
-        except Exception as e:  # noqa: BLE001 — keep serving
+        except Exception as e:  # keep serving
             resp = {"ok": False, "error": f"{type(e).__name__}: {e}"[:300], "code": "error"}
         with contextlib.suppress(OSError):
             conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode())
@@ -4954,7 +4954,7 @@ def cmd_serve(a):
                     restart, why = e.pkg, "restart"
                 except Interrupted:
                     resp = {"ok": False, "error": "interrupted", "code": "interrupted", "interim": True}
-                except Exception as e:  # noqa: BLE001 — keep serving
+                except Exception as e:  # keep serving
                     resp = {"ok": False, "error": f"{type(e).__name__}: {e}"[:300], "code": "error"}
                 try:
                     conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode())
@@ -5657,7 +5657,7 @@ def main():
         if a.cmd == "serve":
             server_exit(e.exit_code)
         sys.exit(e.exit_code)
-    except Exception as e:  # noqa: BLE001 — a server never goes through the interpreter's teardown (server_exit)
+    except Exception as e:  # a server never goes through the interpreter's teardown (server_exit)
         if a.cmd == "setup" and disk_full(e):
             print(f"ERROR: {e}", file=sys.stderr)
             emit({"ok": False, "error": str(e)[:300], "code": "disk_full"})

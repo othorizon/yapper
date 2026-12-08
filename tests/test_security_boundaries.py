@@ -13,16 +13,16 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
-from p2_env import SCRIPTS, p2  # noqa: E402,F401
-from test_model_downloads import FakeModelScope, FakeResponse  # noqa: E402
+from p2_env import SCRIPTS, p2  # noqa: F401
+from test_model_downloads import FakeModelScope, FakeResponse
 
 sys.path.insert(0, str(SCRIPTS))
-import _common as C  # noqa: E402
-import export_local as B  # noqa: E402
-import items as I  # noqa: E402
-import polish as P  # noqa: E402
-import store as S  # noqa: E402
-import transcribe as T  # noqa: E402
+import _common as C
+import export_local as B
+import items as I
+import polish as P
+import store as S
+import transcribe as T
 
 
 @pytest.mark.parametrize("keys,base,key", [
@@ -63,10 +63,12 @@ def mirror(tmp_path, monkeypatch):
         monkeypatch.setattr(T.urllib.request, "urlopen", fake)
         if kind == "asr":
             dest = T.MODELS_DIR / "asr" / "Test-model"
-            run = lambda: T._modelscope("mlx-community/Test-model", 1)
+            def run():
+                return T._modelscope("mlx-community/Test-model", 1)
         else:
             dest = P.POLISH_DIR / "Test-model"
-            run = lambda: P._modelscope({"repo": "mlx-community/Test-model"})
+            def run():
+                return P._modelscope({"repo": "mlx-community/Test-model"})
         return dest, run, fake
     return setup
 

@@ -81,7 +81,7 @@ def note_client(info) -> None:
 _received = ServerSession._received_request
 
 
-async def _received_request(self, responder):  # noqa: ANN001 — the SDK's own signature
+async def _received_request(self, responder):  # the SDK's own signature
     await _received(self, responder)
     req = getattr(getattr(responder, "request", None), "root", None)
     if getattr(req, "method", None) == "initialize":
@@ -371,7 +371,7 @@ def mark_fixed(uid: str, ctx: Context, state: str = "fixed", commit: str | None 
 def bundle_items(uids: list[str] | None = None, project: str | None = None, state: list[str] | None = None,
                  kind: list[str] | None = None, title: str | None = None, out_dir: str | None = None,
                  lang: str | None = None, output: str | None = None, path: str | None = None) -> dict:
-    import export_local  # noqa: PLC0415
+    import export_local
     # the names an agent guesses for where it goes: never dropped in silence
     given = [v for v in (out_dir, output, path) if v]
     if len(set(given)) > 1:

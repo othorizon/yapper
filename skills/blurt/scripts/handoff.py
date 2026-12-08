@@ -29,7 +29,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
-import items as item_storage
+import items as item_storage  # noqa: E402
 import jobs  # noqa: E402
 import oss_sync  # noqa: E402
 from _common import read_stdin_utf8, real, replace_atomic  # noqa: E402
@@ -106,7 +106,7 @@ def ui_lang(lang: str | None = None) -> str:
     v = (lang or os.environ.get("BLURT_LANG") or "").strip().lower()
     if not v:
         try:
-            from _common import parse_config_text  # noqa: PLC0415 — read as every script reads it
+            from _common import parse_config_text  # read as every script reads it
             v = str((parse_config_text((jobs.home() / "config.json").read_text(encoding="utf-8-sig")) or {}).get("lang") or "").lower()
         except (OSError, ValueError, AttributeError):
             v = ""
@@ -747,7 +747,7 @@ class _Parser(argparse.ArgumentParser):
 
 def create_team(refs: list[str], team_in: dict, lang: str | None = None, mark: bool = False) -> dict:
     """Create a cloud hand-off via Team Server POST /api/v1/handoff (presigned OSS URLs only, zero local paths)."""
-    import team_client  # noqa: PLC0415
+    import team_client
 
     server_url = str(team_in.get("server_url") or os.environ.get("YAPPER_TEAM_SERVER_URL")
                      or os.environ.get("BLURT_TEAM_SERVER_URL") or "").strip()
