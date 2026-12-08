@@ -103,6 +103,10 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: tests/requirements-ci.txt
+      - name: Install system tools (ffmpeg for media tests)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Install Python lint & test dependencies
         run: pip install -r tests/requirements-ci.txt
       - name: Ruff check
