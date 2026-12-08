@@ -124,6 +124,53 @@ def make_sample_wav(seconds: float = 0.25, sr: int = 16000) -> bytes:
 SAMPLE_WAV = make_sample_wav()
 
 
+def make_note_wav(path: Path) -> Path:
+    """A spoken sentence (macOS `say`, 16 kHz mono) for the note bubble's injected microphone."""
+    subprocess.run(["say", "-o", str(path), "--data-format=LEI16@16000",
+                    "Please fix the login button alignment in the team header."], check=True, timeout=60)
+    return path
+
+
+def kill_polish_server(yapper_home: Path) -> None:
+    subprocess.run(["pkill", "-f", "polish.py serve"], check=False)
+    time.sleep(0.5)
+    (yapper_home / "run" / "polish-serve.json").unlink(missing_ok=True)
+
+
+def verify_note_tab_polish(yapper_home: Path, cmd_channel: str, fixture_png: Path, events: list, ev_lock, wait_event,
+                           budget_s: float = 8.0) -> None:
+    kill_polish_server(yapper_home)
+    with ev_lock:
+        start = len(events)
+
+    def since(pred):
+        return lambda e: events.index(e) >= start and pred(e)
+
+    post_distributed_notification(cmd_channel, f"snapregion 120,120,480,320 {fixture_png}")
+    # the injected speech plays in real time (~3.5 s); Tab once it has been said, while the note still listens
+    time.sleep(5.0)
+    post_distributed_notification(cmd_channel, "notekey tab")
+    took = wait_event(since(lambda e: e.get("event") == "note_take_words"), "note_take_words", timeout=15)
+    try:
+        words = wait_event(since(lambda e: e.get("event") == "note_words_in"), "note_words_in", timeout=60)
+        done = wait_event(since(lambda e: e.get("event") == "voice_stream_done"), "voice_stream_done", timeout=10)
+    finally:
+        with ev_lock:
+            tail = [e for e in events[start:] if str(e.get("event", "")).startswith(
+                ("note_", "voice_", "polish_", "dictation_", "test_command"))]
+        print("[note-tab] events:\n  " + "\n  ".join(json.dumps({k: v for k, v in e.items() if k != "_rx"},
+                                                                 ensure_ascii=False) for e in tail))
+    waited = words["_rx"] - took["_rx"]
+    with ev_lock:
+        gave_up = [e for e in events[start:] if e.get("event") == "polish_wait"]
+    print(f"[note-tab] Tab → words {waited:.2f}s; stream {done}")
+    assert done.get("ok"), f"voice note recognition failed: {done}"
+    assert not gave_up, f"polish waited for a server: {gave_up}"
+    assert done.get("polished") and not done.get("fell_back"), f"note words went in unpolished: {done}"
+    assert waited < budget_s, f"Tab took {waited:.1f}s to put the words in (budget {budget_s}s): {done}"
+    print(f"[ok] Screenshot note Tab put polished words in after {waited:.2f}s with a cold polish server")
+
+
 def seed_cloud_workspace(token: str) -> dict:
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -240,6 +287,11 @@ def main():
         (bin_dir / "uv").symlink_to(uv_bin)
     fixture_png = scratch / "snap-fixture.png"
     fixture_png.write_bytes(SAMPLE_PNG)
+    note_wav = make_note_wav(scratch / "note-voice.wav")
+    # polish.py's dependencies in uv's cache, as on a Mac that has polished before: the note test below times the
+    # app's own wait for the polish server, not a first download
+    subprocess.run(["uv", "run", "--script", str(ROOT / "skills/blurt/scripts/polish.py"), "--help"],
+                   capture_output=True, timeout=300, check=False)
 
     channel_id = f"ci{os.getpid()}"
     wp6_channel = f"dev.easyagentteam.yapper.wp6.{channel_id}"
@@ -256,6 +308,8 @@ def main():
             "BLURT_TEST_CHANNEL": channel_id,
             "BLURT_TEAM_SERVER_URL": SERVER_URL,
             "BLURT_LANG": "en",
+            # the note bubble's microphone: this speech, then silence for as long as it listens
+            "BLURT_NOTE_WAV": str(note_wav),
         }
     )
 
@@ -278,6 +332,8 @@ def main():
                 continue
             try:
                 obj = json.loads(line)
+                if isinstance(obj, dict):
+                    obj["_rx"] = time.time()
                 with ev_lock:
                     events.append(obj)
             except json.JSONDecodeError:
@@ -389,6 +445,11 @@ def main():
         assert res4 and res4.get("ok"), f"after-snap snapshot failed: {res4}"
         manifest.append({"file": shot4.name, "description": "macOS Yapper.app main window after fixture Snap capture"})
         print(f"[screenshot] {shot4.name} ({res4.get('width')}x{res4.get('height')})")
+
+        # 5. Screenshot voice note → Tab with the polish server gone (it exits after 10 idle minutes). The note's
+        #    stream starts it, as dictation's key-down does; before 2026-12-07 nothing did, and Tab sat on
+        #    "Polishing…" for the whole 12 s load budget, then put the words in unpolished.
+        verify_note_tab_polish(yapper_home, cmd_channel, fixture_png, events, ev_lock, wait_event)
 
         # Verify Mock OSS has objects from the run
         _, oss_list = http_json(f"{MOCK_OSS_URL}/_objects")

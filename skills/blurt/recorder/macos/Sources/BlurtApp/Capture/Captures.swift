@@ -440,7 +440,9 @@ final class Snapper {
                 }
                 attached.onFinished?(text)
                 emit(["event": "voice_stream_done", "n": s.n, "ok": !failed, "chars": picked.count,
-                      "ms": Int((CACurrentMediaTime() - t0) * 1000)])
+                      "ms": Int((CACurrentMediaTime() - t0) * 1000), "asr_ms": r.timing["asr_ms"] ?? -1,
+                      "polish_ms": r.timing["polish_ms"] ?? -1, "polished": r.model != nil,
+                      "fell_back": r.fellBack, "reason": r.reason ?? NSNull()])
                 guard let self = self else { return }
                 self.wordsArrived(s, text, key: key, take: take, via: "stream", why: r.asrError?.code)
             }
