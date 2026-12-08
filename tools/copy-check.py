@@ -172,7 +172,7 @@ def main() -> None:
         print(
             "Note: Team Web Portal code also changed ("
             + ", ".join(sorted(admin_changed))
-            + "); review any inline English strings not in web/apps/admin/src/locales/*.json."
+            + "); review any inline English strings outside the portal catalogs."
         )
     if bad:
         print("\nBanned words:\n" + "\n".join(bad))
