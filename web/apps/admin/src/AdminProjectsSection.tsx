@@ -202,7 +202,7 @@ export function AdminProjectsSection({
   );
 
   return (
-    <section>
+    <section data-testid="section-admin-projects">
       <div className="section-head">
         <h2>{t('common_ui.all_projects')}</h2>
         <div className="row-actions">

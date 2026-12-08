@@ -37,7 +37,7 @@ export function HiddenTeamWords() {
   }
 
   return (
-    <div className="card mt">
+    <div className="card mt" data-testid="hidden-team-words">
       <h3>{t('words.hidden.title')}</h3>
       {error && <p role="alert">{error} {words === null &&
         <button className="btn-ghost small" onClick={() => setLoadingAttempt((n) => n + 1)}>{t('common_ui.retry')}</button>}

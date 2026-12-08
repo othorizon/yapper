@@ -319,7 +319,7 @@ export function DailyReportsSection({ projects, members }: { projects: ProjectRo
   );
 
   return (
-    <section>
+    <section data-testid="section-reports">
       <div className="section-head">
         <h2>{t('reports.title')}</h2>
         <div className="row-actions">

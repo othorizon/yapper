@@ -4,6 +4,12 @@ import { plural, t } from './i18n';
 
 export const VISIBILITY_VALUES: readonly ProjectVisibility[] = ['public', 'invite_only', 'private'];
 
+const VISIBILITY_CHOICE_TEST_IDS: Record<ProjectVisibility, string> = {
+  public: 'visibility-choice-public',
+  invite_only: 'visibility-choice-invite_only',
+  private: 'visibility-choice-private',
+};
+
 export function visibilityLabel(v: ProjectVisibility): string {
   return VISIBILITY_VALUES.includes(v) ? t(`visibility.${v}`) : v;
 }
@@ -42,7 +48,7 @@ export function ProjectVisibilityPicker({ project, onChanged }: { project: Proje
     <div className="visibility-choices">
       <div className="card-label">{t('visibility.label')}</div>
       {VISIBILITY_VALUES.map((value) => (
-        <label key={value} className="visibility-choice">
+        <label key={value} className="visibility-choice" data-testid={VISIBILITY_CHOICE_TEST_IDS[value]}>
           <input
             type="radio"
             name={`visibility-${project.id}`}
@@ -56,14 +62,14 @@ export function ProjectVisibilityPicker({ project, onChanged }: { project: Proje
         </label>
       ))}
       {pending && (
-        <div className="confirm-box">
+        <div className="confirm-box" data-testid="visibility-confirm-box">
           <strong>{t('visibility.confirm.title', { name: project.name })}</strong>
           <p className="muted small">{plural('visibility.confirm.body', pending.affected)}</p>
           <div className="inline-form">
             <button className="btn-secondary" onClick={() => setPending(null)}>
               {t('common_ui.cancel')}
             </button>
-            <button className="btn-primary" onClick={() => void change(pending.to, true)}>
+            <button className="btn-primary" data-testid="visibility-confirm-ok" onClick={() => void change(pending.to, true)}>
               {t('visibility.confirm.ok')}
             </button>
           </div>
@@ -97,6 +103,7 @@ export function ProjectDailyReportSwitch({ project, onChanged }: { project: Proj
       <label className="visibility-choice">
         <input
           type="checkbox"
+          data-testid="daily-report-toggle"
           checked={project.daily_report_enabled}
           disabled={saving}
           onChange={(e) => void toggle(e.target.checked)}
@@ -133,6 +140,7 @@ export function ProjectOverviewSwitch({ project, onChanged }: { project: Project
       <label className="visibility-choice">
         <input
           type="checkbox"
+          data-testid="overview-toggle"
           checked={project.overview_enabled}
           disabled={saving}
           onChange={(e) => void toggle(e.target.checked)}
