@@ -29,8 +29,8 @@
 "dictation.toast.copied" = "已复制 · 按 ⌘V 粘贴";
 "dictation.toast.copied.ax" = "已复制 · 开启辅助功能后可自动粘贴";
 "dictation.toast.pasted_unsure" = "已粘贴";
-/* ⇧ asked for a list and the structuring pass fell back (its guard, a timeout): the text went in unlisted */
-"dictation.toast.no_list" = "无法整理成列表，已保留原文";
+/* ⇧ asked for Structured and the structuring pass fell back (its guard, a timeout): the text went in as it was */
+"dictation.toast.no_list" = "无法按「结构化」整理，已保留原文";
 "dictation.toast.copy_again" = "再复制一次";
 "dictation.toast.copy" = "复制";
 "dictation.toast.no_field" = "未找到输入框，文字如下";
@@ -568,7 +568,7 @@
 "dictation.toast.polish_cloud_key" = "云端润色的 Key 无效，已输入未润色的文字";
 "dictation.toast.weaker_asr" = "未下载推荐的语音模型 · 名字可能不准确";
 "dictation.tip.send" = "双击%@ 发送";
-"dictation.tip.list" = "说话时双击 ⇧，整理成列表";
+"dictation.tip.list" = "说话时双击 ⇧，按段落和列表整理";
 "dictation.tip.reformat" = "%@ 切换风格";
 "dictation.history.failed" = "未识别";
 "dictation.history.failed.no_model" = "无法识别：没有语音模型";

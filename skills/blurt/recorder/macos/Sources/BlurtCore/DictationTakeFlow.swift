@@ -110,7 +110,7 @@ public struct DictationRunaway {
 public enum DictationTip: String, CaseIterable {
     /// "Double-tap Fn to send" — chat apps, the first five takes there
     case send
-    /// "Press ⇧ while you talk for a list"
+    /// "To get paragraphs and lists, double-tap ⇧ while you talk" (Structured)
     case list
     /// "⌥L tries another style"
     case reformat

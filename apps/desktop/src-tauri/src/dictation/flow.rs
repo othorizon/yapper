@@ -87,7 +87,7 @@ impl Runaway {
 pub enum Tip {
     /// "Double-tap Right Alt to send" — chat apps, the first five takes there
     Send,
-    /// "Double-tap Shift while you talk for a list"
+    /// "To get paragraphs and lists, double-tap Shift while you talk" (Structured)
     List,
     /// "<hotkey> switches style" — only where a reformat hotkey exists
     Reformat,
