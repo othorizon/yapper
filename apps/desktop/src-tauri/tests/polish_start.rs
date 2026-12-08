@@ -64,8 +64,9 @@ if sys.argv[1] == "serve":
     sys.path.insert(0, str(production.parent))
     import polish_cloud
     def reply(url, body, headers, timeout):
-        assert url == "https://fixture.invalid/chat/completions"
-        return {"choices": [{"message": {"content": "现在测试自动修复。"}}], "usage": {}}
+        # Team polish goes to the server's semantic endpoint (since bf6b0bb7), which returns the text directly.
+        assert url == "https://fixture.invalid/api/v1/dictation/polish", url
+        return {"ok": True, "text": "现在测试自动修复。"}
     polish_cloud._send = reply
 runpy.run_path(str(production), run_name="__main__")
 "#,
