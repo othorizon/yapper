@@ -41,15 +41,15 @@ def _ensure_system_certs() -> None:
         here = str(Path(__file__).parent)
         if here not in sys.path:
             sys.path.insert(0, here)
-        from _common import use_system_certs  # noqa: PLC0415
+        from _common import use_system_certs
         use_system_certs()
         return
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     try:
-        import truststore  # noqa: PLC0415
+        import truststore
         truststore.inject_into_ssl()
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
 PRESETS = {
@@ -273,11 +273,11 @@ def complete(cfg: dict, msgs: list[dict], timeout: float, max_tokens: int, allow
                 j = _send(url, {k: v for k, v in body.items() if k not in OPTIONAL}, headers, timeout)
             except urllib.error.HTTPError as e2:
                 raise _http_error(e2, cfg) from None
-            except Exception as e2:  # noqa: BLE001 — the same mapping as the first try
+            except Exception as e2:  # the same mapping as the first try
                 raise _error(e2) from None
         else:
             raise _http_error(e, cfg) from None
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         raise _error(e) from None
     if cfg["protocol"] == "anthropic":
         text = "".join(b.get("text", "") for b in j.get("content") or [] if b.get("type") == "text")
@@ -357,7 +357,7 @@ def team_polish(
         j = _send(url, body, headers, timeout)
     except urllib.error.HTTPError as e:
         raise _http_error(e, cfg) from None
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         raise _error(e) from None
     if not isinstance(j, dict) or j.get("ok") is False:
         raise CloudError(str((j or {}).get("error") or "server error"), "server")
@@ -466,7 +466,7 @@ def main() -> None:
         print(json.dumps({"ok": False, "code": "usage", "error": "usage: polish_cloud.py check < {\"cloud\": {...}}"}))
         sys.exit(2)
     try:
-        from _common import read_stdin_utf8  # noqa: PLC0415
+        from _common import read_stdin_utf8
 
         req = json.loads(read_stdin_utf8() or "{}")
     except ValueError:

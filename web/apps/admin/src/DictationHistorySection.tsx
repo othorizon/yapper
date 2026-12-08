@@ -15,13 +15,16 @@ import {
 import { formatDateTime, plural, t } from './i18n';
 
 /** The type filter's values, in order; '' shows every type. */
-const SOURCE_TYPES = ['dictation', 'voice_memo', 'recording', ''];
+type SourceTypeFilter = 'dictation' | 'voice_memo' | 'recording' | '';
+const SOURCE_TYPES: readonly SourceTypeFilter[] = ['dictation', 'voice_memo', 'recording', ''];
+const KINDS = ['dictation', 'voice_memo', 'recording'] as const;
+const isKind = (v: string): v is (typeof KINDS)[number] => (KINDS as readonly string[]).includes(v);
 
-const sourceLabel = (v: string) => t(`history.filter.type.${v || 'all'}`);
+const sourceLabel = (v: SourceTypeFilter) => t(`history.filter.type.${v || 'all'}`);
 /** Where moving into this project puts the work content: its daily report, its overview, or both. */
 const moveBody = (p: ProjectRow) =>
   t(`history.move_confirm.body.${p.daily_report_enabled && p.overview_enabled ? 'both' : p.daily_report_enabled ? 'report' : 'overview'}`);
-const kindLabel = (v: string) => (['dictation', 'voice_memo', 'recording'].includes(v) ? t(`history.kind.${v}`) : v);
+const kindLabel = (v: string) => (isKind(v) ? t(`history.kind.${v}`) : v);
 
 const UNASSIGNED = 'unassigned';
 
@@ -34,7 +37,7 @@ type Pending = { kind: 'delete' } | { kind: 'move'; project: ProjectRow };
  */
 export function DictationHistorySection({ onNotice }: { onNotice: (msg: string) => void }) {
   const [projects, setProjects] = useState<ProjectRow[]>([]);
-  const [sourceType, setSourceType] = useState('dictation');
+  const [sourceType, setSourceType] = useState<SourceTypeFilter>('dictation');
   const [projectId, setProjectId] = useState('');
   const [queryInput, setQueryInput] = useState('');
   const [query, setQuery] = useState('');
@@ -216,7 +219,7 @@ export function DictationHistorySection({ onNotice }: { onNotice: (msg: string) 
       <h2>{t('history.title')}</h2>
       <div className="card">
         <div className="filter-bar">
-          <select aria-label={t('history.filter.type')} value={sourceType} onChange={(e) => setSourceType(e.target.value)}>
+          <select aria-label={t('history.filter.type')} value={sourceType} onChange={(e) => setSourceType(e.target.value as SourceTypeFilter)}>
             {SOURCE_TYPES.map((value) => (
               <option key={value} value={value}>
                 {sourceLabel(value)}

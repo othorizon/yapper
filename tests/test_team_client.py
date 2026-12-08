@@ -24,10 +24,10 @@ class _MockServer:
         parent = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, format, *args):  # noqa: A002
+            def log_message(self, format, *args):
                 pass
 
-            def do_GET(self):  # noqa: N802
+            def do_GET(self):
                 parent.received.append({"method": "GET", "path": self.path, "headers": dict(self.headers)})
                 if self.path.startswith("/api/v1/bootstrap"):
                     self._json(200, {"ok": True, "models": {"defaults": {"asr": "qwen3-asr-flash", "polish": "deepseek-v4.1-flash"}}})
@@ -37,7 +37,7 @@ class _MockServer:
                     return
                 self._json(404, {"ok": False, "code": "not_found", "error": "nope"})
 
-            def do_POST(self):  # noqa: N802
+            def do_POST(self):
                 length = int(self.headers.get("Content-Length") or "0")
                 raw = self.rfile.read(length) if length else b"{}"
                 body = json.loads(raw.decode("utf-8"))
@@ -83,7 +83,7 @@ class _MockServer:
                     return
                 self._json(404, {"ok": False})
 
-            def do_PUT(self):  # noqa: N802
+            def do_PUT(self):
                 length = int(self.headers.get("Content-Length") or "0")
                 raw = self.rfile.read(length) if length else b""
                 signed_type = "image/png" if self.path == "/oss-put/single" else None

@@ -197,7 +197,7 @@ def test_review_flags_what_one_pass_heard_differently_and_seam_marks(home):
 
 
 def test_review_counts_takes_without_audio(home):
-    e = _kept_take(home)
+    _kept_take(home)
     (home / "dictation" / "audio" / "k-1.wav").unlink()
     out = cli("review", home=home)
     assert out["takes"] == [] and out["no_audio"] == 1

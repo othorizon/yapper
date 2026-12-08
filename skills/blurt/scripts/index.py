@@ -57,9 +57,9 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _common import (OPEN_STATES, blurt_home, blurt_workspace, legacy_filter_states, legacy_uid,  # noqa: E402,F401
+from _common import (OPEN_STATES, blurt_home, blurt_workspace, legacy_filter_states, legacy_uid,  # noqa: F401
                      load_json, project_id, real, state_of, to_epoch, work_from_fix)
-import store as st  # noqa: E402
+import store as st
 
 # Keep byte-identical to docs/contracts/index-schema.sql (tests/test_index.py checks it). The skill ships without docs/.
 SCHEMA = """\
@@ -253,7 +253,7 @@ class _Tx:
 
 # ------------------------------------------------------------------ projects
 def _registry() -> dict[str, dict]:
-    import projects  # noqa: PLC0415
+    import projects
     return {e["id"]: e for e in projects.entries()}
 
 
@@ -261,7 +261,7 @@ def _ensure_project(con, s: st.Store, now: float, reg: dict) -> str:
     """The projects row of a store (registered or found on disk)."""
     pid = s.project_id
     if s.is_inbox:
-        import projects  # noqa: PLC0415
+        import projects
         e, kind, registered = projects.inbox_entry(), "inbox", 1
         path = str(s.root)
     else:
@@ -269,7 +269,7 @@ def _ensure_project(con, s: st.Store, now: float, reg: dict) -> str:
         e = reg.get(pid)
         registered = int(e is not None)
         if e is None:
-            import projects  # noqa: PLC0415
+            import projects
             name = s.project_dir.name or path
             e = {"name": name, "key": s.meta.get("key") or projects.default_key(name, set()),
                  "slug": projects.default_slug(name, pid, set())}
@@ -422,7 +422,7 @@ def _guarded(con, report: dict | None, path, fn, *a, **kw):
     con.execute("SAVEPOINT one")
     try:
         r = fn(*a, **kw)
-    except Exception as e:  # noqa: BLE001 — anything: the file is skipped, the scan goes on
+    except Exception as e:  # anything: the file is skipped, the scan goes on
         con.execute("ROLLBACK TO one")
         con.execute("RELEASE one")
         if report is not None:
@@ -585,7 +585,7 @@ def index_store(con, s: st.Store, now: float, reg: dict, force: bool = False, re
 # ------------------------------------------------------------------ scan / update
 def _stores(extra: list[Path] | None, con) -> tuple[list[st.Store], list[Path]]:
     """Stores to scan, and folders of v0.6 sessions outside any store."""
-    import projects  # noqa: PLC0415
+    import projects
     stores = [st.inbox_store()] + [projects.store_of(e) for e in projects.entries()]
     loose = [st.legacy_recordings()]
     if con is not None:

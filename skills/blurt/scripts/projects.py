@@ -52,9 +52,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _common import (OPEN_STATES, blurt_home, blurt_workspace, file_lock, global_config, load_json,  # noqa: E402
+from _common import (OPEN_STATES, blurt_home, blurt_workspace, file_lock, global_config, load_json,
                      now_iso, project_id, real, write_text_atomic)
-import store as st  # noqa: E402
+import store as st
 
 SCHEMA = 1
 KEY_RE = re.compile(r"[A-Z][A-Z0-9]{1,4}")
@@ -280,7 +280,7 @@ def _sorted(rows: list[dict]) -> list[dict]:
 
 
 def _neg(iso) -> float:
-    from _common import to_epoch  # noqa: PLC0415
+    from _common import to_epoch
     return -(to_epoch(iso) or 0.0)
 
 
@@ -376,7 +376,7 @@ def cmd_add(path: str, name=None, key=None, description=None) -> dict:
     if (relocated or (created and e["id"] != pid)) and (blurt_home() / "index.db").is_file() \
             and not os.environ.get("BLURT_NO_INDEX"):
         try:  # the items are still indexed at the old path: point the index at the new one (best effort, as items.py)
-            import index  # noqa: PLC0415
+            import index
             with contextlib.redirect_stdout(io.StringIO()):
                 index.update_paths([s.root] + ([Path(relocated) / ".blurt"] if relocated else []))
         except (Exception, SystemExit):
@@ -618,9 +618,9 @@ def cmd_sync_cloud(payload: dict) -> dict:
                 reg["current"] = None
 
     try:
-        import index  # noqa: PLC0415
+        import index
         index.update_paths([])
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return cmd_list()
 

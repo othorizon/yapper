@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "blurt" / "scripts"))
-import tk_recorder  # noqa: E402
+import tk_recorder
 
 
 def test_a_picture_already_taken_is_copied_in_and_numbered(tmp_path):

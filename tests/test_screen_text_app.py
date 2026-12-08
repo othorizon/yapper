@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import test_gui_layout as gui  # noqa: E402
+import test_gui_layout as gui
 
 FIX = gui.ROOT / "tests" / "fixtures" / "screen_text"
 CASES = [json.loads(l) for l in (FIX / "cases.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]

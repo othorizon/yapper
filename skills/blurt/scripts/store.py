@@ -454,7 +454,7 @@ class Store:
             if self.exists:
                 return False
             if not self.is_inbox and (project is None or key is None):
-                import projects  # noqa: PLC0415 — projects imports store
+                import projects  # projects imports store
                 row = projects.ensure_project(self.project_dir)
                 project, key = row["id"], row["key"]
             self.items_dir.mkdir(parents=True, exist_ok=True)
@@ -538,7 +538,7 @@ class Store:
 
 
 def _project_id(path: Path) -> str:
-    from _common import project_id  # noqa: PLC0415
+    from _common import project_id
     return project_id(path)
 
 
@@ -564,7 +564,7 @@ def store_of_session(session: Path) -> Store:
         return Store(parent.parent)
     if parent == real(legacy_recordings()):
         return inbox_store()
-    import projects  # noqa: PLC0415
+    import projects
     p = projects.resolve(s)
     return Store(Path(p["path"]) / ".blurt") if p else inbox_store()
 

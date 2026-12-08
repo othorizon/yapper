@@ -174,9 +174,9 @@ pub fn extract_text(
     let sections = parse_sections(markdown);
 
     let raw = if sections.is_empty() {
-        if has_images && source_type == Some("snap") && is_placeholder_snap_title(clean_title) {
-            None
-        } else if clean_title.is_empty() {
+        if (has_images && source_type == Some("snap") && is_placeholder_snap_title(clean_title))
+            || clean_title.is_empty()
+        {
             None
         } else {
             Some(clean_title.to_string())

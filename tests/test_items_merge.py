@@ -11,10 +11,10 @@ from pathlib import Path
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).parent))
-from test_store import TmpCase, ok  # noqa: E402
+from test_store import TmpCase, ok
 
-import review  # noqa: E402
-import store as st  # noqa: E402
+import review
+import store as st
 
 DOC = {"title": "s", "source_video": "recording.mp4", "processing": True, "language": "en", "items": [
     {"id": f"I-00{n}", "kind": "issue", "title": f"item {n}", "actual": f"a{n}", "status": "draft"} for n in range(1, 6)]}
@@ -36,7 +36,7 @@ class Merge(TmpCase):
         self.handler = review.make_handler({"session": str(self.s)}, self.done)
 
     def items_py(self, *args, check=True):
-        from test_store import run_cli  # noqa: PLC0415
+        from test_store import run_cli
         code, out = run_cli("items.py", *args, env=self.e.env())
         if check:
             assert code == 0, out

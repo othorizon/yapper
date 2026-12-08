@@ -49,7 +49,7 @@ pub fn write_bmp(path: &std::path::Path, g: &Grab) -> std::io::Result<()> {
 /// The grab as an 8-bit RGBA PNG (a snap's shots/NNN.png, Copy Text's debug picture).
 pub fn write_png(path: &std::path::Path, g: &Grab) -> Result<(), String> {
     let mut rgba = Vec::with_capacity(g.bgra.len());
-    for p in g.bgra.chunks_exact(4) {
+    for p in g.bgra.as_chunks::<4>().0 {
         rgba.extend_from_slice(&[p[2], p[1], p[0], 255]);
     }
     let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
@@ -72,9 +72,9 @@ pub fn decode_png(path: &std::path::Path) -> Result<Grab, String> {
     let mut bgra = Vec::with_capacity(n * 4);
     let px = &buf[..info.buffer_size()];
     match info.color_type {
-        png::ColorType::Rgba => px.chunks_exact(4).for_each(|p| bgra.extend_from_slice(&[p[2], p[1], p[0], p[3]])),
-        png::ColorType::Rgb => px.chunks_exact(3).for_each(|p| bgra.extend_from_slice(&[p[2], p[1], p[0], 255])),
-        png::ColorType::GrayscaleAlpha => px.chunks_exact(2).for_each(|p| bgra.extend_from_slice(&[p[0], p[0], p[0], p[1]])),
+        png::ColorType::Rgba => px.as_chunks::<4>().0.iter().for_each(|p| bgra.extend_from_slice(&[p[2], p[1], p[0], p[3]])),
+        png::ColorType::Rgb => px.as_chunks::<3>().0.iter().for_each(|p| bgra.extend_from_slice(&[p[2], p[1], p[0], 255])),
+        png::ColorType::GrayscaleAlpha => px.as_chunks::<2>().0.iter().for_each(|p| bgra.extend_from_slice(&[p[0], p[0], p[0], p[1]])),
         png::ColorType::Grayscale => px.iter().for_each(|&g| bgra.extend_from_slice(&[g, g, g, 255])),
         png::ColorType::Indexed => return Err("indexed PNG left unexpanded".into()),
     }

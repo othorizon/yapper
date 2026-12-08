@@ -9,7 +9,7 @@ import { useEffect, useState } from 'react';
 import { Icon } from '@blurt/icons';
 import { KindIcon } from '@blurt/ui/react';
 import { api, type ItemRow, type Job } from '../api';
-import { ago, i18n, plural, t } from '../i18n';
+import { ago, i18n, plural, t, tFallback } from '../i18n';
 import { detailActions, type Recording } from '../recordings';
 import { revealLabel } from '../reveal';
 import { actionLabel, jobErrorText, recLength, recStateText, recWhy, runRecAction, type RecHandlers } from './Recordings';
@@ -107,7 +107,7 @@ export function JobDetail({ job, title, onItem, onSettings, rec, teamManaged = f
     <div className="mw-job-progress" aria-label={status}>
       <div className="mw-job-bar"><span style={{ width: pct != null ? `${Math.max(4, pct)}%` : '30%' }} className={pct == null ? 'indet' : ''} /></div>
       <div className="mw-job-cap">
-        <span>{step ? t(`job.step.${step.id}`) : status}{pct != null ? ` · ${pct}%` : ''}</span>
+        <span>{step ? tFallback(`job.step.${step.id}`, step.id) : status}{pct != null ? ` · ${pct}%` : ''}</span>
         {clock && <span>{t('main.job.elapsed', { a: clock })}</span>}
       </div>
     </div>
@@ -151,7 +151,7 @@ export function JobDetail({ job, title, onItem, onSettings, rec, teamManaged = f
                 <span className="mw-step-ic">
                   {s.state === 'done' ? <Icon name="check" size={12} /> : s.state === 'running' ? <span className="mw-spinner sm" /> : s.state === 'failed' ? <Icon name="warning" size={12} /> : <span className="mw-dot" />}
                 </span>
-                <span className="grow">{t(`job.step.${s.id}`)}</span>
+                <span className="grow">{tFallback(`job.step.${s.id}`, s.id)}</span>
               </div>
             ))}
           </div>

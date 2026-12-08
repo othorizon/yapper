@@ -350,6 +350,7 @@ fn set_status(state: u32) {
         dwWaitHint: if state == SERVICE_RUNNING.0 { 0 } else { 5000 },
     };
     unsafe {
+        // Windows service status handle populated by RegisterServiceCtrlHandlerExW.
         #[allow(static_mut_refs)]
         let _ = SetServiceStatus(STATUS, &st);
     }
@@ -727,6 +728,3 @@ impl crate::host::Input for OwnClipboard {
         }
     }
 }
-
-#[allow(dead_code)]
-fn _unused(_: PCWSTR) {}

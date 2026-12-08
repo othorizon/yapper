@@ -242,10 +242,9 @@ impl CueEraser {
 /// <a, b> in eight lanes (vectorizes; once a take, 0.6 s × 0.22 s of lags × taps)
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     let mut acc = [0f32; 8];
-    let (ca, cb) = (a.chunks_exact(8), b.chunks_exact(8));
-    let tail: f32 = ca.remainder().iter().zip(cb.remainder()).map(|(x, y)| x * y).sum();
-    for (x, y) in ca.zip(cb) {
-        let (x, y): (&[f32; 8], &[f32; 8]) = (x.try_into().unwrap(), y.try_into().unwrap());
+    let ((ca, ra), (cb, rb)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    let tail: f32 = ra.iter().zip(rb).map(|(x, y)| x * y).sum();
+    for (x, y) in ca.iter().zip(cb) {
         for l in 0..8 {
             acc[l] += x[l] * y[l];
         }
@@ -327,8 +326,8 @@ pub fn clip_from_wav(bytes: &[u8], rate: u32) -> Option<Vec<f32>> {
     let src = u32::from_le_bytes(fmt[4..8].try_into().ok()?);
     let bits = u16::from_le_bytes([fmt[14], fmt[15]]);
     let raw: Vec<f32> = match (format, bits) {
-        (1, 16) => data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect(),
-        (3, 32) => data.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect(),
+        (1, 16) => data.as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b) as f32 / 32768.0).collect(),
+        (3, 32) => data.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect(),
         _ => return None,
     };
     let mono: Vec<f32> = raw.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();

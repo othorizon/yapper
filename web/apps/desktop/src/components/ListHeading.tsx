@@ -6,7 +6,7 @@
 import { forwardRef, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from '@blurt/icons';
 import type { Job, ProjectRow } from '../api';
-import { i18n, plural, t } from '../i18n';
+import { i18n, plural, t, tFallback } from '../i18n';
 import { isImeKey } from '../ime';
 import { FilterGlyph, ProjectGlyph } from './glyphs';
 
@@ -228,7 +228,7 @@ export function JobsSection({ jobs, selected, projectName, showProject, onSelect
         const detail = j.title ?? (j.items.length ? plural('main.items.count', j.items.length) : null);
         // an organizing job that has a name of its own is that name, not "Organizing · AI fill-in"
         const title = j.type === 'process' && j.title ? j.title : detail ? `${what} · ${detail}` : what;
-        const status = j.state === 'failed' ? t('job.state.failed') : step ? t(`job.step.${step.id}`) : t(`job.state.${j.state}`);
+        const status = j.state === 'failed' ? t('job.state.failed') : step ? tFallback(`job.step.${step.id}`, step.id) : t(`job.state.${j.state}`);
         const pct = j.progress != null && j.state === 'running' ? `${Math.round(j.progress * 100)}%` : '';
         return (
           <div key={j.id} role="listitem" className={`mw-job ${selected === j.id ? 'sel' : ''} ${j.state === 'failed' ? 'failed' : ''}`} onClick={() => onSelect(j)} data-testid="job-row" data-tip={status}>

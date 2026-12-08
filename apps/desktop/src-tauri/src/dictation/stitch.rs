@@ -971,7 +971,7 @@ mod tests {
                 .map(|&(start, end, hard)| Piece { start, end, hard })
                 .collect::<Vec<_>>()
         };
-        let cases: Vec<(Vec<Piece>, Vec<Range<usize>>)> = vec![
+        let cases: Vec<(Vec<Piece>, &[Range<usize>])> = vec![
             (
                 p(&[
                     (0.0, 4.0, false),
@@ -979,7 +979,7 @@ mod tests {
                     (9.0, 16.0, false),
                     (16.0, 20.0, false),
                 ]),
-                vec![0..3, 3..4],
+                &[0..3, 3..4],
             ),
             // never closed at a hard cut: the next window would share 0.8 s of audio with this one
             (
@@ -989,12 +989,12 @@ mod tests {
                     (19.2, 24.0, true),
                     (24.0, 30.0, false),
                 ]),
-                vec![0..3, 3..4],
+                &[0..3, 3..4],
             ),
-            (p(&[(0.0, 3.2, false)]), vec![0..1]),
+            (p(&[(0.0, 3.2, false)]), std::slice::from_ref(&(0..1))),
             (
                 p(&[(0.0, 15.0, false), (15.0, 16.0, false)]),
-                vec![0..1, 1..2],
+                &[0..1, 1..2],
             ),
         ];
         for (pieces, want) in cases {

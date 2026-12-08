@@ -60,20 +60,35 @@ func MaxAccess(a, b AccessLevel) AccessLevel {
 	return b
 }
 
-// Project visibilities, chosen by the owner.
+// Visibility controls who can read and write a project.
+type Visibility string
+
 const (
-	VisibilityPublic     = "public"      // every member reads and writes
-	VisibilityInviteOnly = "invite_only" // owner + project_shares (read / write)
-	VisibilityPrivate    = "private"     // owner only
+	VisibilityPublic     Visibility = "public"      // every member reads and writes
+	VisibilityInviteOnly Visibility = "invite_only" // owner + project_shares (read / write)
+	VisibilityPrivate    Visibility = "private"     // owner only
 )
 
-// ValidVisibility reports whether v is one of the three project visibilities.
+// AllVisibilities enumerates every valid project visibility.
+var AllVisibilities = []Visibility{
+	VisibilityPublic,
+	VisibilityInviteOnly,
+	VisibilityPrivate,
+}
+
+// ValidVisibility reports whether v is one of the project visibilities.
 func ValidVisibility(v string) bool {
-	return v == VisibilityPublic || v == VisibilityInviteOnly || v == VisibilityPrivate
+	vis := Visibility(v)
+	for _, allowed := range AllVisibilities {
+		if vis == allowed {
+			return true
+		}
+	}
+	return false
 }
 
 // visibilityRank orders visibilities from narrowest to widest.
-func visibilityRank(v string) int {
+func visibilityRank(v Visibility) int {
 	switch v {
 	case VisibilityPublic:
 		return 2
@@ -85,7 +100,7 @@ func visibilityRank(v string) int {
 }
 
 // widensVisibility reports whether moving from one visibility to another lets more people see the project.
-func widensVisibility(from, to string) bool {
+func widensVisibility(from, to Visibility) bool {
 	return visibilityRank(to) > visibilityRank(from)
 }
 
@@ -93,7 +108,7 @@ func widensVisibility(from, to string) bool {
 // yielding 'owner' | 'write' | 'read' | 'none' for project alias p and user parameter
 // userParam (e.g. "$1"). It never looks at the user's team role: admins see everything
 // only through the admin console. When p is NULL (an item in Unassigned) it yields 'none'.
-// Keep in sync with resolveProjectPermission.
+// Parity with resolveProjectPermission is verified by TestProjectPermissionSQLParity.
 func projectPermissionSQL(p, userParam string) string {
 	return fmt.Sprintf(`(CASE
 		WHEN %[1]s.owner_id = %[2]s THEN 'owner'
@@ -106,7 +121,7 @@ func projectPermissionSQL(p, userParam string) string {
 
 // resolveProjectPermission is the member-side project access rule:
 // owner → owner; public → write; invite_only → the invitation; private → none.
-func resolveProjectPermission(isOwner bool, visibility, invitation string) AccessLevel {
+func resolveProjectPermission(isOwner bool, visibility Visibility, invitation string) AccessLevel {
 	switch {
 	case isOwner:
 		return AccessOwner
@@ -135,7 +150,7 @@ func (s *Service) ResolveProjectAccess(ctx context.Context, userID uuid.UUID, pr
 	if err != nil {
 		return AccessNone, err
 	}
-	return resolveProjectPermission(ownerID == userID, visibility, invitation), nil
+	return resolveProjectPermission(ownerID == userID, Visibility(visibility), invitation), nil
 }
 
 // ResolveItemAccess determines userID's effective permission on itemID using 2-level ACL:

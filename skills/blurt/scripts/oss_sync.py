@@ -823,7 +823,7 @@ def _session_all_items_discarded(session_dir: Path, cache: dict[Path, bool] | No
         removed = batch.get("removed") if isinstance(batch.get("removed"), dict) else {}
         if not uids:
             return bool(removed)
-        import store as st  # noqa: PLC0415
+        import store as st
 
         stores = [st.inbox_store()] + [st.Store(root) for _, root in _all_project_stores()]
         uid_state: dict[str, str] = {}
@@ -833,7 +833,7 @@ def _session_all_items_discarded(session_dir: Path, cache: dict[Path, bool] | No
             for p in s.items_dir.glob("*.md"):
                 try:
                     hdr = st.read_header(p)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     continue
                 if isinstance(hdr, dict) and hdr.get("uid") in uids:
                     uid_state[hdr["uid"]] = str(hdr.get("state") or "new")
@@ -1455,7 +1455,7 @@ def session_video_file_id(session_dir: Path) -> str | None:
 def sync_team_files(server_url: str, access_token: str, *, full: bool = False,
                     only_paths: list[Path] | None = None, user_prefix: str = "") -> dict:
     """Sync local Blurt media to Alibaba Cloud OSS via Team Server presigned direct upload URLs."""
-    import team_client  # noqa: PLC0415
+    import team_client
 
     client = team_client.TeamClient(server_url, access_token, timeout=120.0)
     cfg = _team_oss_cfg(server_url, user_prefix=user_prefix)
@@ -1545,7 +1545,7 @@ def sync_team_files(server_url: str, access_token: str, *, full: bool = False,
                     skipped += 1
                 else:
                     errors.append((e.code, f"{futures[future].name}: {e}"))
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 errors.append((getattr(e, "code", "oss_upload_failed"), f"{futures[future].name}: {e}"))
 
     synced_at = now_iso()
@@ -1570,7 +1570,7 @@ def sync_team_files(server_url: str, access_token: str, *, full: bool = False,
 def cleanup_team_synced(server_url: str, access_token: str, *, days: int | None = None,
                         dry_run: bool = False, trash: bool = False, user_prefix: str = "") -> dict:
     """Safely clean up local media older than `days` after confirming committed `file_id` receipts with Team Server."""
-    import team_client  # noqa: PLC0415
+    import team_client
 
     cfg = _team_oss_cfg(server_url, user_prefix=user_prefix)
     limit_days = clamp_cleanup_days(days if days is not None else cfg.cleanup_days)
@@ -1773,7 +1773,7 @@ def main(argv: list[str] | None = None) -> None:
                     sys.exit(1)
                 return
             if args.cmd == "presign":
-                import team_client  # noqa: PLC0415
+                import team_client
                 fp = real(Path(args.file))
                 sync_res = sync_team_files(server_url, access_token, only_paths=[fp], user_prefix=user_prefix)
                 if not sync_res.get("ok"):

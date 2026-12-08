@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "blurt" / "scripts"))
-import doctor  # noqa: E402
+import doctor
 
 
 class AgentCliTest(unittest.TestCase):

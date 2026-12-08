@@ -81,7 +81,6 @@ async function run() {
       ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }
       : {}),
   });
-  // The portal follows the browser's language; these steps find controls by their Chinese names.
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' });
   const page = await context.newPage();
 
@@ -89,7 +88,7 @@ async function run() {
     // Step 1: Open Admin Portal login screen
     await page.goto(SERVER_URL, { waitUntil: 'networkidle' });
     await page.getByText('Yapper').first().waitFor({ state: 'visible', timeout: 15000 });
-    await page.getByRole('link', { name: '使用 EAT 账号登录' }).waitFor({ state: 'visible' });
+    await page.getByTestId('login-oidc').waitFor({ state: 'visible' });
     await snap(page, '01-admin-login.png', 'Admin Portal login screen with OIDC SSO & Dev Login');
 
     // Step 2: Real OIDC Authorization Code + PKCE S256 login via Mock OIDC Provider
@@ -97,99 +96,101 @@ async function run() {
       page.waitForURL((u) => u.origin === new URL(SERVER_URL).origin && !u.pathname.startsWith('/auth/'), {
         timeout: 15000,
       }),
-      page.getByRole('link', { name: '使用 EAT 账号登录' }).click(),
+      page.getByTestId('login-oidc').click(),
     ]);
-    await page.getByRole('heading', { name: '概览与额度' }).waitFor({ state: 'visible', timeout: 15000 });
+    await page.getByTestId('section-overview').waitFor({ state: 'visible', timeout: 15000 });
     await snap(page, '02-admin-overview-oidc.png', 'Signed in via Mock OIDC — Overview & Quota dashboard');
 
     // A transient bootstrap failure on reload must not send a signed-in user back to OIDC.
     await page.route('**/api/v1/bootstrap', (route) => route.fulfill({ status: 503, body: '{}' }), { times: 1 });
     await page.reload();
-    await page.getByRole('button', { name: '重试', exact: true }).click();
-    await page.getByRole('heading', { name: '概览与额度' }).waitFor();
+    await page.getByTestId('session-retry').click();
+    await page.getByTestId('section-overview').waitFor();
 
     // Step 3: Projects & Items tab — create project (default private) and item through real UI
-    await page.getByRole('button', { name: '项目与事项' }).click();
-    await page.getByRole('heading', { name: '项目与事项' }).waitFor({ state: 'visible' });
-    await page.getByPlaceholder('新建项目名称').fill('Yapper Cloud E2E');
-    await page.getByRole('button', { name: '新建' }).click();
+    await page.getByTestId('nav-items').click();
+    await page.getByTestId('section-items').waitFor({ state: 'visible' });
+    await page.getByTestId('new-project-name').fill('Yapper Cloud E2E');
+    await page.getByTestId('create-project-submit').click();
     const projectRow = page.locator('.project-list li', { hasText: 'Yapper Cloud E2E' }).first();
     await projectRow.waitFor({ state: 'visible', timeout: 10000 });
-    await projectRow.getByText('私有').waitFor({ state: 'visible', timeout: 5000 });
+    await projectRow
+      .locator('[data-testid="project-visibility"][data-visibility="private"]')
+      .waitFor({ state: 'visible', timeout: 5000 });
     await projectRow.click();
-    await page.getByRole('heading', { name: '项目笔记' }).waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByTestId('project-notes-card').waitFor({ state: 'visible', timeout: 10000 });
 
-    await page.getByPlaceholder('事项标题').fill('Verify OSS V4 presigned upload and Cloud Handoff');
-    await page.getByPlaceholder('补充说明（可选）').fill('Created during automated GitHub Actions E2E run.');
-    await page.getByRole('button', { name: '创建' }).click();
+    await page.getByTestId('new-item-title').fill('Verify OSS V4 presigned upload and Cloud Handoff');
+    await page.getByTestId('new-item-body').fill('Created during automated GitHub Actions E2E run.');
+    await page.getByTestId('create-item-submit').click();
     await page.getByText('Verify OSS V4 presigned upload and Cloud Handoff').waitFor({ state: 'visible', timeout: 10000 });
     await snap(page, '03-admin-projects-items.png', 'Created Team Cloud project and item');
 
     // Step 4: Project settings modal — widen visibility to invite-only (with confirmation), enable daily report, and share with member@yapper.local
-    await projectRow.getByRole('button', { name: '设置' }).click();
-    const modal = page.locator('.modal');
+    await projectRow.getByTestId('project-settings-button').click();
+    const modal = page.getByTestId('share-modal');
     await modal.waitFor({ state: 'visible' });
-    assert.equal(await modal.locator('.share-list').count(), 0, 'private project settings should hide member list');
+    assert.equal(await modal.getByTestId('share-list').count(), 0, 'private project settings should hide member list');
 
-    await modal.locator('label.visibility-choice', { hasText: '邀请制' }).click();
-    const confirmBox = modal.locator('.confirm-box');
+    await modal.getByTestId('visibility-choice-invite_only').click();
+    const confirmBox = modal.getByTestId('visibility-confirm-box');
     await confirmBox.waitFor({ state: 'visible', timeout: 10000 });
-    await confirmBox.getByRole('button', { name: '更改' }).click();
+    await confirmBox.getByTestId('visibility-confirm-ok').click();
     await confirmBox.waitFor({ state: 'hidden', timeout: 10000 });
-    await modal.locator('.share-list').waitFor({ state: 'visible', timeout: 10000 });
+    await modal.getByTestId('share-list').waitFor({ state: 'visible', timeout: 10000 });
 
-    const dailyReportToggle = modal
-      .locator('label.visibility-choice', { hasText: '项目日报' })
-      .locator('input[type="checkbox"]');
+    const dailyReportToggle = modal.getByTestId('daily-report-toggle');
     await dailyReportToggle.click();
     await page.waitForFunction(
       () => {
-        const el = document.querySelector('.modal input[type="checkbox"]');
+        const el = document.querySelector('[data-testid="daily-report-toggle"]');
         return !!el && el.checked && !el.disabled;
       },
       null,
       { timeout: 10000 },
     );
 
-    const memberSelect = modal.locator('select').first();
+    const memberSelect = modal.getByTestId('share-member-select');
     const memberOption = await memberSelect.locator('option', { hasText: 'member@yapper.local' }).getAttribute('value');
     assert.ok(memberOption, 'expected member@yapper.local in share dropdown');
     await memberSelect.selectOption(memberOption);
-    await modal.getByRole('button', { name: '添加' }).click();
-    await modal.locator('.share-list').getByText('Lookee Member').waitFor({ state: 'visible', timeout: 10000 });
+    await modal.getByTestId('share-add-button').click();
+    await modal.getByTestId('share-list').getByText('Lookee Member').waitFor({ state: 'visible', timeout: 10000 });
     await snap(page, '04-admin-share-acl.png', 'Project settings modal — invite-only visibility, daily report switch, and read-only teammate ACL');
-    await modal.getByRole('button', { name: '关闭' }).click();
-    await projectRow.getByText('邀请制').waitFor({ state: 'visible', timeout: 10000 });
+    await modal.getByTestId('share-modal-close').click();
+    await projectRow
+      .locator('[data-testid="project-visibility"][data-visibility="invite_only"]')
+      .waitFor({ state: 'visible', timeout: 10000 });
 
     // Step 5: MCP Access tab — generate personal Bearer token and call real POST /mcp
-    await page.getByRole('button', { name: 'MCP 访问' }).click();
-    await page.getByRole('heading', { name: 'MCP 访问', exact: true }).waitFor({ state: 'visible' });
-    await page.getByPlaceholder('令牌名称（例如 Claude Code）').fill('CI Verification Agent');
-    await page.getByRole('button', { name: '新建 MCP 令牌' }).click();
-    const tokenCode = page.locator('.token-reveal code');
+    await page.getByTestId('nav-mcp').click();
+    await page.getByTestId('section-mcp').waitFor({ state: 'visible' });
+    await page.getByTestId('mcp-token-name').fill('CI Verification Agent');
+    await page.getByTestId('mcp-create-token').click();
+    const tokenCode = page.getByTestId('mcp-token-reveal');
     await tokenCode.waitFor({ state: 'visible', timeout: 10000 });
     const mcpToken = (await tokenCode.textContent()).trim();
     assert.ok(mcpToken.startsWith('blt_mcp_'), `unexpected MCP token format: ${mcpToken}`);
     await snap(page, '05-admin-mcp-token.png', 'Streamable HTTP MCP personal token generated');
 
     // Step 6: Project Daily Reports & Overview + Admin tabs — Members & Quotas, Bailian Model Config, Team Vocab
-    await page.getByRole('button', { name: '日报与全景' }).click();
-    await page.getByRole('heading', { name: '项目日报与全景' }).waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByTestId('nav-reports').click();
+    await page.getByTestId('section-reports').waitFor({ state: 'visible', timeout: 10000 });
     await page.locator('.report-project', { hasText: 'Yapper Cloud E2E' }).waitFor({ state: 'visible', timeout: 10000 });
 
-    await page.getByRole('button', { name: '成员与额度' }).click();
+    await page.getByTestId('nav-admin-users').click();
     await page.getByText('member@yapper.local').waitFor({ state: 'visible', timeout: 10000 });
     await snap(page, '06-admin-members.png', 'Admin view — Team members and quota controls');
 
-    await page.getByRole('button', { name: '百炼模型配置' }).click();
-    await page.getByRole('heading', { name: '阿里云百炼配置' }).waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByTestId('nav-admin-provider').click();
+    await page.getByTestId('section-admin-provider').waitFor({ state: 'visible', timeout: 10000 });
     await snap(page, '07-admin-models.png', 'Admin view — Bailian model catalog and proxy settings');
 
-    await page.getByRole('navigation').getByRole('button', { name: '个人词库' }).click();
-    await page.getByRole('heading', { name: '个人词库', level: 2 }).waitFor();
-    await page.getByRole('heading', { name: '我隐藏的团队词' }).waitFor();
-    await page.getByRole('button', { name: '团队词库' }).click();
-    await page.getByRole('heading', { name: '团队词库' }).waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByTestId('nav-personal-words').click();
+    await page.getByTestId('section-personal-words').waitFor();
+    await page.getByTestId('hidden-team-words').waitFor();
+    await page.getByTestId('nav-admin-vocab').click();
+    await page.getByTestId('section-admin-vocab').waitFor({ state: 'visible', timeout: 10000 });
 
     // Step 7: API-level end-to-end checks using the EXACT SAME OIDC-authenticated admin session cookie
     const sessionCookies = await context.cookies();
@@ -387,14 +388,14 @@ async function run() {
       'admin console /api/v1/admin/projects should list member private project',
     );
 
-    await page.getByRole('button', { name: '全部项目' }).click();
-    await page.getByRole('heading', { name: '全部项目' }).waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByTestId('nav-admin-projects').click();
+    await page.getByTestId('section-admin-projects').waitFor({ state: 'visible', timeout: 10000 });
     await page.getByRole('cell', { name: /Member Private Secret/ }).waitFor({ state: 'visible', timeout: 10000 });
     await snap(page, '08-admin-all-projects.png', 'Admin console — All projects (including private) with reports, overview, and notes');
 
     // Step 9: Screenshot Usage & Voice Assets tab after proxy calls (including project filter)
-    await page.getByRole('button', { name: '用量与听写' }).click();
-    await page.getByLabel('按项目筛选').waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByTestId('nav-admin-assets').click();
+    await page.getByTestId('assets-project-filter').waitFor({ state: 'visible', timeout: 10000 });
     await page.waitForTimeout(800);
     await snap(page, '09-admin-usage-assets.png', 'Admin view — Usage ledger and archived voice assets');
 

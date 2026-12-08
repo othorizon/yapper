@@ -1,0 +1,24 @@
+target-version = "py312"
+include = [
+    "skills/blurt/scripts/**/*.py",
+    "tools/**/*.py",
+    "tests/**/*.py",
+]
+exclude = [
+    "tools/silent-dictation/**",
+]
+
+[lint]
+select = [
+    "E402",
+    "E731",
+    "E9",
+    "F",
+    "W291",
+    "W293",
+    "RUF100",
+]
+
+[lint.per-file-ignores]
+# Pytest fixtures imported into test modules intentionally shadow the import name in test signatures.
+"tests/test_*.py" = ["F811"]

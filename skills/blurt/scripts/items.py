@@ -66,12 +66,12 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _common import (ACTIONS, FIX_STATES, FIX_TO_WORK, LEGACY_WORK, REVIEW_STATES, STATES, WORK_BY,  # noqa: E402
+from _common import (ACTIONS, FIX_STATES, FIX_TO_WORK, LEGACY_WORK, REVIEW_STATES, STATES, WORK_BY,
                      WORK_KEYS, WORK_TRACKED, InvalidEdit, action_target, append_job_event, blurt_home,
                      check_item_fields, cut_clip, file_etag, find_tool, items_lock, legacy_filter_states, legacy_uid,
                      load_json, may_move, migrate_state, new_ulid, now_iso, real, state_of, to_epoch, write_text_atomic)
-import store as st  # noqa: E402
-from store import Store, Unparseable  # noqa: E402
+import store as st
+from store import Store, Unparseable
 
 PROTECTED = {"id", "uid", "_user", "_removed", "fix", "fix_history", "schema", "state", "restore_to", "work",
              "work_history", "project", "path", "store", "aliases", "created", "updated", "merged_into", "project_by",
@@ -109,7 +109,7 @@ def parse_value(raw: str):
 
 # ------------------------------------------------------------------ stores and lookups
 def all_stores() -> list[Store]:
-    import projects  # noqa: PLC0415
+    import projects
     out = [st.inbox_store()]
     for e in projects.entries():
         s = projects.store_of(e)
@@ -119,7 +119,7 @@ def all_stores() -> list[Store]:
 
 
 def store_for_project(pid: str) -> Store:
-    import projects  # noqa: PLC0415
+    import projects
     try:
         return projects.store_for(pid)
     except projects.ProjectError as e:
@@ -128,7 +128,7 @@ def store_for_project(pid: str) -> Store:
 
 def resolve_project(ref: str) -> str:
     """--project P: an id, key, slug, name, folder, or inbox → the project id."""
-    import projects  # noqa: PLC0415
+    import projects
     hit = projects.find(ref)
     if hit is None:
         fail(f"no project {ref!r} (projects.py list)", "no_project")
@@ -140,7 +140,7 @@ def _index_path(uid: str) -> Path | None:
     if not db.is_file():
         return None
     try:
-        import sqlite3  # noqa: PLC0415
+        import sqlite3
         con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=1)
         try:
             r = con.execute("SELECT path FROM items WHERE uid = ?", (uid,)).fetchone()
@@ -235,9 +235,9 @@ def _lookup_session_video_file_id(item: dict, session_dir: Path | None) -> str |
     if session_dir is None:
         return None
     try:
-        import oss_sync  # noqa: PLC0415
+        import oss_sync
         return oss_sync.session_video_file_id(session_dir)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -270,7 +270,7 @@ def _build_session_context(item: dict, *, sibling_pool: list[dict] | None = None
                 continue
             try:
                 hdr = st.read_header(p)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 continue
             if not isinstance(hdr, dict) or (hdr.get("state") == "discarded" and hdr.get("merged_into")):
                 continue
@@ -346,7 +346,7 @@ _NAMES: dict | None = None
 def _project_names() -> dict:
     global _NAMES
     if _NAMES is None:
-        import projects  # noqa: PLC0415
+        import projects
         _NAMES = {e["id"]: {"id": e["id"], "name": e.get("name") or e["id"], "key": e.get("key") or "",
                             "path": e["path"]} for e in [*projects.entries(), projects.inbox_entry()]}
     return _NAMES
@@ -714,7 +714,7 @@ def attach(ref: str, frames: list[str], files: list[str], text: str | None, rest
     (copied into assets/<uid>/), other files are referenced by absolute path in `attachments` (never copied: a PDF,
     a video), text goes after its details. All of it is the user's own edit (_user). `restore`: the "before" an
     earlier call returned — the Undo. Returns {"before": {frames, attachments, details}, "added": {...}}."""
-    import time  # noqa: PLC0415
+    import time
     path, _uid, into = locate(None, ref)
     if path is None or into is not None:
         fail(f"no item {ref}", "not_found")
@@ -724,7 +724,7 @@ def attach(ref: str, frames: list[str], files: list[str], text: str | None, rest
             fail(f"{f}: no such file", "not_found")
     root = st.store_of_item(path).root
     # the user's own pictures are copied, never hard-linked (link_or_copy would share the file with the original)
-    import tempfile  # noqa: PLC0415
+    import tempfile
     tmp = Path(tempfile.mkdtemp(prefix="blurt-attach-"))
     copies = []
     for i, f in enumerate(frames):
@@ -937,7 +937,7 @@ def _created_of(session: Path, meta: dict) -> str:
     if t is None:
         m = re.match(r"(\d{8}-\d{6})", session.name)
         if m:
-            from datetime import datetime  # noqa: PLC0415
+            from datetime import datetime
             try:
                 t = datetime.strptime(m.group(1), "%Y%m%d-%H%M%S").timestamp()
             except ValueError:
@@ -979,7 +979,7 @@ def ingest(session: Path, mode: str = "ingest") -> dict:
         legacy = data.get("project") if mode == "migrate" else None
         default = legacy or b.get("project") or meta.get("project") or os.environ.get("BLURT_PROJECT") \
             or (None if home.is_inbox else home.project_id)
-        import projects  # noqa: PLC0415
+        import projects
         if default and default != st.INBOX and projects.by_id(default) is None:
             default = None
         if default == st.INBOX:
@@ -1091,7 +1091,7 @@ def _probe_duration(video: Path, meta: dict) -> float | None:
             v = float(r.stdout.strip())
             if v > 0:
                 return v
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return None
 
@@ -1141,7 +1141,7 @@ def _auto_generate_clips(session: Path, meta: dict, b: dict) -> None:
             continue
         try:
             it = st.read_item(p)
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
         if it.get("state") == "discarded":
             continue
@@ -1157,7 +1157,7 @@ def _auto_generate_clips(session: Path, meta: dict, b: dict) -> None:
             try:
                 if media_path(store.root, existing_clip).is_file():
                     continue
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
         t_obj = it.get("time") if isinstance(it.get("time"), dict) else None
         span = clip_span(t_obj, duration, single_mode)
@@ -1179,7 +1179,7 @@ def _auto_generate_clips(session: Path, meta: dict, b: dict) -> None:
                 fresh["updated"] = now_iso()
                 st.write_item(path, fresh)
                 TOUCHED.append(real(path))
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             print(f"blurt: auto-clip skipped for {uid}: {e}", file=sys.stderr)
 
 
@@ -1593,7 +1593,7 @@ def make_doc(scope: dict, kinds=(), states=None, include: str | None = None) -> 
     project's doc lists its items but the discarded, unless asked for them (states). `include` (a uid, id or alias):
     the one item a detail pane shows is always in its doc, whatever the filters say — a discarded item opened from
     the Discarded filter must not show its neighbour instead."""
-    import projects  # noqa: PLC0415
+    import projects
     unreadable: list = []
     pairs, b = scope_items(scope, unreadable)
     names = _project_names()
@@ -1645,10 +1645,10 @@ def make_doc(scope: dict, kinds=(), states=None, include: str | None = None) -> 
 def _agent_names() -> dict:
     """agent id → {name}: the names people know (agents.json plus their own agent_defs), never the ids."""
     try:
-        import agents  # noqa: PLC0415
+        import agents
         return {k: {"name": d.get("name") or k}
                 for k, d in agents.definitions(agents.config(None)).items()}
-    except Exception:  # noqa: BLE001 — names are a nicety: the page falls back to "Agent"
+    except Exception:  # names are a nicety: the page falls back to "Agent"
         return {}
 
 
@@ -1754,7 +1754,7 @@ def apply_user_ops(scope: dict, ops: list[dict], confirm: bool = False, now: flo
     """The page sends what the user changed, not the whole list, so the agent's concurrent writes survive. Fields
     the user sets are recorded in the item's _user (field → epoch); items.py won't overwrite those. op ids may be
     uids (preferred: an id changes when an item changes project), ids or draft ids."""
-    import time  # noqa: PLC0415
+    import time
     check_ops(ops)
     now = round(time.time() if now is None else now, 1)
     session = Path(scope["session"]) if scope.get("session") else None
@@ -1887,13 +1887,13 @@ def _add_op(op, b, home, session, now, find, uid_of) -> None:
 
 # ------------------------------------------------------------------ v1 / v2 sessions → stores
 def migrate_candidates(root: Path | None = None, projects_too: bool = True) -> list[Path]:
-    import projects  # noqa: PLC0415
+    import projects
     containers = []
     if root is not None:
         root = real(root)
         containers += [root / ".blurt" / "sessions", root / "sessions", root]
     else:
-        from _common import global_config  # noqa: PLC0415
+        from _common import global_config
         bound = (global_config().get("record") or {}).get("workspaces") or []  # v0.6, before projects.py migrate
         containers += [st.legacy_recordings(), st.inbox_root() / "sessions"]
         if projects_too:
@@ -1943,7 +1943,7 @@ def migrate(sessions: list[Path], dry_run: bool) -> dict:
 def dangling_work(con=None) -> list[tuple[Path, str]]:
     """(item file, work.job) for the unfinished items whose session no longer exists: a v0.6 headless run's id
     (r-…, removed with $BLURT_HOME/runs), a job file that is gone. From index.db; [] without one."""
-    import index  # noqa: PLC0415
+    import index
     try:
         own = con is None
         con = con or index.connect(readonly=True)
@@ -1953,7 +1953,7 @@ def dangling_work(con=None) -> list[tuple[Path, str]]:
         finally:
             if own:
                 con.close()
-    except Exception:  # noqa: BLE001 — no index (yet): the next launch repairs them
+    except Exception:  # no index (yet): the next launch repairs them
         return []
     jobs_dir = blurt_home() / "jobs"
     return [(Path(p), j) for p, j in rows if p.endswith(".md") and "/" not in j  # a legacy row is read-only
@@ -2021,7 +2021,7 @@ def reindex_paths(paths) -> None:
     if not paths or os.environ.get("BLURT_NO_INDEX") or not (blurt_home() / "index.db").is_file():
         return
     try:
-        import index  # noqa: PLC0415
+        import index
         with contextlib.redirect_stdout(io.StringIO()):
             index.update_paths(list(paths))
     except (Exception, SystemExit):
@@ -2240,7 +2240,7 @@ def run(a) -> dict:
         return {"ok": True, "etag": doc_etag(doc), "doc": doc}
     if a.cmd == "migrate":
         if a.all:
-            import projects  # noqa: PLC0415
+            import projects
             if not a.dry_run:
                 projects.cmd_migrate()
             out = migrate(migrate_candidates(projects_too=not a.no_projects), a.dry_run)
@@ -2281,7 +2281,7 @@ def _safe_item_filename(item_id: str, uid: str) -> str:
 
 def cloud_mirror(payload: dict) -> dict:
     """Idempotently mirror remote Team Cloud items into local cache stores and update index.db."""
-    import projects  # noqa: PLC0415
+    import projects
 
     incoming = payload.get("items") or []
     prune_uids = payload.get("prune_uids") or []
@@ -2308,7 +2308,7 @@ def cloud_mirror(payload: dict) -> dict:
         if existing_path and existing_path.is_file():
             try:
                 existing_item = load(existing_path)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 existing_item = None
 
         src_meta = raw.get("source_meta") if isinstance(raw.get("source_meta"), dict) else {}

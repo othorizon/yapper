@@ -105,8 +105,7 @@ func TestSchedulerTickDrivesDailyReportsAtGivenTime(t *testing.T) {
 		return resp.StatusCode, out
 	}
 
-	_, login := doJSON("POST", "/api/v1/auth/dev-login", "", map[string]any{"email": "alice@company.com", "display_name": "Alice"})
-	token := login["tokens"].(map[string]any)["access_token"].(string)
+	token := devLogin(t, ts.URL, "alice@company.com", "Alice").Tokens.AccessToken
 
 	shanghai, _ := time.LoadLocation("Asia/Shanghai")
 	at := func(s string) time.Time {
@@ -119,8 +118,7 @@ func TestSchedulerTickDrivesDailyReportsAtGivenTime(t *testing.T) {
 	const day = "2026-03-10"
 
 	// The day's activity: an item in an invite-only project shared with Bob, dated that day.
-	_, bobLogin := doJSON("POST", "/api/v1/auth/dev-login", "", map[string]any{"email": "bob@company.com", "display_name": "Bob"})
-	bobID := bobLogin["user"].(map[string]any)["id"].(string)
+	bobID := devLogin(t, ts.URL, "bob@company.com", "Bob").User.UserID.String()
 	code, proj := doJSON("POST", "/api/v1/projects", token, map[string]any{"name": "Rollout", "key": "RO", "visibility": "invite_only"})
 	if code != 201 && code != 200 {
 		t.Fatalf("create project failed: %d %v", code, proj)

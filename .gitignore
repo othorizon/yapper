@@ -10,3 +10,10 @@ __pycache__/
 .wrangler/
 /dist/
 promo/
+*.rdp
+.claude/*
+!.claude/agents/
+!.claude/commands/
+!.claude/skills/
+!.claude/workflows/
+!.claude/settings.json

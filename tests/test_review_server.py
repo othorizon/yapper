@@ -16,9 +16,9 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from test_smoke import SCRIPTS, Base  # noqa: E402
+from test_smoke import SCRIPTS, Base
 
-import review  # noqa: E402
+import review
 
 
 class ReviewServer(Base):

@@ -33,7 +33,7 @@ class Service(BaseHTTPRequestHandler):
     seen: list[dict] = []
     status = 200
 
-    def do_POST(self):  # noqa: N802
+    def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         j = json.loads(body) if self.headers.get("Content-Type") == "application/json" else {}
         Service.seen.append({"path": self.path, "auth": self.headers.get("Authorization"), "size": len(body),

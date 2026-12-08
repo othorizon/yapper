@@ -5,7 +5,7 @@
 // Titles and descriptions come from the catalog (catalog.ts) so search and page can't drift apart.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon, type IconName } from '@blurt/icons';
-import { i18n, t } from '../i18n';
+import { i18n } from '../i18n';
 import { entry, onLinux, pane, SECTIONS, setDesk, textIn, type Key, type Lang, type PaneId } from './catalog';
 import { Menu, type MenuAt, type MenuEntry } from '../components/Menu';
 
@@ -15,8 +15,12 @@ export const setPlatform = setDesk;
 export function S(key: Key, ...args: (string | number)[]): string {
   const p: Record<string, string> = {};
   args.forEach((a, i) => (p[String(i + 1)] = typeof a === 'number' ? i18n().formatNumber(a) : a));
-  if (onLinux() && i18n().has(`st.${key}.linux`)) return t(`st.${key}.linux` as Key, p);
-  return i18n().has(`st.${key}`) ? t(`st.${key}`, p) : t(key, p);
+  const tr = i18n();
+  const linuxKey = `st.${key}.linux`;
+  if (onLinux() && tr.has(linuxKey)) return tr.t(linuxKey, p);
+  const stKey = `st.${key}`;
+  if (tr.has(stKey)) return tr.t(stKey, p);
+  return tr.has(key) ? tr.t(key, p) : key;
 }
 export const lang = () => i18n().lang as Lang;
 const T = (k: Key | undefined) => (k ? textIn(k, lang()) : undefined);

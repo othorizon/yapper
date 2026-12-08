@@ -23,7 +23,9 @@ export function todayLocalISO(): string {
 const STATUS_KEYS = ['updating', 'finalized'] as const;
 
 function statusLabel(status: string): string {
-  return (STATUS_KEYS as readonly string[]).includes(status) ? t(`reports.status.${status}`) : status;
+  return (STATUS_KEYS as readonly string[]).includes(status)
+    ? t(`reports.status.${status as (typeof STATUS_KEYS)[number]}`)
+    : status;
 }
 
 export function degradedOverviewMessage(reason?: string): string {
@@ -317,7 +319,7 @@ export function DailyReportsSection({ projects, members }: { projects: ProjectRo
   );
 
   return (
-    <section>
+    <section data-testid="section-reports">
       <div className="section-head">
         <h2>{t('reports.title')}</h2>
         <div className="row-actions">

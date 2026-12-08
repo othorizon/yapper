@@ -107,7 +107,7 @@ export function AdminVocabSection({ onNotice }: { onNotice: (msg: string) => voi
   }
 
   return (
-    <section>
+    <section data-testid="section-admin-vocab">
       <h2>{t('admin_vocab.title')}</h2>
       <p className="muted small">{t('admin_vocab.desc')}</p>
 

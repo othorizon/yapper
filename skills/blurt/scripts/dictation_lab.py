@@ -84,9 +84,9 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _common import blurt_home, global_config, uv_bin  # noqa: E402
-import dictation_stitch as stitch  # noqa: E402
-import dictation_styles as styles  # noqa: E402
+from _common import blurt_home, global_config, uv_bin
+import dictation_stitch as stitch
+import dictation_styles as styles
 
 HERE = Path(__file__).parent
 SCHEMA = 1
@@ -419,7 +419,7 @@ def vocab_terms() -> list[str]:
     try:
         import dictation_vocab
         return [t["term"] for t in dictation_vocab.load()]
-    except Exception:  # noqa: BLE001
+    except Exception:
         return []
 
 
@@ -686,9 +686,9 @@ class Servers:
         runs it), with the custom words: what the app sends cloud polish as "Also heard" (DictationStream: the
         second transcript). "" where it can't run (before macOS 26, no Blurt app, a language it doesn't speak)."""
         try:
-            import transcribe as T  # noqa: PLC0415 — numpy: only for this
-            import dictation_vocab  # noqa: PLC0415
-        except Exception:  # noqa: BLE001
+            import transcribe as T  # numpy: only for this
+            import dictation_vocab
+        except Exception:
             return ""
         loc = T.apple_locale(language)
         if not T.apple_speech_ok() or not loc:
@@ -755,9 +755,9 @@ class Servers:
     @staticmethod
     def vocab_terms() -> list[dict]:
         try:
-            import dictation_vocab  # noqa: PLC0415
+            import dictation_vocab
             return dictation_vocab.load()
-        except Exception:  # noqa: BLE001
+        except Exception:
             return []
 
 
@@ -819,7 +819,7 @@ def tag_summary(tags: list[dict]) -> dict:
     """The pieces' language tags → the closest call: its margin to the threshold and whether it is fragile (a tag
     that close could flip with a slightly different take — the v0.9 translated sentence sat 0.0006 over the line: +0.1
     in log-odds, dictation_vocab.tag_margin)."""
-    import dictation_vocab  # noqa: PLC0415
+    import dictation_vocab
     margins = [t["margin"] for t in tags if isinstance(t, dict) and isinstance(t.get("margin"), (int, float))]
     if not margins:
         return {"tag_margin": None, "fragile_tag": False}
@@ -1317,7 +1317,7 @@ def add_prompts(p: dict, new: list[dict]) -> int:
 def _generate_with_agent(prompt: str) -> str | None:
     """The configured processing agent (agents.py: the first one that works), headless, its whole output."""
     try:
-        import agents  # noqa: PLC0415
+        import agents
         det = agents.detect(login=True, version=False)
         pick = det.get("pick")
         if not pick:
@@ -1335,20 +1335,20 @@ def _generate_with_agent(prompt: str) -> str | None:
                 if isinstance(o, dict) and isinstance(o.get("result"), str):
                     return o["result"]
             return r.stdout
-    except Exception:  # noqa: BLE001 — no agent: the local model
+    except Exception:  # no agent: the local model
         return None
 
 
 def _generate_with_polish_model(prompt: str) -> str | None:
     """The local polish model (MLX), loaded here for one generation."""
-    import polish  # noqa: PLC0415 — its public helpers: the selected model and where it is
+    import polish  # its public helpers: the selected model and where it is
     mid = polish.selected()
     m = polish.entry(mid) if mid else None
     path = polish.model_path(m) if m else None
     if not path:
         return None
     polish.ensure_mlx()          # re-runs this command under `uv run --with mlx-lm` when needed
-    from mlx_lm import generate, load  # noqa: PLC0415
+    from mlx_lm import generate, load
     model, tok = load(str(path))
     msgs = [{"role": "user", "content": prompt}]
     try:
@@ -1426,9 +1426,9 @@ def cmd_add(a) -> None:
 
 def history_entry(hid: str) -> dict | None:
     try:
-        import dictation  # noqa: PLC0415 — the history's own reader (edit lines applied)
+        import dictation  # the history's own reader (edit lines applied)
         return next((e for e in dictation.load(blurt_home() / "dictation" / "history.jsonl") if e.get("id") == hid), None)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -1506,7 +1506,7 @@ def _feedback_audio(d: Path, rel) -> Path | None:
 
 def import_feedback(d: Path, rid: str | None = None) -> dict:
     """An unpacked feedback report → Lab cases, one per take; a take already imported from this report is skipped."""
-    import dictation  # noqa: PLC0415 — the history's own reader (edit lines applied)
+    import dictation  # the history's own reader (edit lines applied)
     try:
         report = json.loads((d / "report.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -1597,7 +1597,7 @@ def review_take(e: dict, be, cfg: dict) -> dict:
 
 def cmd_review(a) -> None:
     """The kept takes since --since (or the last --last ones) for review; takes without audio are counted, not shown."""
-    import dictation  # noqa: PLC0415
+    import dictation
     entries = [e for e in dictation.load(blurt_home() / "dictation" / "history.jsonl") if e.get("raw")]
     entries.sort(key=lambda e: e.get("t") or "")
     if a.since:
@@ -1735,7 +1735,7 @@ def _vocab_snapshot() -> dict[str, dict]:
     try:
         import dictation_vocab
         doc = json.loads(dictation_vocab.vocab_file().read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001
+    except Exception:
         return {}
     return {t["term"]: t for t in doc.get("terms") or [] if isinstance(t, dict) and t.get("term")}
 
@@ -1763,7 +1763,7 @@ def learn(raw: str, corrected: str) -> dict:
     """dictation_vocab.learn(raw, corrected) when the module has it (feature-detected: it may not exist yet)."""
     try:
         import dictation_vocab
-    except Exception:  # noqa: BLE001
+    except Exception:
         return {"ok": True, "available": False}
     fn = getattr(dictation_vocab, "learn", None)
     if not callable(fn):
@@ -1771,7 +1771,7 @@ def learn(raw: str, corrected: str) -> dict:
     before = _vocab_snapshot()
     try:
         r = fn(raw, corrected)
-    except Exception as e:  # noqa: BLE001 — a learner error never loses the case
+    except Exception as e:  # a learner error never loses the case
         return {"ok": True, "available": True, "error": f"{type(e).__name__}: {e}"[:300], "changes": []}
     return {"ok": True, "available": True, "result": _jsonable(r), "changes": vocab_changes(before, _vocab_snapshot())}
 

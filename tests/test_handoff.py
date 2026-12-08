@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from p2_env import p2  # noqa: E402,F401
+from p2_env import p2  # noqa: F401
 
 
 def items_with_frames(p2, proj, n=2):

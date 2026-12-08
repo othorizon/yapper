@@ -1,5 +1,5 @@
 // K10 shorthands for P4's string tables (Sources/BlurtApp/Resources/{en,zh-Hans}.lproj): the key's first part picks
-// the table — main.* / menu.* / app.* / notify.* → Main, settings.* / onboarding.* → Settings, anything else
+// the table — main.* / menu.* / app.* / notify.* / video.* → Main, settings.* / onboarding.* → Settings, anything else
 // (kind.*, work.*, session.*, project.*, job.*, action.*…) → Common; dictation.* → Dictation; home.* / feature.* → Home;
 // cards.* → Cards; phone.* / viewer.* / remote.* → Phone.
 //   T("main.place.inbox")                   Loc.t("main.place.inbox", table: "Main")
@@ -9,7 +9,7 @@ import BlurtCore
 
 func table(of key: String) -> String {
     switch key.prefix { $0 != "." } {
-    case "main", "menu", "app", "notify": return "Main"
+    case "main", "menu", "app", "notify", "video": return "Main"
     case "settings", "onboarding": return "Settings"
     case "dictation": return "Dictation"
     case "home", "feature": return "Home"          // the Home page and the capabilities' names (Capabilities.swift)

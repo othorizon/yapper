@@ -34,7 +34,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _common import BLURT_HOME, file_lock, global_config, read_stdin_utf8  # noqa: E402
+from _common import BLURT_HOME, file_lock, global_config, read_stdin_utf8
 
 DIR = BLURT_HOME / "dictation"
 HISTORY = DIR / "history.jsonl"
@@ -266,8 +266,8 @@ def _prune(days: int, path: Path, now: datetime | None) -> int:
 def make_item(entry_id: str, project: str | None, lang: str | None) -> dict:
     """A dictation → an item, the way a captured note becomes one (captures.py): title = its first sentence,
     quote = the whole text, kind = the keyword guess, enrich: pending (AI fill-in can add the rest)."""
-    import captures  # noqa: PLC0415
-    import items  # noqa: PLC0415
+    import captures
+    import items
     e = next((x for x in load() if x["id"] == entry_id), None)
     if not e:
         raise Fail(f"no dictation {entry_id}", "not_found")
@@ -291,7 +291,7 @@ def make_item(entry_id: str, project: str | None, lang: str | None) -> dict:
 def _sync_team_correction(entry_id: str, text: str | None) -> None:
     """Best-effort sync of manual dictation correction into Team Server voice_assets."""
     try:
-        import team_client  # noqa: PLC0415
+        import team_client
         url = team_client.server_url_from_env_or_config()
         tok = team_client.token_from_env()
         if not url or not tok:
@@ -299,7 +299,7 @@ def _sync_team_correction(entry_id: str, text: str | None) -> None:
         team_client.TeamClient(url, tok, timeout=10.0).finalize_voice_asset(
             {"take_id": entry_id, "corrected_text": text}
         )
-    except Exception:  # noqa: BLE001 — never fail local history edit on transient network error
+    except Exception:  # never fail local history edit on transient network error
         return
 
 
@@ -356,7 +356,7 @@ def main(argv: list[str] | None = None) -> None:
             out = {"ok": True, "removed": prune(a.days if a.days is not None else retention_days())}
     except Fail as e:
         out = {"ok": False, "error": str(e), "code": e.code}
-    except Exception as e:  # noqa: BLE001 — items.py's own errors carry a code
+    except Exception as e:  # items.py's own errors carry a code
         out = {"ok": False, "error": str(e), "code": getattr(e, "code", "error")}
     print(json.dumps(out, ensure_ascii=False), flush=True)
     if not out.get("ok"):

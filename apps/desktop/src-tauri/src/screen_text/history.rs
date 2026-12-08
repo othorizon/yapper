@@ -187,7 +187,7 @@ impl Store {
                 }
             }
         }
-        out.sort_by(|a, b| b.time.cmp(&a.time));
+        out.sort_by_key(|e| std::cmp::Reverse(e.time));
         out
     }
 

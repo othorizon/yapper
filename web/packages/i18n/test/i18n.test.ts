@@ -31,6 +31,10 @@ describe("messages", () => {
     expect(en.t("hi", { name: "Ann" })).toBe("Hello, Ann");
     expect(zh.t("hi", { name: "安" })).toBe("你好，安");
     expect(zh.t("only.en")).toBe("only");
+    // Runtime fallback when a wide-typed caller looks up a missing key.
+    const wide = createI18n(cat as { en: Record<string, string>; "zh-Hans": Record<string, string> }, "zh", { region: "CN" });
+    expect(wide.t("nope.key")).toBe("nope.key");
+    // @ts-expect-error — unknown keys are rejected at compile time for concrete catalogs
     expect(zh.t("nope.key")).toBe("nope.key");
     expect(en.t("hi")).toBe("Hello, {name}");
   });

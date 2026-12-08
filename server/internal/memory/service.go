@@ -1102,7 +1102,7 @@ func (s *Service) SyncItem(ctx context.Context, itemID string) error {
 			}
 		}
 	}
-	if hasShares && projVis != collab.VisibilityPublic {
+	if hasShares && collab.Visibility(projVis) != collab.VisibilityPublic {
 		return s.client.UpsertDocument(ctx, SharedItemsBankID, DocumentItem{
 			DocumentID: docID, Content: content, Timestamp: ts,
 			Tags:     []string{"item:" + itemID, author, "source:item"},

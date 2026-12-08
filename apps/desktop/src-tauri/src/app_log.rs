@@ -39,7 +39,7 @@ fn write(level: &str, tag: &str, message: &str) {
         }
     }
     let ts = Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
-    let clean = message.replace('\r', " ").replace('\n', " ");
+    let clean = message.replace(['\r', '\n'], " ");
     let line = format!("[{ts}] [{level}] [{tag}] {clean}\n");
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
         let _ = f.write_all(line.as_bytes());

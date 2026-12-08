@@ -926,7 +926,8 @@ def test_capture_voice_note_waits_until_its_capture_keeps_it(p2, mock_s3):
     with jsonl.open("a", encoding="utf-8") as f:
         f.write('{"n":1,"voice":"shots/001.wav","said":"hello"}\n')
     assert _sync(p2)["uploaded"] == 2                 # the wav and the shots.jsonl that names it
-    wav_puts = lambda: len([r for r in bucket.requests if r[0] == "PUT" and r[1].endswith("shots/001.wav")])
+    def wav_puts():
+        return len([r for r in bucket.requests if r[0] == "PUT" and r[1].endswith("shots/001.wav")])
     assert wav_puts() == 1
     assert not any(k.endswith(retake.name) for k in bucket.objects)
     # a voice dropped later (no speech, typed over) is not archived again

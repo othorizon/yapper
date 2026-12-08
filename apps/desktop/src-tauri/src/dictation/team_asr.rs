@@ -265,8 +265,8 @@ pub fn decode_pcm16_wav_f32(wav_bytes: &[u8]) -> Option<(Vec<f32>, u32)> {
     let (d_start, d_end) = data_range?;
     let pcm = &wav_bytes[d_start..d_end];
     let mut samples = Vec::with_capacity(pcm.len() / 2);
-    for b in pcm.chunks_exact(2) {
-        samples.push(i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0);
+    for &b in pcm.as_chunks::<2>().0 {
+        samples.push(i16::from_le_bytes(b) as f32 / 32768.0);
     }
     Some((samples, sample_rate))
 }
@@ -533,7 +533,7 @@ async fn post_chunk(
                 .ok()
                 .and_then(|v| v["code"].as_str().map(|s| s == "provider_error"))
                 .unwrap_or(false);
-        if matches!(status.as_u16(), 502 | 503 | 504) && !provider_err && !retried_5xx {
+        if matches!(status.as_u16(), 502..=504) && !provider_err && !retried_5xx {
             retried_5xx = true;
             tokio::time::sleep(Duration::from_millis(400)).await;
             continue;
@@ -1128,7 +1128,7 @@ mod tests {
         let mut samples = Vec::with_capacity(SR * 60);
         for i in 0..(SR * 60) {
             let t = i as f64 / SR as f64;
-            let in_pause = t >= 26.0 && t < 27.0;
+            let in_pause = (26.0..27.0).contains(&t);
             let v = if in_pause {
                 0.0
             } else {

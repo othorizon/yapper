@@ -133,6 +133,7 @@ impl ToNv12 {
 }
 
 /// Output rows `from..to` (even): the source rows they reach scaled across into `buf` (R, G, B ×256), then down and into Y and UV.
+// Hot-path pixel conversion helper borrows disjoint plane slices directly.
 #[allow(clippy::too_many_arguments)]
 fn band_rows(
     bgra: &[u8],

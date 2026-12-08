@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, unquote
 
 import pytest
-from test_oss_sync import (CREDS, _write_oss_config, _run_cli, _ledger, _old_file, _sync, _cleanup, mock_s3, p2, oss_sync)
+from test_oss_sync import (CREDS, _write_oss_config, _run_cli, _ledger, _old_file, _sync, _cleanup, mock_s3, p2, oss_sync)  # noqa: F401
 import handoff
 
 

@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Icon } from '@blurt/icons';
 import { api, type Job } from '../api';
-import { i18n, plural, t } from '../i18n';
+import { i18n, plural, t, tFallback } from '../i18n';
 import { hasItems, inlineAction, recActions, type RecAction, type Recording, type RecState } from '../recordings';
 import { revealLabel } from '../reveal';
 import type { MenuEntry } from './Menu';
@@ -62,7 +62,8 @@ export function jobErrorText(code: string, teamManaged: boolean, message?: strin
   if (code === 'cloud' && message) return message;
   if (teamManaged && ['no_agent', 'auth', 'skill', 'agent_exit', 'quota', 'conflict'].includes(code)) return t('rec.state.failed');
   const key = `main.job.error.${code}`;
-  return i18n().has(key) ? t(key) : t('main.job.error.unknown');
+  const tr = i18n();
+  return tr.has(key) ? tr.t(key) : t('main.job.error.unknown');
 }
 
 /** The whole sentence of a failure. `agent`: an agent can organise now — then a run that found none says only that
@@ -77,7 +78,7 @@ export function recWhy(r: Recording, agent: boolean | null = null, teamManaged =
 export function recTip(r: Recording, agent: boolean | null = null, teamManaged = false): string {
   const s = r.state;
   const parts = [
-    s.kind === 'failed' ? recWhy(r, agent, teamManaged) : s.kind === 'organising' && s.step ? `${t('rec.state.organising')} · ${t(`job.step.${s.step}`)}` : '',
+    s.kind === 'failed' ? recWhy(r, agent, teamManaged) : s.kind === 'organising' && s.step ? `${t('rec.state.organising')} · ${tFallback(`job.step.${s.step}`, s.step)}` : '',
     r.info.video ? '' : t('rec.video_gone'),
   ];
   return parts.filter(Boolean).join('\n');

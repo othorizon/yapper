@@ -460,6 +460,7 @@ pub fn cloud_disconnect(id: String) -> R<Value> {
 /// {"ok", "ms", "service", "summary"} or {"ok": false, "code", "job"?}: address | model_id | no_key | key_spaces |
 /// key_characters | auth | network | timeout | rate_limited | model | vision | empty | … (`job`: the one that failed)
 #[tauri::command(async)]
+// Tauri IPC command parameters mirror the frontend custom-cloud-connect form fields.
 #[allow(clippy::too_many_arguments)]
 pub fn cloud_custom_connect(
     app: AppHandle,
@@ -740,7 +741,7 @@ pub fn dictation_recent_apps() -> Value {
         let name = e["app_name"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
-            .or_else(|| if !app_raw.is_empty() { Some(app_raw) } else { None })
+            .or((!app_raw.is_empty()).then_some(app_raw))
             .unwrap_or(bundle)
             .trim();
         let id = if !bundle.is_empty() { bundle } else { app_raw };

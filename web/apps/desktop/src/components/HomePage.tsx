@@ -12,7 +12,7 @@ import { api, listen, type AppStatus, type CardInfo, type HotkeyRow, type ItemRo
 import { AVAILABLE_CAPS, feedDays, feedId, mergeFeed, phoneHeadline, phoneNeedsAttention, SHOWN_KEYS, type Capability, type FeedEntry, type FeedKind } from '../capabilities';
 import * as D from '../dictation';
 import { keyInText } from '../util';
-import { i18n, plural, t } from '../i18n';
+import { i18n, plural, t, type DesktopI18nKey } from '../i18n';
 import type { Place } from '../places';
 import { useRemoteStatus } from '../settings/phone';
 import { Switch } from '../settings/kit';
@@ -303,7 +303,7 @@ export function HomePage({ status, hotkeys, summary, cardsWaiting, onGo, onRevea
     ...(e.text ? [{ label: e.kind === 'item' ? t('home.entry.copy_title') : t('home.entry.copy'), run: () => void api.copyText(e.text).then(() => onToast(t('dictation_page.copied')), () => {}) }] : []),
   ];
   // recordings have no page of their own: their link is the items'
-  const ALL: Partial<Record<FeedKind, { key: string; place: Place }>> = {
+  const ALL: Partial<Record<FeedKind, { key: DesktopI18nKey; place: Place }>> = {
     dictation: { key: 'home.all.dictation', place: 'dictation' },
     card: { key: 'home.all.cards', place: 'cards' },
     screen_text: { key: 'home.all.screen_text', place: 'screen_text' },
@@ -469,7 +469,7 @@ function FixLine({ text, quiet, children }: { text: string; quiet?: boolean; chi
 const HOTKEYS_DICT = ['reformat'];
 
 /** "Press [Alt]+[Shift]+[A] to snap…": the key drawn as caps where {a} is (no key: the sentence without it). */
-function tryLine(key: string, label: string): ReactNode {
+function tryLine(key: DesktopI18nKey, label: string): ReactNode {
   const s = t(key, { a: '\u0000' });
   const [before, after] = s.split('\u0000');
   if (!label) return (before + (after ?? '')).replace(/\s+/g, ' ').trim();

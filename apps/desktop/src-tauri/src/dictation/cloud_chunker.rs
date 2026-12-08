@@ -145,7 +145,7 @@ fn tail_audible(tail: &[f32], floor_db: f32) -> bool {
     const MIN_CONSECUTIVE_FRAMES: usize = 3; // 60 ms
     let threshold = (floor_db + 10.0).max(-55.0);
     let mut run = 0usize;
-    for frame in tail.chunks_exact(FRAME) {
+    for frame in tail.as_chunks::<FRAME>().0 {
         if level(frame) > threshold {
             run += 1;
             if run >= MIN_CONSECUTIVE_FRAMES {
@@ -307,7 +307,7 @@ mod tests {
         assert_eq!(specs[0].index, 0);
         assert!(!specs[0].hard_start);
         let cut_secs = specs[0].end as f64 / SR;
-        assert!(cut_secs >= 43.0 && cut_secs <= 45.1, "cut_secs={cut_secs}");
+        assert!((43.0..=45.1).contains(&cut_secs), "cut_secs={cut_secs}");
 
         let tail = chunker.finish(&audio).expect("expected tail after hard cut");
         assert_eq!(tail.index, 1);

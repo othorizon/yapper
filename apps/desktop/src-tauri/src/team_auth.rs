@@ -601,7 +601,7 @@ async fn refresh_session_locked(force: bool) -> Result<Value, String> {
         .send()
         .await
         .map_err(|e| format!("refresh failed: {e}"))?;
-    let (status, body, text) = parse_json_or_null(resp).await;
+    let (status, body, _text) = parse_json_or_null(resp).await;
     if !status.is_success() {
         // Only wipe stored refresh token when the server explicitly rejects it (401/403).
         if status.as_u16() == 401 || status.as_u16() == 403 {
@@ -611,13 +611,7 @@ async fn refresh_session_locked(force: bool) -> Result<Value, String> {
             .as_str()
             .filter(|s| !s.is_empty())
             .map(String::from)
-            .unwrap_or_else(|| {
-                if text.trim().is_empty() {
-                    format!("session expired (HTTP {})", status.as_u16())
-                } else {
-                    format!("session expired (HTTP {})", status.as_u16())
-                }
-            }));
+            .unwrap_or_else(|| format!("session expired (HTTP {})", status.as_u16())));
     }
     apply_tokens_and_bootstrap(server_url, &body["tokens"], None).await
 }

@@ -10,11 +10,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from test_store import FIXTURES, SHOTS, V1, V2, TmpCase, copy_session, make_repo, ok, run_cli  # noqa: E402
+from test_store import FIXTURES, SHOTS, V1, V2, TmpCase, copy_session, make_repo, ok, run_cli
 
-import _common  # noqa: E402
-import store as st  # noqa: E402
-from _common import legacy_uid  # noqa: E402
+import _common
+import store as st
+from _common import legacy_uid
 
 # K3 one state, from the fixtures' status + v2 fix: v1 = 3 kept + 1 deleted; shots = 2 drafts; v2 = fixed (claim),
 # fixing, a draft, a draft the user said won't do (the reported case: it must leave the inbox), a reopened draft

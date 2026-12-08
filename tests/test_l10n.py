@@ -102,7 +102,7 @@ def tables() -> set:
 def table_of(key: str) -> str:
     """Strings.swift's rule for T() / TP()."""
     head = key.split(".")[0]
-    return "Main" if head in ("main", "menu", "app", "notify") else "Settings" if head in ("settings", "onboarding") \
+    return "Main" if head in ("main", "menu", "app", "notify", "video") else "Settings" if head in ("settings", "onboarding") \
         else "Dictation" if head == "dictation" else "Home" if head in ("home", "feature") else "Cards" if head == "cards" \
         else "Phone" if head in ("phone", "viewer", "remote") else "Common"
 
@@ -239,7 +239,8 @@ class Tables(unittest.TestCase):
                 t = m.group(1) or ""
                 if m.group(0).startswith("Loc."):
                     tm = re.match(r'\s*,\s*table:\s*"(\w+)"', code[end:])
-                    table = lambda k, tm=tm: tm.group(1) if tm else "Common"
+                    def table(k, tm=tm):
+                        return tm.group(1) if tm else "Common"
                 else:
                     table = table_of
                 for written, keys_ in allowed.items():

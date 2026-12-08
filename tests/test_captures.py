@@ -7,11 +7,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from test_store import TmpCase, make_repo, ok, run_cli  # noqa: E402
+from test_store import TmpCase, make_repo, ok, run_cli
 
-import agents  # noqa: E402
-import captures  # noqa: E402
-import store as st  # noqa: E402
+import agents
+import captures
+import store as st
 
 
 def shots_session(store: Path, lines: list[dict]) -> Path:
