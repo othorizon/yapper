@@ -29,8 +29,8 @@
 "dictation.toast.copied" = "Copied · paste with ⌘V";
 "dictation.toast.copied.ax" = "Copied · allow Accessibility to paste automatically";
 "dictation.toast.pasted_unsure" = "Pasted";
-/* ⇧ asked for a list and the structuring pass fell back (its guard, a timeout): the text went in unlisted */
-"dictation.toast.no_list" = "Couldn’t make a list; the text is unchanged";
+/* ⇧ asked for Structured and the structuring pass fell back (its guard, a timeout): the text went in as it was */
+"dictation.toast.no_list" = "Couldn’t apply Structured. The text is unchanged.";
 "dictation.toast.copy_again" = "Copy Again";
 "dictation.toast.copy" = "Copy";
 "dictation.toast.no_field" = "No text field found. Your text:";
@@ -568,7 +568,7 @@
 "dictation.toast.polish_cloud_key" = "The cloud polish key isn’t valid. The text was typed without polish.";
 "dictation.toast.weaker_asr" = "Recommended speech model not downloaded · names may be less accurate";
 "dictation.tip.send" = "Double-tap %@ to send";
-"dictation.tip.list" = "Double-tap ⇧ while you talk for a list";
+"dictation.tip.list" = "To get paragraphs and lists, double-tap ⇧ while you talk";
 "dictation.tip.reformat" = "%@ switches style";
 "dictation.history.failed" = "Not recognized";
 "dictation.history.failed.no_model" = "Not recognized: no speech model";

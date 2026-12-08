@@ -1477,6 +1477,26 @@ this user's dictation itself failed — they said another agent "fixed the downl
 0.6", which points at the model download (Hugging Face unreachable, the mirror not chosen) rather than the list;
 their log (`speech_read_failed`, `model_download`, `dictation_text`) would say, and a feedback report carries it.
 
+**Windows starts the polish server at key-up, not key-down (measured 2026-12-08, not changed).** The Mac warms
+`polish.py serve` on the key-down (above). Windows calls `server::start_polish` only when a take reaches polish
+(`engine.rs`, up to 20 s for the ping), so after the server's `--idle` exit (600 s) the next take waits for a cold
+start. Windows polishes in the cloud only: the server loads no model, and the wait is `uv run --quiet --script
+polish.py serve` up to its first `ping` answer. Measured on an Alibaba Cloud Windows Server 2025 sandbox (AMD EPYC, 16
+logical cores, uv 0.13.13, the 1.6.0 scripts, the app's China mirrors), the time to ready was:
+
+| case | ready |
+|---|---|
+| first use ever (uv fetches Python and the script's packages) | 5.2 s, once per machine |
+| restart after the idle exit, caches warm (7 runs) | 0.30–0.44 s |
+| `--offline` (3 runs) | 0.33–0.36 s |
+| `--refresh`: the index cache expired (2 runs) | 0.45 s |
+
+Online and offline restarts take about the same time, so on Windows a restart doesn't wait on the network. The
+Mac's slow restarts came from `--with mlx-lm`, which Windows doesn't use. Warming at key-down would save about 0.3–0.5
+s once per 10 idle minutes, so we didn't change it. A laptop is likely slower than this 16-core server; we didn't
+measure one. If first takes there wait a second or more, warm on key-down by calling `start_polish` without waiting.
+It joins a launch already in progress.
+
 The fixed prompt prefix (rules + 4 examples) is prefilled once and its KV cache copied per request. Thinking is off
 (`enable_thinking=False`; `<think>` blocks are stripped anyway). Decoding is greedy, and max tokens = 1.6 × the input.
 `run` is the one-shot form (it uses the server when there is one).

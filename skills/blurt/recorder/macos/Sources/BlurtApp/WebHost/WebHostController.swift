@@ -27,7 +27,8 @@
 //                 redo() back), windowUndo {redo} (⌘Z on the page outside a field), undone {uid}, focusList (Esc)
 //   notifications reveal {path|rel}, quickLook {path|rel}, openCode {ref}, dispatch {uids} (older pages' Hand Off: the
 //                 same as handoff {uids, what: "instruction"}), registerDragRects {rects},
-//                 download {path|rel}, confirmed {scope} (a batch confirmed:
+//                 download {path|rel}, openVideo {path?, fileId?, kind, time?, title?, fullscreen?, siblings?},
+//                 confirmed {scope} (a batch confirmed:
 //                 review.py, if it asked for this batch, hears it — ReviewHandoff)
 import AppKit
 import BlurtCore
@@ -210,7 +211,10 @@ final class WebHostController: NSViewController, WKScriptMessageHandler, WKNavig
         cfg.setURLSchemeHandler(schemes, forURLScheme: SchemeHandler.scheme)
         cfg.userContentController.add(WeakHandler(self), name: "blurt")
         cfg.mediaTypesRequiringUserActionForPlayback = []
-        if #available(macOS 12.3, *) { cfg.preferences.isElementFullscreenEnabled = true }
+        // Element fullscreen is off on macOS: WKWebView's reused WebCoreFullScreenWindow goes black when moving across
+        // displays on Sonoma 14.5 (docs/design/video-playback.md). Full Screen and Open in New Window route to the
+        // native AVPlayerView window instead.
+        if #available(macOS 12.3, *) { cfg.preferences.isElementFullscreenEnabled = false }
         cfg.websiteDataStore = .nonPersistent()
         web = DetailWebView(frame: root.bounds, configuration: cfg)
         web.registerForDraggedTypes(web.registeredDraggedTypes + [capturePasteboardType] + DropIn.types)
@@ -285,7 +289,7 @@ final class WebHostController: NSViewController, WKScriptMessageHandler, WKNavig
 
     /// The optional host methods we implement.
     var methods: [String] {
-        ["reveal", "quickLook", "openCode", "registerDragRects", "download", "dispatch", "handoff", "copyContent",
+        ["reveal", "quickLook", "openCode", "registerDragRects", "download", "openVideo", "dispatch", "handoff", "copyContent",
          "fileUrl", "toast", "registerUndo", "focusList", "addFiles"]
     }
 
@@ -684,6 +688,34 @@ final class WebHostController: NSViewController, WKScriptMessageHandler, WKNavig
             reply(nil, nil)
         case "download":
             if let f = file() { Self.download(f) }
+            reply(nil, nil)
+        case "openVideo":
+            // Resolve any local path strictly through SchemeHandler.locate (allow-listed stores/media only).
+            let localURL = (p["path"] as? String).flatMap { SchemeHandler.locate($0, session: session) }
+            let fileID = (p["fileId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            guard localURL != nil || fileID != nil else { return reply(nil, "video unavailable") }
+            let rawSibs = p["siblings"] as? [[String: Any]] ?? []
+            let siblings: [VideoPlayerSibling] = rawSibs.compactMap { s in
+                guard let start = (s["start"] as? NSNumber)?.doubleValue else { return nil }
+                return VideoPlayerSibling(
+                    uid: s["uid"] as? String ?? "",
+                    id: s["id"] as? String ?? "",
+                    title: s["title"] as? String ?? "",
+                    start: start,
+                    end: (s["end"] as? NSNumber)?.doubleValue,
+                    discarded: (s["discarded"] as? Bool) ?? false
+                )
+            }
+            let req = VideoPlayerRequest(
+                localURL: localURL,
+                fileID: fileID,
+                kind: p["kind"] as? String ?? "clip",
+                time: (p["time"] as? NSNumber)?.doubleValue,
+                title: p["title"] as? String,
+                fullscreen: (p["fullscreen"] as? Bool) ?? false,
+                siblings: siblings
+            )
+            VideoPlayerWindowController.shared.open(req, anchorWindow: view.window)
             reply(nil, nil)
         case "presignFile":
             guard let fid = p["fileId"] as? String, !fid.isEmpty else { return reply(nil, "missing fileId") }

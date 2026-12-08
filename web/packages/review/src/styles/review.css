@@ -3068,8 +3068,13 @@ html.mode-item[data-host="macos"] body,
   background: var(--surface, var(--bg2));
   overflow: hidden;
 }
+.orig-head {
+  display: flex;
+  align-items: stretch;
+}
 .orig-toggle {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -3083,6 +3088,28 @@ html.mode-item[data-host="macos"] body,
 }
 .orig-toggle:hover {
   background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+.orig-acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px 0 4px;
+  border-left: 1px solid var(--line);
+}
+.orig-act {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink2);
+  cursor: pointer;
+}
+.orig-act:hover {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink);
 }
 .orig-toggle .ic {
   color: var(--ink2);

@@ -274,6 +274,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 syncIndexChrome()
             }
         } else {
+            VideoPlayerWindowController.shared.closeWindow()
             if w.contentViewController !== loginHost {
                 let wasVisible = w.isVisible
                 let prevFrame = w.frame
@@ -1970,6 +1971,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if inMenuBar(item), isKeyMatch(item) {
             return false        // a menu-bar item's single key: the list's keyDown handles it there (MainMenu.displayKey)
         }
+        // Main-window shortcuts (⌘K, ⌘F, ⌘0-9, ⌘N, ⇧⌘N, etc.) must not fire into the main window while a secondary
+        // window (such as the fullscreen video player) is key, or they jump Spaces away from the video.
+        if inMenuBar(item), let w = window, NSApp.keyWindow !== w {
+            switch item.action {
+            case #selector(mSettings), #selector(record), #selector(snap):
+                break
+            default:
+                return false
+            }
+        }
         switch item.action {
         case #selector(mHandOff):
             // disabled with the reason as its tooltip, never an alert after the click (micro 23)
@@ -2433,6 +2444,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         shownFullPage?.didHide()
         page?.didHide()
         palette.close()
+        VideoPlayerWindowController.shared.closeWindow()
         if QLPreviewPanel.sharedPreviewPanelExists(), QLPreviewPanel.shared().isVisible { QLPreviewPanel.shared().orderOut(nil) }
         DispatchQueue.main.async { NSApp.setActivationPolicy(.accessory) }
     }

@@ -847,3 +847,9 @@
 "main.dictation.re_recognize.error.missing_audio" = "录音已不存在。";
 "main.dictation.re_recognize.error.no_speech" = "未检测到语音。";
 "main.dictation.re_recognize.error.generic" = "无法重新识别。请重试。";
+
+"video.window.title" = "视频";
+"video.window.items" = "事项";
+"video.window.loading" = "正在加载视频…";
+"video.window.load_failed" = "无法播放此视频。";
+"video.window.retry" = "重试";

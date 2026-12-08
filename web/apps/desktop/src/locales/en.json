@@ -1362,5 +1362,10 @@
   "dictation_page.retry_delete": "Try Again",
   "dictation_words.team": "Team words",
   "dictation_words.source.auto": "From your dictations",
-  "dictation_words.source.team": "Team word"
+  "dictation_words.source.team": "Team word",
+  "video.title": "Video",
+  "video.items": "Items",
+  "video.loading": "Loading video…",
+  "video.load_failed": "Couldn’t play this video.",
+  "video.retry": "Try Again"
 }

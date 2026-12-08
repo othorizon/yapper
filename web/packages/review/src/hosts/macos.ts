@@ -8,7 +8,7 @@
    blurt-app://file/<percent-encoded absolute path> (v3) or blurt-app://session/<rel> (a v2 session). The native side
    describes itself with a document-start user script:
      window.blurtHostInfo = {host: "macos", scope: {project: "3f2a…"}, methods: ["reveal", "handoff", …], accent: "#0a84ff"} */
-import { isAbs, type BlurtHost, type DragRect, type HandoffResult, type LoadResult, type OpsResult, type PollResult, type Scope, type UserOp } from "../host";
+import { isAbs, type BlurtHost, type DragRect, type HandoffResult, type LoadResult, type OpenVideoRequest, type OpsResult, type PollResult, type Scope, type UserOp } from "../host";
 import { encodeRel } from "./browser";
 
 interface Handler {
@@ -33,7 +33,7 @@ type W = Window & {
   blurtHostInfo?: HostInfo;
 };
 
-export const OPTIONAL = ["reveal", "quickLook", "openCode", "handoff", "copyContent", "registerDragRects", "download", "addFiles"] as const;
+export const OPTIONAL = ["reveal", "quickLook", "openCode", "handoff", "copyContent", "registerDragRects", "download", "addFiles", "openVideo"] as const;
 
 /** the scope from blurtHostInfo, else the page URL (?project= / ?session=) */
 export function scopeFrom(win: Window, info: HostInfo = {}): Scope | undefined {
@@ -136,6 +136,7 @@ export function createMacosHost(win: W = window as W, timeoutMs = 30000, toastTi
   if (info.agentWaiting) host.agentWaiting = true;
   if (has.has("registerDragRects")) host.registerDragRects = (rects: DragRect[]) => notify("registerDragRects", { rects });
   if (has.has("download")) host.download = (path) => notify("download", { path });
+  if (has.has("openVideo")) host.openVideo = (req: OpenVideoRequest) => notify("openVideo", { ...req });
   // the answer: "undo" when its Undo is clicked, "gone" when the island let it go without (or, as a backstop, timed out)
   if (has.has("toast")) host.toast = (t) => call<string>("toast", { ...t }, toastTimeoutMs).catch(() => "gone");
   // one undo stack per window: the page's steps go on the window's NSUndoManager

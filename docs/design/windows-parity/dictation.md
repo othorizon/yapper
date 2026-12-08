@@ -266,3 +266,5 @@ dogfood 的发现在 `promo/cases/dogfood-win-2026-11-02/dictation/`（修复前
 客户端跟踪本次启动的 uv 子进程。子进程退出后，等待就绪的听写会在下一次检查时输入原文。只有本次失败的日志里出现上述错误，后台才用 uv 和脚本声明的依赖建立 Yapper 专用的 `run/polish-venv`。脚本通过启动检查后，后续请求使用这个环境。修复期间的听写直接输入原文。多个请求共用一次修复，两次修复至少间隔一分钟。原来的 uv 共享缓存和识别环境继续供其他脚本使用。
 
 回归测试 `cargo test --test polish_start` 在临时目录里移走脚本环境的 `pyvenv.cfg`，检查当次提前返回、后台只重建一次，并让下一次润色通过本机套接字调用真实的 `polish.py`。模型回复由测试提供。Linux 上注入同一启动错误，一次实测启动等待在 166 ms 返回。
+
+润色进程在听写进入润色时才启动，不在按下按键时预热。2026-12-08 在 Windows 沙箱实测：闲置退出后重启到就绪为 0.30–0.45 s，首次使用为 5.2 s。因此没有加预热，测量见 [dictation.md](../dictation.md) 中的「Windows starts the polish server at key-up」。

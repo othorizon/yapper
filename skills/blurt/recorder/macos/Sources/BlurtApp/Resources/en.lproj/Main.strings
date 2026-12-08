@@ -846,3 +846,9 @@
 "main.dictation.re_recognize.error.missing_audio" = "The recording is no longer available.";
 "main.dictation.re_recognize.error.no_speech" = "No speech detected.";
 "main.dictation.re_recognize.error.generic" = "Couldn’t transcribe. Try again.";
+
+"video.window.title" = "Video";
+"video.window.items" = "Items";
+"video.window.loading" = "Loading video…";
+"video.window.load_failed" = "Couldn’t play this video.";
+"video.window.retry" = "Try Again";

@@ -355,16 +355,13 @@
 "capture.voice.words_failed" = "Couldn’t transcribe";
 "capture.voice.needs_model" = "Voice notes need a speech model · recording kept";
 "capture.voice.structured" = "Structured";
-"capture.voice.structured_tip" = "Turn points into a list (double-tap ⇧)";
+"capture.voice.structured_tip" = "Split into paragraphs and number any list you dictate (double-tap ⇧)";
 "capture.voice.structured_off_tip" = "Back to the original (double-tap ⇧)";
 "capture.voice.structured_ax_on" = "on";
 "capture.voice.structured_ax_off" = "off";
 "capture.voice.structured_on" = "Structured is on · double-tap ⇧ to turn off";
 "capture.voice.structured_off" = "Structured is off";
-"capture.voice.structure_failed" = "Couldn’t make a list. The original was kept.";
 "capture.voice.structuring" = "Structuring…";
-"capture.voice.structure_no_server" = "Couldn’t make a list. The original was kept.";
-"capture.voice.structure_needs_model" = "Making a list needs a cloud model or a local polish model. The original was kept.";
 "capture.live.ax" = "What you’ve said so far";
 "capture.live.more" = "… %ld more lines";
 "capture.voice_drop.hint_paste" = "Let go to paste into %@";

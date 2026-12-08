@@ -21,7 +21,7 @@
 | # | Mac | Windows 之前 | 处理 | 结果 |
 |---|-----|-------------|------|------|
 | 1.1 | 三栏：侧栏 190–320 · 列表 ≥330 · 详情 ≥380，分隔条可拖，宽度记住 | 侧栏 + 内容；只有项目 / 全部事项才分列表和详情；收件箱是一页卡片 | 对齐：每个地方都是三栏 | 已做：三栏网格，侧栏 190–320、列表 ≥330、详情 ≥380，两条分隔可拖，宽度记住（App.tsx） |
-| 1.2 | 窗口状态记在 `$BLURT_HOME/ui/main-window.json`：地方、排序、每个地方各自的筛选、选中项、侧栏 / 详情宽度和收起 | 不记 | 对齐：窗口位置、大小、最大化和 Mac 一样存在 `$BLURT_HOME/ui/main-window.json`（`frame`）；地方、排序、筛选、选中项、栏宽存在 WebView 的 localStorage，效果一样 | 已做：mainwin.rs（Moved / Resized 后 0.6 秒写 `frame`，启动时放回，屏幕已拔掉就居中；最小化不记，最大化记旧尺寸 + maximized） |
+| 1.2 | 窗口状态记在 `$BLURT_HOME/ui/main-window.json`：地方、排序、每个地方各自的筛选、选中项、侧栏 / 详情宽度和收起 | 不记 | 对齐：窗口位置、大小、最大化和 Mac 一样存在 `$BLURT_HOME/ui/main-window.json`（`frame`）；地方、排序、筛选、选中项、栏宽存在 WebView 的 localStorage，效果一样 | 已做：mainwin.rs（Moved / Resized 后 0.6 秒写 `frame`，启动时放回，屏幕已拔掉就居中；最小化与全屏不记，最大化记旧尺寸 + maximized） |
 | 1.3 | 工具栏：侧栏按钮 ·（弹性空白）· 录制 · 截图；提示写快捷键（「录制屏幕和声音 ⌥⇧R」） | 录屏/完成、截图、语音、当前项目 chip、全局搜索框、Ctrl K | 对齐：只留侧栏按钮、录制、截图；语音、项目 chip、全局搜索去掉（搜索在列表栏，Ctrl+K 搜全部） | 已做 |
 | 1.4 | 录制按钮始终写「录制」，停在灵动岛上 | 录制中变「完成」 | 对齐 | 已做 |
 | 1.5 | 听写页：工具栏只有标题（听写页自己的） | 一样的工具栏 | 对齐：听写页隐藏录制 / 截图；标题由听写页负责 | 已做（听写页不显示录制 / 截图） |
@@ -342,3 +342,10 @@ Mac 的详情是同一个审核组件（web/packages/review，`mode=item`、`pla
 
 要在 Windows 实机看：没有 Agent 时录一段（未完成那一行、播放视频打开系统播放器、在文件夹中显示选中 recording.mp4）；装好
 Agent 后点「重试」（需要 `session_process`）；忽略后回到「未整理」（需要 `job_dismiss` 和 `jobs_list` 留下失败任务）。
+
+## 16. WebView2 元素全屏联动与全屏尺寸保护（2026-12-08）
+
+- **问题**：`wry 0.57` 未接入 WebView2 的 `ContainsFullScreenElementChanged`，在 Windows 上点 `<video controls>` 全屏按钮只铺满 WebView 内部而非真正窗口全屏；若切窗口全屏，`mainwin::changed` 还会把整屏尺寸误存为普通窗口 `frame`。
+- **处理**：
+  - `mainwin::sync_element_fullscreen` 在窗口创建时（`setup` 里的 `main`，不放在 `on_page_load`）通过 `webview2-com` 注册一次 `ContainsFullScreenElementChangedEventHandler`，回调中用 `app.run_on_main_thread` 同步调用 `window.set_fullscreen(on)`。
+  - `mainwin::changed` 在入口与 600 ms 延迟写入线程内均增加 `w.is_fullscreen()` 守卫，避免全屏态覆盖已保存的普通窗口尺寸。
