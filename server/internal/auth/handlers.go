@@ -120,6 +120,22 @@ func (s *Service) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, entry.ReturnTo, http.StatusFound)
 }
 
+// DevLoginRequest is the JSON request body for POST /api/v1/auth/dev-login.
+type DevLoginRequest struct {
+	Email       string `json:"email"`
+	DisplayName string `json:"display_name,omitempty"`
+	DeviceName  string `json:"device_name,omitempty"`
+	WebCookie   bool   `json:"web_cookie,omitempty"`
+}
+
+// TokenAuthResponse is the JSON payload returned by token-issuing auth endpoints
+// (/api/v1/auth/dev-login, /api/v1/auth/refresh, /api/v1/auth/desktop/exchange).
+type TokenAuthResponse struct {
+	OK     bool       `json:"ok"`
+	Tokens *TokenPair `json:"tokens"`
+	User   *Principal `json:"user"`
+}
+
 func (s *Service) handleDesktopExchange(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Code         string `json:"code"`
@@ -135,10 +151,10 @@ func (s *Service) handleDesktopExchange(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteError(w, http.StatusUnauthorized, "exchange_failed", err.Error())
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"ok":     true,
-		"tokens": pair,
-		"user":   u,
+	httpx.WriteJSON(w, http.StatusOK, TokenAuthResponse{
+		OK:     true,
+		Tokens: pair,
+		User:   u,
 	})
 }
 
@@ -156,10 +172,10 @@ func (s *Service) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusUnauthorized, "refresh_failed", err.Error())
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"ok":     true,
-		"tokens": pair,
-		"user":   u,
+	httpx.WriteJSON(w, http.StatusOK, TokenAuthResponse{
+		OK:     true,
+		Tokens: pair,
+		User:   u,
 	})
 }
 
@@ -187,12 +203,7 @@ func (s *Service) handleDevLogin(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "local dev login is disabled")
 		return
 	}
-	var req struct {
-		Email       string `json:"email"`
-		DisplayName string `json:"display_name"`
-		DeviceName  string `json:"device_name"`
-		WebCookie   bool   `json:"web_cookie"`
-	}
+	var req DevLoginRequest
 	if err := httpx.DecodeJSON(r, &req, 64<<10); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
@@ -222,10 +233,10 @@ func (s *Service) handleDevLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"ok":     true,
-		"tokens": pair,
-		"user":   u,
+	httpx.WriteJSON(w, http.StatusOK, TokenAuthResponse{
+		OK:     true,
+		Tokens: pair,
+		User:   u,
 	})
 }
 

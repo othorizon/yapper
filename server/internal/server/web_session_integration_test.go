@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/blurt/team-server/internal/auth"
 )
 
 func TestPortalSessionSurvivesAccessTokenExpiry(t *testing.T) {
@@ -17,14 +19,10 @@ func TestPortalSessionSurvivesAccessTokenExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	browser := &http.Client{Jar: jar}
-	resp, err := browser.Post(e.ts.URL+"/api/v1/auth/dev-login", "application/json", strings.NewReader(`{"email":"portal@company.test","web_cookie":true}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != 200 {
-		t.Fatalf("login: %d", resp.StatusCode)
-	}
+	_ = devLoginWithClient(t, browser, e.ts.URL, auth.DevLoginRequest{
+		Email:     "portal@company.test",
+		WebCookie: true,
+	})
 	bootstrap := func() *http.Response {
 		t.Helper()
 		resp, err := browser.Get(e.ts.URL + "/api/v1/bootstrap")
@@ -55,7 +53,7 @@ func TestPortalSessionSurvivesAccessTokenExpiry(t *testing.T) {
 	if err := e.app.Pool.QueryRow(context.Background(), `SELECT expires_at > now() + interval '29 days' FROM web_sessions`).Scan(&extended); err != nil || !extended {
 		t.Fatalf("server session was not renewed: %v", err)
 	}
-	resp, err = browser.Post(e.ts.URL+"/api/v1/auth/logout", "application/json", strings.NewReader("{}"))
+	resp, err := browser.Post(e.ts.URL+"/api/v1/auth/logout", "application/json", strings.NewReader("{}"))
 	if err != nil {
 		t.Fatal(err)
 	}

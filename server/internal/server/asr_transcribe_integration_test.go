@@ -166,18 +166,8 @@ func TestUnifiedASRTranscribeAndArchival(t *testing.T) {
 		return resp, out
 	}
 
-	// Login admin & member
-	resp, adminLogin := doJSON("POST", "/api/v1/auth/dev-login", "", map[string]any{"email": "admin@team.local", "display_name": "Admin"})
-	if resp.StatusCode != 200 {
-		t.Fatalf("admin login: %d %v", resp.StatusCode, adminLogin)
-	}
-	adminJWT := adminLogin["tokens"].(map[string]any)["access_token"].(string)
-
-	resp, bobLogin := doJSON("POST", "/api/v1/auth/dev-login", "", map[string]any{"email": "bob@team.local", "display_name": "Bob"})
-	if resp.StatusCode != 200 {
-		t.Fatalf("bob login: %d %v", resp.StatusCode, bobLogin)
-	}
-	bobJWT := bobLogin["tokens"].(map[string]any)["access_token"].(string)
+	adminJWT := devLogin(t, ts.URL, "admin@team.local", "Admin").Tokens.AccessToken
+	bobJWT := devLogin(t, ts.URL, "bob@team.local", "Bob").Tokens.AccessToken
 
 	// Enable qwen-audio-3.1-asr-flash in provider catalog
 	resp, provOut := doJSON("PUT", "/api/v1/admin/provider", adminJWT, map[string]any{
