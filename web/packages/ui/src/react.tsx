@@ -61,11 +61,16 @@ export function StatusRing({ state, size = 14, label, className }: StatusRingPro
 }
 
 // ---------------------------------------------------------------- the state pill and its menu
-type T = (key: string, params?: Record<string, string | number | null | undefined>) => string;
+export type StatePillKey =
+  | `state.${State}`
+  | "state.menu"
+  | `action.${Action}`
+  | `action.${Action}.hint`
+  | "action.done.hint_verify";
+type T = (key: StatePillKey, params?: Record<string, string | number | null | undefined>) => string;
 
 export interface StatePillProps {
   state: State;
-  /** strings: state.<s>, state.menu, action.<a>, action.<a>.hint, action.done.hint_verify */
   t: T;
   onPick: (action: Action) => void;
   /** the host can start or hand off work: the menu offers "Hand off to agent…" (it opens the host's panel) */

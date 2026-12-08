@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Icon } from '@blurt/icons';
 import { api, listen, type ProjectRow, type VocabTerm } from '../api';
-import { i18n, t } from '../i18n';
+import { i18n, t, tFallback } from '../i18n';
 import { isImeKey } from '../ime';
 import { inField } from '../util';
 import { Menu, MenuItem } from './DictMenu';
@@ -428,7 +428,7 @@ export function DictationWords({ header, onToast, onCount, teamManaged }: { head
   const source = (x: VocabTerm) => {
     if (x.state === 'suggested') return t('dictation_words.source.review');
     if (x.source === 'project') return t('dictation_words.source.project');
-    return t(`dictation_words.source.${x.source ?? 'manual'}`);
+    return tFallback(`dictation_words.source.${x.source ?? 'manual'}`, t('dictation_words.source.manual'));
   };
   /** A project word's group: its name and its key, both sent as hints (the chip shows both, so does the detail). */
   const groupOf = (x: VocabTerm) => groups.find((g) => !g.id.startsWith('word:') && g.terms.includes(x));

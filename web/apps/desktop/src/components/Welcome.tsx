@@ -277,7 +277,7 @@ export function Welcome({ onb: initial, firstRun, onDone, onToast, onSettings }:
 
   const keyName = t(onb.dictation.key === 'either_option' ? 'dictation.key.either_alt' : 'dictation.key.right_alt');
   const keyCaps = [onb.dictation.key === 'either_option' ? 'Alt' : t('dictation.key.right_alt')];
-  const mode = ['auto', 'tap', 'hold'].includes(onb.dictation.mode) ? onb.dictation.mode : 'auto';
+  const mode: 'auto' | 'tap' | 'hold' = onb.dictation.mode === 'tap' || onb.dictation.mode === 'hold' ? onb.dictation.mode : 'auto';
   const micBlocked = !!mic?.supported && (!mic.device || mic.access === 'denied');
 
   type TryBlock = 'off' | 'mic' | 'downloading' | 'no_model' | 'tools' | null;

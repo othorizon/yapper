@@ -4,22 +4,22 @@ import { formatDateTime, i18n, plural, t } from './i18n';
 
 const PAGE_SIZES = [20, 50, 100];
 
-const PROJECT_STATUS_KEYS = ['unassigned', 'pending', 'processing', 'included', 'filtered_non_work', 'failed'] as const;
+const PROJECT_STATUS_KEYS = ['pending', 'processing', 'included', 'filtered_non_work', 'failed'] as const;
 const SOURCE_KEYS = ['dictation', 'voice_memo', 'recording'] as const;
 const JOB_KEYS = ['asr', 'polish', 'translate', 'vision', 'organize', 'memory', 'vocab', 'report'] as const;
+
+const isOneOf = <T extends string>(list: readonly T[], v: string): v is T => (list as readonly string[]).includes(v);
 
 const projectStatusLabel = (v: string) =>
   v === 'unassigned'
     ? t('project.inbox')
-    : (PROJECT_STATUS_KEYS as readonly string[]).includes(v)
+    : isOneOf(PROJECT_STATUS_KEYS, v)
       ? t(`assets.status.${v}`)
       : v || '—';
 
-const sourceLabel = (v: string) =>
-  (SOURCE_KEYS as readonly string[]).includes(v) ? t(`assets.source.${v}`) : v;
+const sourceLabel = (v: string) => (isOneOf(SOURCE_KEYS, v) ? t(`assets.source.${v}`) : v);
 
-const jobLabel = (v: string) =>
-  (JOB_KEYS as readonly string[]).includes(v) ? t(`ledger.job.${v}`) : v;
+const jobLabel = (v: string) => (isOneOf(JOB_KEYS, v) ? t(`ledger.job.${v}`) : v);
 
 export function PaginationBar({
   page,

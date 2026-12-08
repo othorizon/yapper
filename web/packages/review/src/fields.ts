@@ -32,7 +32,7 @@ export function humanizeKey(k: string): string {
 }
 
 /** The label a field shows: the localized one when the catalogs have it, else the humanised key. */
-export function fieldLabel(k: string, i18n: I18n): string {
+export function fieldLabel<K extends string>(k: string, i18n: I18n<K>): string {
   const key = "field." + normKey(k);
   return i18n.has(key) ? i18n.t(key) : humanizeKey(k);
 }

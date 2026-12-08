@@ -12,7 +12,7 @@
 // What the Mac has here that Windows doesn't (yet): docs/design/windows-parity/settings.md.
 import { useEffect, useRef, useState } from 'react';
 import { api, builds, listen, type AgentSetupState, type AgentSetupStep, type AppStatus, type AsrModel, type CloudSummary, type CuratedOption, type DictationHistory, type ProjectRow, type RecentDictationApp, type VoiceprintEvent, type VoiceprintStatus } from '../api';
-import { plural, t } from '../i18n';
+import { plural, t, tFallback } from '../i18n';
 import { wouldPrune } from '../dictation';
 import { appKey } from '../projectRules';
 import { Icon } from '@blurt/icons';
@@ -1507,7 +1507,7 @@ export function CloudSettings({ onToast, onChange }: { onToast: (m: string) => v
         setSum(r.summary ?? (await api.cloudSummary()));
         setMsg({ ok: true, text: t('cloud.connected', { ms: String(r.ms ?? '') }) });
       } else {
-        setMsg({ ok: false, text: t(`cloud.error.${r.code ?? 'other'}`, { error: r.error ?? '' }) });
+        setMsg({ ok: false, text: tFallback(`cloud.error.${r.code ?? 'other'}`, t('cloud.error.other', { error: r.error ?? '' }), { error: r.error ?? '' }) });
       }
     } catch (e) {
       setMsg({ ok: false, text: String(e) });
@@ -1520,7 +1520,7 @@ export function CloudSettings({ onToast, onChange }: { onToast: (m: string) => v
       <p className="dim small">{t('cloud.lead')}</p>
       {sum?.services.map((s) => (
         <div key={s.id}>
-          <span>{t(`cloud.preset.${s.preset}`)}</span>
+          <span>{tFallback(`cloud.preset.${s.preset}`, s.preset)}</span>
           <span className={s.has_key ? 'ok' : 'warn'}>{t(s.has_key ? 'cloud.key.saved' : 'cloud.key.missing')}</span>
           <button className="link" onClick={async () => setSum(await api.cloudDisconnect(s.id))}>{t('cloud.remove')}</button>
         </div>
@@ -1540,7 +1540,7 @@ export function CloudSettings({ onToast, onChange }: { onToast: (m: string) => v
       {msg && <p className={msg.ok ? 'ok' : 'warn'}>{msg.text}</p>}
       <div>
         <span>{t('cloud.polish')}</span>
-        <span>{route ? `${route.model} · ${t(`cloud.preset.${sum?.services.find((s) => s.id === route.service)?.preset ?? 'custom'}`)}` : t('cloud.polish.none')}</span>
+        <span>{route ? `${route.model} · ${tFallback(`cloud.preset.${sum?.services.find((s) => s.id === route.service)?.preset ?? 'custom'}`, sum?.services.find((s) => s.id === route.service)?.preset ?? 'custom')}` : t('cloud.polish.none')}</span>
       </div>
     </section>
   );

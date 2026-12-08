@@ -11,7 +11,17 @@ import COMMON_ZH from "./common/zh-Hans.json";
 export type Lang = "en" | "zh-Hans";
 export const LANGS: readonly Lang[] = ["en", "zh-Hans"];
 export type Catalog = Record<string, string>;
-export type Catalogs = { en: Catalog } & Partial<Record<Lang, Catalog>>;
+export type CommonKey = keyof typeof COMMON_EN;
+type PluralSuffix = "_zero" | "_one" | "_two" | "_few" | "_many" | "_other";
+export type PluralKey<K extends string> = string extends K
+  ? string
+  : K extends `${infer Base}${PluralSuffix}`
+    ? Base
+    : never;
+export type CatalogKey<E extends Catalog> = string extends keyof E
+  ? string
+  : Extract<keyof E | CommonKey, string>;
+export type Catalogs<E extends Catalog = Catalog> = { en: E } & Partial<Record<Lang, Catalog>>;
 export type Params = Record<string, string | number | null | undefined>;
 export type DateLike = Date | number | string;
 export type DateStyle = "date" | "time" | "datetime" | "short" | "day";
@@ -65,14 +75,14 @@ export function localeFor(lang: Lang, region?: string): string {
 const PLURAL = /_(zero|one|two|few|many|other)$/;
 const PH = /\{(\w+)\}/g;
 
-export interface I18n {
+export interface I18n<K extends string = string> {
   readonly lang: Lang;
   /** BCP 47 locale for Intl: the interface language with the system's region */
   readonly locale: string;
-  t(key: string, params?: Params): string;
+  t(key: K, params?: Params): string;
   /** `key_<category>` for n (Intl.PluralRules), falling back to `key_other`; {n} is n, formatted */
-  plural(key: string, n: number, params?: Params): string;
-  has(key: string): boolean;
+  plural(key: PluralKey<K>, n: number, params?: Params): string;
+  has(key: string): key is K;
   /** "date" 22 Oct 2026 · "time" 10:15 · "datetime" (default) 22 Oct, 10:15 · "short" 22 Oct · "day" Thursday */
   formatDate(v: DateLike, style?: DateStyle | Intl.DateTimeFormatOptions): string;
   formatNumber(n: number, opts?: Intl.NumberFormatOptions): string;
@@ -99,7 +109,11 @@ export function toDate(v: DateLike): Date {
   return new Date(v);
 }
 
-export function createI18n(catalogs: Catalogs, lang: Lang | string, opts: I18nOptions = {}): I18n {
+export function createI18n<E extends Catalog = Catalog>(
+  catalogs: Catalogs<E>,
+  lang: Lang | string,
+  opts: I18nOptions = {},
+): I18n<CatalogKey<E>> {
   const L: Lang = toLang(lang) ?? "en";
   const region = opts.region === undefined ? systemRegion() : opts.region || undefined;
   const locale = localeFor(L, region);
@@ -136,7 +150,7 @@ export function createI18n(catalogs: Catalogs, lang: Lang | string, opts: I18nOp
   const two = new Intl.NumberFormat(locale, { minimumIntegerDigits: 2, useGrouping: false });
   const one = new Intl.NumberFormat(locale, { useGrouping: false });
 
-  const i18n: I18n = {
+  const i18n: I18n<CatalogKey<E>> = {
     lang: L,
     locale,
     t: (key, params) => fill(lookup(key) ?? key, params),
@@ -144,7 +158,7 @@ export function createI18n(catalogs: Catalogs, lang: Lang | string, opts: I18nOp
       const msg = lookup(`${key}_${pr.select(n)}`) ?? lookup(`${key}_other`) ?? key;
       return fill(msg, { n, ...params });
     },
-    has: (key) => lookup(key) !== undefined,
+    has: (key): key is CatalogKey<E> => lookup(key) !== undefined,
     formatDate(v, style = "datetime") {
       const d = toDate(v);
       if (isNaN(d.getTime())) return "";

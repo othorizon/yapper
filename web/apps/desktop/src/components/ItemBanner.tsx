@@ -6,7 +6,7 @@ import { Icon } from '@blurt/icons';
 import { StatusRing } from '@blurt/ui/react';
 import type { ItemRow } from '../api';
 import { menuCase } from '@blurt/ui';
-import { t } from '../i18n';
+import { t, tFallback } from '../i18n';
 import type { BannerPlan } from '../places';
 
 export function bannerTitle(a: string): string {
@@ -16,7 +16,7 @@ export function bannerTitle(a: string): string {
     case 'retry_sync':
       return t('main.banner.retry_sync');
     default:
-      return menuCase(t(`action.${a}`)); // done, wontfix
+      return menuCase(tFallback(`action.${a}`, a)); // done, wontfix
   }
 }
 

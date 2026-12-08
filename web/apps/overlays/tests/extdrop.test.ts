@@ -9,8 +9,13 @@ const tr = (lang: 'en' | 'zh-Hans'): Tr => {
   const i = createI18n({ en: EN, 'zh-Hans': ZH }, lang);
   const cat = (lang === 'zh-Hans' ? ZH : EN) as Record<string, unknown>;
   return {
-    t: (k, p) => i.t(k, p),
-    plural: (k, n, p) => (n === 1 && typeof cat[`${k}_one`] === 'string' ? i.t(`${k}_one`, { n, ...p }) : i.plural(k, n, p)),
+    t: (k, p) => (i.has(k) ? i.t(k, p) : k),
+    plural: (k, n, p) => {
+      const one = `${k}_one`;
+      return n === 1 && typeof cat[one] === 'string' && i.has(one)
+        ? i.t(one, { n, ...p })
+        : i.plural(k as Parameters<typeof i.plural>[0], n, p);
+    },
   };
 };
 const what = (w: Partial<ExtWhat>): ExtWhat => ({ pictures: 0, files: 0, text: false, folders: 0, ...w });
