@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { StatusRing } from "@blurt/ui/react";
-import type { DragRect } from "../host";
+import type { DragRect, OpenVideoSibling } from "../host";
 import type { Media, ReviewStore } from "../store";
-import { Icon } from "./Icon";
+import { FullScreenIcon, Icon } from "./Icon";
 import { VoiceCard } from "./Inspector";
 import { Thinking } from "./TopBar";
 import { cx, useStore } from "./ctx";
@@ -14,6 +14,44 @@ const REOPENS = new Set(["done", "wontfix"]);
 function guessAR(s: ReviewStore) {
   for (const r of s.ar.values()) if (r > 0) return r;
   return 1.6;
+}
+
+/** Pause the matching inline player and hand its current playback position off to the standalone video window. */
+function openVideoWindow(
+  s: ReviewStore,
+  opts: {
+    kind: "clip" | "orig";
+    path?: string;
+    fileId?: string;
+    fallbackTime?: number;
+    fullscreen?: boolean;
+    siblings?: OpenVideoSibling[];
+  },
+) {
+  if (!s.host.openVideo) return;
+  const sel = opts.kind === "orig" ? "#origVideo" : "#mediaBox video";
+  const v = document.querySelector<HTMLVideoElement>(sel);
+  let time = opts.fallbackTime;
+  if (v) {
+    if (v.readyState > 0 && Number.isFinite(v.currentTime) && v.currentTime > 0) {
+      time = v.currentTime;
+    }
+    v.pause();
+  }
+  const i = s.item;
+  const baseTitle = i?.title?.trim();
+  const title = opts.kind === "orig"
+    ? (baseTitle ? `${baseTitle} — ${s.t("media.recording")}` : s.t("media.recording"))
+    : (baseTitle || s.t("media.clip"));
+  s.host.openVideo({
+    kind: opts.kind,
+    ...(opts.path ? { path: opts.path } : {}),
+    ...(opts.fileId ? { fileId: opts.fileId } : {}),
+    ...(time != null && time > 0 ? { time } : {}),
+    title,
+    ...(opts.fullscreen ? { fullscreen: true } : {}),
+    ...(opts.siblings?.length ? { siblings: opts.siblings } : {}),
+  });
 }
 
 function Shot({ m }: { m: Media }) {
@@ -45,7 +83,8 @@ function Shot({ m }: { m: Media }) {
       </div>
     );
   return (
-    <div className={cx("shot", ready && "ready")} style={{ ["--ar" as string]: ar }} data-rel={m.rel}>
+    // Videos must not carry data-rel: macOS DragOverlay claims every [data-rel] rect and would hijack scrubbing/controls.
+    <div className={cx("shot", ready && "ready")} style={{ ["--ar" as string]: ar }}>
       <video
         src={m.src}
         controls
@@ -112,6 +151,28 @@ function Caption({ m, over = false }: { m: Media | undefined; over?: boolean }) 
       </span>
       {m.cap && !over ? <span className="ct">{m.cap}</span> : null}
       {over && <span className="cap-sp" />}
+      {m.kind !== "img" && h.openVideo && rel && (
+        <>
+          <button
+            className="dl"
+            onClick={() => openVideoWindow(s, { kind: m.kind === "orig" ? "orig" : "clip", path: rel })}
+            title={s.t("media.open_window")}
+            aria-label={s.t("media.open_window")}
+          >
+            <Icon name="window" />
+          </button>
+          {h.host === "macos" && (
+            <button
+              className="dl"
+              onClick={() => openVideoWindow(s, { kind: m.kind === "orig" ? "orig" : "clip", path: rel, fullscreen: true })}
+              title={s.t("media.full_screen")}
+              aria-label={s.t("media.full_screen")}
+            >
+              <FullScreenIcon />
+            </button>
+          )}
+        </>
+      )}
       {h.downloadUrl ? (
         <a className="dl" href={h.downloadUrl(rel)} download title={s.t("media.download")} aria-label={s.t("media.download")}>
           <Icon name="download" />
@@ -149,8 +210,8 @@ function useDragRects(root: React.RefObject<HTMLElement | null>, deps: unknown[]
         const rects: DragRect[] = [];
         root.current?.querySelectorAll<HTMLElement>("[data-rel]").forEach((el) => {
           const r = el.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0)
-            rects.push({ rel: el.dataset.rel!, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) });
+          if (r.width > 0 && r.height > 0 && el.dataset.rel)
+            rects.push({ rel: el.dataset.rel, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) });
         });
         const key = JSON.stringify(rects);
         if (key !== last) {
@@ -185,22 +246,66 @@ export function OriginalRecordingBar() {
   const timedSiblings = siblings.filter((x) => x.time && x.time.start != null);
   const start = i.time?.start ?? 0;
   const end = i.time?.end;
+  const h = s.host;
+  const localPath = ctx.video_available && ctx.video ? ctx.video : undefined;
+  const fileId = ctx.video_file_id || undefined;
+  const canOpenWindow = !!h.openVideo && !!(localPath || fileId);
+  const openOrigWin = (fullscreen: boolean) => {
+    const fallbackTime = start > 0 ? Math.max(0, start - 1.5) : undefined;
+    const winSiblings: OpenVideoSibling[] = timedSiblings.map((sib) => ({
+      uid: sib.uid ?? undefined,
+      id: sib.id ?? undefined,
+      title: sib.title || sib.id || "",
+      start: sib.time!.start,
+      end: sib.time!.end,
+      discarded: sib.state === "discarded",
+    }));
+    openVideoWindow(s, { kind: "orig", path: localPath, fileId, fallbackTime, fullscreen, siblings: winSiblings });
+  };
   return (
     <section className="orig-bar" id="origRecordingBar" aria-label={s.t("media.recording")}>
-      <button
-        type="button"
-        id="origToggle"
-        className={cx("orig-toggle", s.origOpen && "open")}
-        onClick={s.toggleOrig}
-        aria-expanded={s.origOpen}
-      >
-        <Icon name="video" size={14} className="ic" />
-        <span className="orig-title">{s.t("media.recording")}</span>
-        <span className="orig-badge">{s.t("media.owner_only")}</span>
-        {siblings.length > 1 && <span className="orig-count">{s.t("media.shared_items", { n: siblings.length })}</span>}
-        <span className="orig-grow" />
-        <Icon name={s.origOpen ? "chevron-up" : "chevron-down"} size={13} className="orig-ch" />
-      </button>
+      <div className="orig-head">
+        <button
+          type="button"
+          id="origToggle"
+          className={cx("orig-toggle", s.origOpen && "open")}
+          onClick={s.toggleOrig}
+          aria-expanded={s.origOpen}
+        >
+          <Icon name="video" size={14} className="ic" />
+          <span className="orig-title">{s.t("media.recording")}</span>
+          <span className="orig-badge">{s.t("media.owner_only")}</span>
+          {siblings.length > 1 && <span className="orig-count">{s.t("media.shared_items", { n: siblings.length })}</span>}
+          <span className="orig-grow" />
+          <Icon name={s.origOpen ? "chevron-up" : "chevron-down"} size={13} className="orig-ch" />
+        </button>
+        {canOpenWindow && (
+          <div className="orig-acts">
+            <button
+              type="button"
+              className="orig-act"
+              id="origOpenWindow"
+              onClick={() => openOrigWin(false)}
+              title={s.t("media.open_window")}
+              aria-label={s.t("media.open_window")}
+            >
+              <Icon name="window" size={14} />
+            </button>
+            {h.host === "macos" && (
+              <button
+                type="button"
+                className="orig-act"
+                id="origFullScreen"
+                onClick={() => openOrigWin(true)}
+                title={s.t("media.full_screen")}
+                aria-label={s.t("media.full_screen")}
+              >
+                <FullScreenIcon size={14} />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
       {s.origOpen && (
         <div className="orig-drawer">
           {s.origLoading ? (
@@ -307,7 +412,7 @@ export function Attachment() {
   const ref = useRef<HTMLElement>(null);
   const items = s.mediaItems(i);
   const k = s.mediaIndex(items);
-  useDragRects(ref, [s.cur, k, items.length, s.slideKey]);
+  useDragRects(ref, [s.cur, k, items.length, items[k]?.src, s.slideKey]);
   const hasCtx = !!s.sessionContext(i);
   if (!i || (!items.length && !hasCtx)) return null;
   if (!items.length) return <OriginalRecordingBar />;
@@ -326,7 +431,8 @@ export function Attachment() {
     s.endEdit(i);
     s.showToast(s.t("media.removed"), true);
   };
-  const tools = m.kind !== "wait" && (h.quickLook || h.reveal || h.download || h.downloadUrl || removable);
+  const canOpenVideo = m.kind !== "img" && m.kind !== "wait" && !!h.openVideo && !!rel;
+  const tools = m.kind !== "wait" && (canOpenVideo || h.quickLook || h.reveal || h.download || h.downloadUrl || removable);
   return (
     <section ref={ref} className="attach" id="attachment" aria-label={s.t("media.title")}>
       <div className="att-card">
@@ -346,6 +452,30 @@ export function Attachment() {
         )}
         {tools && (
           <div className="att-tools" id="mediaCap">
+            {canOpenVideo && (
+              <>
+                <button
+                  className="dl"
+                  id="mediaOpenWindow"
+                  onClick={() => openVideoWindow(s, { kind: m.kind === "orig" ? "orig" : "clip", path: rel })}
+                  title={s.t("media.open_window")}
+                  aria-label={s.t("media.open_window")}
+                >
+                  <Icon name="window" size={15} />
+                </button>
+                {h.host === "macos" && (
+                  <button
+                    className="dl"
+                    id="mediaFullScreen"
+                    onClick={() => openVideoWindow(s, { kind: m.kind === "orig" ? "orig" : "clip", path: rel, fullscreen: true })}
+                    title={s.t("media.full_screen")}
+                    aria-label={s.t("media.full_screen")}
+                  >
+                    <FullScreenIcon size={15} />
+                  </button>
+                )}
+              </>
+            )}
             {h.quickLook && m.kind === "img" && (
               <button className="dl" onClick={() => h.quickLook!(rel)} title={s.t("media.quick_look")} aria-label={s.t("media.quick_look")}>
                 <Icon name="eye" size={15} />
@@ -394,7 +524,7 @@ export function Attachment() {
                 <span className="lbl">…</span>
               </button>
             ) : (
-              <button key={x.src + x.kind} className={cx("th vid", n === k && "on")} data-m={n} onClick={() => s.selectMedia(x.src)} aria-pressed={n === k}>
+              <button key={x.src + x.kind} className={cx("th vid", n === k && "on")} data-m={n} data-rel={x.rel || undefined} onClick={() => s.selectMedia(x.src)} aria-pressed={n === k}>
                 <Icon name={x.kind === "clip" ? "film" : "video"} className="ic" />
                 {x.label}
               </button>
@@ -414,7 +544,7 @@ export function Slide() {
   const items = s.mediaItems(i);
   const k = s.mediaIndex(items);
   const anim = s.slideKey > 0;
-  useDragRects(ref, [s.cur, k, items.length, s.slideKey]);
+  useDragRects(ref, [s.cur, k, items.length, items[k]?.src, s.slideKey]);
   if (!i) return null;
   return (
     <div ref={ref} key={`${s.keyOf(i)}:${s.slideKey}`} className={cx("slide", anim && (s.dir === "up" ? "in-up" : "in-down"))}>
@@ -454,7 +584,7 @@ export function Slide() {
                     <span className="lbl">…</span>
                   </button>
                 ) : (
-                  <button key={m.src + m.kind} className={cx("th vid", n === k && "on")} data-m={n} onClick={() => s.selectMedia(m.src)}>
+                  <button key={m.src + m.kind} className={cx("th vid", n === k && "on")} data-m={n} data-rel={m.rel || undefined} onClick={() => s.selectMedia(m.src)}>
                     <Icon name={m.kind === "clip" ? "film" : "video"} className="ic" />
                     {m.label}
                   </button>
@@ -547,7 +677,6 @@ export function Stage() {
           )}
         </div>
       )}
-      <OriginalRecordingBar />
     </section>
   );
 }

@@ -1335,5 +1335,10 @@
   "dictation_page.retry_delete": "重试",
   "dictation_words.team": "团队词库",
   "dictation_words.source.auto": "来自你的听写",
-  "dictation_words.source.team": "团队词库"
+  "dictation_words.source.team": "团队词库",
+  "video.title": "视频",
+  "video.items": "事项",
+  "video.loading": "正在加载视频…",
+  "video.load_failed": "无法播放此视频。",
+  "video.retry": "重试"
 }

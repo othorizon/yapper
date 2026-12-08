@@ -4,6 +4,7 @@
 // In a plain browser (mock data) the same calls go to ./mock.
 
 import { api, fileSrc, inTauri, invoke, type AttachResult } from './api';
+import type { OpenVideoRequest } from '@blurt/review/host';
 import { createTauriHost, type BlurtHost, type HandoffResult, type Scope, type UserOp } from './review';
 
 export interface HostCallbacks {
@@ -82,6 +83,10 @@ export function hostFor(scope: Scope, projectPath: string | null, cb: HostCallba
     // the item detail's "Add image or file…": the Open dialog, then attached as a drop is; the page polls the change
     addFiles: (uid: string) => void api.addFiles(uid).then((r) => r && cb.onAddedFiles?.(uid, r), cb.onError),
     download: (p: string) => void api.saveToDownloads(abs(p)).then((n) => cb.onDownloaded?.(n), () => cb.onDownloaded?.('')),
+    openVideo: inTauri
+      ? (req: OpenVideoRequest) =>
+          void invoke('open_video', { req: { ...req, path: req.path ? abs(req.path) : undefined } }).catch(cb.onError)
+      : undefined,
     focusList: cb.onFocusList,
     toast: cb.onToast,
     registerUndo: cb.onRegisterUndo,

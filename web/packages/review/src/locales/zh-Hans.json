@@ -48,6 +48,8 @@
   "media.reveal_mac": "在访达中显示",
   "media.reveal": "在文件夹中显示",
   "media.quick_look": "快速查看",
+  "media.open_window": "在新窗口中打开",
+  "media.full_screen": "全屏",
   "media.open_code": "在编辑器中打开",
   "media.copy": "复制",
   "media.at": "{time} 处",

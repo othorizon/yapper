@@ -184,6 +184,30 @@ export interface DragRect {
   h: number;
 }
 
+/** Another item sharing the same original recording, shown in the standalone video window's Items timeline menu. */
+export interface OpenVideoSibling {
+  uid?: string;
+  id?: string;
+  title?: string;
+  start: number;
+  end?: number;
+  discarded?: boolean;
+}
+
+/** Request to open a clip or original recording in a standalone resizable player window.
+    Always passes the raw doc `path` (allow-listed natively) and/or cloud `fileId` — never a scheme URL like yapper-app://. */
+export interface OpenVideoRequest {
+  path?: string;
+  fileId?: string;
+  kind: "clip" | "orig";
+  /** Initial playback time in seconds (inline currentTime if played, else start - 1.5 for orig). */
+  time?: number;
+  title?: string;
+  /** Enter native window fullscreen right away (used on macOS where WKWebView element fullscreen is disabled). */
+  fullscreen?: boolean;
+  siblings?: OpenVideoSibling[];
+}
+
 export interface LoadResult {
   doc: ReviewDoc;
   etag: string;
@@ -239,6 +263,8 @@ export interface BlurtHost {
   download?(path: string): void;
   /** Owner-only presigned GET URL for an archived cloud file (e.g. original recording cleaned from local disk) */
   presignFile?(fileId: string): Promise<string | null>;
+  /** Open a clip or original recording in a standalone resizable player window (and optionally directly in fullscreen). */
+  openVideo?(req: OpenVideoRequest): void;
   /** the review was confirmed */
   confirmed?(): void;
   /** the host shows the page's toast itself (the Mac app: on the island, the one place for the main window's toasts);

@@ -234,6 +234,7 @@ fn restore_main_frame(app: &AppHandle, w: &WebviewWindow) {
 pub fn login_frame(app: &AppHandle, on: bool, height: Option<f64>) {
     let Some(w) = app.get_webview_window("main") else { return };
     if on {
+        crate::video::close(app);
         WELCOME.store(false, Ordering::SeqCst);
         let was = LOGIN.swap(true, Ordering::SeqCst);
         let size = login_size(&w, height);
@@ -274,9 +275,14 @@ pub fn login_window(app: AppHandle, on: bool, height: Option<f64>) {
 }
 
 /// The window moved or was resized: its frame saved a moment later (once a drag of its edge settles). A minimized
-/// window keeps the last frame it had; a maximized one keeps its normal frame and says it was maximized.
+/// window keeps the last frame it had; a maximized one keeps its normal frame and says it was maximized; a fullscreen
+/// window (e.g. HTML video fullscreen) keeps its normal frame untouched.
 pub fn changed(w: &tauri::Window) {
-    if w.label() != "main" || WELCOME.load(Ordering::SeqCst) || LOGIN.load(Ordering::SeqCst) {
+    if w.label() != "main"
+        || WELCOME.load(Ordering::SeqCst)
+        || LOGIN.load(Ordering::SeqCst)
+        || w.is_fullscreen().unwrap_or(false)
+    {
         return;
     }
     let g = GEN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -287,7 +293,12 @@ pub fn changed(w: &tauri::Window) {
             return;
         }
         let Some(w) = app.get_webview_window("main") else { return };
-        if WELCOME.load(Ordering::SeqCst) || LOGIN.load(Ordering::SeqCst) || w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(false) {
+        if WELCOME.load(Ordering::SeqCst)
+            || LOGIN.load(Ordering::SeqCst)
+            || w.is_fullscreen().unwrap_or(false)
+            || w.is_minimized().unwrap_or(false)
+            || !w.is_visible().unwrap_or(false)
+        {
             return;
         }
         let maximized = w.is_maximized().unwrap_or(false);
@@ -310,6 +321,48 @@ pub fn changed(w: &tauri::Window) {
         write_frame(frame);
     });
 }
+
+/// Sync WebView2 HTML element fullscreen (`<video>` / `requestFullscreen()`) with the host Tauri window's native
+/// fullscreen state. `wry` does not wire `ContainsFullScreenElementChanged`, so without this an HTML fullscreen
+/// element only fills the WebView inside the windowed frame. Register once per `WebviewWindow` at creation time.
+#[cfg(windows)]
+pub fn sync_element_fullscreen(w: &WebviewWindow) {
+    use webview2_com::ContainsFullScreenElementChangedEventHandler;
+    use windows::core::BOOL;
+
+    let app = w.app_handle().clone();
+    let label = w.label().to_string();
+    let _ = w.with_webview(move |wv| unsafe {
+        let Ok(core) = wv.controller().CoreWebView2() else { return };
+        let cb_label = label.clone();
+        let handler = ContainsFullScreenElementChangedEventHandler::create(Box::new(move |webview, _| {
+            let Some(webview) = webview else { return Ok(()) };
+            let mut fullscreen: BOOL = false.into();
+            if webview.ContainsFullScreenElement(&mut fullscreen).is_err() {
+                return Ok(());
+            }
+            let on = fullscreen.as_bool();
+            let app2 = app.clone();
+            let label2 = cb_label.clone();
+            // Dispatch out of the COM callback: tao's fullscreen transition re-enters the Win32 message loop.
+            let _ = app.run_on_main_thread(move || {
+                if let Some(win) = app2.get_webview_window(&label2) {
+                    if win.is_fullscreen().unwrap_or(false) != on {
+                        let _ = win.set_fullscreen(on);
+                    }
+                }
+            });
+            Ok(())
+        }));
+        let mut token = Default::default();
+        if let Err(e) = core.add_ContainsFullScreenElementChanged(&handler, &mut token) {
+            eprintln!("blurt: fullscreen sync unavailable for {label}: {e}");
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub fn sync_element_fullscreen(_w: &WebviewWindow) {}
 
 /// Rows dragged out of the list: Windows' own drag of their files (the first picture, else the .md). Ok(false) when it
 /// can't start here (another system, no files, BLURT_ROW_DRAGOUT=0): the page keeps its in-window drag then.

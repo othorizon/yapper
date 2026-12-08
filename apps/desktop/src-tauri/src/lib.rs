@@ -42,6 +42,7 @@ pub mod team_cloud;
 pub mod team_oss;
 pub mod team_sync;
 pub mod tray;
+pub mod video; // standalone resizable video player window for item clips and original recordings
 pub mod viewer; // one computer driving another: the list, pairing, a window per computer (crates/blurt-remote viewer.rs)
 pub mod viewer_keys;
 pub mod watcher;
@@ -1306,9 +1307,9 @@ fn test_channel(app: &AppHandle) {
 }
 
 /// A web page that should feel like the app: WebView2's browser keys (F5 / Ctrl+R reload, Ctrl+P print, Ctrl+F find,
-/// Alt+← back) do nothing — the page still gets the keydown, so the app's own Ctrl+F keeps working — and on the
-/// overlays (picker, island, cards, note) the browser's Back / Refresh menu never opens. The main window keeps its
-/// menu for text fields (main.tsx turns it off everywhere else).
+/// Alt+← back) do nothing — the page still gets the keydown, so the app's own Ctrl+F keeps working — and on secondary
+/// windows (overlays, viewer, video) the browser's Back / Refresh menu never opens. The main window keeps its menu for
+/// text fields (main.tsx turns it off everywhere else).
 #[cfg(windows)]
 fn browser_ui_off(wv: &tauri::Webview) {
     let overlay = wv.label() != "main";
@@ -1393,6 +1394,9 @@ pub fn run() {
                 }
             }
             mainwin::restore(&handle); // the main window's last frame (mainwin.rs)
+            if let Some(w) = handle.get_webview_window("main") {
+                mainwin::sync_element_fullscreen(&w);
+            }
             folder_drop::install(&handle); // folders dropped from Explorer onto the sidebar (folder_drop.rs)
             location::start(&handle); // the asset scope where the data is; an earlier move's old folders deleted
             // Ensure cloud mirror & cached media previews are readable via the asset protocol on Windows.
@@ -1486,6 +1490,9 @@ pub fn run() {
                     WindowEvent::Destroyed => viewer::window_closed(w.label()),
                     _ => {}
                 }
+            }
+            if w.label() == "video" && matches!(ev, WindowEvent::Destroyed) {
+                video::window_closed();
             }
             // closing the window keeps Blurt in the tray (hotkeys keep working); Quit is in the tray menu
             if let WindowEvent::CloseRequested { api, .. } = ev {
@@ -1691,6 +1698,8 @@ pub fn run() {
             viewer::viewer_get_clipboard,
             viewer::viewer_stop_transfer,
             viewer::viewer_decode_failed,
+            video::open_video,
+            video::video_get,
             team_auth::team_providers,
             team_auth::team_status,
             team_auth::team_bootstrap,

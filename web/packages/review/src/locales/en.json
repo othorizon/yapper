@@ -50,6 +50,8 @@
   "media.reveal_mac": "Show in Finder",
   "media.reveal": "Show in folder",
   "media.quick_look": "Quick Look",
+  "media.open_window": "Open in New Window",
+  "media.full_screen": "Full Screen",
   "media.open_code": "Open in editor",
   "media.copy": "Copy",
   "media.at": "at {time}",

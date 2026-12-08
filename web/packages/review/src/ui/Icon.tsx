@@ -32,3 +32,12 @@ export function FileIcon({ kind }: { kind: FileKind }) {
     </svg>
   );
 }
+
+/** Opposite corner expand arrows (24 grid, 1.75 stroke) for opening a video directly in native Full Screen on macOS. */
+export function FullScreenIcon({ size = 16, className = "ico" }: { size?: number; className?: string }) {
+  return (
+    <svg className={className} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M9.5 4.5H4.5V9.5M4.5 4.5L10 10M14.5 19.5H19.5V14.5M19.5 19.5L14 14" />
+    </svg>
+  );
+}
