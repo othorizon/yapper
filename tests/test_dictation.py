@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from test_store import TmpCase, make_repo, ok, run_cli  # noqa: E402
+from test_store import TmpCase, make_repo, ok, run_cli
 
 
 def entry(i: str, days_ago: float = 0, **kw) -> dict:

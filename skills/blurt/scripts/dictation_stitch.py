@@ -215,8 +215,8 @@ def rehear_window(model_id: str | None, configured=None) -> float:
             return max(4.0, float(configured))
     except (TypeError, ValueError):
         pass
-    import json  # noqa: PLC0415
-    from pathlib import Path  # noqa: PLC0415
+    import json
+    from pathlib import Path
     try:
         models = json.loads((Path(__file__).resolve().parent / "asr_models.json").read_text(encoding="utf-8"))["models"]
     except (OSError, ValueError, KeyError):

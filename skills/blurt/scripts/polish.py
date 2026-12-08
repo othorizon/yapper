@@ -53,11 +53,11 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-import dictation_vocab as vocab  # noqa: E402
-from _common import uv_bin  # noqa: E402
-from _common import (BLURT_HOME, MODELS_DIR, SERVE_IDLE, global_config, landed_in, load_json, progress_line,  # noqa: E402
+import dictation_vocab as vocab
+from _common import uv_bin
+from _common import (BLURT_HOME, MODELS_DIR, SERVE_IDLE, global_config, landed_in, load_json, progress_line,
                      read_stdin_utf8, save_config_if_readable, save_json, server_exit, serve_exit_reason, serve_said, disk_full)
-from _common import (begin_download, download_lock, download_path, end_download, fetch, folder_complete,  # noqa: E402
+from _common import (begin_download, download_lock, download_path, end_download, fetch, folder_complete,
                      safetensors_complete, use_system_certs, watch_parent)
 
 HERE = Path(__file__).parent
@@ -976,20 +976,20 @@ def supported() -> bool:
 
 def hardware() -> dict:
     try:
-        import transcribe  # noqa: PLC0415 — the shared probe (tiers, cores, RAM)
+        import transcribe  # the shared probe (tiers, cores, RAM)
         hw = transcribe.probe()
         return {"tier": hw["tier"], "ram_gb": hw["ram_gb"], "chip": hw.get("chip"), "perf_cores": hw["perf_cores"]}
-    except Exception:  # noqa: BLE001 — numpy missing in a bare test run: a plain guess
+    except Exception:  # numpy missing in a bare test run: a plain guess
         return {"tier": "standard", "ram_gb": 16.0, "chip": None, "perf_cores": 4}
 
 
 def limits() -> dict:
     try:
-        import transcribe  # noqa: PLC0415
+        import transcribe
         lim = transcribe.limits()
         return {"threads": lim["threads"], "max_memory_fraction": lim["max_memory_fraction"],
                 "serve_priority": lim["priority"].get("note") or "user-initiated"}
-    except Exception:  # noqa: BLE001
+    except Exception:
         return {"threads": 3, "max_memory_fraction": 0.25, "serve_priority": "user-initiated"}
 
 
@@ -1061,7 +1061,6 @@ def ensure_mlx(stdin: str | None = None) -> None:
         return
     if not supported():
         raise Fail("polish needs Apple Silicon (MLX)", "unsupported", 4)
-    import shutil
     uv = uv_bin() or str(BLURT_HOME / "bin" / "uv")
     if os.environ.get("BLURT_POLISH_REEXEC") or not Path(uv).exists() or not sys.argv[0].endswith(".py"):
         raise Fail(f"mlx-lm is not installed (run with: uv run --with mlx-lm {Path(sys.argv[0]).name} …)", "deps", 4)
@@ -1089,26 +1088,26 @@ def throttle(priority: str | None = None, serve: bool = False) -> dict:
     level = priority or dictation_config().get("polish_priority") or (lim["serve_priority"] if serve else "utility")
     done = {"threads": lim["threads"], "level": level}
     try:
-        import transcribe  # noqa: PLC0415
+        import transcribe
         done.update(transcribe.apply_priority(level))
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return done
 
 
 def cap_memory() -> int | None:
     try:
-        import transcribe  # noqa: PLC0415
+        import transcribe
         return transcribe.cap_mlx_memory(limits()["max_memory_fraction"])
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
 def peak_memory_mb() -> float | None:
     try:
-        import transcribe  # noqa: PLC0415
+        import transcribe
         return transcribe.peak_memory_mb()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -1205,7 +1204,7 @@ class Engine:
                 self._load_now(model_id)
             except Fail as e:
                 serve_said(f"serve: {e}")
-            except Exception as e:  # noqa: BLE001 — a request loads it again and says what failed
+            except Exception as e:  # a request loads it again and says what failed
                 serve_said(f"serve: preload failed ({type(e).__name__}: {e})"[:300])
             finally:
                 self.preloading = False
@@ -1255,7 +1254,7 @@ class Engine:
         try:
             import mlx.core as mx
             mx.clear_cache()
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
     def prompt(self, text: str, terms: list[dict] | None = None, context: dict | str | None = None,
@@ -1285,7 +1284,7 @@ class Engine:
             self.model(mx.array(ptoks)[None], cache=cache)
             mx.eval([c.state for c in cache])
             self.prefixes[mode] = (ptoks, cache)
-        except Exception as e:  # noqa: BLE001 — caching is an optimisation
+        except Exception as e:  # caching is an optimisation
             print(f"polish: no prompt cache for {mode} ({type(e).__name__}: {e})", file=sys.stderr, flush=True)
 
     def generate(self, text: str, deadline: float, terms: list[dict] | None = None,
@@ -1439,7 +1438,7 @@ class Engine:
         t0 = time.perf_counter()
         try:
             text, info = self.sentence_case(res["text"], context, terms)
-        except Exception as e:  # noqa: BLE001 — the case is a nicety; the text stands as it is
+        except Exception as e:  # the case is a nicety; the text stands as it is
             serve_said(f"polish: case check failed ({type(e).__name__}: {e})"[:300])
             return res
         if info:
@@ -1509,7 +1508,7 @@ class Engine:
             reply, cut = self.generate(raw, time.time() + timeout, use, context, "light", variant)
         except Fail:
             raise
-        except Exception as e:  # noqa: BLE001 — a model error is a fall-back, never a lost dictation
+        except Exception as e:  # a model error is a fall-back, never a lost dictation
             res.update(fell_back=True, reason="error", error=f"{type(e).__name__}: {e}"[:300])
             return {**res, "ms": int((time.perf_counter() - t0) * 1000)}
         self.last = time.time()
@@ -1583,7 +1582,7 @@ class Engine:
             reply, cut = self.generate(src, time.time() + timeout, mode="structure")
         except Fail:
             raise
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             res.update(fell_back=True, reason="error", error=f"{type(e).__name__}: {e}"[:300])
             return {**res, "ms": int((time.perf_counter() - t0) * 1000)}
         self.last = time.time()
@@ -1999,7 +1998,7 @@ def cmd_serve(a):
                         resp = {"ok": False, "error": "unknown cmd", "code": "usage"}
                 except Fail as e:
                     resp = {"ok": False, "error": str(e), "code": e.code}
-                except Exception as e:  # noqa: BLE001 — keep serving
+                except Exception as e:  # keep serving
                     resp = {"ok": False, "error": f"{type(e).__name__}: {e}"[:300], "code": "error"}
                 try:
                     conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode())
@@ -2183,7 +2182,7 @@ def _download(m: dict) -> None:
     for src in sources:
         try:
             src(m)
-        except Exception as e:  # noqa: BLE001 — try the other source
+        except Exception as e:  # try the other source
             last = e
             serve_said(f"  failed: {e}")
             continue
@@ -2373,7 +2372,7 @@ def main():
         if a.cmd == "serve":
             server_exit(e.exit_code)
         sys.exit(e.exit_code)
-    except Exception as e:  # noqa: BLE001 — a server never goes through the interpreter's teardown (server_exit)
+    except Exception as e:  # a server never goes through the interpreter's teardown (server_exit)
         if a.cmd == "setup" and disk_full(e):
             print(f"ERROR: {e}", file=sys.stderr)
             emit({"ok": False, "error": str(e)[:300], "code": "disk_full"})

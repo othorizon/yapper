@@ -33,7 +33,7 @@ SCHEMA = 2               # the file's format (BlurtCore DictationVocabulary.sche
 
 def vocab_file() -> Path:
     try:
-        from _common import blurt_home  # noqa: PLC0415  (BLURT_HOME, else the folder chosen in the app)
+        from _common import blurt_home  # BLURT_HOME, else the folder chosen in the app
         home = blurt_home()
     except ImportError:
         home = Path(os.environ.get("BLURT_HOME") or Path.home() / ".blurt")

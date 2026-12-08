@@ -10,10 +10,8 @@ from __future__ import annotations
 import email
 import email.policy
 import http.server
-import io
 import json
 import os
-import socket
 import sys
 import tempfile
 import threading
@@ -74,7 +72,7 @@ class _MockTeamASRServer:
             def log_message(self, *_args):
                 pass
 
-            def do_POST(self):  # noqa: N802
+            def do_POST(self):
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length)
                 ctype = self.headers.get("Content-Type", "")

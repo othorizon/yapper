@@ -4,16 +4,14 @@ only ever a suggestion, the candidates its prompt lists — nothing moves an ite
 from __future__ import annotations
 
 import json
-import os
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from test_store import TmpCase, make_repo, ok, run_cli  # noqa: E402
+from test_store import TmpCase, make_repo, ok, run_cli
 
-import projects  # noqa: E402
-import store as st  # noqa: E402
+import projects
 
 
 class Keys(TmpCase):

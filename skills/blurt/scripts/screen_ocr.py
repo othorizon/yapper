@@ -41,7 +41,7 @@ import uuid
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import (BLURT_HOME, MODELS_DIR, SERVE_IDLE, begin_download, download_lock, end_download, fetch,  # noqa: E402
+from _common import (BLURT_HOME, MODELS_DIR, SERVE_IDLE, begin_download, download_lock, end_download, fetch,
                      folder_complete, global_config, load_json, save_json, serve_exit_reason, serve_said, use_system_certs,
                      write_text_atomic)
 
@@ -135,7 +135,7 @@ def keys_file(d) -> "os.PathLike":
     """The recogniser's characters, one per line, from rec.yml (what RapidOCR reads)."""
     keys = d / "keys.txt"
     if not keys.is_file():
-        import yaml  # noqa: PLC0415 — RapidOCR's own dependency
+        import yaml  # RapidOCR's own dependency
         chars = yaml.safe_load((d / "rec.yml").read_text(encoding="utf-8"))["PostProcess"]["character_dict"]
         write_text_atomic(keys, "\n".join(str(c) for c in chars) + "\n")
     return keys
@@ -156,7 +156,7 @@ class Engine:
     def load(self):
         if self.ocr is None:
             t0 = time.perf_counter()
-            from rapidocr import ModelType, OCRVersion, RapidOCR  # noqa: PLC0415
+            from rapidocr import ModelType, OCRVersion, RapidOCR
             v6 = OCRVersion.PPOCRV6
             params = {"Global.use_cls": False,  # screen text is never upside down
                       "Det.ocr_version": v6, "Rec.ocr_version": v6}
@@ -179,8 +179,8 @@ class Engine:
             raise Fail(f"no image: {image}", "usage")
         self.load()
         t0 = time.perf_counter()
-        import cv2  # noqa: PLC0415 — RapidOCR's own dependencies
-        import numpy as np  # noqa: PLC0415
+        import cv2  # RapidOCR's own dependencies
+        import numpy as np
         # (imdecode, not imread: imread can't open a path with non-ASCII characters on Windows — a Chinese user name)
         img = cv2.imdecode(np.fromfile(image, dtype=np.uint8), cv2.IMREAD_COLOR)
         if img is None:
@@ -331,7 +331,7 @@ def cmd_serve(a):
                         resp = {"ok": False, "error": "unknown cmd", "code": "usage"}
                 except Fail as e:
                     resp = {"ok": False, "error": str(e), "code": e.code}
-                except Exception as e:  # noqa: BLE001 — keep serving
+                except Exception as e:  # keep serving
                     resp = {"ok": False, "error": f"{type(e).__name__}: {e}"[:300], "code": "error"}
                 try:
                     conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode())

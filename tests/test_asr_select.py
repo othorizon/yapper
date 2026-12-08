@@ -673,6 +673,7 @@ class CLI(unittest.TestCase):
         for n in out["needs_download"]:
             self.assertTrue(n["size_mb"] > 0 and n["purposes"])
 
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS Apple Silicon MLX model selection")
     def test_auto_apply_pins_only_the_recommended(self):
         # a stand-in (a Whisper from a shared cache while the 1.7B isn't in) is never pinned: once the 1.7B is in,
         # it runs — before the next `auto --apply`
@@ -752,6 +753,7 @@ class Install(unittest.TestCase):
 
 
 # ------------------------------------------------------------------ macOS's own recogniser (first-minute-speech.md)
+@unittest.skipUnless(sys.platform == "darwin", "Apple SpeechTranscriber and MLX selection are macOS-only")
 class AppleSpeechSelect(unittest.TestCase):
     """Nothing downloaded: macOS 26's SpeechTranscriber runs dictation, voice notes and recordings; a local model takes
     over as soon as one is installed; never for a language it doesn't speak."""
@@ -1068,6 +1070,7 @@ class CloudSpeed(unittest.TestCase):
         self.assertLess(sent["bytes"], 3 * SR * 2 * 0.6)     # about half the audio went
         self.assertEqual([s[:2] for s in segs], [(0.0, 1.6), (1.6, 3.0)])
 
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS Apple Speech default recognizer")
     def test_dictation_offers_a_keyed_cloud_service(self):
         real = fake_installed("apple-speech")
         old = os.environ.get("DASHSCOPE_API_KEY")

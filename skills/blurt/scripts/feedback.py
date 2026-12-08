@@ -41,7 +41,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _common import IS_MAC, IS_WIN, _ram_gb, blurt_home, global_config, private_dir, use_system_certs  # noqa: E402
+from _common import IS_MAC, IS_WIN, _ram_gb, blurt_home, global_config, private_dir, use_system_certs
 
 SCHEMA = 1
 LIMIT = 100_000_000                 # the Worker refuses more (413); refused here first so nothing is uploaded for naught
@@ -71,7 +71,7 @@ def dictation_dir() -> Path:
 # ------------------------------------------------------------------ the takes
 def folded(ids: list[str]) -> list[dict]:
     """The chosen entries with their edits applied (dictation.py's reader), in the order asked; unknown → not_found."""
-    import dictation  # noqa: PLC0415
+    import dictation
     by_id = {e["id"]: e for e in dictation.load(dictation_dir() / "history.jsonl")}
     missing = [i for i in ids if i not in by_id]
     if missing:
@@ -212,24 +212,24 @@ def models(settings: dict) -> dict:
            "asr_configured": settings.get("asr_model") or ((global_config().get("asr") or {}).get("models") or {}).get("dictation"),
            "polish_configured": settings.get("polish_model"), "polish_recommended": None}
     try:
-        import transcribe  # noqa: PLC0415
+        import transcribe
         out["asr"] = transcribe.select("dictation")["id"]
-    except Exception:  # noqa: BLE001 — a report goes out without it rather than not at all
+    except Exception:  # a report goes out without it rather than not at all
         pass
     try:
-        import polish  # noqa: PLC0415
+        import polish
         out["polish_recommended"] = polish.recommended()
         out["polish"] = (polish.selected() or out["polish_configured"] or out["polish_recommended"]) if out["polish_on"] else None
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return out
 
 
 def terms() -> list[dict]:
     try:
-        import dictation_vocab  # noqa: PLC0415
+        import dictation_vocab
         return [{k: t[k] for k in ("term", "sounds_like", "source")} for t in dictation_vocab.load()]
-    except Exception:  # noqa: BLE001
+    except Exception:
         return []
 
 

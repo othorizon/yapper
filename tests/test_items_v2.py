@@ -16,12 +16,12 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).parent))
-from test_store import SCRIPTS, TmpCase, ok, run_cli  # noqa: E402
+from test_store import SCRIPTS, TmpCase, ok, run_cli
 
-import _common  # noqa: E402
-import items  # noqa: E402
-import review  # noqa: E402
-import store as st  # noqa: E402
+import _common
+import items
+import review
+import store as st
 
 ULID = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
 AGENT_JSON = {"title": "Settings walkthrough", "language": "en", "digest": "## Overview", "processing": True,
@@ -443,7 +443,7 @@ class UserOps(Base):
         return files, (self.s / "batch.json").read_text()
 
     def reset(self):
-        import shutil  # noqa: PLC0415
+        import shutil
         items_dir = self.proj / ".blurt" / "items"
         shutil.rmtree(items_dir)
         shutil.rmtree(self.proj / ".blurt" / "assets", ignore_errors=True)

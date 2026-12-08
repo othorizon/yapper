@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/blurt/scripts"))
-import _common  # noqa: E402
+import _common
 
 
 def test_pointer_then_default(tmp_path, monkeypatch):
@@ -17,7 +17,7 @@ def test_pointer_then_default(tmp_path, monkeypatch):
     monkeypatch.delenv("BLURT_HOME", raising=False)
     monkeypatch.delenv("BLURT_WORKSPACE", raising=False)
     assert _common.chosen_location() == {}
-    assert _common.blurt_home() == Path.home() / ".blurt"
+    assert _common.blurt_home() == Path.home() / ".yapper"
     f.write_text(json.dumps({"home": str(home), "workspace": str(ws), "own_caches": True}), encoding="utf-8")
     assert _common.blurt_home() == home
     assert _common.blurt_workspace() == ws

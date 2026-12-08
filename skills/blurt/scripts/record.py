@@ -48,7 +48,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _common import (BLURT_HOME, IS_LINUX, IS_MAC, IS_WIN, STATE_FILE, die, ffmpeg_bin, fix_tcl_env, fmt_ts,  # noqa: E402
+from _common import (BLURT_HOME, IS_LINUX, IS_MAC, IS_WIN, STATE_FILE, die, ffmpeg_bin, fix_tcl_env, fmt_ts,
                      uv_bin, global_config, load_json, new_session_dir, probe_duration, run, save_config_if_readable, save_json)
 
 VIRTUAL_MIC_HINTS = ("virtual", "blackhole", "loopback", "soundflower", "zoom", "teams", "oray", "vb-audio",
@@ -893,15 +893,15 @@ def make_icns(dest: Path) -> None:
 
 def inbox_dir() -> Path:
     """Where --inbox recordings go: the inbox store's sessions ($BLURT_WORKSPACE/inbox/sessions, contract K1)."""
-    import store  # noqa: PLC0415
+    import store
     return store.inbox_root() / "sessions"
 
 
 def recording_roots() -> list[Path]:
     """Everywhere recordings may live: the inbox store, every project's store (projects.json) and v0.6's
     ~/Blurt/recordings."""
-    import projects  # noqa: PLC0415
-    import store  # noqa: PLC0415
+    import projects
+    import store
     roots = [inbox_dir(), *(Path(e["path"]) / ".blurt" / "sessions" for e in projects.entries()),
              store.legacy_recordings()]
     return [r for r in dict.fromkeys(roots) if r.exists()]
@@ -1800,7 +1800,7 @@ def app_takes(since: float) -> list[Path]:
 
 def take_job(session: Path) -> dict | None:
     """The newest process job for this take, folded (jobs.py)."""
-    import jobs  # noqa: PLC0415
+    import jobs
     want = os.path.realpath(session)
     mine = [j for j in jobs.all_jobs() if j.get("type") == "process" and j.get("session")
             and os.path.realpath(j["session"]) == want]

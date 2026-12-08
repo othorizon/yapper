@@ -55,7 +55,7 @@ class Env:
 
     def __enter__(self):
         self._patch.start()
-        import items  # noqa: PLC0415
+        import items
         items._NAMES = None
         st._MAPS.clear()
         return self

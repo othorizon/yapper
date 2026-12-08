@@ -39,7 +39,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _common import IS_WIN, die, ffmpeg_bin, global_config, load_json, save_json  # noqa: E402
+from _common import IS_WIN, die, ffmpeg_bin, global_config, load_json, save_json
 
 SR = 16000
 BPS = SR * 2                    # bytes per second of audio.pcm

@@ -42,7 +42,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _common import cut_clip, die, ffmpeg_bin, fmt_ts, probe_duration, probe_size  # noqa: E402
+from _common import cut_clip, die, ffmpeg_bin, fmt_ts, probe_duration, probe_size
 
 SCAN_FPS = 2
 THUMB_W = 192
@@ -191,7 +191,7 @@ def still_sheet(images: list[Path], out: Path, cols: int = 3, cell_w: int = 640)
     rows = (len(imgs) + cols - 1) // cols
     cols = min(cols, len(imgs))
     sheet = Image.new("RGB", (cols * cell_w + (cols + 1) * 8, rows * (ch + 30) + 8), "#222")
-    d, f = ImageDraw.Draw(sheet), _font(20)
+    d = ImageDraw.Draw(sheet)
     labels = []
     for k, (im, p) in enumerate(zip(imgs, images)):
         x, y = 8 + (k % cols) * (cell_w + 8), 8 + (k // cols) * (ch + 30)

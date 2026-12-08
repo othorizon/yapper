@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+_NEED_FFMPEG = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="requires ffmpeg")
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "blurt" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -41,6 +44,7 @@ def env_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return home, ws
 
 
+@_NEED_FFMPEG
 def test_auto_clip_single_item_and_split_modes(env_home):
     import _common
     import items
@@ -168,6 +172,7 @@ def test_cloud_mirror_clip_and_owner_only_session_context(env_home, tmp_path: Pa
     assert "cloud_source_video_file_id" not in shared_doc
 
 
+@_NEED_FFMPEG
 def test_handoff_renders_clip_and_time(env_home):
     import handoff
     import items

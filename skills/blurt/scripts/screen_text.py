@@ -44,8 +44,8 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _common import uv_bin  # noqa: E402
-from _common import (BLURT_HOME, MODELS_DIR, SERVE_IDLE, download_lock, load_json, read_stdin_utf8, save_json,  # noqa: E402
+from _common import uv_bin
+from _common import (BLURT_HOME, MODELS_DIR, SERVE_IDLE, download_lock, load_json, read_stdin_utf8, save_json,
                      server_exit, serve_exit_reason, serve_said, use_system_certs, watch_parent, disk_full)
 
 HERE = Path(__file__).parent
@@ -195,7 +195,6 @@ def ensure_vlm() -> None:
         return
     if not supported():
         raise Fail("the OCR model needs Apple Silicon (MLX)", "unsupported", 4)
-    import shutil
     uv = uv_bin() or str(BLURT_HOME / "bin" / "uv")
     if os.environ.get("BLURT_SCREEN_TEXT_REEXEC") or not Path(uv).exists() or not sys.argv[0].endswith(".py"):
         raise Fail(f"mlx-vlm is not installed (run with: uv run --with {MLX_VLM_PACKAGE} {Path(sys.argv[0]).name} …)", "deps", 4)
@@ -377,7 +376,7 @@ def cmd_serve(a):
                         resp = {"ok": False, "error": "unknown cmd", "code": "usage"}
                 except Fail as e:
                     resp = {"ok": False, "error": str(e), "code": e.code}
-                except Exception as e:  # noqa: BLE001 — keep serving
+                except Exception as e:  # keep serving
                     resp = {"ok": False, "error": f"{type(e).__name__}: {e}"[:300], "code": "error"}
                 try:
                     conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode())
@@ -534,7 +533,7 @@ def main():
         if a.cmd == "serve":
             server_exit(e.exit_code)
         sys.exit(e.exit_code)
-    except Exception as e:  # noqa: BLE001 — a server never goes through the interpreter's teardown (server_exit)
+    except Exception as e:  # a server never goes through the interpreter's teardown (server_exit)
         if a.cmd == "setup" and disk_full(e):
             print(f"ERROR: {e}", file=sys.stderr)
             emit({"ok": False, "error": str(e)[:300], "code": "disk_full"})

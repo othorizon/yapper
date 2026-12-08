@@ -41,8 +41,8 @@ if not (os.environ.get("HF_HUB_CACHE") or os.environ.get("BLURT_ASR_SLOW") or os
 
 class Isolation(unittest.TestCase):
     def test_scripts_resolve_a_scratch_home(self):
-        import _common  # noqa: PLC0415
-        import transcribe  # noqa: PLC0415
+        import _common
+        import transcribe
         real = Path.home() / ".blurt"
         for p in (_common.BLURT_HOME, transcribe.BLURT_HOME, Path(os.environ["BLURT_HOME"])):
             self.assertNotEqual(Path(p).resolve(), real.resolve())

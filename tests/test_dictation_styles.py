@@ -147,7 +147,7 @@ def test_lab_style_specs():
 
 def test_lab_reruns_a_case_per_style_and_light_never_lists(tmp_path, monkeypatch):
     sys.path.insert(0, str(ROOT / "tests"))
-    from test_dictation_lab import FakePipeline, make_case  # noqa: E402
+    from test_dictation_lab import FakePipeline, make_case
     import dictation_lab as L
     h = tmp_path / "home"
     (h / "dictation").mkdir(parents=True)

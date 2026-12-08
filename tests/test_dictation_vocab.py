@@ -338,6 +338,7 @@ class BiasedNote(unittest.TestCase):
         self.assertEqual(n, 2)
         self.assertNotIn("retried", plain)
 
+    @unittest.skipUnless(sys.platform == "darwin", "Apple Silicon MLX dictation models are macOS-only")
     def test_dictation_models_rows(self):
         import test_asr_select as A
         T = A.T
@@ -378,6 +379,7 @@ class BiasedNote(unittest.TestCase):
         finally:
             T.installed = real
 
+    @unittest.skipUnless(sys.platform == "darwin", "Apple Silicon MLX dictation models are macOS-only")
     def test_an_installed_qwen_is_used_when_it_fits_next_to_polish(self):
         # a 16 GB Mac that has only the 1.7B (moved from a bigger Mac, or the recommended one since 2026-10-31): the memory check
         # counts the pair a dictation holds — recogniser + polish model — not the recogniser alone
@@ -566,6 +568,7 @@ class LearnFromCorrection(unittest.TestCase):
     """dictation_vocab.learn(raw, corrected): the Dictation Lab's (and any tool's) way to teach a misheard name — the
     same rules as the app's DictationLearn + DictationVocabulary.learn, written to the app's vocabulary.json."""
 
+    @unittest.skipUnless(Path("/usr/share/dict/words").exists(), "requires system dictionary /usr/share/dict/words")
     def test_fixes(self):
         self.assertEqual(V.fixes("后来他去了Asopic做研究", "后来他去了Anthropic做研究"),
                          [{"heard": "Asopic", "fixed": "Anthropic", "kind": "spelling"}])

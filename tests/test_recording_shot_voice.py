@@ -83,7 +83,7 @@ def test_transcribe_pending_shots_on_recording_session(tmp_path: Path, monkeypat
 
     seen_calls = []
 
-    def fake_track(samples, backend, name, workers, quiet=False):
+    def fake_track(samples, backend, name, workers, quiet=False, team_meta=None):
         idx = len(seen_calls) + 1
         seen_calls.append(idx)
         return [(0.0, 1.0, f"transcribed shot {idx}")], 1.0, 0.0
