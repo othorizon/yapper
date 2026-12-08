@@ -47,7 +47,12 @@ jobs:
           TEST_DATABASE_URL: postgres://blurt:blurt_dev_password@127.0.0.1:54329/blurt_team?sslmode=disable
         run: go test -race -v ./...
       - name: Verify server Docker image build
-        run: docker build -f server/Dockerfile -t yapper-server:ci .
+        run: |
+          docker build -f server/Dockerfile -t yapper-server:ci \
+            --build-arg GIT_COMMIT=${{ github.sha }} \
+            --build-arg BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ) .
+          # the image says which commit it is (GET /healthz "commit" comes from the same build arg)
+          test "$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' yapper-server:ci)" = "${{ github.sha }}"
 
   web:
     name: Web (Admin + Desktop UI + Overlays + Review)

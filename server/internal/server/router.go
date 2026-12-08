@@ -14,6 +14,7 @@ import (
 
 	"github.com/blurt/team-server/internal/assets"
 	"github.com/blurt/team-server/internal/auth"
+	"github.com/blurt/team-server/internal/buildinfo"
 	"github.com/blurt/team-server/internal/collab"
 	"github.com/blurt/team-server/internal/config"
 	"github.com/blurt/team-server/internal/httpx"
@@ -121,11 +122,15 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 	r.Use(middleware.Recoverer)
 	r.Use(corsMiddleware)
 
+	build := buildinfo.Get()
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{
 			"ok":                true,
 			"hindsight_enabled": memSvc.Enabled(),
 			"time":              time.Now().UTC().Format(time.RFC3339),
+			// which source this deploy runs (internal/buildinfo): the image's GIT_COMMIT build arg
+			"commit":   build.Commit,
+			"built_at": build.BuiltAt,
 		})
 	})
 
