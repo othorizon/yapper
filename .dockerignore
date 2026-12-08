@@ -1,0 +1,28 @@
+# The repository root is the build context of server/Dockerfile (ci.yml, release.yml, the production runbook).
+# Send only what that Dockerfile copies: without this file the legacy builder uploaded the whole checkout
+# (~23 GB with app builds, models and node_modules) and ran out of disk, and .private/ went along with it.
+# Everything is excluded, then the Dockerfile's inputs are let back in. A new COPY needs a line here too.
+*
+!server/
+!web/package.json
+!web/pnpm-workspace.yaml
+!web/pnpm-lock.yaml
+!web/tsconfig.base.json
+!web/packages/
+!web/apps/admin/
+!LICENSE
+!NOTICE
+
+# Inside those: local builds, dependencies and secrets (the image installs and builds its own).
+web/**/node_modules
+web/**/dist
+web/**/.vite
+web/**/*.tsbuildinfo
+web/**/test-results
+web/**/playwright-report
+web/**/screens
+**/.env
+**/.env.*
+**/.DS_Store
+server/blurt-server
+server/bin
