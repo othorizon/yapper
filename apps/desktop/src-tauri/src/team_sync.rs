@@ -105,6 +105,7 @@ impl SyncState {
     }
 }
 
+#[derive(Default)]
 struct SyncInner {
     loaded_user_id: String,
     records: HashMap<String, ItemRecord>,
@@ -115,22 +116,6 @@ struct SyncInner {
     pending_repush: HashSet<String>,
     last_pull_error: Option<String>,
     last_pull_at: Option<Instant>,
-}
-
-impl Default for SyncInner {
-    fn default() -> Self {
-        Self {
-            loaded_user_id: String::new(),
-            records: HashMap::new(),
-            uploaded_files: HashMap::new(),
-            projects_by_id: HashMap::new(),
-            members: Vec::new(),
-            in_flight_pushes: HashSet::new(),
-            pending_repush: HashSet::new(),
-            last_pull_error: None,
-            last_pull_at: None,
-        }
-    }
 }
 
 fn inner() -> &'static RwLock<SyncInner> {
@@ -920,6 +905,7 @@ async fn upload_local_attachments(item: &Value) -> Result<Vec<Value>, String> {
         Ok(Some(up.file_id))
     }
 
+    // Local helper constructs one attachment entry and appends it to `out`.
     #[allow(clippy::too_many_arguments)]
     async fn upload_one(
         path: &Path,
@@ -1264,6 +1250,7 @@ pub async fn team_presign_file(file_id: String) -> Result<Value, String> {
     Ok(json!({ "url": url }))
 }
 
+// Maps each synced item field into the Team Server create-item JSON payload.
 #[allow(clippy::too_many_arguments)]
 fn build_create_payload(
     uid: &str,
@@ -1296,6 +1283,7 @@ fn build_create_payload(
     body
 }
 
+// Maps each synced item field into the Team Server update-item JSON payload.
 #[allow(clippy::too_many_arguments)]
 fn build_update_payload(
     expected_version: Option<i64>,

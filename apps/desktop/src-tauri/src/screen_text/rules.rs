@@ -151,7 +151,7 @@ impl Gray {
         let mut px = Vec::with_capacity(width * height);
         for y in 0..height {
             let row = &data[y * stride..y * stride + width * 4];
-            for p in row.chunks_exact(4) {
+            for p in row.as_chunks::<4>().0 {
                 px.push(over_white(luma(p[2], p[1], p[0]), p[3]));
             }
         }
@@ -455,8 +455,10 @@ fn first_word_width(p: &Piece) -> f64 {
     }
 }
 
+type CharMatcher<'a> = &'a dyn Fn(&[char]) -> bool;
+
 /// Non-overlapping matches, left to right, of either alternative (what NSRegularExpression counts).
-fn count_matches(a: &[char], alts: &[&dyn Fn(&[char]) -> bool], len: usize) -> usize {
+fn count_matches(a: &[char], alts: &[CharMatcher<'_>], len: usize) -> usize {
     let (mut i, mut n) = (0, 0);
     while i + len <= a.len() {
         if alts.iter().any(|f| f(&a[i..i + len])) {
@@ -496,7 +498,7 @@ pub fn layout(input: &[Piece], ink: &Gray) -> String {
     };
     let hs = sorted(
         base.iter()
-            .flat_map(|p| std::iter::repeat(p.rect.h).take(p.text.chars().count().max(1)))
+            .flat_map(|p| std::iter::repeat_n(p.rect.h, p.text.chars().count().max(1)))
             .collect(),
     );
     let line_h = median(&hs);
@@ -1480,7 +1482,7 @@ mod tests {
                                 17 => (0, 3 + b.get(3) as usize),
                                 _ => (0, 11 + b.get(7) as usize),
                             };
-                            lens.extend(std::iter::repeat(v).take(rep));
+                            lens.extend(std::iter::repeat_n(v, rep));
                         }
                         (Huff::new(&lens[..nlen]), Huff::new(&lens[nlen..]))
                     };

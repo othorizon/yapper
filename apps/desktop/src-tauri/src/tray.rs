@@ -587,26 +587,6 @@ fn keyed(rows: &[Value], text: String, action: &str) -> (String, Option<String>)
     (text, Some(parts.join("+")))
 }
 
-/// "164 / 716 MB", "0.4 / 1.6 GB": both in the total's unit (the done figure never flips MB → GB mid-way)
-#[allow(dead_code)]
-fn size_pair(done: f64, total: f64) -> (String, String) {
-    if total >= 1000.0 {
-        (format!("{:.1}", done / 1024.0), format!("{:.1} GB", total / 1024.0))
-    } else {
-        (format!("{}", done.round() as i64), format!("{} MB", total.round() as i64))
-    }
-}
-
-/// "412 MB", "1.6 GB"
-#[allow(dead_code)]
-fn size(mb: f64) -> String {
-    if mb >= 1000.0 {
-        format!("{:.1} GB", mb / 1024.0)
-    } else {
-        format!("{} MB", mb.round() as i64)
-    }
-}
-
 fn job_line(j: &Value) -> String {
     let what = l10n::t(&format!("job.type.{}", j["type"].as_str().unwrap_or("process")));
     let title = match j["title"].as_str().filter(|t| !t.is_empty()) {
@@ -822,11 +802,6 @@ fn plan(app: &AppHandle) -> Vec<Node> {
 #[cfg_attr(not(windows), allow(dead_code))]
 fn default_row(rows: &[Node]) -> Option<usize> {
     rows.iter().position(|n| matches!(n, Node::Item { id, .. } if id == "stop" || id == "get_model"))
-}
-
-#[allow(dead_code)]
-fn dictation_on() -> bool {
-    crate::settings::read_config().pointer("/record/dictation/enabled").and_then(Value::as_bool) != Some(false)
 }
 
 fn updates_configured(app: &AppHandle) -> bool {

@@ -492,6 +492,7 @@ fn shoot(app: &AppHandle, session: &Path, project: Option<&str>, region: Region,
 }
 
 /// What the note decided (note.ts `SnapDone`) goes into shots.jsonl; then the snap is a card, filed, or discarded.
+// Internal snap finalization helper receives each capture/session piece directly.
 #[allow(clippy::too_many_arguments)]
 fn settle(
     app: &AppHandle,

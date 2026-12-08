@@ -585,7 +585,7 @@ fn spawn_hit_tester<R: Runtime>(
                     shaped = now;
                 }
             }
-            if tick % 30 == 0 && !follow.pinned.load(Ordering::SeqCst) {
+            if tick.is_multiple_of(30) && !follow.pinned.load(Ordering::SeqCst) {
                 let cur = *at.lock().unwrap();
                 let want = island_target(&app, &cur, follow.idle.load(Ordering::SeqCst));
                 if want != cur {

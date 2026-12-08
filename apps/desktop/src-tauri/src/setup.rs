@@ -182,7 +182,7 @@ pub fn install_uv(progress: impl Fn(f64, f64)) -> Result<PathBuf, String> {
                 String::from_utf8_lossy(&o.stdout)
                     .lines()
                     .filter_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.trim().parse::<f64>().ok()))
-                    .last()
+                    .next_back()
             })
             .unwrap_or(0.0)
             / 1e6;

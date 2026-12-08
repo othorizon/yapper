@@ -740,7 +740,6 @@ fn play(p: PathBuf) -> bool {
 /// One line on the island (`msg` a catalog key, `vars` its values), about `key`: a newer line with the same key
 /// replaces it. `passive`: not a reply to what the user just did (a reminder, a tip) — it never covers another line.
 /// `action`: one button, sent back as an island action.
-#[allow(clippy::too_many_arguments)]
 fn say(app: &AppHandle, msg: &str, vars: Value, key: &str, ms: u64, action: Option<(String, &str)>, passive: bool) {
     let mut op = json!({"op": "toast", "kind": "dictation", "msg": msg, "vars": vars, "key": key, "ms": ms});
     if let Some(m) = keys::mark(msg) {
@@ -4129,6 +4128,7 @@ pub(super) struct VoiceMemoResult {
 /// Unified polish + Team Cloud voice_assets finalize for screenshot voice notes and standalone voice notes.
 /// Uses the exact same Dictation polish pipeline & style resolution as `dictation/engine.rs`, without auto-translate
 /// and without adding an entry to the client's Dictation History list.
+// Voice-memo pipeline stage passes take metadata and cancellation handles directly.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn polish_and_finalize_voice_memo(
     runner: &crate::scripts::Runner,
@@ -4158,6 +4158,7 @@ pub(super) fn polish_and_finalize_voice_memo(
     )
 }
 
+// Voice-memo pipeline stage passes take metadata, cancel flag, and deadline directly.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn polish_and_finalize_voice_memo_with_cancel(
     runner: &crate::scripts::Runner,
@@ -4230,7 +4231,6 @@ pub(super) fn polish_and_finalize_voice_memo_with_cancel(
 
 /// Unified whole-WAV ASR + polish + finalize for screenshot voice notes and standalone voice notes.
 /// Runs the exact same Dictation ASR (`purpose="dictation"`, model, vocab, language, voiceprint gate) and polish pass.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn transcribe_and_polish_voice_memo(
     runner: &crate::scripts::Runner,
     wav: &Path,
@@ -4243,6 +4243,7 @@ pub(super) fn transcribe_and_polish_voice_memo(
     transcribe_and_polish_voice_memo_with_stage(runner, wav, duration, take_id, ctx, force_structured, project_id, None, None, None)
 }
 
+// Voice-memo pipeline entry passes take metadata plus stage/cancel/deadline callbacks.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn transcribe_and_polish_voice_memo_with_stage(
     runner: &crate::scripts::Runner,
@@ -4430,6 +4431,7 @@ impl StreamingCloudMemo {
         }
     }
 
+    // Chunked voice-memo finalizer takes audio buffers, target project, and stage/cancel hooks.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn finish(
         mut self,
@@ -4661,6 +4663,7 @@ fn enqueue_voice_memo_op(take_id: String, op: VoiceMemoAssetOp) {
     });
 }
 
+// Enqueues all voice-memo metadata needed for background Team Server archival.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn finalize_voice_memo_asset(
     take_id: &str,
@@ -4740,20 +4743,9 @@ pub(super) fn delete_voice_memo_asset(take_id: &str) {
     enqueue_voice_memo_op(take_id.to_string(), VoiceMemoAssetOp::Delete);
 }
 
-#[allow(dead_code)]
-pub(crate) fn transcribe_and_polish_voice_memo_file(
-    runner: &crate::scripts::Runner,
-    wav: &Path,
-    take_id: &str,
-    project_id: Option<&str>,
-) -> Option<String> {
-    let ctx = capture_voice_memo_context();
-    let dur = wav_seconds(wav);
-    let res = transcribe_and_polish_voice_memo(runner, wav, dur, take_id, &ctx, false, project_id);
-    Some(res.text).filter(|s| !s.is_empty())
-}
-
 /// `polish` of a text heard (also the Dictation page's Retry, history.rs): `app` the exe it goes into, without ".exe".
+// Thin wrapper forwarding retry/history parameters straight into `polish_full_with`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn polish_text_with(
     runner: &crate::scripts::Runner,
     raw: &str,
@@ -4835,6 +4827,7 @@ fn call_with_team_refresh(
 /// service connected: Windows has no local polish model (docs/design/windows-models.md). Polish gets the app's variant
 /// (terminal, chat) and the field around the cursor. `give_up`: Esc while it polishes — the text goes in as heard.
 /// Any failure types the recogniser's text.
+// Core polish pipeline receives routing, style, cancellation, and archival options explicitly.
 #[allow(clippy::too_many_arguments)]
 fn polish_full_with(
     runner: &crate::scripts::Runner,
@@ -5048,6 +5041,7 @@ fn polish_full_with(
     out
 }
 
+// Appends one dictation history JSONL row from the completed take and timing metrics.
 #[allow(clippy::too_many_arguments)]
 fn history(d: &Done, p: &Polished, text: &str, app: Option<&Front>, insert: &str, total_ms: u64, polish_ms: u64, fitted: &[&str]) {
     if !d.keep_history {

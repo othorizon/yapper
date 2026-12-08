@@ -568,7 +568,7 @@ fn write_secret_file(id: &str, k: &str) -> Result<(), String> {
             .mode(0o600)
             .open(&p)
             .map_err(|e| e.to_string())?;
-        return f.write_all(k.as_bytes()).map_err(|e| e.to_string());
+        f.write_all(k.as_bytes()).map_err(|e| e.to_string())
     }
     #[cfg(not(unix))]
     {
@@ -682,13 +682,13 @@ fn delete_key(_id: &str) {}
 pub fn read_team_secret(id: &str) -> Option<String> {
     #[cfg(windows)]
     {
-        return cred_read(TEAM_TARGET, id)
+        cred_read(TEAM_TARGET, id)
             .or_else(|| cred_read(TARGET, id))
-            .or_else(|| read_secret_file(id));
+            .or_else(|| read_secret_file(id))
     }
     #[cfg(target_os = "linux")]
     {
-        return super::secret_linux::key(id).or_else(|| read_secret_file(id));
+        super::secret_linux::key(id).or_else(|| read_secret_file(id))
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
@@ -703,7 +703,7 @@ pub fn store_team_secret(id: &str, k: &str) -> Result<(), String> {
             delete_secret_file(id);
             return Ok(());
         }
-        return write_secret_file(id, k);
+        write_secret_file(id, k)
     }
     #[cfg(target_os = "linux")]
     {
@@ -711,7 +711,7 @@ pub fn store_team_secret(id: &str, k: &str) -> Result<(), String> {
             delete_secret_file(id);
             return Ok(());
         }
-        return write_secret_file(id, k);
+        write_secret_file(id, k)
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {

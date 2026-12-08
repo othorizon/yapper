@@ -11,7 +11,7 @@ pub const SR: u32 = 16_000;
 pub const FRAME: usize = 320;
 
 pub struct Mic {
-    stream: Option<cpal::Stream>,
+    _stream: Option<cpal::Stream>,
     pub device: String,
     /// the test mic (BLURT_TEST_MIC_WAV) stops when this goes
     _stop: Option<std::sync::mpsc::Sender<()>>,
@@ -114,7 +114,7 @@ impl Mic {
         .map_err(|e| e.to_string())?;
         stream.play().map_err(|e| e.to_string())?;
         Ok(Mic {
-            stream: Some(stream),
+            _stream: Some(stream),
             device: name,
             _stop: None,
         })
@@ -124,13 +124,13 @@ impl Mic {
     /// is dropped. None: no phone connected.
     pub fn phone(tx: Sender<Vec<f32>>) -> Option<Mic> {
         let (device, stop) = crate::remote::phone_mic(tx, false)?;
-        Some(Mic { stream: None, device, _stop: Some(stop) })
+        Some(Mic { _stream: None, device, _stop: Some(stop) })
     }
 
     /// A voice note's mic: the phone's when a note started from it asked for that (remote.rs `voice_note`), else this one.
     pub fn for_note(tx: Sender<Vec<f32>>) -> Result<Mic, String> {
         if let Some((device, stop)) = crate::remote::phone_mic(tx.clone(), true) {
-            return Ok(Mic { stream: None, device, _stop: Some(stop) });
+            return Ok(Mic { _stream: None, device, _stop: Some(stop) });
         }
         Self::open_configured(tx)
     }
@@ -145,8 +145,10 @@ impl Mic {
             .ok_or("not a wav")?
             + 8;
         let samples: Vec<f32> = bytes[data..]
-            .chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| i16::from_le_bytes(b) as f32 / 32768.0)
             .collect();
         let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
@@ -177,7 +179,7 @@ impl Mic {
             }
         });
         Ok(Mic {
-            stream: None,
+            _stream: None,
             device: "test wav".into(),
             _stop: Some(stop_tx),
         })

@@ -1094,7 +1094,7 @@ pub fn event_time(tick_ms: u32, now_tick_ms: u32, now: f64) -> f64 {
         return now;
     }
     let age = now_tick_ms.wrapping_sub(tick_ms) as i32 as f64 / 1000.0;
-    if age >= -0.05 && age < 2.0 {
+    if (-0.05..2.0).contains(&age) {
         now - age
     } else {
         now
@@ -1688,8 +1688,7 @@ mod tests {
 
     #[test]
     fn double_tap_off() {
-        let mut t = DictationTrigger::default();
-        t.double_tap = false;
+        let mut t = DictationTrigger { double_tap: false, ..Default::default() };
         assert_eq!(
             t.run("ralt-down@0 ralt-up@90 ralt-down@210 ralt-up@290"),
             [Arm, Start, Stop]
@@ -1727,8 +1726,7 @@ mod tests {
         assert_eq!(DictationTrigger::window(0.4), 0.4);
         assert_eq!(DictationTrigger::window(0.15), 0.3); // never under 0.3 s
         assert_eq!(DictationTrigger::window(5.0), 0.5); // never over 0.5 s
-        let mut t = DictationTrigger::default();
-        t.double_tap_window = 0.3;
+        let mut t = DictationTrigger { double_tap_window: 0.3, ..Default::default() };
         assert_eq!(
             t.run("ralt-down@0 ralt-up@90 ralt-down@420 ralt-up@500"),
             [Arm, Start, Stop]
@@ -1750,8 +1748,7 @@ mod tests {
         assert_eq!(t.run("ralt-up@10800"), [Start]);
         assert!(t.active());
         // held instead: push-to-talk, also while pending
-        let mut h = DictationTrigger::default();
-        h.pending = true;
+        let mut h = DictationTrigger { pending: true, ..Default::default() };
         assert_eq!(
             h.run("ralt-down@0 tick@310 ralt-up@2000"),
             [Arm, Start, Stop]
@@ -1820,8 +1817,7 @@ mod tests {
         assert_eq!(t.run("esc@5300"), [Cancel]);
         assert!(!t.active());
         // a dictation listening: Esc cancels that one, as before
-        let mut l = DictationTrigger::default();
-        l.pending = true;
+        let mut l = DictationTrigger { pending: true, ..Default::default() };
         assert_eq!(
             l.run("ralt-down@0 ralt-up@90 esc@900"),
             [Arm, Start, Cancel]
@@ -1944,8 +1940,7 @@ mod tests {
             [Arm, Start, Stop]
         );
         assert!(!l.quick_stop());
-        let mut o = DictationTrigger::default();
-        o.double_tap = false;
+        let mut o = DictationTrigger { double_tap: false, ..Default::default() };
         assert_eq!(
             o.run("ralt-down@0 ralt-up@120 ralt-down@640 ralt-up@760"),
             [Arm, Start, Stop]
@@ -1983,8 +1978,7 @@ mod tests {
     /// Windows only: a held Shift auto-repeats its key-down; the repeats are not a second tap.
     #[test]
     fn a_held_modifier_repeating_is_not_a_double_tap() {
-        let mut t = DictationTrigger::default();
-        t.modifier_tap_shift = ModifierTap::Double;
+        let mut t = DictationTrigger { modifier_tap_shift: ModifierTap::Double, ..Default::default() };
         assert_eq!(t.run("ralt-down@0 ralt-up@90 shift-down@1000 shift-down@1250 shift-down@1283 shift-up@1300"), [Arm, Start]);
         assert!(t.active());
     }
@@ -2273,9 +2267,11 @@ mod tests {
 
     /// a trigger with the default key/mode but modifier tap modes overridden
     fn mod_tap(script: &str, shift: ModifierTap, command: ModifierTap) -> Vec<Output> {
-        let mut t = DictationTrigger::default();
-        t.modifier_tap_shift = shift;
-        t.modifier_tap_command = command;
+        let mut t = DictationTrigger {
+            modifier_tap_shift: shift,
+            modifier_tap_command: command,
+            ..Default::default()
+        };
         t.run(script)
     }
     use ModifierTap::{Double as D, Single as S};
@@ -2395,9 +2391,11 @@ mod tests {
     #[test]
     fn shipped_default_is_double_for_both_keys() {
         assert_eq!(DictationTrigger::SHIPPED_MODIFIER_TAP, ModifierTap::Double);
-        let mut t = DictationTrigger::default();
-        t.modifier_tap_shift = DictationTrigger::SHIPPED_MODIFIER_TAP;
-        t.modifier_tap_command = DictationTrigger::SHIPPED_MODIFIER_TAP;
+        let mut t = DictationTrigger {
+            modifier_tap_shift: DictationTrigger::SHIPPED_MODIFIER_TAP,
+            modifier_tap_command: DictationTrigger::SHIPPED_MODIFIER_TAP,
+            ..Default::default()
+        };
         assert_eq!(t.run("ralt-down@0 ralt-up@90"), [Arm, Start]);
         assert_eq!(t.run("shift-down@1000 shift-up@1080"), []); // one Shift tap: nothing (the old style toggle is gone)
         assert_eq!(t.run("shift-down@1200 shift-up@1280"), [Style]); // the second one, inside the window
@@ -2408,9 +2406,11 @@ mod tests {
     #[test]
     fn modifier_tap_per_key_override() {
         // Shift double, Ctrl single: each key keeps its own mode (the way back for a user who liked one tap)
-        let mut t = DictationTrigger::default();
-        t.modifier_tap_shift = ModifierTap::Double;
-        t.modifier_tap_command = ModifierTap::Single;
+        let mut t = DictationTrigger {
+            modifier_tap_shift: ModifierTap::Double,
+            modifier_tap_command: ModifierTap::Single,
+            ..Default::default()
+        };
         assert_eq!(t.run("ralt-down@0 ralt-up@90"), [Arm, Start]);
         assert_eq!(t.run("ctrl-down@1000 ctrl-up@1080"), [Translate]);
         assert_eq!(t.run("shift-down@2000 shift-up@2080"), []);

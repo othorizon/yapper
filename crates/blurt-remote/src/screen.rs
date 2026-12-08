@@ -232,6 +232,7 @@ fn pointer_desktop(i: &dyn crate::host::Input, shown: Option<&DisplayInfo>) -> O
 impl ScreenSession {
     /// Starts the backend's stream (blocking: a portal may ask first; run it off the server's tasks). Err: the sentence for
     /// ToPhone.screenFailed.
+    // Session starter wires each shared runtime/channel handle into the capture worker.
     #[allow(clippy::too_many_arguments)]
     pub fn start(
         r: &ScreenRequest,

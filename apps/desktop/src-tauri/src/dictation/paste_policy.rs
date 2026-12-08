@@ -398,8 +398,10 @@ mod tests {
         assert!(!landed("Hi ", 3, 0, "Hi x", "there."));
         // a field that tidies the spacing around it still has it
         assert!(landed("a", 1, 0, "a there.", "there."));
-        assert!(RESTORE_MARGIN < UNCONFIRMED_RESTORE);
-        assert!(UNCONFIRMED_RESTORE > UNCONFIRMED_RETURN); // the clipboard never before Return
+        const {
+            assert!(RESTORE_MARGIN < UNCONFIRMED_RESTORE);
+            assert!(UNCONFIRMED_RESTORE > UNCONFIRMED_RETURN); // the clipboard never before Return
+        }
                                                            // Return: when seen, at 0.6 s at the latest — a field that never shows the text exactly (it converts quotes
                                                            // or emoji) no longer holds a send 1.5 s (review)
         assert_eq!(return_after(Some(0.09)), 0.09);
