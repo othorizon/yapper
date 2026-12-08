@@ -62,7 +62,7 @@ export function ProjectNotesCard({
   }
 
   return (
-    <div className="card">
+    <div className="card" data-testid="project-notes-card">
       <h3>{t('notes.title')}</h3>
       {error && <div className="alert-error">{error}</div>}
       {loading ? (

@@ -206,7 +206,7 @@ export function AdminAssetsSection({
   }, [ledgerPage, ledgerPageSize, ledgerUserId, ledgerJobType, ledgerModel]);
 
   return (
-    <section>
+    <section data-testid="section-admin-assets">
       <h2>{t('assets.title')}</h2>
 
       <div className="card">
@@ -228,6 +228,7 @@ export function AdminAssetsSection({
               ))}
             </select>
             <select
+              data-testid="assets-project-filter"
               aria-label={t('assets.filter.project_label')}
               value={assetProjectId}
               onChange={(e) => {

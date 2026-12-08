@@ -205,7 +205,7 @@ export default function App() {
       <div className="center-shell">
         <div className="login-card">
           <p role="alert">{t('app.session_unavailable')}</p>
-          <button className="btn-secondary" onClick={() => void loadSession()}>{t('common_ui.retry')}</button>
+          <button className="btn-secondary" data-testid="session-retry" onClick={() => void loadSession()}>{t('common_ui.retry')}</button>
         </div>
       </div>
     );
@@ -225,7 +225,7 @@ export default function App() {
           <p className="muted">{t('app.login.subtitle')}</p>
           {error && <div className="alert-error">{error}</div>}
           {providers?.oidc_enabled && (
-            <a className="btn-primary full" href="/auth/login?return_to=/">
+            <a className="btn-primary full" data-testid="login-oidc" href="/auth/login?return_to=/">
               {t('app.login.oidc')}
             </a>
           )}
@@ -281,25 +281,26 @@ export default function App() {
           </div>
         </div>
         <nav>
-          <button className={tab === 'overview' ? 'active' : ''} onClick={() => setTab('overview')}>
+          <button data-testid="nav-overview" className={tab === 'overview' ? 'active' : ''} onClick={() => setTab('overview')}>
             {t('nav.overview')}
           </button>
-          <button className={tab === 'dictations' ? 'active' : ''} onClick={() => setTab('dictations')}>
+          <button data-testid="nav-dictations" className={tab === 'dictations' ? 'active' : ''} onClick={() => setTab('dictations')}>
             {t('nav.dictations')}
           </button>
-          <button className={tab === 'personal-words' ? 'active' : ''} onClick={() => setTab('personal-words')}>
+          <button data-testid="nav-personal-words" className={tab === 'personal-words' ? 'active' : ''} onClick={() => setTab('personal-words')}>
             {t('nav.personal_words')}
           </button>
-          <button className={tab === 'items' ? 'active' : ''} onClick={() => setTab('items')}>
+          <button data-testid="nav-items" className={tab === 'items' ? 'active' : ''} onClick={() => setTab('items')}>
             {t('nav.projects_items')}
           </button>
-          <button className={tab === 'reports' ? 'active' : ''} onClick={() => setTab('reports')}>
+          <button data-testid="nav-reports" className={tab === 'reports' ? 'active' : ''} onClick={() => setTab('reports')}>
             {t('nav.reports')}
           </button>
-          <button className={tab === 'mcp' ? 'active' : ''} onClick={() => setTab('mcp')}>
+          <button data-testid="nav-mcp" className={tab === 'mcp' ? 'active' : ''} onClick={() => setTab('mcp')}>
             {t('nav.mcp')}
           </button>
           <button
+            data-testid="nav-downloads"
             className={`nav-item-row ${tab === 'downloads' ? 'active' : ''}`}
             onClick={() => setTab('downloads')}
           >
@@ -311,19 +312,19 @@ export default function App() {
           {isAdmin && (
             <>
               <div className="nav-section">{t('nav.admin_section')}</div>
-              <button className={tab === 'admin-projects' ? 'active' : ''} onClick={() => setTab('admin-projects')}>
+              <button data-testid="nav-admin-projects" className={tab === 'admin-projects' ? 'active' : ''} onClick={() => setTab('admin-projects')}>
                 {t('nav.admin_projects')}
               </button>
-              <button className={tab === 'admin-users' ? 'active' : ''} onClick={() => setTab('admin-users')}>
+              <button data-testid="nav-admin-users" className={tab === 'admin-users' ? 'active' : ''} onClick={() => setTab('admin-users')}>
                 {t('nav.admin_users')}
               </button>
-              <button className={tab === 'admin-provider' ? 'active' : ''} onClick={() => setTab('admin-provider')}>
+              <button data-testid="nav-admin-provider" className={tab === 'admin-provider' ? 'active' : ''} onClick={() => setTab('admin-provider')}>
                 {t('nav.admin_provider')}
               </button>
-              <button className={tab === 'admin-assets' ? 'active' : ''} onClick={() => setTab('admin-assets')}>
+              <button data-testid="nav-admin-assets" className={tab === 'admin-assets' ? 'active' : ''} onClick={() => setTab('admin-assets')}>
                 {t('nav.admin_assets')}
               </button>
-              <button className={tab === 'admin-vocab' ? 'active' : ''} onClick={() => setTab('admin-vocab')}>
+              <button data-testid="nav-admin-vocab" className={tab === 'admin-vocab' ? 'active' : ''} onClick={() => setTab('admin-vocab')}>
                 {t('nav.admin_vocab')}
               </button>
             </>
@@ -353,7 +354,7 @@ export default function App() {
         )}
 
         {tab === 'overview' && (
-          <section>
+          <section data-testid="section-overview">
             <h2>{t('app.overview.title')}</h2>
             <div className="cards-grid">
               <div className="card">
@@ -409,7 +410,7 @@ export default function App() {
         {tab === 'dictations' && <DictationHistorySection key={boot.user.id} onNotice={setNotice} />}
 
         {tab === 'personal-words' && (
-          <section>
+          <section data-testid="section-personal-words">
             <h2>{t('app.personal_words.title')}</h2>
             <PersonalWords key={boot.user.id} userID={boot.user.id} />
             <HiddenTeamWords />
@@ -417,7 +418,7 @@ export default function App() {
         )}
 
         {tab === 'items' && (
-          <section>
+          <section data-testid="section-items">
             <div className="section-head">
               <h2>{t('app.items.title')}</h2>
               <div className="segmented">
@@ -447,7 +448,9 @@ export default function App() {
                     >
                       <span>
                         <strong>{p.key}</strong> {p.name}
-                        <em className="badge">{visibilityLabel(p.visibility)}</em>
+                        <em className="badge" data-testid="project-visibility" data-visibility={p.visibility}>
+                          {visibilityLabel(p.visibility)}
+                        </em>
                         {p.permission !== 'owner' && (
                           <em className="badge">{p.permission === 'write' ? t('common_ui.can_edit') : t('common_ui.can_view')}</em>
                         )}
@@ -455,6 +458,7 @@ export default function App() {
                       {p.permission === 'owner' && (
                         <button
                           className="btn-ghost small"
+                          data-testid="project-settings-button"
                           onClick={(e) => {
                             e.stopPropagation();
                             void openShareModal('project', p.id, p.name);
@@ -477,6 +481,7 @@ export default function App() {
                   }}
                 >
                   <input
+                    data-testid="new-project-name"
                     placeholder={t('app.items.new_project_placeholder')}
                     value={newProjName}
                     onChange={(e) => setNewProjName(e.target.value)}
@@ -491,7 +496,7 @@ export default function App() {
                       </option>
                     ))}
                   </select>
-                  <button className="btn-secondary" type="submit">
+                  <button className="btn-secondary" data-testid="create-project-submit" type="submit">
                     {t('app.items.create_project')}
                   </button>
                 </form>
@@ -517,17 +522,19 @@ export default function App() {
                     }}
                   >
                     <input
+                      data-testid="new-item-title"
                       placeholder={t('app.items.new_item_title')}
                       value={newItemTitle}
                       onChange={(e) => setNewItemTitle(e.target.value)}
                     />
                     <div className="inline-form">
                       <input
+                        data-testid="new-item-body"
                         placeholder={t('app.items.new_item_body')}
                         value={newItemBody}
                         onChange={(e) => setNewItemBody(e.target.value)}
                       />
-                      <button className="btn-primary" type="submit">
+                      <button className="btn-primary" data-testid="create-item-submit" type="submit">
                         {t('app.items.create_item')}
                       </button>
                     </div>
@@ -579,7 +586,7 @@ export default function App() {
 
             {shareTarget && (
               <div className="modal-backdrop" onClick={() => setShareTarget(null)}>
-                <div className="modal" onClick={(e) => e.stopPropagation()}>
+                <div className="modal" data-testid="share-modal" onClick={(e) => e.stopPropagation()}>
                   <h3>{shareTarget.kind === 'project' ? shareTarget.title : t('app.share.item_title', { title: shareTarget.title })}</h3>
                   {settingsProject && <ProjectVisibilityPicker project={settingsProject} onChanged={refreshItems} />}
                   {settingsProject && <ProjectDailyReportSwitch project={settingsProject} onChanged={refreshItems} />}
@@ -587,7 +594,7 @@ export default function App() {
                   {showMembers && settingsProject && <div className="card-label">{t('app.share.members')}</div>}
                   {showMembers && (
                   <div className="inline-form">
-                    <select value={shareUserId} onChange={(e) => setShareUserId(e.target.value)}>
+                    <select data-testid="share-member-select" value={shareUserId} onChange={(e) => setShareUserId(e.target.value)}>
                       <option value="">{t('app.share.select_member')}</option>
                       {members
                         .filter((m) => m.id !== boot.user.id)
@@ -601,13 +608,13 @@ export default function App() {
                       <option value="read">{t('common_ui.can_view')}</option>
                       <option value="write">{t('common_ui.can_edit')}</option>
                     </select>
-                    <button className="btn-primary" onClick={() => void addShare()}>
+                    <button className="btn-primary" data-testid="share-add-button" onClick={() => void addShare()}>
                       {t('common_ui.add')}
                     </button>
                   </div>
                   )}
                   {showMembers && (
-                  <ul className="share-list">
+                  <ul className="share-list" data-testid="share-list">
                     {shares.map((s) => (
                       <li key={s.target_user_id}>
                         <span>
@@ -623,7 +630,7 @@ export default function App() {
                     )}
                   </ul>
                   )}
-                  <button className="btn-secondary" onClick={() => setShareTarget(null)}>
+                  <button className="btn-secondary" data-testid="share-modal-close" onClick={() => setShareTarget(null)}>
                     {t('common_ui.close')}
                   </button>
                 </div>
@@ -635,7 +642,7 @@ export default function App() {
         {tab === 'downloads' && <ClientDownloadsSection state={clientRelease} />}
 
         {tab === 'mcp' && (
-          <section>
+          <section data-testid="section-mcp">
             <h2>{t('app.mcp.title')}</h2>
             <div className="card">
               <div className="card-label">{t('app.mcp.endpoint')}</div>
@@ -651,18 +658,19 @@ export default function App() {
                 }}
               >
                 <input
+                  data-testid="mcp-token-name"
                   placeholder={t('app.mcp.token_name_placeholder')}
                   value={newTokenName}
                   onChange={(e) => setNewTokenName(e.target.value)}
                 />
-                <button className="btn-primary" type="submit">
+                <button className="btn-primary" data-testid="mcp-create-token" type="submit">
                   {t('app.mcp.create_token')}
                 </button>
               </form>
               {createdToken && (
                 <div className="token-reveal">
                   <div>{t('app.mcp.token_once_notice')}</div>
-                  <code>{createdToken}</code>
+                  <code data-testid="mcp-token-reveal">{createdToken}</code>
                 </div>
               )}
               <pre className="code-block">
@@ -705,7 +713,7 @@ export default function App() {
         )}
 
         {tab === 'admin-users' && isAdmin && (
-          <section>
+          <section data-testid="section-admin-users">
             <h2>{t('app.users.title')}</h2>
             <div className="card">
               <table className="table">
@@ -765,7 +773,7 @@ export default function App() {
         )}
 
         {tab === 'admin-provider' && isAdmin && providerCfg && (
-          <section>
+          <section data-testid="section-admin-provider">
             <h2>{t('app.provider.title')}</h2>
             <form
               className="card stack-form"
