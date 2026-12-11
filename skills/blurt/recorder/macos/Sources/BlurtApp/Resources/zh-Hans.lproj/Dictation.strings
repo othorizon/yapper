@@ -56,6 +56,8 @@
 "dictation.voiceprint.recording" = "正在录音…";
 "dictation.voiceprint.saving" = "正在保存…";
 "dictation.voiceprint.downloading" = "正在下载声音模型（%ld MB）…";
+"dictation.voiceprint.downloading_progress" = "正在下载声音模型 · %1$@ / %2$@";
+"dictation.voiceprint.ready" = "声音模型已就绪";
 "dictation.voiceprint.private" = "录音不会上传，也不会保留。";
 "dictation.voiceprint.too_short" = "语音太少，请读完整段文字。";
 "dictation.voiceprint.mic_failed" = "无法启动麦克风，请在系统设置中检查麦克风权限。";
