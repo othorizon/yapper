@@ -57,8 +57,11 @@ One spoken take turned into text. Its text and audio belong only to the speaker,
 _Avoid_: take (outside the Dictation Lab), 语音记录
 
 **事项 / Item**:
-A unit of work (bug, task, note) that lives in a project or in Unassigned and follows that project's access.
+A unit of work (bug, task, note) that lives in a project or in Unassigned. Items stay private to their owner by default until shared within the project (or directly shared with specific members).
 _Avoid_: card, ticket
+
+**项目内共享 / Shared in project**:
+An owner's per-item choice to make an item in a project visible to that project's members (and included in the project's memory, daily report and overview), following the project's access. Moving an item to another project or Unassigned resets it to private.
 
 **项目笔记 / Project note**:
 A note an agent saved into a project. It counts toward the project overview like dictations and items do.

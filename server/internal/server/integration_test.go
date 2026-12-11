@@ -777,17 +777,27 @@ func TestEndToEndTeamServer(t *testing.T) {
 		t.Fatalf("expected 401 with security headers for revoked /h/{token}, got %d %v", revokedNoteResp.StatusCode, revokedNoteResp.Header)
 	}
 
-	// Upgrade project share to write -> Bob can edit via 2-level ACL (max of item=read, project=write -> write)
+	// Upgrade project share to write: while the item is still private to its owner,
+	// Bob only has his direct read share and still cannot edit.
 	resp, _ = doJSON("PUT", "/api/v1/projects/"+projID+"/shares", adminJWT, map[string]any{"target_user_id": bobID, "permission": "write"}, nil)
 	if resp.StatusCode != 200 {
 		t.Fatalf("project share write failed: %d", resp.StatusCode)
 	}
-	resp, upd := doJSON("PATCH", "/api/v1/items/"+itemID, bobJWT, map[string]any{"title": "Updated by Bob", "expected_version": 1}, nil)
-	if resp.StatusCode != 200 || upd["item"].(map[string]any)["version"].(float64) != 2 {
-		t.Fatalf("expected write success v2, got %d %v", resp.StatusCode, upd)
+	resp, _ = doJSON("PATCH", "/api/v1/items/"+itemID, bobJWT, map[string]any{"title": "Still blocked", "expected_version": 1}, nil)
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected 403 before item is project_shared, got %d", resp.StatusCode)
+	}
+	// Mark item as shared within the project -> Bob can now edit via 2-level ACL (max of item=read, project=write -> write)
+	resp, psResp := doJSON("POST", "/api/v1/items/project-share", adminJWT, map[string]any{"item_ids": []string{itemID}, "project_shared": true}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("project-share failed: %d %v", resp.StatusCode, psResp)
+	}
+	resp, upd := doJSON("PATCH", "/api/v1/items/"+itemID, bobJWT, map[string]any{"title": "Updated by Bob", "expected_version": 2}, nil)
+	if resp.StatusCode != 200 || upd["item"].(map[string]any)["version"].(float64) != 3 {
+		t.Fatalf("expected write success v3, got %d %v", resp.StatusCode, upd)
 	}
 	// Stale version returns 409 Conflict
-	resp, _ = doJSON("PATCH", "/api/v1/items/"+itemID, bobJWT, map[string]any{"title": "Stale", "expected_version": 1}, nil)
+	resp, _ = doJSON("PATCH", "/api/v1/items/"+itemID, bobJWT, map[string]any{"title": "Stale", "expected_version": 2}, nil)
 	if resp.StatusCode != 409 {
 		t.Fatalf("expected 409 conflict on stale version, got %d", resp.StatusCode)
 	}

@@ -530,7 +530,7 @@ func (s *Service) collect(ctx context.Context, projectID string, startUTC, endUT
 	iRows, err := s.pool.Query(ctx, `
 		SELECT i.id, i.item_code, i.owner_id, COALESCE(NULLIF(u.display_name, ''), u.email, ''),
 		       i.state, i.title, i.work_meta, i.updated_at,
-		       (i.deleted_at IS NULL AND i.state <> 'discarded')
+		       (i.deleted_at IS NULL AND i.state <> 'discarded' AND i.project_shared = true)
 		FROM items i
 		LEFT JOIN users u ON u.id = i.owner_id
 		WHERE i.project_id = $1 AND i.updated_at >= $2 AND i.updated_at < $3

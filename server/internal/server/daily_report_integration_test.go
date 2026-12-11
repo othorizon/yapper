@@ -383,10 +383,10 @@ func TestARoundUpdatesOnlyEnabledProjectsWithNewContent(t *testing.T) {
 	e.finalize(bob, "take-gw-chat", "晚上吃什么", gateway, now.Add(time.Second))
 	e.finalize(bob, "take-unassigned", "修复 PROJ-9", nil, now.Add(2*time.Second))
 	e.processEpisodes()
-	if code, _ := e.createItem(owner, billing, "对账脚本补上退款"); code != 201 {
+	if code, _ := e.createSharedItem(owner, billing, "对账脚本补上退款"); code != 201 {
 		t.Fatalf("create billing item: %d", code)
 	}
-	if code, _ := e.createItem(owner, off, "Off 项目里的事项"); code != 201 {
+	if code, _ := e.createSharedItem(owner, off, "Off 项目里的事项"); code != 201 {
 		t.Fatalf("create off item: %d", code)
 	}
 
@@ -425,7 +425,7 @@ func TestARoundUpdatesOnlyEnabledProjectsWithNewContent(t *testing.T) {
 	}
 
 	// Something new in Gateway only: the next round updates Gateway and skips Billing.
-	if code, _ := e.createItem(bob, gateway, "PROJ-2 加上重试"); code != 201 {
+	if code, _ := e.createSharedItem(bob, gateway, "PROJ-2 加上重试"); code != 201 {
 		t.Fatalf("create gateway item: %d", code)
 	}
 	billGenerated := bill["generated_at"]
@@ -537,11 +537,11 @@ func TestOnlyOwnersRefreshAndReadersSeeTheirProjects(t *testing.T) {
 	e.setDailyReport(owner, billing, true)
 	e.setDailyReport(carol, docs, true)
 
-	e.createItem(owner, gateway, "Owner 的网关事项")
-	e.createItem(bob, gateway, "Bob 的网关事项")
-	e.createItem(owner, billing, "账单事项")
-	e.createItem(owner, off, "关掉日报的项目里的事项")
-	e.createItem(carol, docs, "文档事项")
+	e.createSharedItem(owner, gateway, "Owner 的网关事项")
+	e.createSharedItem(bob, gateway, "Bob 的网关事项")
+	e.createSharedItem(owner, billing, "账单事项")
+	e.createSharedItem(owner, off, "关掉日报的项目里的事项")
+	e.createSharedItem(carol, docs, "文档事项")
 	now := time.Now()
 	today, _ := shanghaiDay(t, now)
 
@@ -653,8 +653,8 @@ func TestLinkedThreadsNeedEvidenceAndEmptyDaysLoseTheirReport(t *testing.T) {
 	owner := e.login("owner@company.com", "Owner")
 	gateway := e.createProject(owner, map[string]any{"name": "Gateway", "visibility": "private"})["id"].(string)
 	e.setDailyReport(owner, gateway, true)
-	_, first := e.createItem(owner, gateway, "PROJ-3 登录超时复现")
-	_, second := e.createItem(owner, gateway, "PROJ-3 加上重试")
+	_, first := e.createSharedItem(owner, gateway, "PROJ-3 登录超时复现")
+	_, second := e.createSharedItem(owner, gateway, "PROJ-3 加上重试")
 	e.answer = func(refs []string) string {
 		b, _ := json.Marshal(map[string]any{
 			"summary": "推进了 PROJ-3",

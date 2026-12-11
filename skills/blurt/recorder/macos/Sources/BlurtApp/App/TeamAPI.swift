@@ -249,6 +249,14 @@ public enum TeamAPI {
         _ = try await request(method: "DELETE", path: "/api/v1/items/\(itemID)")
     }
 
+    public static func setItemsProjectShared(itemIDs: [String], projectShared: Bool) async throws -> [TeamItem] {
+        let data = try await request(method: "POST", path: "/api/v1/items/project-share", body: [
+            "item_ids": itemIDs,
+            "project_shared": projectShared,
+        ])
+        return try JSONDecoder().decode(ItemsResp.self, from: data).items
+    }
+
     public static func listItemShares(itemID: String) async throws -> [TeamShare] {
         let data = try await request(method: "GET", path: "/api/v1/items/\(itemID)/shares")
         return try JSONDecoder().decode(SharesResp.self, from: data).shares

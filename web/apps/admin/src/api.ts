@@ -97,6 +97,7 @@ export interface ItemRow {
   owner_name?: string;
   item_code: string;
   visibility: 'private' | 'shared';
+  project_shared?: boolean;
   permission: 'owner' | 'write' | 'read';
   kind: string;
   state: string;
@@ -481,6 +482,11 @@ export const api = {
     request<{ item: ItemRow }>('/api/v1/items', { method: 'POST', body: JSON.stringify(payload) }),
   updateItem: (id: string, payload: Partial<ItemRow> & { expected_version?: number }) =>
     request<{ item: ItemRow }>(`/api/v1/items/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  setItemsProjectShared: (itemIds: string[], projectShared: boolean) =>
+    request<{ ok: boolean; items: ItemRow[] }>('/api/v1/items/project-share', {
+      method: 'POST',
+      body: JSON.stringify({ item_ids: itemIds, project_shared: projectShared }),
+    }),
   listItemShares: (id: string) => request<{ shares: ShareEntry[] }>(`/api/v1/items/${id}/shares`),
   upsertItemShare: (id: string, target_user_id: string, permission: 'read' | 'write') =>
     request<{ shares: ShareEntry[] }>(`/api/v1/items/${id}/shares`, {

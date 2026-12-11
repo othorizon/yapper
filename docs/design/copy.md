@@ -136,5 +136,6 @@ who did not write them. Builds, tests and other engineering checks can run along
 | Dictation history re-recognition & comparison dialog | 重新识别 · 正在获取录音… · 正在重新识别… · 当前内容 · 新结果 · 已改正 · 新结果与当前内容相同。 · 不替换 · 替换 · 识别详情 · 之前 · 本次 · 润色前原文 · 识别方式 · 整段 · 分 %d 段 | Transcribe Again · Downloading recording… · Transcribing… · Current Text · New Text · Corrected · Same as current text. · Keep Current · Replace · Details · Current · New · Before polish · Method · Whole recording · Split into %d parts |
 | Copying an item's image and text directly (distinct from agent handoff instruction / full text) | 复制图文 · 已复制图文 · 无法复制图文 | Copy image and text (menus: Copy Image and Text) · Image and text copied · Couldn’t copy image and text |
 | Screenshot Copy Only mode (per-capture toggle in note bubble + 5 s toast fallback) | 仅复制 · 复制 · 存为事项 · 无法复制 | Copy Only · Copy · Save as Item · Couldn’t copy |
+| Item project-level sharing (private by default inside a project; context menu single & batch toggle) | 设为项目内共享 · 取消项目内共享 · 项目内共享 · 已设为项目内共享 · 已将 %ld 条事项设为项目内共享 · 已改为仅自己可见 · 已将 %ld 条事项改为仅自己可见 · 无法更改共享状态 | Share in Project · Stop Sharing in Project · Shared in project · Shared in project · Shared %ld items in project · Set to private · Set %ld items to private · Couldn’t update sharing |
 
 Add to this table whenever a new concept reaches the UI.

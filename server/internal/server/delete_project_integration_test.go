@@ -58,7 +58,7 @@ func newDeleteProjectFixture(t *testing.T) *deleteProjectFixture {
 		t.Fatalf("seed owner file_apple_frame: %v", err)
 	}
 	code, resp := e.do("POST", "/api/v1/items", f.owner.token, map[string]any{
-		"project_id": f.pid, "title": "Apple 网关重试", "kind": "task",
+		"project_id": f.pid, "project_shared": true, "title": "Apple 网关重试", "kind": "task",
 		"attachments": []map[string]any{{"file_id": "file_apple_frame", "kind": "frame"}},
 	})
 	if code != 201 {
@@ -68,12 +68,12 @@ func newDeleteProjectFixture(t *testing.T) *deleteProjectFixture {
 	if code, resp := e.do("PUT", "/api/v1/items/"+f.sharedItem+"/shares", f.owner.token, map[string]any{"target_user_id": f.cara.id, "permission": "read"}); code != 200 {
 		t.Fatalf("share item with cara: %d %v", code, resp)
 	}
-	if code, id := e.createItem(f.bob, f.pid, "Birch 补监控"); code != 201 {
+	if code, id := e.createSharedItem(f.bob, f.pid, "Birch 补监控"); code != 201 {
 		t.Fatalf("create bob's item: %d", code)
 	} else {
 		f.bobItem = id
 	}
-	if code, _ := e.createItem(f.owner, f.other, "Cedar 对账脚本"); code != 201 {
+	if code, _ := e.createSharedItem(f.owner, f.other, "Cedar 对账脚本"); code != 201 {
 		t.Fatalf("create billing item: %d", code)
 	}
 	if res, isErr := e.callOverviewMCP(e.mcpToken(f.bob), "save_memory_note", map[string]any{

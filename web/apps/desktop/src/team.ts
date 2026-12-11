@@ -103,6 +103,7 @@ export interface TeamItem {
   owner_name?: string;
   item_code: string;
   visibility: 'private' | 'shared';
+  project_shared?: boolean;
   permission: 'owner' | 'write' | 'read';
   kind: string;
   state: string;
@@ -138,6 +139,7 @@ export interface TeamSyncItemRecord {
   ownerName: string;
   permission: 'owner' | 'write' | 'read';
   visibility: 'private' | 'shared';
+  projectShared?: boolean;
   itemCode: string;
   dirty: boolean;
   sharedWithMe: boolean;
@@ -292,6 +294,14 @@ export const teamApi = {
   },
   deleteCloudProject: async (id: string): Promise<void> => {
     await invoke('team_sync_delete_project', { id });
+  },
+  setItemsProjectShared: async (uids: string[], projectShared: boolean): Promise<TeamItem[]> => {
+    if (!inTauri) return [];
+    const r = await invoke<{ items: TeamItem[] }>('team_sync_set_items_project_shared', {
+      uids,
+      projectShared,
+    });
+    return r.items ?? [];
   },
   onAuthChanged: (cb: (s: TeamSessionStatus) => void): (() => void) => listen<TeamSessionStatus>('team://auth-changed', cb),
   onSyncChanged: (cb: (s: TeamSyncSnapshot) => void): (() => void) => listen<TeamSyncSnapshot>('team://sync-changed', cb),

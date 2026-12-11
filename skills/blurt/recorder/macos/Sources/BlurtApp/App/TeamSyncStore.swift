@@ -22,12 +22,15 @@ final class TeamSyncStore: ObservableObject {
         var ownerName: String
         var permission: TeamPermission
         var visibility: String
+        var projectShared: Bool? = nil
         var itemCode: String
         var remoteAttachments: [TeamAttachment]
         var updatedAt: String
         var dirty: Bool
         /// the item's project on the server as last synced (nil: Unassigned, or an older ledger)
         var projectID: String? = nil
+
+        var isProjectShared: Bool { projectShared ?? false }
     }
 
     private struct PersistedLedger: Codable {
@@ -160,6 +163,26 @@ final class TeamSyncStore: ObservableObject {
     func isSharedByMe(item uid: String) -> Bool {
         guard let rec = records[uid], !rec.ownerID.isEmpty else { return false }
         return (currentUserID.isEmpty || rec.ownerID == currentUserID) && rec.visibility == "shared"
+    }
+
+    func isProjectShared(item uid: String) -> Bool {
+        records[uid]?.isProjectShared ?? false
+    }
+
+    func setItemsProjectShared(uids: [String], shared: Bool) async throws -> [TeamItem] {
+        let items = try await TeamAPI.setItemsProjectShared(itemIDs: uids, projectShared: shared)
+        for it in items {
+            if var rec = records[it.id] {
+                rec.projectShared = it.isProjectShared
+                rec.visibility = it.visibility
+                rec.cloudVersion = it.version
+                if let u = it.updatedAt, !u.isEmpty { rec.updatedAt = u }
+                records[it.id] = rec
+            }
+        }
+        saveLedger()
+        notifyChanged()
+        return items
     }
 
     func ownerName(for uid: String) -> String? {
@@ -439,6 +462,7 @@ final class TeamSyncStore: ObservableObject {
                 ownerName: syncedItem.ownerName ?? "",
                 permission: syncedItem.permission,
                 visibility: syncedItem.visibility,
+                projectShared: syncedItem.isProjectShared,
                 itemCode: syncedItem.itemCode,
                 remoteAttachments: syncedItem.attachments ?? [],
                 updatedAt: syncedItem.updatedAt ?? "",
@@ -743,6 +767,7 @@ final class TeamSyncStore: ObservableObject {
             let needsMirror = prev == nil
                 || prev?.cloudVersion != it.version
                 || prev?.visibility != it.visibility
+                || prev?.isProjectShared != it.isProjectShared
                 || prev?.permission != it.permission
                 || prev?.syncStatus != "synced"
                 || !localItemExists(uid: it.id)
@@ -763,6 +788,7 @@ final class TeamSyncStore: ObservableObject {
                     "owner_name": it.ownerName ?? "",
                     "permission": it.permission.rawValue,
                     "visibility": it.visibility,
+                    "project_shared": it.isProjectShared,
                     "version": it.version,
                     "created_at": it.createdAt ?? "",
                     "updated_at": it.updatedAt ?? "",
@@ -783,6 +809,7 @@ final class TeamSyncStore: ObservableObject {
                 ownerName: it.ownerName ?? "",
                 permission: it.permission,
                 visibility: it.visibility,
+                projectShared: it.isProjectShared,
                 itemCode: it.itemCode,
                 remoteAttachments: it.attachments ?? [],
                 updatedAt: it.updatedAt ?? "",

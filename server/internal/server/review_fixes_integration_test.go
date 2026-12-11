@@ -247,12 +247,13 @@ func TestAttachmentOwnershipAndSharedFileAccessBeyond20Items(t *testing.T) {
 		t.Fatalf("bob patching alice voice_file_id onto own item: want 403, got %d %v", code, resp)
 	}
 
-	// 4. Bob editing Alice's public-project item MAY keep Alice's existing attachment and add his own,
+	// 4. Bob editing Alice's project-shared public-project item MAY keep Alice's existing attachment and add his own,
 	//    but still CANNOT sneak in Alice's other unattached file (aliceVoiceID).
 	code, alicePubItem := e.do("POST", "/api/v1/items", alice.token, map[string]any{
-		"project_id":  pubProj,
-		"title":       "Alice shared item",
-		"attachments": []map[string]any{{"file_id": aliceFrameID, "kind": "frame"}},
+		"project_id":     pubProj,
+		"project_shared": true,
+		"title":          "Alice shared item",
+		"attachments":    []map[string]any{{"file_id": aliceFrameID, "kind": "frame"}},
 	})
 	if code != 201 {
 		t.Fatalf("alice create public item: %d %v", code, alicePubItem)
@@ -319,7 +320,7 @@ func TestOverviewRefreshPreservesConcurrentNeedsFullRebuild(t *testing.T) {
 
 	pid := e.createProject(owner, map[string]any{"name": "RaceOverview", "visibility": "public"})["id"].(string)
 	e.setOverview(owner, pid, true)
-	if code, _ := e.createItem(owner, pid, "Initial item"); code != 201 {
+	if code, _ := e.createSharedItem(owner, pid, "Initial item"); code != 201 {
 		t.Fatalf("create item failed: %d", code)
 	}
 

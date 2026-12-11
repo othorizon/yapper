@@ -521,5 +521,37 @@
 			<string>已有 %ld 条内容将对更多人可见。</string>
 		</dict>
 	</dict>
+	<key>main.project_shared.done</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>已设为项目内共享</string>
+			<key>other</key>
+			<string>已将 %ld 条事项设为项目内共享</string>
+		</dict>
+	</dict>
+	<key>main.project_unshared.done</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>已改为仅自己可见</string>
+			<key>other</key>
+			<string>已将 %ld 条事项改为仅自己可见</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

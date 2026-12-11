@@ -853,3 +853,8 @@
 "video.window.loading" = "正在加载视频…";
 "video.window.load_failed" = "无法播放此视频。";
 "video.window.retry" = "重试";
+
+"main.menu.project_share" = "设为项目内共享";
+"main.menu.project_unshare" = "取消项目内共享";
+"main.project_shared.badge" = "项目内共享";
+"main.project_shared.failed" = "无法更改共享状态";

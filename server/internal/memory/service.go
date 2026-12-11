@@ -996,32 +996,33 @@ func (s *Service) SyncItem(ctx context.Context, itemID string) error {
 		return nil
 	}
 	var (
-		ownerID   uuid.UUID
-		ownerName string
-		projectID *string
-		projName  string
-		projVis   string
-		hasShares bool
-		itemCode  string
-		kind      string
-		state     string
-		title     string
-		bodyMD    string
-		quote     string
-		workBytes []byte
-		updatedAt time.Time
-		deletedAt *time.Time
+		ownerID       uuid.UUID
+		ownerName     string
+		projectID     *string
+		projName      string
+		projVis       string
+		projectShared bool
+		hasShares     bool
+		itemCode      string
+		kind          string
+		state         string
+		title         string
+		bodyMD        string
+		quote         string
+		workBytes     []byte
+		updatedAt     time.Time
+		deletedAt     *time.Time
 	)
 	err := s.pool.QueryRow(ctx, `
 		SELECT i.owner_id, COALESCE(u.display_name, u.email), i.project_id, COALESCE(p.name, ''),
-		       COALESCE(p.visibility, ''), EXISTS (SELECT 1 FROM item_shares sh WHERE sh.item_id = i.id),
+		       COALESCE(p.visibility, ''), i.project_shared, EXISTS (SELECT 1 FROM item_shares sh WHERE sh.item_id = i.id),
 		       i.item_code, i.kind, i.state, i.title, i.body_md, i.quote, i.work_meta, i.updated_at, i.deleted_at
 		FROM items i
 		LEFT JOIN users u ON u.id = i.owner_id
 		LEFT JOIN projects p ON p.id = i.project_id AND p.deleted_at IS NULL
 		WHERE i.id = $1
 	`, itemID).Scan(
-		&ownerID, &ownerName, &projectID, &projName, &projVis, &hasShares,
+		&ownerID, &ownerName, &projectID, &projName, &projVis, &projectShared, &hasShares,
 		&itemCode, &kind, &state, &title, &bodyMD, &quote, &workBytes, &updatedAt, &deletedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1088,21 +1089,27 @@ func (s *Service) SyncItem(ctx context.Context, itemID string) error {
 	}
 	author := "author:" + ownerID.String()
 	if inProject {
-		live, err := s.isProjectLive(ctx, *projectID)
-		if err != nil {
-			return err
-		}
-		if live {
-			if err := s.client.UpsertDocument(ctx, ProjectBankID(*projectID), DocumentItem{
-				DocumentID: docID, Content: content, Timestamp: ts,
-				Tags:     []string{"project:" + *projectID, author, "source:item"},
-				Metadata: meta,
-			}); err != nil {
+		if projectShared {
+			live, err := s.isProjectLive(ctx, *projectID)
+			if err != nil {
+				return err
+			}
+			if live {
+				if err := s.client.UpsertDocument(ctx, ProjectBankID(*projectID), DocumentItem{
+					DocumentID: docID, Content: content, Timestamp: ts,
+					Tags:     []string{"project:" + *projectID, author, "source:item"},
+					Metadata: meta,
+				}); err != nil {
+					return err
+				}
+			}
+		} else {
+			if err := s.client.DeleteDocument(ctx, ProjectBankID(*projectID), docID); err != nil {
 				return err
 			}
 		}
 	}
-	if hasShares && collab.Visibility(projVis) != collab.VisibilityPublic {
+	if hasShares && !(projectShared && collab.Visibility(projVis) == collab.VisibilityPublic) {
 		return s.client.UpsertDocument(ctx, SharedItemsBankID, DocumentItem{
 			DocumentID: docID, Content: content, Timestamp: ts,
 			Tags:     []string{"item:" + itemID, author, "source:item"},
@@ -1503,7 +1510,7 @@ func (s *Service) fallbackRecallPG(ctx context.Context, userID uuid.UUID, query,
 		for _, it := range items {
 			mine := it.OwnerID == userID
 			// Reached through a project bank or shared_items rather than the personal bank.
-			shared := it.ProjectID != nil || !mine
+			shared := (it.ProjectID != nil && it.ProjectShared) || !mine
 			if (scope == "mine" && !mine) || (scope == "project" && !shared) {
 				continue
 			}

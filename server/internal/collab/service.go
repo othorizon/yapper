@@ -92,9 +92,10 @@ type Item struct {
 	ProjectKey  string          `json:"project_key,omitempty"`
 	OwnerID     uuid.UUID       `json:"owner_id"`
 	OwnerName   string          `json:"owner_name,omitempty"`
-	ItemCode    string          `json:"item_code"`
-	Visibility  string          `json:"visibility"`
-	Permission  string          `json:"permission"` // "owner" | "write" | "read"
+	ItemCode      string          `json:"item_code"`
+	Visibility    string          `json:"visibility"`
+	ProjectShared bool            `json:"project_shared"`
+	Permission    string          `json:"permission"` // "owner" | "write" | "read"
 	Kind        string          `json:"kind"`
 	State       string          `json:"state"`
 	Title       string          `json:"title"`
@@ -260,7 +261,7 @@ func (s *Service) ListProjects(ctx context.Context, userID uuid.UUID) ([]Project
 		FROM (
 		  SELECT p.id, p.owner_id, u.display_name AS owner_name, p.key, p.name, p.description, p.visibility, p.daily_report_enabled, p.overview_enabled,
 		         `+projectPermissionSQL("p", "$1")+` AS perm,
-		         (SELECT count(*) FROM items i WHERE i.project_id = p.id AND i.deleted_at IS NULL AND i.state NOT IN ('done','wontfix','discarded')) AS open_items,
+		         (SELECT count(*) FROM items i WHERE i.project_id = p.id AND i.deleted_at IS NULL AND i.state NOT IN ('done','wontfix','discarded') AND (i.owner_id = $1 OR i.project_shared OR EXISTS (SELECT 1 FROM item_shares ish WHERE ish.item_id = i.id AND ish.target_user_id = $1))) AS open_items,
 		         p.created_at, p.updated_at
 		  FROM projects p
 		  JOIN users u ON u.id = p.owner_id
@@ -412,13 +413,13 @@ func (s *Service) UpdateProject(ctx context.Context, userID uuid.UUID, projectID
 }
 
 // countProjectContent counts the entries a project holds that its readers can see:
-// items, daily reports, project notes and dictations whose work content is (or will be) in the
-// project. Dictations the work filter left out are not counted: readers never see
+// project-shared items, daily reports, project notes and dictations whose work content is (or will be) in the
+// project. Private items and dictations the work filter left out are not counted: readers never see
 // them.
 func countProjectContent(ctx context.Context, q pgx.Tx, projectID string) (int, error) {
 	var n int
 	err := q.QueryRow(ctx, `
-		SELECT (SELECT count(*) FROM items WHERE project_id = $1 AND deleted_at IS NULL)
+		SELECT (SELECT count(*) FROM items WHERE project_id = $1 AND deleted_at IS NULL AND project_shared = true)
 		     + (SELECT count(*) FROM daily_reports WHERE project_id = $1)
 		     + (SELECT count(*) FROM memory_notes WHERE project_id = $1 AND deleted_at IS NULL)
 		     + (SELECT count(*) FROM voice_assets
@@ -475,7 +476,12 @@ func (s *Service) DeleteProject(ctx context.Context, userID uuid.UUID, projectID
 		return err
 	}
 	rows, err := tx.Query(ctx, `
-		UPDATE items SET project_id = NULL, version = version + 1, updated_at = now()
+		UPDATE items
+		SET project_id = NULL,
+		    project_shared = false,
+		    visibility = CASE WHEN EXISTS(SELECT 1 FROM item_shares WHERE item_id = items.id) THEN 'shared' ELSE 'private' END,
+		    version = version + 1,
+		    updated_at = now()
 		WHERE project_id = $1 AND deleted_at IS NULL
 		RETURNING id
 	`, projectID)
@@ -636,16 +642,17 @@ func (s *Service) ListProjectShares(ctx context.Context, userID uuid.UUID, proje
 
 // CreateItemInput creates a private item (in inbox or in a project where user has write/owner access).
 type CreateItemInput struct {
-	ID          string          `json:"id,omitempty"`
-	ProjectID   *string         `json:"project_id,omitempty"`
-	Kind        string          `json:"kind,omitempty"`
-	State       string          `json:"state,omitempty"`
-	Title       string          `json:"title"`
-	BodyMD      string          `json:"body_md,omitempty"`
-	Quote       string          `json:"quote,omitempty"`
-	Severity    string          `json:"severity,omitempty"`
-	Attachments []AttachmentRef `json:"attachments,omitempty"`
-	SourceMeta  map[string]any  `json:"source_meta,omitempty"`
+	ID            string          `json:"id,omitempty"`
+	ProjectID     *string         `json:"project_id,omitempty"`
+	ProjectShared *bool           `json:"project_shared,omitempty"`
+	Kind          string          `json:"kind,omitempty"`
+	State         string          `json:"state,omitempty"`
+	Title         string          `json:"title"`
+	BodyMD        string          `json:"body_md,omitempty"`
+	Quote         string          `json:"quote,omitempty"`
+	Severity      string          `json:"severity,omitempty"`
+	Attachments   []AttachmentRef `json:"attachments,omitempty"`
+	SourceMeta    map[string]any  `json:"source_meta,omitempty"`
 }
 
 // CreateItem inserts a new private item into cloud DB.
@@ -689,6 +696,15 @@ func (s *Service) CreateItem(ctx context.Context, userID uuid.UUID, in CreateIte
 		projID = &pid
 	}
 
+	projectShared := in.ProjectShared != nil && *in.ProjectShared
+	if projectShared && projID == nil {
+		return nil, fmt.Errorf("%w: cannot share an unassigned item with a project", ErrInvalidInput)
+	}
+	visibility := "private"
+	if projectShared {
+		visibility = "shared"
+	}
+
 	kind := strings.TrimSpace(in.Kind)
 	if kind == "" {
 		kind = "note"
@@ -724,12 +740,12 @@ func (s *Service) CreateItem(ctx context.Context, userID uuid.UUID, in CreateIte
 	}
 	itemCode := fmt.Sprintf("%s-%s", itemPrefix, id[len(id)-5:])
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO items (id, project_id, owner_id, item_code, visibility, kind, state, title, body_md, quote, severity, attachments, source_meta)
-		VALUES ($1, $2, $3, $4, 'private', $5, $6, $7, $8, $9, $10, $11, $12)
-	`, id, projID, userID, itemCode, kind, state, title, in.BodyMD, in.Quote, in.Severity, attBytes, srcBytes); err != nil {
+		INSERT INTO items (id, project_id, owner_id, item_code, visibility, project_shared, kind, state, title, body_md, quote, severity, attachments, source_meta)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+	`, id, projID, userID, itemCode, visibility, projectShared, kind, state, title, in.BodyMD, in.Quote, in.Severity, attBytes, srcBytes); err != nil {
 		return nil, err
 	}
-	if projID != nil {
+	if projID != nil && projectShared {
 		if err := s.events.Record(ctx, tx, itemEvent(*projID, id, projectevents.Change, time.Now())); err != nil {
 			return nil, err
 		}
@@ -764,9 +780,9 @@ func (s *Service) ListItems(ctx context.Context, userID uuid.UUID, q ListItemsQu
 	case "mine":
 		conds = append(conds, `i.owner_id = $1`)
 	case "shared":
-		conds = append(conds, `i.owner_id <> $1 AND (ish.target_user_id = $1 OR pa.perm <> 'none')`)
+		conds = append(conds, `i.owner_id <> $1 AND (ish.target_user_id = $1 OR (i.project_shared AND pa.perm <> 'none'))`)
 	default:
-		conds = append(conds, `(i.owner_id = $1 OR ish.target_user_id = $1 OR pa.perm <> 'none')`)
+		conds = append(conds, `(i.owner_id = $1 OR ish.target_user_id = $1 OR (i.project_shared AND pa.perm <> 'none'))`)
 	}
 
 	if q.ProjectID == "inbox" {
@@ -794,11 +810,11 @@ func (s *Service) ListItems(ctx context.Context, userID uuid.UUID, q ListItemsQu
 
 	sqlQuery := fmt.Sprintf(`
 		SELECT i.id, i.project_id, COALESCE(p.name, ''), COALESCE(p.key, 'IN'),
-		       i.owner_id, u.display_name, i.item_code, i.visibility,
+		       i.owner_id, u.display_name, i.item_code, i.visibility, i.project_shared,
 		       CASE
 		         WHEN i.owner_id = $1 THEN 'owner'
-		         WHEN ish.permission = 'write' OR pa.perm IN ('write', 'owner') THEN 'write'
-		         WHEN ish.permission = 'read' OR pa.perm = 'read' THEN 'read'
+		         WHEN ish.permission = 'write' OR (i.project_shared AND pa.perm IN ('write', 'owner')) THEN 'write'
+		         WHEN ish.permission = 'read' OR (i.project_shared AND pa.perm = 'read') THEN 'read'
 		         ELSE 'none'
 		       END AS perm,
 		       i.kind, i.state, i.title, i.body_md, i.quote, i.severity,
@@ -849,7 +865,7 @@ func (s *Service) GetItem(ctx context.Context, userID uuid.UUID, itemID string) 
 	}
 	row := s.pool.QueryRow(ctx, `
 		SELECT i.id, i.project_id, COALESCE(p.name, ''), COALESCE(p.key, 'IN'),
-		       i.owner_id, u.display_name, i.item_code, i.visibility, $2::text AS perm,
+		       i.owner_id, u.display_name, i.item_code, i.visibility, i.project_shared, $2::text AS perm,
 		       i.kind, i.state, i.title, i.body_md, i.quote, i.severity,
 		       i.attachments, i.work_meta, i.source_meta, i.version, i.created_at, i.updated_at
 		FROM items i
@@ -869,6 +885,7 @@ func (s *Service) GetItem(ctx context.Context, userID uuid.UUID, itemID string) 
 type UpdateItemInput struct {
 	ExpectedVersion *int             `json:"expected_version,omitempty"`
 	ProjectID       *string          `json:"project_id,omitempty"` // "" or "inbox" moves to inbox (owner only)
+	ProjectShared   *bool            `json:"project_shared,omitempty"`
 	Kind            *string          `json:"kind,omitempty"`
 	State           *string          `json:"state,omitempty"`
 	Title           *string          `json:"title,omitempty"`
@@ -957,6 +974,28 @@ func (s *Service) UpdateItem(ctx context.Context, userID uuid.UUID, itemID strin
 		}
 	}
 
+	moved := (cur.ProjectID == nil) != (projID == nil) || (cur.ProjectID != nil && projID != nil && *cur.ProjectID != *projID)
+	projectShared := cur.ProjectShared
+	if moved && in.ProjectShared == nil {
+		// Moving an item to another project or Unassigned resets project-level sharing to private by default.
+		projectShared = false
+	}
+	if in.ProjectShared != nil {
+		wantShared := *in.ProjectShared
+		if wantShared != projectShared {
+			if !acc.IsOwner() {
+				return nil, ErrForbidden
+			}
+		}
+		if wantShared && projID == nil {
+			return nil, fmt.Errorf("%w: cannot share an unassigned item with a project", ErrInvalidInput)
+		}
+		projectShared = wantShared
+	}
+	if projID == nil {
+		projectShared = false
+	}
+
 	kind := cur.Kind
 	if in.Kind != nil && strings.TrimSpace(*in.Kind) != "" {
 		kind = strings.TrimSpace(*in.Kind)
@@ -1027,10 +1066,13 @@ func (s *Service) UpdateItem(ctx context.Context, userID uuid.UUID, itemID strin
 	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE items
-		SET project_id = $2, kind = $3, state = $4, title = $5, body_md = $6, quote = $7,
-		    severity = $8, attachments = $9, work_meta = $10, source_meta = $11, version = version + 1, updated_at = now()
-		WHERE id = $1 AND version = $12 AND deleted_at IS NULL
-	`, itemID, projID, kind, state, title, bodyMD, quote, severity, attBytes, workBytes, srcBytes, cur.Version)
+		SET project_id = $2,
+		    project_shared = $3,
+		    visibility = CASE WHEN $3 OR EXISTS(SELECT 1 FROM item_shares WHERE item_id = $1) THEN 'shared' ELSE 'private' END,
+		    kind = $4, state = $5, title = $6, body_md = $7, quote = $8,
+		    severity = $9, attachments = $10, work_meta = $11, source_meta = $12, version = version + 1, updated_at = now()
+		WHERE id = $1 AND version = $13 AND deleted_at IS NULL
+	`, itemID, projID, projectShared, kind, state, title, bodyMD, quote, severity, attBytes, workBytes, srcBytes, cur.Version)
 	if err != nil {
 		return nil, err
 	}
@@ -1039,10 +1081,11 @@ func (s *Service) UpdateItem(ctx context.Context, userID uuid.UUID, itemID strin
 	}
 	now := time.Now()
 	var events []projectevents.Event
-	moved := (cur.ProjectID == nil) != (projID == nil) || (cur.ProjectID != nil && projID != nil && *cur.ProjectID != *projID)
+	wasInProjectShared := cur.ProjectID != nil && cur.ProjectShared
+	nowInProjectShared := projID != nil && projectShared
 	if moved {
 		// The old project's report showed the item on the day it last changed there.
-		if cur.ProjectID != nil {
+		if wasInProjectShared {
 			var prevLive int
 			if err := tx.QueryRow(ctx, `SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, *cur.ProjectID).Scan(&prevLive); err == nil {
 				events = append(events, itemEvent(*cur.ProjectID, itemID, projectevents.MoveOut, cur.UpdatedAt))
@@ -1050,10 +1093,14 @@ func (s *Service) UpdateItem(ctx context.Context, userID uuid.UUID, itemID strin
 				return nil, err
 			}
 		}
-		if projID != nil {
+		if nowInProjectShared {
 			events = append(events, itemEvent(*projID, itemID, projectevents.MoveIn, now))
 		}
-	} else if projID != nil {
+	} else if !wasInProjectShared && nowInProjectShared {
+		events = append(events, itemEvent(*projID, itemID, projectevents.MoveIn, now))
+	} else if wasInProjectShared && !nowInProjectShared {
+		events = append(events, itemEvent(*cur.ProjectID, itemID, projectevents.MoveOut, cur.UpdatedAt))
+	} else if nowInProjectShared {
 		ev := itemEvent(*projID, itemID, projectevents.Change, now)
 		ev.ContentLeft = state == "discarded" && cur.State != "discarded"
 		events = append(events, ev)
@@ -1083,20 +1130,21 @@ func (s *Service) DeleteItem(ctx context.Context, userID uuid.UUID, itemID strin
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var projectID *string
+	var projectShared bool
 	var lastChange time.Time
 	err = tx.QueryRow(ctx, `
 		UPDATE items i SET deleted_at = now(), updated_at = now()
 		FROM (SELECT id, updated_at FROM items WHERE id = $1 FOR UPDATE) prev
 		WHERE i.id = prev.id AND i.deleted_at IS NULL
-		RETURNING i.project_id, prev.updated_at
-	`, itemID).Scan(&projectID, &lastChange)
+		RETURNING i.project_id, i.project_shared, prev.updated_at
+	`, itemID).Scan(&projectID, &projectShared, &lastChange)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // already deleted
 	}
 	if err != nil {
 		return err
 	}
-	if projectID != nil {
+	if projectID != nil && projectShared {
 		var live int
 		if err := tx.QueryRow(ctx, `SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, *projectID).Scan(&live); err == nil {
 			if err := s.events.Record(ctx, tx, itemEvent(*projectID, itemID, projectevents.Delete, lastChange)); err != nil {
@@ -1111,6 +1159,148 @@ func (s *Service) DeleteItem(ctx context.Context, userID uuid.UUID, itemID strin
 	}
 	s.notifyItem(itemID, true)
 	return nil
+}
+
+// SetItemsProjectShared toggles project-level sharing (visible to members of each item's project)
+// for one or more items owned by userID in a single transaction.
+func (s *Service) SetItemsProjectShared(ctx context.Context, userID uuid.UUID, itemIDs []string, projectShared bool) ([]Item, error) {
+	seen := make(map[string]struct{}, len(itemIDs))
+	unique := make([]string, 0, len(itemIDs))
+	for _, raw := range itemIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return nil, fmt.Errorf("%w: item_ids is required", ErrInvalidInput)
+	}
+	if len(unique) > 500 {
+		return nil, fmt.Errorf("%w: too many item_ids (max 500)", ErrInvalidInput)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	type lockedItem struct {
+		id            string
+		ownerID       uuid.UUID
+		projectID     *string
+		projectShared bool
+		state         string
+		updatedAt     time.Time
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT id, owner_id, project_id, project_shared, state, updated_at
+		FROM items
+		WHERE id = ANY($1) AND deleted_at IS NULL
+		ORDER BY id ASC
+		FOR UPDATE
+	`, unique)
+	if err != nil {
+		return nil, err
+	}
+	found := make(map[string]lockedItem, len(unique))
+	for rows.Next() {
+		var li lockedItem
+		if err := rows.Scan(&li.id, &li.ownerID, &li.projectID, &li.projectShared, &li.state, &li.updatedAt); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		found[li.id] = li
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	projCheck := make(map[string]bool)
+	for _, id := range unique {
+		li, ok := found[id]
+		if !ok {
+			return nil, ErrNotFound
+		}
+		if li.ownerID != userID {
+			return nil, ErrForbidden
+		}
+		if projectShared {
+			if li.projectID == nil || strings.TrimSpace(*li.projectID) == "" {
+				return nil, fmt.Errorf("%w: cannot share an unassigned item with a project", ErrInvalidInput)
+			}
+			pid := *li.projectID
+			if !projCheck[pid] {
+				var live int
+				if err := tx.QueryRow(ctx, `SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, pid).Scan(&live); err != nil {
+					if errors.Is(err, pgx.ErrNoRows) {
+						return nil, ErrNotFound
+					}
+					return nil, err
+				}
+				projCheck[pid] = true
+			}
+		}
+	}
+
+	now := time.Now()
+	var changedIDs []string
+	var events []projectevents.Event
+	for _, id := range unique {
+		li := found[id]
+		if li.projectShared == projectShared {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE items
+			SET project_shared = $2,
+			    visibility = CASE WHEN $2 OR EXISTS(SELECT 1 FROM item_shares WHERE item_id = $1) THEN 'shared' ELSE 'private' END,
+			    version = version + 1,
+			    updated_at = now()
+			WHERE id = $1 AND deleted_at IS NULL
+		`, id, projectShared); err != nil {
+			return nil, err
+		}
+		changedIDs = append(changedIDs, id)
+		if li.projectID != nil && *li.projectID != "" && li.state != "discarded" {
+			pid := *li.projectID
+			if projectShared {
+				events = append(events, itemEvent(pid, id, projectevents.MoveIn, now))
+			} else {
+				var live int
+				if err := tx.QueryRow(ctx, `SELECT 1 FROM projects WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, pid).Scan(&live); err == nil {
+					events = append(events, itemEvent(pid, id, projectevents.MoveOut, li.updatedAt))
+				} else if !errors.Is(err, pgx.ErrNoRows) {
+					return nil, err
+				}
+			}
+		}
+	}
+	if err := s.events.Record(ctx, tx, events...); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	for _, id := range changedIDs {
+		s.notifyItem(id, false)
+	}
+
+	out := make([]Item, 0, len(unique))
+	for _, id := range unique {
+		it, err := s.GetItem(ctx, userID, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *it)
+	}
+	return out, nil
 }
 
 // UpsertItemShare grants or updates a member's read/write share on an item (owner only).
@@ -1170,7 +1360,7 @@ func (s *Service) RemoveItemShare(ctx context.Context, ownerID uuid.UUID, itemID
 		return err
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE items SET visibility = CASE WHEN EXISTS(SELECT 1 FROM item_shares WHERE item_id = $1) THEN 'shared' ELSE 'private' END,
+		UPDATE items SET visibility = CASE WHEN project_shared OR EXISTS(SELECT 1 FROM item_shares WHERE item_id = $1) THEN 'shared' ELSE 'private' END,
 		       updated_at = now()
 		WHERE id = $1
 	`, itemID); err != nil {
@@ -1221,7 +1411,7 @@ func scanItem(r rowScanner) (*Item, error) {
 	var attBytes, workBytes, srcBytes []byte
 	err := r.Scan(
 		&it.ID, &it.ProjectID, &it.ProjectName, &it.ProjectKey,
-		&it.OwnerID, &it.OwnerName, &it.ItemCode, &it.Visibility, &it.Permission,
+		&it.OwnerID, &it.OwnerName, &it.ItemCode, &it.Visibility, &it.ProjectShared, &it.Permission,
 		&it.Kind, &it.State, &it.Title, &it.BodyMD, &it.Quote, &it.Severity,
 		&attBytes, &workBytes, &srcBytes, &it.Version, &it.CreatedAt, &it.UpdatedAt,
 	)

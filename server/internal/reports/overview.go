@@ -522,9 +522,9 @@ func (s *Service) collectOverviewSignals(ctx context.Context, projectID string) 
 			 WHERE project_id = $1 AND deleted_at IS NULL
 			   AND project_memory_status = 'included' AND project_summary <> ''),
 			(SELECT count(*) FROM items
-			 WHERE project_id = $1 AND deleted_at IS NULL AND state <> 'discarded'),
+			 WHERE project_id = $1 AND deleted_at IS NULL AND state <> 'discarded' AND project_shared = true),
 			(SELECT max(updated_at) FROM items
-			 WHERE project_id = $1 AND deleted_at IS NULL AND state <> 'discarded'),
+			 WHERE project_id = $1 AND deleted_at IS NULL AND state <> 'discarded' AND project_shared = true),
 			(SELECT count(*) FROM daily_reports
 			 WHERE project_id = $1 AND content_md <> ''),
 			(SELECT max(updated_at) FROM daily_reports

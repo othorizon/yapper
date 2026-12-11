@@ -852,3 +852,8 @@
 "video.window.loading" = "Loading video…";
 "video.window.load_failed" = "Couldn’t play this video.";
 "video.window.retry" = "Try Again";
+
+"main.menu.project_share" = "Share in Project";
+"main.menu.project_unshare" = "Stop Sharing in Project";
+"main.project_shared.badge" = "Shared in project";
+"main.project_shared.failed" = "Couldn’t update sharing";
