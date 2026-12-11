@@ -1761,8 +1761,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             _ = add(m, T("main.menu.project_unshare"), #selector(mUnshareInProject), "lock")
         } else if let list = items {
             let shareable = list.filter(canProjectShare)
-            let toShare = shareable.filter { !MainActor.assumeIsolated { TeamSyncStore.shared.isProjectShared(item: $0.uid) } }
-            let toUnshare = shareable.filter { MainActor.assumeIsolated { TeamSyncStore.shared.isProjectShared(item: $0.uid) } }
+            let toShare = shareable.filter { it in !MainActor.assumeIsolated { TeamSyncStore.shared.isProjectShared(item: it.uid) } }
+            let toUnshare = shareable.filter { it in MainActor.assumeIsolated { TeamSyncStore.shared.isProjectShared(item: it.uid) } }
             let suffix: (Int) -> String = { n in list.count > 1 && n < list.count ? " (\(Loc.number(n)))" : "" }
             if !toShare.isEmpty {
                 _ = add(m, T("main.menu.project_share") + suffix(toShare.count), #selector(mShareInProject), "person.2")
@@ -1930,12 +1930,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         let uids = targets.map(\.uid)
         guard !uids.isEmpty else { return }
-        Task { @MainActor [weak self] in
+        Task { @MainActor in
             do {
                 _ = try await TeamSyncStore.shared.setItemsProjectShared(uids: uids, shared: shared)
-                self?.appDelegate?.toast(TP(shared ? "main.project_shared.done" : "main.project_unshared.done", uids.count), icon: .check)
+                appDelegate?.toast(TP(shared ? "main.project_shared.done" : "main.project_unshared.done", uids.count), icon: .check)
             } catch {
-                self?.appDelegate?.toast("\(T("main.project_shared.failed")) — \(error.localizedDescription)")
+                appDelegate?.toast("\(T("main.project_shared.failed")) — \(error.localizedDescription)")
             }
         }
     }

@@ -411,8 +411,11 @@ func TestWideningAProjectCountsItsDictations(t *testing.T) {
 	e.processEpisodes()
 	e.finalize(owner, "solo-pending", "PROJ-22 开始做", pid, now.Add(2*time.Minute))
 	e.finalize(owner, "solo-elsewhere", "PROJ-23", nil, now.Add(3*time.Minute))
-	if _, id := e.createItem(owner, pid, "an item"); id == "" {
-		t.Fatalf("create item failed")
+	if _, id := e.createSharedItem(owner, pid, "an item"); id == "" {
+		t.Fatalf("create shared item failed")
+	}
+	if _, id := e.createItem(owner, pid, "private item not counted"); id == "" {
+		t.Fatalf("create private item failed")
 	}
 
 	code, resp := e.do("PATCH", "/api/v1/projects/"+pid, owner.token, map[string]any{"visibility": "public"})

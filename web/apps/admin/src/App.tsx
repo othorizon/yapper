@@ -695,7 +695,8 @@ export default function App() {
                               {it.project_id && it.permission === 'owner' && (
                                 <span
                                   className="badge"
-                                  data-testid={it.project_shared ? 'item-project-shared-badge' : 'item-private-badge'}
+                                  data-testid="item-project-share-state"
+                                  data-project-shared={it.project_shared ? 'true' : 'false'}
                                 >
                                   {it.project_shared ? t('app.items.project_shared') : t('app.items.private_only')}
                                 </span>

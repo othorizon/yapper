@@ -863,6 +863,10 @@ func (s *Service) GetItem(ctx context.Context, userID uuid.UUID, itemID string) 
 	if !acc.CanRead() {
 		return nil, ErrForbidden
 	}
+	return s.getItemWithPerm(ctx, itemID, acc.String())
+}
+
+func (s *Service) getItemWithPerm(ctx context.Context, itemID, perm string) (*Item, error) {
 	row := s.pool.QueryRow(ctx, `
 		SELECT i.id, i.project_id, COALESCE(p.name, ''), COALESCE(p.key, 'IN'),
 		       i.owner_id, u.display_name, i.item_code, i.visibility, i.project_shared, $2::text AS perm,
@@ -872,7 +876,7 @@ func (s *Service) GetItem(ctx context.Context, userID uuid.UUID, itemID string) 
 		JOIN users u ON u.id = i.owner_id
 		LEFT JOIN projects p ON p.id = i.project_id AND p.deleted_at IS NULL
 		WHERE i.id = $1 AND i.deleted_at IS NULL
-	`, itemID, acc.String())
+	`, itemID, perm)
 	it, err := scanItem(row)
 	if err != nil {
 		return nil, err
@@ -1112,7 +1116,11 @@ func (s *Service) UpdateItem(ctx context.Context, userID uuid.UUID, itemID strin
 		return nil, err
 	}
 	s.notifyItem(itemID, state == "discarded")
-	return s.GetItem(ctx, userID, itemID)
+	postAcc, err := s.ResolveItemAccess(ctx, userID, itemID)
+	if err != nil {
+		return nil, err
+	}
+	return s.getItemWithPerm(ctx, itemID, postAcc.String())
 }
 
 // DeleteItem soft-deletes an item (owner only).
