@@ -294,5 +294,88 @@ class Enrollment(unittest.TestCase):
         self.assertEqual(T.Voiceprint.enroll(A.Path("/no/such.wav"))["code"], "not_found")
 
 
+class PrepareDownload(unittest.TestCase):
+    """voiceprint prepare: China mirror preference, combined monotonic progress across both files, and fast skip."""
+
+    def test_use_mirror_reads_env_and_config(self):
+        old_env = T.os.environ.pop("BLURT_HF_MIRROR", None)
+        try:
+            with A.config({}):
+                self.assertFalse(T._use_mirror())
+            with A.config({"asr": {"hf_mirror": True}}):
+                self.assertTrue(T._use_mirror())
+            with A.config({}):
+                T.os.environ["BLURT_HF_MIRROR"] = "1"
+                self.assertTrue(T._use_mirror())
+        finally:
+            if old_env is None:
+                T.os.environ.pop("BLURT_HF_MIRROR", None)
+            else:
+                T.os.environ["BLURT_HF_MIRROR"] = old_env
+
+    def test_download_url_prefers_mirror_when_config_sets_hf_mirror(self):
+        from unittest import mock
+
+        seen = []
+        dest = A.Path(A.tempfile.mkdtemp()) / "model.onnx"
+
+        def fake_fetch(url, tmp, size=None, progress=None, timeout=60):
+            seen.append(url)
+            tmp.write_bytes(b"x" * 1024)
+            if progress:
+                progress(512, 1024)
+                progress(1024, 1024)
+            return 1024
+
+        old_env = T.os.environ.pop("BLURT_HF_MIRROR", None)
+        try:
+            with A.config({"asr": {"hf_mirror": True}}), mock.patch.object(T, "fetch", side_effect=fake_fetch):
+                cb = []
+                T._download_url(list(T.VP_URLS), dest, T.VP_FILE, on_progress=lambda d, t: cb.append((d, t)))
+            self.assertEqual(len(seen), 1)
+            self.assertIn("hf-mirror.com", seen[0])
+            self.assertTrue(dest.is_file())
+            self.assertGreaterEqual(len(cb), 1)
+            self.assertEqual(cb[-1], (1024, 1024))
+        finally:
+            if old_env is None:
+                T.os.environ.pop("BLURT_HF_MIRROR", None)
+            else:
+                T.os.environ["BLURT_HF_MIRROR"] = old_env
+
+    def test_prepare_emits_monotonic_combined_progress_and_skips_when_ready(self):
+        from unittest import mock
+
+        tmp_models = A.Path(A.tempfile.mkdtemp())
+        lines = []
+
+        def fake_fetch(url, tmp, size=None, progress=None, timeout=60):
+            n = 2_000_000 if T.VP_FILE in url else 500_000
+            tmp.write_bytes(b"a" * n)
+            if progress:
+                progress(n // 2, n)
+                progress(n, n)
+            return n
+
+        with mock.patch.object(T, "MODELS_DIR", tmp_models), \
+             mock.patch.object(T, "fetch", side_effect=fake_fetch), \
+             mock.patch.object(T, "serve_said", side_effect=lines.append):
+            st = T.Voiceprint.prepare()
+            self.assertTrue(st["model_ready"])
+            prog = [l for l in lines if " MB" in l]
+            self.assertGreaterEqual(len(prog), 3)
+            ratios = []
+            for l in prog:
+                a, b = l.strip().split()[0].split("/")
+                ratios.append(float(a) / float(b))
+            self.assertEqual(ratios, sorted(ratios))
+            self.assertAlmostEqual(ratios[-1], 1.0, places=2)
+            # Second call is a fast no-op: no downloads, no progress lines
+            lines.clear()
+            st2 = T.Voiceprint.prepare()
+            self.assertTrue(st2["model_ready"])
+            self.assertEqual(lines, [])
+
+
 if __name__ == "__main__":
     unittest.main()

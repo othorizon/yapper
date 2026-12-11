@@ -893,7 +893,7 @@ def fetch(url: str, tmp: Path, size: int | None = None, progress=None, timeout: 
         total = size or (have + length if length else 0)
         tmp.parent.mkdir(parents=True, exist_ok=True)
         with open(tmp, "ab" if have else "wb") as o:
-            while chunk := r.read(1 << 20):
+            while chunk := r.read(64 << 10):
                 o.write(chunk)
                 have += len(chunk)
                 if progress:

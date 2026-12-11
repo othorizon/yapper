@@ -21,8 +21,12 @@ speaker's cuts are silenced before any recognizer hears them. Settings → Dicta
   text before the speech model is loaded.
 - **Enrollment**: Settings asks the user to read a passage aloud (≥ 6 s of speech; it stops by itself at ~12 s of
   speech or 2.5 s after the reading ends; 60 s at most) with the microphone they dictate with. The CLI does it
-  (`transcribe.py voiceprint enroll`), so the warm server never waits for a download; the download starts when the
-  sheet opens. The switch can only be turned on once a voice is learned.
+  (`transcribe.py voiceprint prepare` / `enroll --parent PID`), so the warm server never waits for a download; the
+  download starts when the sheet opens with the same mirror env (`BLURT_HF_MIRROR`, PyPI / Python mirrors for cold
+  `uv` installs in China) as regular model downloads. `voiceprint prepare` streams combined monotonic `N/M MB`
+  progress across both ONNX files (under `download_lock`) so the sheet shows live download progress, a "Voice model
+  ready" state once both files are present, and Retry on failure; Cancel stays enabled while saving and terminates
+  any in-flight download or enrollment process cleanly. The switch can only be turned on once a voice is learned.
 - **Learning**: a piece with one voice only, ≥ 3 s, scoring ≥ 0.5 **against the enrollment take** (not the grown
   profile, so it can't drift) joins the profile (one per 20 s, the latest 40). v1 learned whole cuts against the
   grown profile and took in the friend: his line scored 0.27 against the enrollment, 0.38 against the profile.

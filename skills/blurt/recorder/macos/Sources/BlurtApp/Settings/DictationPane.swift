@@ -358,26 +358,80 @@ final class VoiceprintModel: ObservableObject {
     @Published var enrolled = false
     /// a profile an older voice model made: it can't be used until the passage is read again
     @Published var stale = false
-    @Published var modelReady = false
+    @Published var modelReady = VoiceprintModel.modelFilesReady
     /// the model is being downloaded (the sheet opened without it)
     @Published var downloading = false
+    /// live download progress ("N/M MB" from transcribe.py), nil before the first progress line arrives
+    @Published var downloadProgress: (done: Double, total: Double)?
     /// how much of the passage has been heard (0…1), for the sheet
     @Published var progress: Double = 0
     /// a failure to say in the sheet (already localized)
     @Published var failed: String?
+    /// the current `failed` message is a voice-model download failure (the inline Retry button retries `prepare()`)
+    @Published var downloadFailed = false
     private var voice: NoteVoice?
     private var ticker: Timer?
-    private var prepared: Task<Void, Never>?
+    private var prepareProc: Process?
+    private var prepareWatchdog: Timer?
+    private var prepareRunID: UUID?
+    private var prepareStartedAt: TimeInterval = 0
+    private var prepareLastActivity: TimeInterval = 0
+    private var prepareGotOutput = false
+    private var prepareTimedOut = false
+    private var preparePayload: [String: Any]?
+    private var prepareLastErr = ""
+    private var prepareWaiters: [CheckedContinuation<Void, Never>] = []
+    private var enrollProc: Process?
+    private var enrollWatchdog: Timer?
+    private var enrollRunID: UUID?
+    private var enrollTimedOut = false
+    private var enrollPayload: [String: Any]?
+    private var enrollCont: CheckedContinuation<[String: Any]?, Never>?
+    private var enrollTask: Task<Void, Never>?
+    private var uvObserver: NSObjectProtocol?
+    private var waitingForUV = false
     /// the passage's recording (deleted once the speech tools have it)
     static let wavURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("blurt-voiceprint.wav")
     /// seconds of speech that make a good profile (the whole passage, read at an ordinary pace: ~15 s of audio); 6 is
     /// about the least the speech tools accept; a minute ends the take whatever was said. Learning from dictation does
     /// the rest, so a longer take isn't needed (nor harmful: its 5 s windows are averaged)
     static let enough = 12.0, least = 6.0
+    /// timeouts for prepare (cold uv sync / stalled download / hard cap) and enroll
+    private static let prepareInitialTimeout: TimeInterval = 180
+    private static let prepareIdleTimeout: TimeInterval = 60
+    private static let prepareMaxTimeout: TimeInterval = 600
+    private static let enrollTimeout: TimeInterval = 120
 
     var canFinish: Bool { phase == .recording && progress * Self.enough >= Self.least }
+    var canRetryDownload: Bool { downloadFailed && !modelReady && !downloading && phase == .idle }
+
+    /// Both voiceprint ONNX files already on disk (instant check before any Python CLI answers).
+    nonisolated static var modelFilesReady: Bool {
+        let dir = BlurtPaths.home.appendingPathComponent("models")
+        return StorageModel.voiceprintFiles.allSatisfy { name in
+            let p = dir.appendingPathComponent(name).path
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: p),
+                  let size = attrs[.size] as? NSNumber else { return false }
+            return size.int64Value > 0
+        }
+    }
+
+    /// Mirrors for China networks (matching ModelDownloads + desktop setup.rs): hf-mirror for the models, and
+    /// Aliyun / npmmirror for uv's first-time Python & sherpa-onnx sync (user-set env vars always win).
+    static func downloadEnv() -> [String: String] {
+        guard ModelBundle.mirror else { return [:] }
+        let base = ShellEnv.agentEnvironment()
+        var env = ["BLURT_HF_MIRROR": "1"]
+        if base["UV_DEFAULT_INDEX"] == nil { env["UV_DEFAULT_INDEX"] = "https://mirrors.aliyun.com/pypi/simple/" }
+        if base["UV_INDEX_URL"] == nil { env["UV_INDEX_URL"] = "https://mirrors.aliyun.com/pypi/simple/" }
+        if base["UV_PYTHON_INSTALL_MIRROR"] == nil {
+            env["UV_PYTHON_INSTALL_MIRROR"] = "https://registry.npmmirror.com/-/binary/python-build-standalone"
+        }
+        return env
+    }
 
     func refresh() {
+        modelReady = Self.modelFilesReady
         request(["cmd": "vp_status"], cli: ["voiceprint", "status"], timeout: 30) { [weak self] r in
             guard let self, let r, r["ok"] as? Bool == true else { return }
             apply(r)
@@ -387,7 +441,7 @@ final class VoiceprintModel: ObservableObject {
     private func apply(_ r: [String: Any]) {
         enrolled = r["enrolled"] as? Bool ?? false
         stale = r["stale"] as? Bool ?? false
-        modelReady = r["model_ready"] as? Bool ?? false
+        modelReady = (r["model_ready"] as? Bool ?? false) || Self.modelFilesReady
         // a profile deleted elsewhere (or never made): the switch can't stay on
         if !enrolled, Dictation.onlyMyVoice { Config.shared.set("record.dictation.only_my_voice", nil) }
     }
@@ -395,19 +449,165 @@ final class VoiceprintModel: ObservableObject {
     /// The sheet opened: the model comes down while the passage is read.
     func prepare() {
         failed = nil
-        guard !modelReady, prepared == nil else { return }
+        downloadFailed = false
+        modelReady = Self.modelFilesReady
+        guard !modelReady, !downloading else { return }
         downloading = true
-        prepared = Task { [weak self] in
-            let r = try? await ScriptRunner.shared.json("transcribe.py", ["voiceprint", "prepare"], timeout: 600)
-            guard let self else { return }
-            downloading = false
-            prepared = nil
-            if let r, r["ok"] as? Bool == true { apply(r) } else if phase != .saving { failed = T("dictation.voiceprint.network") }
+        downloadProgress = nil
+        if ScriptRunner.shared.uvPath == nil {
+            waitForUVAndPrepare()
+            return
         }
+        startPrepareProcess()
+    }
+
+    private func clearUVObserver() {
+        if let o = uvObserver { NotificationCenter.default.removeObserver(o); uvObserver = nil }
+    }
+
+    private func waitForUVAndPrepare() {
+        waitingForUV = true
+        clearUVObserver()
+        uvObserver = NotificationCenter.default.addObserver(forName: UVSetup.finished, object: nil, queue: .main) { [weak self] n in
+            MainActor.assumeIsolated {
+                guard let self, self.waitingForUV else { return }
+                self.waitingForUV = false
+                self.clearUVObserver()
+                if (n.object as? String) != nil || ScriptRunner.shared.uvPath != nil {
+                    self.startPrepareProcess()
+                } else {
+                    self.finishPrepare(ok: false, payload: nil, reason: "uv_missing")
+                }
+            }
+        }
+        UVSetup.ensure(via: "settings")
+        // A uv already there answers without posting UVSetup.finished (same guard as Onboarding).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            guard let self, self.waitingForUV, !UVSetup.installing else { return }
+            self.waitingForUV = false
+            self.clearUVObserver()
+            if ScriptRunner.shared.uvPath != nil {
+                self.startPrepareProcess()
+            } else {
+                self.finishPrepare(ok: false, payload: nil, reason: "uv_missing")
+            }
+        }
+    }
+
+    private func startPrepareProcess() {
+        let extra = Self.downloadEnv()
+        let args = ["voiceprint", "prepare", "--parent", "\(getpid())"]
+        emit(["event": "voiceprint_prepare", "op": "start", "mirror": extra["BLURT_HF_MIRROR"] != nil])
+        let now = ProcessInfo.processInfo.systemUptime
+        prepareStartedAt = now
+        prepareLastActivity = now
+        prepareGotOutput = false
+        prepareTimedOut = false
+        preparePayload = nil
+        prepareLastErr = ""
+        let runID = UUID()
+        prepareRunID = runID
+        do {
+            let p = try SkillCLI.shared.spawn("transcribe.py", args, env: extra, onLine: { [weak self] line, isErr in
+                guard let self, self.prepareRunID == runID else { return }
+                self.prepareLastActivity = ProcessInfo.processInfo.systemUptime
+                let t = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !t.isEmpty else { return }
+                self.prepareGotOutput = true
+                if let q = ModelBundle.parseProgress(t), q.total > 0 {
+                    if let prev = self.downloadProgress, prev.total > 0, q.done / q.total < prev.done / prev.total {
+                        return
+                    }
+                    self.downloadProgress = (min(q.done, q.total), q.total)
+                } else if !isErr, t.hasPrefix("{"),
+                          let o = (try? JSONSerialization.jsonObject(with: Data(t.utf8))) as? [String: Any] {
+                    self.preparePayload = o
+                } else if isErr {
+                    self.prepareLastErr = String(t.prefix(300))
+                }
+            }, onExit: { [weak self] status in
+                guard let self, self.prepareRunID == runID else { return }
+                let payload = self.preparePayload
+                let ok = !self.prepareTimedOut && status == 0 && (payload?["ok"] as? Bool == true || Self.modelFilesReady)
+                let reason = self.prepareTimedOut ? "timeout"
+                    : (payload?["code"] as? String) ?? (self.prepareLastErr.isEmpty ? "exit_\(status)" : self.prepareLastErr)
+                self.finishPrepare(ok: ok, payload: payload, reason: ok ? nil : reason)
+            })
+            prepareProc = p
+            prepareWatchdog?.invalidate()
+            prepareWatchdog = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.prepareRunID == runID, let proc = self.prepareProc, proc.isRunning else { return }
+                    let now = ProcessInfo.processInfo.systemUptime
+                    let idle = now - self.prepareLastActivity
+                    let elapsed = now - self.prepareStartedAt
+                    let idleLimit = self.prepareGotOutput ? Self.prepareIdleTimeout : Self.prepareInitialTimeout
+                    if idle >= idleLimit || elapsed >= Self.prepareMaxTimeout {
+                        self.prepareTimedOut = true
+                        proc.terminate()
+                    }
+                }
+            }
+        } catch {
+            finishPrepare(ok: false, payload: nil, reason: "\(error)")
+        }
+    }
+
+    private func finishPrepare(ok: Bool, payload: [String: Any]?, reason: String?) {
+        prepareWatchdog?.invalidate(); prepareWatchdog = nil
+        prepareProc = nil
+        prepareRunID = nil
+        downloading = false
+        downloadProgress = nil
+        emit(["event": "voiceprint_prepare", "op": "exit", "ok": ok, "reason": reason ?? NSNull()])
+        if ok {
+            downloadFailed = false
+            if let payload { apply(payload) } else { modelReady = Self.modelFilesReady }
+            if !modelReady { modelReady = Self.modelFilesReady }
+        } else {
+            modelReady = Self.modelFilesReady
+            if !modelReady, phase != .saving {
+                failed = T("dictation.voiceprint.network")
+                downloadFailed = true
+            }
+        }
+        resumePrepareWaiters()
+    }
+
+    private func stopPrepare() {
+        waitingForUV = false
+        clearUVObserver()
+        prepareWatchdog?.invalidate(); prepareWatchdog = nil
+        prepareRunID = nil
+        let proc = prepareProc
+        prepareProc = nil
+        if let proc, proc.isRunning { proc.terminate() }
+        downloading = false
+        downloadProgress = nil
+        resumePrepareWaiters()
+    }
+
+    private func waitForPrepare() async {
+        guard downloading else { return }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            if !downloading {
+                cont.resume()
+            } else {
+                prepareWaiters.append(cont)
+            }
+        }
+    }
+
+    private func resumePrepareWaiters() {
+        let waiters = prepareWaiters
+        prepareWaiters.removeAll()
+        for w in waiters { w.resume() }
     }
 
     func start() {
         failed = nil
+        downloadFailed = false
+        if !modelReady && !downloading { prepare() }
         progress = 0
         let url = Self.wavURL
         try? FileManager.default.removeItem(at: url)
@@ -418,12 +618,12 @@ final class VoiceprintModel: ObservableObject {
         v.maxLength = 60
         v.onEnd = { [weak self] e in Task { @MainActor in
             guard let self, self.phase == .recording || self.phase == .starting else { return }
-            if e == .maxed { self.finish() } else { self.stopRecording(); self.failed = T("dictation.voiceprint.too_short") }
+            if e == .maxed { self.finish() } else { self.stopRecording(); self.downloadFailed = false; self.failed = T("dictation.voiceprint.too_short") }
         } }
         phase = .starting
         v.start { [weak self] ok in Task { @MainActor in
             guard let self, self.phase == .starting else { return }
-            if ok { self.phase = .recording } else { self.stopRecording(); self.failed = T("dictation.voiceprint.mic_failed") }
+            if ok { self.phase = .recording } else { self.stopRecording(); self.downloadFailed = false; self.failed = T("dictation.voiceprint.mic_failed") }
         } }
         voice = v
         ticker = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in Task { @MainActor in
@@ -435,7 +635,10 @@ final class VoiceprintModel: ObservableObject {
     }
 
     func cancel() {
+        stopEnroll()
+        stopPrepare()
         stopRecording()
+        downloadFailed = false
         try? FileManager.default.removeItem(at: Self.wavURL)
     }
 
@@ -454,23 +657,91 @@ final class VoiceprintModel: ObservableObject {
         voice = nil
         v?.stop(keep: true)
         phase = .saving
-        Task { [weak self] in
-            await self?.prepared?.value                 // one download at a time
-            let r = try? await ScriptRunner.shared.json("transcribe.py", ["voiceprint", "enroll", Self.wavURL.path], timeout: 600)
-            try? FileManager.default.removeItem(at: Self.wavURL)
+        enrollTask = Task { [weak self] in
             guard let self else { return }
-            phase = .idle
+            await self.waitForPrepare()
+            guard !Task.isCancelled, self.phase == .saving else { return }
+            if !self.modelReady {
+                try? FileManager.default.removeItem(at: Self.wavURL)
+                self.phase = .idle
+                self.failed = T("dictation.voiceprint.network")
+                self.downloadFailed = true
+                return
+            }
+            let r = await self.runEnroll(wavPath: Self.wavURL.path)
+            try? FileManager.default.removeItem(at: Self.wavURL)
+            guard !Task.isCancelled, self.phase == .saving else { return }
+            self.phase = .idle
             guard let r, r["ok"] as? Bool == true else {
                 let code = (r?["code"] as? String) ?? "error"
-                failed = code == "too_short" ? T("dictation.voiceprint.too_short")
-                    : code == "network" || code == "model_missing" ? T("dictation.voiceprint.network")
+                let isDownload = code == "network" || code == "model_missing"
+                self.downloadFailed = isDownload
+                self.failed = code == "too_short" ? T("dictation.voiceprint.too_short")
+                    : isDownload ? T("dictation.voiceprint.network")
                     : T("dictation.voiceprint.failed", code)
                 return
             }
-            apply(r)
+            self.apply(r)
             emit(["event": "voiceprint_enrolled", "takes": r["takes"] ?? 0, "audio_s": r["audio_seconds"] ?? 0])
-            learned?()
+            self.learned?()
         }
+    }
+
+    private func runEnroll(wavPath: String) async -> [String: Any]? {
+        let extra = Self.downloadEnv()
+        let args = ["voiceprint", "enroll", wavPath, "--parent", "\(getpid())"]
+        let runID = UUID()
+        enrollRunID = runID
+        enrollTimedOut = false
+        enrollPayload = nil
+        return await withCheckedContinuation { (cont: CheckedContinuation<[String: Any]?, Never>) in
+            enrollCont = cont
+            do {
+                let p = try SkillCLI.shared.spawn("transcribe.py", args, env: extra, onLine: { [weak self] line, isErr in
+                    guard let self, self.enrollRunID == runID else { return }
+                    let t = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !isErr, t.hasPrefix("{"),
+                       let o = (try? JSONSerialization.jsonObject(with: Data(t.utf8))) as? [String: Any] {
+                        self.enrollPayload = o
+                    }
+                }, onExit: { [weak self] _ in
+                    guard let self, self.enrollRunID == runID else { return }
+                    self.finishEnroll(self.enrollTimedOut ? ["ok": false, "code": "timeout"] : self.enrollPayload)
+                })
+                enrollProc = p
+                enrollWatchdog?.invalidate()
+                enrollWatchdog = Timer.scheduledTimer(withTimeInterval: Self.enrollTimeout, repeats: false) { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self, self.enrollRunID == runID, let proc = self.enrollProc, proc.isRunning else { return }
+                        self.enrollTimedOut = true
+                        proc.terminate()
+                    }
+                }
+            } catch {
+                finishEnroll(nil)
+            }
+        }
+    }
+
+    private func finishEnroll(_ result: [String: Any]?) {
+        enrollWatchdog?.invalidate(); enrollWatchdog = nil
+        enrollProc = nil
+        enrollRunID = nil
+        let c = enrollCont
+        enrollCont = nil
+        c?.resume(returning: result)
+    }
+
+    private func stopEnroll() {
+        enrollTask?.cancel(); enrollTask = nil
+        enrollWatchdog?.invalidate(); enrollWatchdog = nil
+        enrollRunID = nil
+        let proc = enrollProc
+        enrollProc = nil
+        if let proc, proc.isRunning { proc.terminate() }
+        let c = enrollCont
+        enrollCont = nil
+        c?.resume(returning: nil)
     }
 
     func forget() {
@@ -480,12 +751,14 @@ final class VoiceprintModel: ObservableObject {
         }
     }
 
-    /// The warm speech server when one runs (no process start), else the CLI. The answer lands on the main actor;
-    /// nil = the tools couldn't run at all.
+    /// The warm speech server when one runs (no process start), else the CLI (offline-first). The answer lands on the
+    /// main actor; nil = the tools couldn't run at all.
     private func request(_ req: [String: Any], cli: [String], timeout: Double, done: @escaping @MainActor ([String: Any]?) -> Void) {
         Task.detached {
             var answer = WarmServer.running("asr-serve") ? WarmServer.call("asr-serve", req, timeout: timeout) : nil
-            if answer == nil { answer = try? await ScriptRunner.shared.json("transcribe.py", cli, timeout: timeout) }
+            if answer == nil {
+                answer = (try? await SkillCLI.shared.read("transcribe.py", cli, timeout: timeout))?.json
+            }
             await done(answer)
         }
     }
@@ -513,14 +786,11 @@ struct VoiceprintSheet: View {
                     .frame(width: 14)
                 PassageBar(value: vp.progress).frame(height: 6)
             }
-            Text(status).font(.system(size: 12))
-                .foregroundStyle(vp.failed != nil ? Color.brandAttnInk : Color.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            statusRow
             HStack(spacing: 8) {
                 Text(T("dictation.voiceprint.private")).font(.system(size: 11)).foregroundStyle(.tertiary)
                 Spacer()
                 Button(T("dictation.voiceprint.cancel")) { vp.cancel(); close() }.keyboardShortcut(.cancelAction)
-                    .disabled(vp.phase == .saving)
                 switch vp.phase {
                 case .idle:
                     Button(T("dictation.voiceprint.start")) { vp.start() }.keyboardShortcut(.defaultAction)
@@ -536,16 +806,83 @@ struct VoiceprintSheet: View {
         .padding(20)
         .frame(width: 460)
         .onAppear { vp.prepare() }
-        .onDisappear { if vp.phase != .saving { vp.cancel() } }
+        .onDisappear { vp.cancel() }
     }
 
-    private var status: String {
-        if let f = vp.failed { return f }
-        switch vp.phase {
-        case .starting: return T("dictation.voiceprint.starting")
-        case .recording: return T("dictation.voiceprint.recording")
-        case .saving: return T(vp.downloading ? "dictation.voiceprint.downloading" : "dictation.voiceprint.saving", VoiceprintModel.modelMB)
-        case .idle: return vp.downloading ? T("dictation.voiceprint.downloading", VoiceprintModel.modelMB) : " "
+    private var downloadStatusText: String {
+        if let dl = vp.downloadProgress, dl.total > 0, dl.done > 0 {
+            return T("dictation.voiceprint.downloading_progress", modelSize(dl.done), modelSize(dl.total))
+        }
+        return T("dictation.voiceprint.downloading", VoiceprintModel.modelMB)
+    }
+
+    @ViewBuilder private var statusRow: some View {
+        if let f = vp.failed {
+            HStack(spacing: 8) {
+                Text(f).font(.system(size: 12)).foregroundStyle(Color.brandAttnInk)
+                    .fixedSize(horizontal: false, vertical: true)
+                if vp.canRetryDownload {
+                    Spacer(minLength: 4)
+                    Button(T("action.retry")) { vp.prepare() }
+                        .buttonStyle(SettingsOutlinedButtonStyle())
+                        .controlSize(.small)
+                }
+            }
+        } else {
+            switch vp.phase {
+            case .starting, .recording:
+                HStack(spacing: 8) {
+                    Text(T(vp.phase == .starting ? "dictation.voiceprint.starting" : "dictation.voiceprint.recording"))
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    if vp.downloading {
+                        HStack(spacing: 5) {
+                            BrandSpinnerView(size: 10)
+                            Text(downloadStatusText).font(.system(size: 11)).foregroundStyle(.tertiary)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        }
+                    } else if vp.modelReady {
+                        HStack(spacing: 4) {
+                            Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Color.brandOk)
+                            Text(T("dictation.voiceprint.ready")).font(.system(size: 11)).foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+            case .saving:
+                if vp.downloading {
+                    downloadingView
+                } else {
+                    Text(T("dictation.voiceprint.saving")).font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+            case .idle:
+                if vp.downloading {
+                    downloadingView
+                } else if vp.modelReady {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.brandOk)
+                        Text(T("dictation.voiceprint.ready")).font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text(" ").font(.system(size: 12))
+                }
+            }
+        }
+    }
+
+    private var downloadingView: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                BrandSpinnerView(size: 10)
+                Text(downloadStatusText).font(.system(size: 12)).foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let dl = vp.downloadProgress, dl.total > 0 {
+                PassageBar(value: dl.done / dl.total).frame(height: 3)
+            }
         }
     }
 }

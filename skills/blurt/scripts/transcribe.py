@@ -832,8 +832,12 @@ def qos_cpu_seconds() -> dict | None:
 
 
 # ------------------------------------------------------------------ downloads
-def _download_url(urls: list[str], dest: Path, label: str, aux: str | None = None) -> Path:
-    if os.environ.get("BLURT_HF_MIRROR"):  # the China-friendly mirrors first (GitHub releases don't load from there)
+def _use_mirror() -> bool:
+    return bool(os.environ.get("BLURT_HF_MIRROR")) or bool((global_config().get("asr") or {}).get("hf_mirror"))
+
+
+def _download_url(urls: list[str], dest: Path, label: str, aux: str | None = None, on_progress=None) -> Path:
+    if _use_mirror():  # the China-friendly mirrors first (GitHub releases don't load from there)
         urls = sorted(urls, key=lambda u: not ("hf-mirror" in u or "modelscope.cn" in u))
     dest.parent.mkdir(parents=True, exist_ok=True)
     last = None
@@ -841,13 +845,20 @@ def _download_url(urls: list[str], dest: Path, label: str, aux: str | None = Non
         try:
             serve_said(f"downloading {label} <- {url}")
             tmp = dest.with_suffix(dest.suffix + ".part")      # a partial one from last time is continued (Range)
-            t0 = [time.time()]
+            t0 = [0.0]
 
-            def progress(done: int, total: int) -> None:
-                if total and time.time() - t0[0] > 1:
-                    serve_said(progress_line(done, total, aux))
-                    t0[0] = time.time()
-            fetch(url, tmp, progress=progress, timeout=30)
+            def progress(done: int, total: int, _final: bool = False) -> None:
+                if not total:
+                    return
+                now = time.time()
+                if _final or now - t0[0] >= 0.4:
+                    if on_progress:
+                        on_progress(done, total)
+                    else:
+                        serve_said(progress_line(done, total, aux))
+                    t0[0] = now
+            have = fetch(url, tmp, progress=progress, timeout=30)
+            progress(have, have, _final=True)
             replace_atomic(tmp, dest)
             return dest
         except Exception as e:  # try the next mirror
@@ -856,9 +867,9 @@ def _download_url(urls: list[str], dest: Path, label: str, aux: str | None = Non
     raise Fail(f"could not download {label}: {last}. Set BLURT_HF_MIRROR=1 or download manually to {dest}", "network")
 
 
-def download(rel: str, aux: str | None = None) -> Path:
-    """A single model file under MODELS_DIR (the VAD, SenseVoice's files). `aux`: fetched on the way to another
-    model (its progress lines are named so: progress_line)."""
+def download(rel: str, aux: str | None = None, on_progress=None) -> Path:
+    """A single model file under MODELS_DIR (the VAD, SenseVoice's files, voiceprint's models). `aux`: fetched on the
+    way to another model (its progress lines are named so: progress_line)."""
     dest = MODELS_DIR / rel
     if rel == "silero_vad.onnx":
         bundled_vad()
@@ -870,7 +881,10 @@ def download(rel: str, aux: str | None = None) -> Path:
         (u for m in entries() for f, u in ((m.get("install") or {}).get("files") or {}).items() if f == rel), None)
     if not urls:
         raise Fail(f"no download source for {rel}", "model_missing")
-    return _download_url(urls, dest, rel, aux)
+    with download_lock(f"file-{rel}"):
+        if dest.exists() and dest.stat().st_size > 0:
+            return dest
+        return _download_url(urls, dest, rel, aux, on_progress=on_progress)
 
 
 def hf_cache() -> Path:
@@ -3919,6 +3933,8 @@ VP_URLS = [
     f"https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/{VP_FILE}",
 ]
 VP_MB = 30                      # both models' download
+VP_FILE_BYTES = 29_550_000      # ~28.2 MiB (used to report combined progress with VP_SEG_FILE)
+VP_SEG_BYTES = 1_550_000        # ~1.5 MiB
 # speaker turns inside a piece (pyannote segmentation 3.0, MIT, as sherpa-onnx publishes it; int8, 1.5 MB): in a
 # conversation the next person starts within a fraction of a second, too soon for a pause to cut at — on the founder's
 # own tests every reply of a friend sat in one cut with his own words and was typed with them
@@ -4211,9 +4227,21 @@ class Voiceprint:
 
     @classmethod
     def prepare(cls) -> dict:
-        """The model on this Mac (downloaded when missing: GitHub, then Hugging Face and its mirror), then the status."""
-        download(VP_FILE)
-        download(VP_SEG_FILE)
+        """The model on this Mac (downloaded when missing: GitHub, then Hugging Face and its mirror), then the status.
+        Emits combined '  N/M MB' progress lines across both files so the sheet's progress stays monotonic."""
+        p1, p2 = MODELS_DIR / VP_FILE, MODELS_DIR / VP_SEG_FILE
+        have1 = p1.stat().st_size if p1.is_file() and p1.stat().st_size > 0 else 0
+        have2 = p2.stat().st_size if p2.is_file() and p2.stat().st_size > 0 else 0
+        if have1 and have2:
+            return cls.status()
+        est1 = have1 or VP_FILE_BYTES
+        est2 = have2 or VP_SEG_BYTES
+        serve_said(progress_line(have1 + have2, est1 + est2))
+        if not have1:
+            download(VP_FILE, on_progress=lambda d, t: serve_said(progress_line(d + have2, t + est2)))
+            have1 = p1.stat().st_size if p1.is_file() else est1
+        if not have2:
+            download(VP_SEG_FILE, on_progress=lambda d, t: serve_said(progress_line(have1 + d, have1 + t)))
         return cls.status()
 
     @classmethod
@@ -4742,6 +4770,8 @@ def cmd_voiceprint(a):
     """`voiceprint prepare` (the model on this Mac, downloaded when missing), `enroll <wav>` (learn the user's voice
     from a passage read aloud), `check <wav>` (the gate's verdict on it), `status`, `clear`. The warm server answers
     vp_gate / vp_status / vp_clear; enrolling is only here, so the server never waits for a download."""
+    if getattr(a, "parent", None):
+        watch_parent(a.parent)
     if a.vp_cmd in ("enroll", "check") and not a.wav:
         raise Fail(f"voiceprint {a.vp_cmd} needs a wav", "usage")
     if a.vp_cmd == "prepare":
@@ -5633,6 +5663,7 @@ def main():
     vp = sub.add_parser("voiceprint", help="only my voice: prepare the model, enroll / check a voice, status, clear")
     vp.add_argument("vp_cmd", choices=["prepare", "enroll", "check", "status", "clear"])
     vp.add_argument("wav", nargs="?", help="enroll / check: the wav")
+    vp.add_argument("--parent", type=int, help="end when this process (the app that started it) is gone")
     b = sub.add_parser("bench")
     b.add_argument("input", nargs="?", help="audio / video file (default: spoken samples made with `say`)")
     model_opts(b)
