@@ -20,7 +20,7 @@ const RESERVED = new Set(["id", "uid", "kind", "title", "quote", "time", "frames
   "questions", "answer", "state", "restore_to", "status", "exported", "merged_from", "merged_into", "severity", "type", "fix", "fix_history",
   "schema", "work", "work_history", "project", "project_by", "project_confidence", "suggested_project", "created",
   "updated", "path", "store", "aliases", "language", "assignee", "enrich",
-  "cloud_owner", "cloud_owner_id", "cloud_code", "cloud_permission", "cloud_visibility", "cloud_version"]);
+  "cloud_owner", "cloud_owner_id", "cloud_code", "cloud_permission", "cloud_visibility", "cloud_project_shared", "cloud_version"]);
 /** shown by the kind's own layout (issue: its code refs): never repeated as a generic field */
 const CUSTOM = new Set(["code_refs"]);
 /** shown by a layout of their own on every kind (attached files: one row a file, AttachedFiles) */

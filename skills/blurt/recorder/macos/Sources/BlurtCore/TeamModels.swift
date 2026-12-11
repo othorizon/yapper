@@ -321,7 +321,10 @@ public struct TeamItem: Codable, Equatable, Identifiable, Sendable {
     public let ownerName: String?
     public let itemCode: String
     public let visibility: String
+    public let projectShared: Bool?
     public let permission: TeamPermission
+
+    public var isProjectShared: Bool { projectShared ?? false }
     public let kind: String
     public let state: String
     public let title: String
@@ -343,6 +346,7 @@ public struct TeamItem: Codable, Equatable, Identifiable, Sendable {
         case ownerID = "owner_id"
         case ownerName = "owner_name"
         case itemCode = "item_code"
+        case projectShared = "project_shared"
         case bodyMD = "body_md"
         case workMeta = "work_meta"
         case sourceMeta = "source_meta"

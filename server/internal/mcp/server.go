@@ -237,6 +237,7 @@ func (s *Server) callTool(ctx context.Context, u *auth.Principal, name string, r
 			UID             string         `json:"uid"`
 			ID              string         `json:"id"`
 			ExpectedVersion *int           `json:"expected_version"`
+			ProjectShared   *bool          `json:"project_shared"`
 			Title           *string        `json:"title"`
 			Kind            *string        `json:"kind"`
 			State           *string        `json:"state"`
@@ -253,6 +254,7 @@ func (s *Server) callTool(ctx context.Context, u *auth.Principal, name string, r
 		}
 		it, err := s.collab.UpdateItem(ctx, u.UserID, itemID, collab.UpdateItemInput{
 			ExpectedVersion: args.ExpectedVersion,
+			ProjectShared:   args.ProjectShared,
 			Title:           args.Title,
 			Kind:            args.Kind,
 			State:           args.State,
@@ -460,8 +462,9 @@ func toolDefinitions() []map[string]any {
 				"type":     "object",
 				"required": []string{"title"},
 				"properties": map[string]any{
-					"project_id": map[string]any{"type": "string"},
-					"title":      map[string]any{"type": "string"},
+					"project_id":     map[string]any{"type": "string"},
+					"project_shared": map[string]any{"type": "boolean", "description": "Optional; share with project members (defaults to false, owner-only)."},
+					"title":          map[string]any{"type": "string"},
 					"kind":       map[string]any{"type": "string"},
 					"body_md":    map[string]any{"type": "string"},
 					"quote":      map[string]any{"type": "string"},
@@ -478,6 +481,7 @@ func toolDefinitions() []map[string]any {
 				"properties": map[string]any{
 					"uid":              map[string]any{"type": "string"},
 					"expected_version": map[string]any{"type": "integer"},
+					"project_shared":   map[string]any{"type": "boolean", "description": "Optional (owner only); share or unshare this item with project members."},
 					"title":            map[string]any{"type": "string"},
 					"kind":             map[string]any{"type": "string"},
 					"state":            map[string]any{"type": "string"},

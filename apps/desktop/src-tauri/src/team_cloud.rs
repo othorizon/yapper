@@ -242,6 +242,16 @@ pub async fn update_item(id: &str, payload: Value) -> Result<Value, ApiError> {
     Ok(out["item"].clone())
 }
 
+pub async fn set_items_project_shared(item_ids: &[String], project_shared: bool) -> Result<Vec<Value>, ApiError> {
+    let out = request(
+        reqwest::Method::POST,
+        "/api/v1/items/project-share",
+        Some(json!({ "item_ids": item_ids, "project_shared": project_shared })),
+    )
+    .await?;
+    Ok(out["items"].as_array().cloned().unwrap_or_default())
+}
+
 pub async fn create_handoff(item_ids: &[String], lang: &str, mark: bool, ttl_minutes: Option<u32>) -> Result<Value, ApiError> {
     let mut body = json!({
         "item_ids": item_ids,

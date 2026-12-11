@@ -380,7 +380,7 @@ func (s *Service) reconcileItem(ctx context.Context, projectID, itemID string) e
 	err := s.pool.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM items
-			WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL AND state <> 'discarded'
+			WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL AND state <> 'discarded' AND project_shared = true
 		)
 	`, itemID, projectID).Scan(&stillHere)
 	if err != nil || stillHere {

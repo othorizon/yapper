@@ -154,11 +154,13 @@ func (s *Service) ResolveProjectAccess(ctx context.Context, userID uuid.UUID, pr
 }
 
 // ResolveItemAccess determines userID's effective permission on itemID using 2-level ACL:
-// max(item_owner, project_owner, project_share, item_share).
+// max(item_owner, item_share, project_shared ? project_access : none).
+// Items in a project stay private to their owner (plus direct item_shares) until project_shared is true.
 func (s *Service) ResolveItemAccess(ctx context.Context, userID uuid.UUID, itemID string) (AccessLevel, error) {
 	var itemOwner uuid.UUID
 	var projectID *string
-	err := s.pool.QueryRow(ctx, `SELECT owner_id, project_id FROM items WHERE id = $1 AND deleted_at IS NULL`, itemID).Scan(&itemOwner, &projectID)
+	var projectShared bool
+	err := s.pool.QueryRow(ctx, `SELECT owner_id, project_id, project_shared FROM items WHERE id = $1 AND deleted_at IS NULL`, itemID).Scan(&itemOwner, &projectID, &projectShared)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AccessNone, ErrNotFound
 	}
@@ -174,11 +176,11 @@ func (s *Service) ResolveItemAccess(ctx context.Context, userID uuid.UUID, itemI
 	if err := s.pool.QueryRow(ctx, `SELECT permission FROM item_shares WHERE item_id = $1 AND target_user_id = $2`, itemID, userID).Scan(&itemPerm); err == nil {
 		best = MaxAccess(best, parseSharePermission(itemPerm))
 	}
-	if projectID != nil && *projectID != "" {
+	if projectShared && projectID != nil && *projectID != "" {
 		projAccess, err := s.ResolveProjectAccess(ctx, userID, *projectID)
 		if err == nil {
 			if projAccess == AccessOwner {
-				// Project owner can write items in their project; item owner retains owner status on the item itself.
+				// Project owner can write shared items in their project; item owner retains owner status on the item itself.
 				best = MaxAccess(best, AccessWrite)
 			} else {
 				best = MaxAccess(best, projAccess)
@@ -207,7 +209,7 @@ func (s *Service) CanUserAccessSharedFile(ctx context.Context, userID uuid.UUID,
 			      SELECT 1 FROM item_shares ish
 			      WHERE ish.item_id = i.id AND ish.target_user_id = $1
 			    )
-			    OR (p.id IS NOT NULL AND `+projectPermissionSQL("p", "$1")+` <> 'none')
+			    OR (i.project_shared AND p.id IS NOT NULL AND `+projectPermissionSQL("p", "$1")+` <> 'none')
 			  )
 		)
 	`, userID, fileID).Scan(&ok)

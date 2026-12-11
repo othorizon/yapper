@@ -178,9 +178,10 @@ func TestProjectOverviewScheduledLifecycle(t *testing.T) {
 		t.Fatalf("ProcessPendingEpisodes failed: %v", err)
 	}
 	code, itemResp := e.do("POST", "/api/v1/items", owner.token, map[string]any{
-		"project_id": pid,
-		"title":      "支持支付宝分期",
-		"kind":       "task",
+		"project_id":     pid,
+		"project_shared": true,
+		"title":          "支持支付宝分期",
+		"kind":           "task",
 	})
 	if code != 201 {
 		t.Fatalf("create item failed: %d %v", code, itemResp)
@@ -356,11 +357,11 @@ func TestProjectOverviewManualRefreshOwnerOnlyAndConsumesEvents(t *testing.T) {
 	}
 
 	// Add two items so there is content.
-	code, r1 := e.do("POST", "/api/v1/items", owner.token, map[string]any{"project_id": pid, "title": "对账脚本", "kind": "task"})
+	code, r1 := e.do("POST", "/api/v1/items", owner.token, map[string]any{"project_id": pid, "project_shared": true, "title": "对账脚本", "kind": "task"})
 	if code != 201 {
 		t.Fatalf("create item 1 failed: %d %v", code, r1)
 	}
-	code, r2 := e.do("POST", "/api/v1/items", owner.token, map[string]any{"project_id": pid, "title": "退款接口", "kind": "task"})
+	code, r2 := e.do("POST", "/api/v1/items", owner.token, map[string]any{"project_id": pid, "project_shared": true, "title": "退款接口", "kind": "task"})
 	if code != 201 {
 		t.Fatalf("create item 2 failed: %d %v", code, r2)
 	}
@@ -413,7 +414,7 @@ func TestProjectOverviewDegradedWhenHindsightDisabledOrUnreachable(t *testing.T)
 		e.setDailyReport(owner, pid, true)
 		e.setOverview(owner, pid, true)
 
-		if code, resp := e.do("POST", "/api/v1/items", owner.token, map[string]any{"project_id": pid, "title": "无记忆引擎日报照常", "kind": "task"}); code != 201 {
+		if code, resp := e.do("POST", "/api/v1/items", owner.token, map[string]any{"project_id": pid, "project_shared": true, "title": "无记忆引擎日报照常", "kind": "task"}); code != 201 {
 			t.Fatalf("create item failed: %d %v", code, resp)
 		}
 		now := time.Now().In(loc)
@@ -454,7 +455,7 @@ func TestProjectOverviewDegradedWhenHindsightDisabledOrUnreachable(t *testing.T)
 		pid := e.createProject(owner, map[string]any{"name": "FlakyHS", "visibility": "public"})["id"].(string)
 		bank := memory.ProjectBankID(pid)
 		e.setOverview(owner, pid, true)
-		if code, resp := e.do("POST", "/api/v1/items", owner.token, map[string]any{"project_id": pid, "title": "恢复重试验证", "kind": "task"}); code != 201 {
+		if code, resp := e.do("POST", "/api/v1/items", owner.token, map[string]any{"project_id": pid, "project_shared": true, "title": "恢复重试验证", "kind": "task"}); code != 201 {
 			t.Fatalf("create item failed: %d %v", code, resp)
 		}
 

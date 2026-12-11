@@ -1410,12 +1410,13 @@ final class ItemListController: NSViewController, NSTableViewDataSource, NSTable
             // one weight for every title: the groups already set new items apart (Linear's list); closed ones dim
             c.set(title: it.title, unread: false, dimmed: quiet, struck: false, hit: hit,
                   unreadable: it.unreadable)
-            let (syncState, isShared, ownerName) = MainActor.assumeIsolated {
+            let (syncState, isShared, isProjectShared, ownerName) = MainActor.assumeIsolated {
                 (TeamSyncStore.shared.syncState(for: it.uid),
                  TeamSyncStore.shared.isSharedWithMe(item: it.uid),
+                 TeamSyncStore.shared.isProjectShared(item: it.uid),
                  TeamSyncStore.shared.ownerName(for: it.uid))
             }
-            c.setCloudStatus(syncState, sharedWithMe: isShared, ownerName: ownerName)
+            c.setCloudStatus(syncState, sharedWithMe: isShared, projectShared: isProjectShared, ownerName: ownerName)
             c.toolTip = it.unreadable ? T("main.unreadable.fix_first")
                 : [it.quote.isEmpty ? nil : "“\(it.quote)”", it.sessionTitle].compactMap { $0 }.joined(separator: "\n")
             // an Unassigned item the organizing run suggested a project for: one click files it there (⌘Z undoes)

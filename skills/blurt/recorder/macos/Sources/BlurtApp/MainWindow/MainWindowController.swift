@@ -1756,6 +1756,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         let hasFailed = items.map { list in
             MainActor.assumeIsolated { list.contains { if case .failed = TeamSyncStore.shared.syncState(for: $0.uid) { return true }; return false } }
         } ?? false
+        if bar {
+            _ = add(m, T("main.menu.project_share"), #selector(mShareInProject), "person.2")
+            _ = add(m, T("main.menu.project_unshare"), #selector(mUnshareInProject), "lock")
+        } else if let list = items {
+            let shareable = list.filter(canProjectShare)
+            let toShare = shareable.filter { it in !MainActor.assumeIsolated { TeamSyncStore.shared.isProjectShared(item: it.uid) } }
+            let toUnshare = shareable.filter { it in MainActor.assumeIsolated { TeamSyncStore.shared.isProjectShared(item: it.uid) } }
+            let suffix: (Int) -> String = { n in list.count > 1 && n < list.count ? " (\(Loc.number(n)))" : "" }
+            if !toShare.isEmpty {
+                _ = add(m, T("main.menu.project_share") + suffix(toShare.count), #selector(mShareInProject), "person.2")
+            }
+            if !toUnshare.isEmpty {
+                _ = add(m, T("main.menu.project_unshare") + suffix(toUnshare.count), #selector(mUnshareInProject), "lock")
+            }
+        }
         if bar || one { _ = add(m, T("team.share.menu"), #selector(mShareItem), "person.badge.plus") }
         if bar || hasFailed { _ = add(m, T("team.sync.retry"), #selector(mRetrySync), "arrow.clockwise.icloud") }
         if !inSelection, items.map({ $0.contains(where: movable) }) ?? true { m.addItem(submenu(T("main.menu.move_to"), "folder", moveMenu())) }
@@ -1902,7 +1917,32 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         return m.items.isEmpty ? nil : m
     }
 
+    private func canProjectShare(_ it: ItemRow) -> Bool {
+        guard it.projectID != "inbox", !it.discarded else { return false }
+        return MainActor.assumeIsolated { TeamSyncStore.shared.canManageShares(item: it.uid) }
+    }
+
+    private func setSelectionProjectShared(_ shared: Bool) {
+        let targets = list.selectedItems.filter { it in
+            guard canProjectShare(it) else { return false }
+            let cur = MainActor.assumeIsolated { TeamSyncStore.shared.isProjectShared(item: it.uid) }
+            return cur != shared
+        }
+        let uids = targets.map(\.uid)
+        guard !uids.isEmpty else { return }
+        Task { @MainActor in
+            do {
+                _ = try await TeamSyncStore.shared.setItemsProjectShared(uids: uids, shared: shared)
+                appDelegate?.toast(TP(shared ? "main.project_shared.done" : "main.project_unshared.done", uids.count), icon: .check)
+            } catch {
+                appDelegate?.toast("\(T("main.project_shared.failed")) — \(error.localizedDescription)")
+            }
+        }
+    }
+
     @objc func mHandOff() { handOffSelection() }
+    @objc func mShareInProject() { setSelectionProjectShared(true) }
+    @objc func mUnshareInProject() { setSelectionProjectShared(false) }
     @objc func mShareItem() {
         guard let it = list.selectedItems.first, list.selectedItems.count == 1 else { return }
         shareItem(it.uid, title: it.title.isEmpty ? it.itemID : it.title)
@@ -1993,6 +2033,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return why == nil && items.contains { copyable($0) }
         case #selector(mCopyContent):
             return items.contains { !$0.unreadable }
+        case #selector(mShareInProject):
+            return items.contains { it in
+                canProjectShare(it) && !MainActor.assumeIsolated { TeamSyncStore.shared.isProjectShared(item: it.uid) }
+            }
+        case #selector(mUnshareInProject):
+            return items.contains { it in
+                canProjectShare(it) && MainActor.assumeIsolated { TeamSyncStore.shared.isProjectShared(item: it.uid) }
+            }
         case #selector(mShareItem):
             guard items.count == 1, let it = items.first, !it.discarded else { return false }
             return MainActor.assumeIsolated { TeamSyncStore.shared.canManageShares(item: it.uid) }

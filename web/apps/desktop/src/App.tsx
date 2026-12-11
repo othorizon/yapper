@@ -446,6 +446,28 @@ export default function App() {
     [teamSync.items, projectRow],
   );
 
+  // Only the item's owner can toggle project-level sharing, and only for synced items inside a project.
+  const canProjectShareItem = useCallback(
+    (r: ItemRow) => {
+      if (r.project_id === 'inbox' || r.state === 'discarded') return false;
+      return !!teamSync.items[r.uid]?.canManageShares;
+    },
+    [teamSync.items],
+  );
+  const setItemsProjectShared = useCallback(
+    async (items: ItemRow[], shared: boolean) => {
+      const uids = items.filter(canProjectShareItem).map((i) => i.uid);
+      if (!uids.length) return;
+      try {
+        await teamApi.setItemsProjectShared(uids, shared);
+        showToast(plural(shared ? 'main.project_shared.done' : 'main.project_unshared.done', uids.length), { mark: 'ok' });
+      } catch (e) {
+        showToast(`${t('main.project_shared.failed')} — ${errText(e)}`);
+      }
+    },
+    [canProjectShareItem, showToast],
+  );
+
   // ---------------------------------------------------------------- the list
   const filter = filters[place] ?? NO_FILTER;
   const searching = !!text.trim();
@@ -1202,10 +1224,24 @@ export default function App() {
     });
     const allEditable = items.every((i) => teamSync.items[i.uid]?.canEdit !== false);
     const allMovable = items.every(canMoveItem);
+    const projectShareable = items.filter(canProjectShareItem);
+    const toProjectShare = projectShareable.filter((i) => !teamSync.items[i.uid]?.projectShared);
+    const toProjectUnshare = projectShareable.filter((i) => !!teamSync.items[i.uid]?.projectShared);
+    const shareSuffix = (n: number) => (items.length > 1 && n < items.length ? ` (${i18n().formatNumber(n)})` : '');
     return tidy([
       !inSelection && allMovable && { label: t('main.menu.move_to'), icon: <Icon name="move" size={14} />, submenu: moveMenu(items) },
       allEditable && { label: t('main.menu.kind'), icon: <Icon name="tag" size={14} />, submenu: kindMenu(items) },
       one && allEditable && { label: t('main.menu.rename'), icon: <Icon name="pencil" size={14} />, keys: 'E', run: () => setRenaming(items[0].uid) },
+      toProjectShare.length > 0 && {
+        label: t('main.menu.project_share') + shareSuffix(toProjectShare.length),
+        icon: <Icon name="globe" size={14} />,
+        run: () => void setItemsProjectShared(toProjectShare, true),
+      },
+      toProjectUnshare.length > 0 && {
+        label: t('main.menu.project_unshare') + shareSuffix(toProjectUnshare.length),
+        icon: <Icon name="minus-circle" size={14} />,
+        run: () => void setItemsProjectShared(toProjectUnshare, false),
+      },
       one && oneRec?.canManageShares && {
         label: t('main.menu.share'),
         icon: <Icon name="cloud" size={14} />,

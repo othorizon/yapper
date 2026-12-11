@@ -57,14 +57,14 @@ func TestAdminConsoleVsMemberSurfaceAndMCPIsolation(t *testing.T) {
 	})["id"].(string)
 
 	// Owner creates items in private, invite-only, and public projects.
-	code, privItemID := e.createItem(owner, privID, "Private key rotation secret-token-xyz")
+	code, privItemID := e.createSharedItem(owner, privID, "Private key rotation secret-token-xyz")
 	if code != http.StatusCreated {
 		t.Fatalf("create priv item failed: %d", code)
 	}
-	if c, _ := e.createItem(owner, invID, "Invite-only roadmap milestone"); c != http.StatusCreated {
+	if c, _ := e.createSharedItem(owner, invID, "Invite-only roadmap milestone"); c != http.StatusCreated {
 		t.Fatalf("create inv item failed: %d", c)
 	}
-	if c, _ := e.createItem(owner, pubID, "Public release checklist"); c != http.StatusCreated {
+	if c, _ := e.createSharedItem(owner, pubID, "Public release checklist"); c != http.StatusCreated {
 		t.Fatalf("create pub item failed: %d", c)
 	}
 	e.app.Memory.FlushItemSyncs(ctx)

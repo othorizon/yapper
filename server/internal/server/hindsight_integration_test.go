@@ -678,11 +678,12 @@ func TestHindsightMemoryVocabReportsAndAdminPagination(t *testing.T) {
 		"permission":     "read",
 	})
 	_, sharedItem := doJSON("POST", "/api/v1/items", aliceToken, map[string]any{
-		"project_id": sharedProjID,
-		"title":      "Upgrade pgvector index",
-		"kind":       "feature",
-		"state":      "done",
-		"body_md":    "Switched docker-compose to pgvector:pg17",
+		"project_id":     sharedProjID,
+		"project_shared": true,
+		"title":          "Upgrade pgvector index",
+		"kind":           "feature",
+		"state":          "done",
+		"body_md":        "Switched docker-compose to pgvector:pg17",
 	})
 	sharedItemID := sharedItem["item"].(map[string]any)["id"].(string)
 	_ = app.Memory.SyncItem(ctx, sharedItemID)

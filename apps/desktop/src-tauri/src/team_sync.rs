@@ -48,6 +48,8 @@ pub struct ItemRecord {
     pub permission: String,
     /// "private" | "shared"
     pub visibility: String,
+    #[serde(default)]
+    pub project_shared: bool,
     pub item_code: String,
     #[serde(default)]
     pub remote_attachments: Vec<Value>,
@@ -403,6 +405,7 @@ pub fn snapshot_value() -> Value {
                 "ownerName": rec.owner_name,
                 "permission": rec.permission,
                 "visibility": rec.visibility,
+                "projectShared": rec.project_shared,
                 "itemCode": rec.item_code,
                 "dirty": rec.dirty,
                 "sharedWithMe": is_shared_with_me,
@@ -542,6 +545,7 @@ pub fn enqueue_sync(app: &AppHandle, uids: &[String]) {
                 owner_name: me_name.clone(),
                 permission: "owner".into(),
                 visibility: "private".into(),
+                project_shared: false,
                 item_code: String::new(),
                 remote_attachments: Vec::new(),
                 source_video_file_id: None,
@@ -831,6 +835,7 @@ async fn run_push_once(app: &AppHandle, uid: &str) {
                     owner_name: synced["owner_name"].as_str().unwrap_or("").to_string(),
                     permission: synced["permission"].as_str().unwrap_or("owner").to_string(),
                     visibility: synced["visibility"].as_str().unwrap_or("private").to_string(),
+                    project_shared: synced["project_shared"].as_bool().unwrap_or(false),
                     item_code: synced["item_code"].as_str().unwrap_or("").to_string(),
                     remote_attachments: synced["attachments"].as_array().cloned().unwrap_or_default(),
                     source_video_file_id: synced
@@ -866,6 +871,7 @@ fn mark_push_failed(app: &AppHandle, uid: &str, err: &str) {
             owner_name: me_name,
             permission: "owner".into(),
             visibility: "private".into(),
+            project_shared: false,
             item_code: String::new(),
             remote_attachments: Vec::new(),
             source_video_file_id: None,
@@ -1478,6 +1484,7 @@ async fn pull_items_inner(app: &AppHandle) -> Result<(), String> {
         }
         let ver = it["version"].as_i64().unwrap_or(1);
         let vis = it["visibility"].as_str().unwrap_or("private");
+        let project_shared = it["project_shared"].as_bool().unwrap_or(false);
         let perm = it["permission"].as_str().unwrap_or("owner");
         let prev = prev_records.get(uid);
         let local_exists = idx.item(uid).ok().flatten().is_some();
@@ -1485,6 +1492,7 @@ async fn pull_items_inner(app: &AppHandle) -> Result<(), String> {
             || prev.is_some_and(|p| {
                 p.cloud_version != Some(ver)
                     || p.visibility != vis
+                    || p.project_shared != project_shared
                     || p.permission != perm
                     || p.sync_status != "synced"
             })
@@ -1506,6 +1514,7 @@ async fn pull_items_inner(app: &AppHandle) -> Result<(), String> {
                 "owner_name": it["owner_name"].as_str().unwrap_or(""),
                 "permission": perm,
                 "visibility": vis,
+                "project_shared": project_shared,
                 "version": ver,
                 "created_at": it["created_at"].as_str().unwrap_or(""),
                 "updated_at": it["updated_at"].as_str().unwrap_or(""),
@@ -1536,6 +1545,7 @@ async fn pull_items_inner(app: &AppHandle) -> Result<(), String> {
                 owner_name: it["owner_name"].as_str().unwrap_or("").to_string(),
                 permission: perm.to_string(),
                 visibility: vis.to_string(),
+                project_shared,
                 item_code: it["item_code"].as_str().unwrap_or("").to_string(),
                 remote_attachments: it["attachments"].as_array().cloned().unwrap_or_default(),
                 source_video_file_id: it
@@ -1801,6 +1811,38 @@ pub async fn team_sync_set_project_overview(app: AppHandle, id: String, enabled:
 }
 
 #[tauri::command]
+pub async fn team_sync_set_items_project_shared(
+    app: AppHandle,
+    uids: Vec<String>,
+    project_shared: bool,
+) -> Result<Value, String> {
+    let items = team_cloud::set_items_project_shared(&uids, project_shared)
+        .await
+        .map_err(|e| e.message)?;
+    {
+        let mut guard = inner().write().unwrap_or_else(|e| e.into_inner());
+        for it in &items {
+            let Some(uid) = it["id"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if let Some(rec) = guard.records.get_mut(uid) {
+                rec.project_shared = it["project_shared"].as_bool().unwrap_or(project_shared);
+                rec.visibility = it["visibility"].as_str().unwrap_or(&rec.visibility).to_string();
+                if let Some(v) = it["version"].as_i64() {
+                    rec.cloud_version = Some(v);
+                }
+                if let Some(u) = it["updated_at"].as_str().filter(|s| !s.is_empty()) {
+                    rec.updated_at = u.to_string();
+                }
+            }
+        }
+        save_ledger(&guard);
+    }
+    notify_changed(Some(&app));
+    Ok(json!({ "items": items }))
+}
+
+#[tauri::command]
 pub async fn team_sync_delete_project(app: AppHandle, id: String) -> Result<Value, String> {
     team_cloud::delete_project(&id).await.map_err(|e| e.message)?;
 
@@ -2022,6 +2064,7 @@ mod tests {
             owner_name: "Alice".into(),
             permission: "owner".into(),
             visibility: "private".into(),
+            project_shared: false,
             item_code: "T-1".into(),
             remote_attachments: vec![],
             source_video_file_id: None,

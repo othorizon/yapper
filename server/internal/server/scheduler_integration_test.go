@@ -131,7 +131,7 @@ func TestSchedulerTickDrivesDailyReportsAtGivenTime(t *testing.T) {
 		t.Fatalf("share project failed: %d %v", code, resp)
 	}
 	code, item := doJSON("POST", "/api/v1/items", token, map[string]any{
-		"project_id": projID, "title": "灰度发布推进到 20%", "kind": "task", "state": "in_progress",
+		"project_id": projID, "project_shared": true, "title": "灰度发布推进到 20%", "kind": "task", "state": "in_progress",
 	})
 	if code != 201 && code != 200 {
 		t.Fatalf("create item failed: %d %v", code, item)

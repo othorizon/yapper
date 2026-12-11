@@ -149,10 +149,24 @@ func (e *memEnv) createItemIn(who visMember, projectID, title string) string {
 	body := map[string]any{"title": title, "kind": "task"}
 	if projectID != "" {
 		body["project_id"] = projectID
+		body["project_shared"] = true
 	}
 	code, resp := e.do("POST", "/api/v1/items", who.token, body)
 	if code != 201 {
 		e.t.Fatalf("create item %q: %d %v", title, code, resp)
+	}
+	return resp["item"].(map[string]any)["id"].(string)
+}
+
+func (e *memEnv) createPrivateItemIn(who visMember, projectID, title string) string {
+	e.t.Helper()
+	body := map[string]any{"title": title, "kind": "task"}
+	if projectID != "" {
+		body["project_id"] = projectID
+	}
+	code, resp := e.do("POST", "/api/v1/items", who.token, body)
+	if code != 201 {
+		e.t.Fatalf("create private item %q: %d %v", title, code, resp)
 	}
 	return resp["item"].(map[string]any)["id"].(string)
 }
@@ -205,6 +219,17 @@ func TestItemsReachProjectBanksAndRecallFollowsAccess(t *testing.T) {
 
 	// Where each item landed in Hindsight.
 	oliviaBank := "user_" + olivia.id
+
+	// A private (unshared) item in a public project stays only in its owner's personal bank
+	// and is never placed into project_<pub> or recalled by teammates.
+	hidden := e.createPrivateItemIn(olivia, pub, "Hazel private note")
+	e.flush()
+	if !e.hs.HasDoc(oliviaBank, "item_"+hidden) {
+		t.Errorf("private item %s missing from owner's personal bank", hidden)
+	}
+	if e.hs.HasDoc("project_"+pub, "item_"+hidden) {
+		t.Errorf("private item %s leaked into public project bank", hidden)
+	}
 	for _, id := range []string{apple, birch, cedar, dune, ember, fjord, glacier} {
 		if !e.hs.HasDoc(oliviaBank, "item_"+id) {
 			t.Errorf("item %s missing from its owner's personal bank", id)
@@ -367,8 +392,9 @@ func TestItemChangesReachItsBanks(t *testing.T) {
 		t.Errorf("Dora still recalls an item no longer shared with her: %v", w)
 	}
 
-	// Moving the item to another project leaves the old project's bank at the next round.
-	if c, r := e.do("PATCH", "/api/v1/items/"+apple, olivia.token, map[string]any{"project_id": priv}); c != 200 {
+	// Moving the item to another project leaves the old project's bank at the next round,
+	// and passing project_shared: true shares it into the destination project's bank.
+	if c, r := e.do("PATCH", "/api/v1/items/"+apple, olivia.token, map[string]any{"project_id": priv, "project_shared": true}); c != 200 {
 		t.Fatalf("move to private: %d %v", c, r)
 	}
 	e.flush()

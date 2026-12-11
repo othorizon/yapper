@@ -132,6 +132,23 @@ func (e *visEnv) createItem(who visMember, projectID, title string) (int, string
 	return code, resp["item"].(map[string]any)["id"].(string)
 }
 
+func (e *visEnv) createSharedItem(who visMember, projectID, title string) (int, string) {
+	e.t.Helper()
+	code, resp := e.do("POST", "/api/v1/items", who.token, map[string]any{"project_id": projectID, "project_shared": true, "title": title, "kind": "task"})
+	if code != 201 {
+		return code, ""
+	}
+	return code, resp["item"].(map[string]any)["id"].(string)
+}
+
+func (e *visEnv) setProjectShared(who visMember, itemIDs []string, shared bool) (int, map[string]any) {
+	e.t.Helper()
+	return e.do("POST", "/api/v1/items/project-share", who.token, map[string]any{
+		"item_ids":       itemIDs,
+		"project_shared": shared,
+	})
+}
+
 // listedProject returns the project as it appears in who's project list, or nil.
 func (e *visEnv) listedProject(who visMember, projectID string) map[string]any {
 	e.t.Helper()
@@ -227,10 +244,27 @@ func TestProjectVisibilityDecidesWhoReadsAndWrites(t *testing.T) {
 				t.Fatalf("owner could not create item in own %s project", tc.visibility)
 			}
 			members := map[string]visMember{"owner": owner, "viewer": viewer, "editor": editor, "other": other, "admin": admin}
+			// Before sharing within the project, the item is private to its owner.
+			for name, m := range members {
+				got := e.observe(m, pid, ownerItem)
+				wantPrivate := tc.want[name]
+				if name != "owner" {
+					wantPrivate.readsItem = false
+					wantPrivate.listsItem = false
+					wantPrivate.editsItem = false
+				}
+				if got != wantPrivate {
+					t.Errorf("%s project (unshared item), %s: got %+v, want %+v", tc.visibility, name, got, wantPrivate)
+				}
+			}
+			// Once shared within the project, project visibility decides access.
+			if c, r := e.setProjectShared(owner, []string{ownerItem}, true); c != 200 {
+				t.Fatalf("setProjectShared(true): %d %v", c, r)
+			}
 			for name, m := range members {
 				got := e.observe(m, pid, ownerItem)
 				if got != tc.want[name] {
-					t.Errorf("%s project, %s: got %+v, want %+v", tc.visibility, name, got, tc.want[name])
+					t.Errorf("%s project (shared item), %s: got %+v, want %+v", tc.visibility, name, got, tc.want[name])
 				}
 			}
 		})
@@ -252,8 +286,10 @@ func TestChangingVisibilityKeepsInvitationsAndAsksBeforeWidening(t *testing.T) {
 	if p["visibility"] != "invite_only" {
 		t.Fatalf("visibility = %v, want invite_only", p["visibility"])
 	}
-	_, ownerItem := e.createItem(owner, pid, "plan Q3")
-	_, _ = e.createItem(owner, pid, "hire designer")
+	_, ownerItem := e.createSharedItem(owner, pid, "plan Q3")
+	_, _ = e.createSharedItem(owner, pid, "hire designer")
+	// A private (unshared) item in the project must not count as affected when widening.
+	_, _ = e.createItem(owner, pid, "private scratchpad")
 
 	// Inviting and removing members never changes the visibility.
 	e.invite(owner, pid, viewer, "read")
@@ -424,5 +460,88 @@ func TestMCPListProjectsReportsVisibility(t *testing.T) {
 	want := map[string]string{pub: "public/write", inv: "invite_only/read"}
 	if len(got) != len(want) || got[pub] != want[pub] || got[inv] != want[inv] {
 		t.Fatalf("list_projects = %v, want %v (private %s hidden)", got, want, priv)
+	}
+}
+
+// TestItemPrivateByDefaultAndBatchProjectShare verifies that items inside a project
+// default to private (owner-only, invisible even to the project owner), and that
+// batch project-share toggling and move-reset behave as specified.
+func TestItemPrivateByDefaultAndBatchProjectShare(t *testing.T) {
+	e := newVisibilityEnv(t)
+	_ = e.login("admin@company.com", "Admin")
+	projOwner := e.login("owner@company.com", "Olivia")
+	member := e.login("member@company.com", "Maya")
+	teammate := e.login("teammate@company.com", "Theo")
+
+	pub := e.createProject(projOwner, map[string]any{"name": "Public", "visibility": "public"})["id"].(string)
+	pub2 := e.createProject(projOwner, map[string]any{"name": "Public 2", "visibility": "public"})["id"].(string)
+
+	// Member creates two items in projOwner's public project: both default to private.
+	_, it1 := e.createItem(member, pub, "Maya private 1")
+	_, it2 := e.createItem(member, pub, "Maya private 2")
+	code, resp := e.do("POST", "/api/v1/items", member.token, map[string]any{"title": "Unassigned item", "kind": "task"})
+	if code != 201 {
+		t.Fatalf("create unassigned: %d %v", code, resp)
+	}
+	unassigned := resp["item"].(map[string]any)["id"].(string)
+
+	// Neither the project owner nor another teammate can see Maya's private items.
+	for _, id := range []string{it1, it2} {
+		if c, _ := e.do("GET", "/api/v1/items/"+id, projOwner.token, nil); c != 403 {
+			t.Fatalf("project owner read private item %s: want 403, got %d", id, c)
+		}
+		if c, _ := e.do("GET", "/api/v1/items/"+id, teammate.token, nil); c != 403 {
+			t.Fatalf("teammate read private item %s: want 403, got %d", id, c)
+		}
+	}
+
+	// Non-owner cannot toggle project_shared.
+	if c, r := e.setProjectShared(projOwner, []string{it1}, true); c != 403 {
+		t.Fatalf("non-owner batch project-share: want 403, got %d %v", c, r)
+	}
+	// Cannot share an unassigned item with a project.
+	if c, r := e.setProjectShared(member, []string{it1, unassigned}, true); c != 400 {
+		t.Fatalf("unassigned batch project-share: want 400, got %d %v", c, r)
+	}
+
+	// Batch set both items to project_shared = true.
+	c, r := e.setProjectShared(member, []string{it1, it2}, true)
+	if c != 200 {
+		t.Fatalf("batch project-share true: %d %v", c, r)
+	}
+	returned := r["items"].([]any)
+	if len(returned) != 2 {
+		t.Fatalf("batch project-share returned %d items, want 2", len(returned))
+	}
+	for _, raw := range returned {
+		if raw.(map[string]any)["project_shared"] != true {
+			t.Fatalf("expected project_shared=true in response: %v", raw)
+		}
+	}
+	for _, id := range []string{it1, it2} {
+		if c, _ := e.do("GET", "/api/v1/items/"+id, projOwner.token, nil); c != 200 {
+			t.Fatalf("project owner read shared item %s: want 200, got %d", id, c)
+		}
+		if c, _ := e.do("GET", "/api/v1/items/"+id, teammate.token, nil); c != 200 {
+			t.Fatalf("teammate read shared item %s: want 200, got %d", id, c)
+		}
+	}
+
+	// Moving a shared item to another project resets project_shared to false.
+	if c, r := e.do("PATCH", "/api/v1/items/"+it1, member.token, map[string]any{"project_id": pub2}); c != 200 {
+		t.Fatalf("move it1 to pub2: %d %v", c, r)
+	} else if r["item"].(map[string]any)["project_shared"] != false {
+		t.Fatalf("moving item to another project must reset project_shared to false: %v", r["item"])
+	}
+	if c, _ := e.do("GET", "/api/v1/items/"+it1, teammate.token, nil); c != 403 {
+		t.Fatalf("teammate read moved item %s: want 403, got %d", it1, c)
+	}
+
+	// Batch unshare it2 back to private.
+	if c, r := e.setProjectShared(member, []string{it2}, false); c != 200 {
+		t.Fatalf("batch project-share false: %d %v", c, r)
+	}
+	if c, _ := e.do("GET", "/api/v1/items/"+it2, teammate.token, nil); c != 403 {
+		t.Fatalf("teammate read unshared item %s: want 403, got %d", it2, c)
 	}
 }

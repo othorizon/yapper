@@ -583,5 +583,37 @@
 			<string>%ld existing entries will be visible to more people.</string>
 		</dict>
 	</dict>
+	<key>main.project_shared.done</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>Shared in project</string>
+			<key>other</key>
+			<string>Shared %ld items in project</string>
+		</dict>
+	</dict>
+	<key>main.project_unshared.done</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>Set to private</string>
+			<key>other</key>
+			<string>Set %ld items to private</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

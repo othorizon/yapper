@@ -123,8 +123,20 @@ async function run() {
     await page.getByTestId('new-item-title').fill('Verify OSS V4 presigned upload and Cloud Handoff');
     await page.getByTestId('new-item-body').fill('Created during automated GitHub Actions E2E run.');
     await page.getByTestId('create-item-submit').click();
-    await page.getByText('Verify OSS V4 presigned upload and Cloud Handoff').waitFor({ state: 'visible', timeout: 10000 });
-    await snap(page, '03-admin-projects-items.png', 'Created Team Cloud project and item');
+    const itemRow = page.getByTestId('portal-item-row').filter({
+      hasText: 'Verify OSS V4 presigned upload and Cloud Handoff',
+    });
+    await itemRow.waitFor({ state: 'visible', timeout: 10000 });
+    await itemRow
+      .locator('[data-testid="item-project-share-state"][data-project-shared="false"]')
+      .waitFor({ state: 'visible', timeout: 5000 });
+    // Right-click item row to share it within the project so widening visibility prompts confirmation
+    await itemRow.click({ button: 'right' });
+    await page.getByTestId('menu-project-share').click();
+    await itemRow
+      .locator('[data-testid="item-project-share-state"][data-project-shared="true"]')
+      .waitFor({ state: 'visible', timeout: 10000 });
+    await snap(page, '03-admin-projects-items.png', 'Created Team Cloud project and project-shared item');
 
     // Step 4: Project settings modal — widen visibility to invite-only (with confirmation), enable daily report, and share with member@yapper.local
     await projectRow.getByTestId('project-settings-button').click();
@@ -259,6 +271,21 @@ async function run() {
     assert.equal(handoff.status, 200, `cloud handoff failed: ${handoff.text}`);
     assert.ok(handoff.json.url, `expected presigned url from Cloud Handoff: ${handoff.text}`);
     assert.ok(handoff.json.instruction, 'expected handoff instruction');
+
+    // Verify private-by-default item cannot be handed off by read-only project member until shared in project
+    const memberHandoffBefore = await apiJson(`${SERVER_URL}/api/v1/handoff`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${memberToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ item_ids: [itemId], lang: 'en', mark: true }),
+    });
+    assert.equal(memberHandoffBefore.status, 403, `expected 403 before project share, got ${memberHandoffBefore.status}`);
+
+    const shareItemRes = await apiJson(`${SERVER_URL}/api/v1/items/project-share`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ item_ids: [itemId], project_shared: true }),
+    });
+    assert.equal(shareItemRes.status, 200, `project-share failed: ${shareItemRes.text}`);
 
     // Verify member with read-only access can also hand off without mutating state, and cannot edit (403)
     const memberHandoff = await apiJson(`${SERVER_URL}/api/v1/handoff`, {

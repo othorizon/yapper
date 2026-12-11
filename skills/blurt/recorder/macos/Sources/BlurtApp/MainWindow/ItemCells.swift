@@ -357,8 +357,8 @@ final class TitleCell: NSTableCellView, InlineEditable {
     private var syncToTrail: NSLayoutConstraint!
     private var syncToChip: NSLayoutConstraint!
 
-    /// Show cloud sync state (`.syncing`, `.failed`) or shared-with-me attribution at the row's trailing edge.
-    func setCloudStatus(_ sync: TeamSyncState, sharedWithMe: Bool, ownerName: String?) {
+    /// Show cloud sync state (`.syncing`, `.failed`), shared-with-me attribution, or project-shared indicator at the row's trailing edge.
+    func setCloudStatus(_ sync: TeamSyncState, sharedWithMe: Bool, projectShared: Bool = false, ownerName: String?) {
         let s = NSMutableAttributedString()
         var tip: String?
         switch sync {
@@ -398,6 +398,15 @@ final class TitleCell: NSTableCellView, InlineEditable {
                 } else {
                     tip = T("main.place.shared")
                 }
+            } else if projectShared {
+                if let img = NSImage(systemSymbolName: "person.2", accessibilityDescription: T("main.project_shared.badge"))?
+                    .withSymbolConfiguration(.init(pointSize: 10.5, weight: .regular).applying(.init(paletteColors: [.secondaryLabelColor]))) {
+                    let a = NSTextAttachment()
+                    a.image = img
+                    a.bounds = NSRect(x: 0, y: -1.5, width: img.size.width, height: img.size.height)
+                    s.append(NSAttributedString(attachment: a))
+                }
+                tip = T("main.project_shared.badge")
             }
         }
         hasSyncBadge = s.length > 0

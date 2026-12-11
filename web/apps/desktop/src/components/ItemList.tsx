@@ -234,6 +234,11 @@ export const ItemList = memo(function ItemList(p: ListRowsProps) {
                     {t('main.sync.failed')}
                   </span>
                 )}
+                {syncStatus === 'synced' && syncRec?.projectShared && !syncRec?.sharedWithMe && (
+                  <span className="mw-sync-pill shared" data-testid="row-project-shared" title={t('main.project_shared.badge')}>
+                    {t('main.project_shared.badge')}
+                  </span>
+                )}
               </span>
               <span className="mw-c-ring" onMouseDown={(e) => e.stopPropagation()}>
                 {/* the ring opens the window's state menu (App's stateMenuFor, the Mac's StateMenu) */}

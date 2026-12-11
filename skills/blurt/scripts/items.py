@@ -2333,6 +2333,7 @@ def cloud_mirror(payload: dict) -> dict:
             "updated": str(raw.get("updated_at") or now_iso()),
             "cloud_permission": str(raw.get("permission") or "owner"),
             "cloud_visibility": str(raw.get("visibility") or "private"),
+            "cloud_project_shared": bool(raw.get("project_shared", False)),
             "cloud_version": int(raw.get("version") or 1),
         }
         if raw.get("owner_name"):

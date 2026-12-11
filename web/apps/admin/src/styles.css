@@ -1126,3 +1126,48 @@ select {
   color: var(--text);
   font-size: 12px;
 }
+
+.item-row.selected {
+  background: #eff6ff;
+}
+
+.item-row-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.item-row-lead input[type='checkbox'] {
+  margin-top: 4px;
+}
+
+.item-context-menu {
+  position: fixed;
+  z-index: 200;
+  min-width: 180px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.item-context-menu button {
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.item-context-menu button:hover {
+  background: #f4f4f5;
+}

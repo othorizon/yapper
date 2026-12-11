@@ -27,6 +27,7 @@ func (s *Service) RegisterRoutes(r chi.Router) {
 
 	r.Get("/api/v1/items", s.handleListItems)
 	r.Post("/api/v1/items", s.handleCreateItem)
+	r.Post("/api/v1/items/project-share", s.handleBatchProjectShare)
 	r.Get("/api/v1/items/{id}", s.handleGetItem)
 	r.Patch("/api/v1/items/{id}", s.handleUpdateItem)
 	r.Delete("/api/v1/items/{id}", s.handleDeleteItem)
@@ -190,6 +191,24 @@ func (s *Service) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusCreated, map[string]any{"ok": true, "item": it})
+}
+
+func (s *Service) handleBatchProjectShare(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.FromContext(r.Context())
+	var req struct {
+		ItemIDs       []string `json:"item_ids"`
+		ProjectShared bool     `json:"project_shared"`
+	}
+	if err := httpx.DecodeJSON(r, &req, 128<<10); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	items, err := s.SetItemsProjectShared(r.Context(), u.UserID, req.ItemIDs, req.ProjectShared)
+	if err != nil {
+		writeCollabErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "items": items})
 }
 
 func (s *Service) handleGetItem(w http.ResponseWriter, r *http.Request) {

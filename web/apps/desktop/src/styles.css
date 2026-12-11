@@ -2931,6 +2931,10 @@ tr.conflict td:first-child {
   background: color-mix(in srgb, #d97706 18%, transparent);
   color: #b45309;
 }
+.mw-sync-pill.shared {
+  background: color-mix(in srgb, var(--brand, #d97706) 12%, transparent);
+  color: var(--ink-muted, #666);
+}
 .mw-backdrop {
   position: fixed;
   inset: 0;

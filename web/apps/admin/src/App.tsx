@@ -75,6 +75,9 @@ export default function App() {
   const [newProjVisibility, setNewProjVisibility] = useState<ProjectVisibility>('private');
   const [newItemTitle, setNewItemTitle] = useState('');
   const [newItemBody, setNewItemBody] = useState('');
+  const [selectedItemIds, setSelectedItemIds] = useState<Set<string>>(new Set());
+  const [lastSelectedIdx, setLastSelectedIdx] = useState<number | null>(null);
+  const [itemMenu, setItemMenu] = useState<{ x: number; y: number; targets: ItemRow[] } | null>(null);
   const [shareTarget, setShareTarget] = useState<{ kind: 'project' | 'item'; id: string; title: string } | null>(null);
   const [shares, setShares] = useState<ShareEntry[]>([]);
   const [shareUserId, setShareUserId] = useState('');
@@ -141,6 +144,28 @@ export default function App() {
     }
   }, [boot, tab, itemScope, selectedProject]);
 
+  useEffect(() => {
+    setSelectedItemIds(new Set());
+    setLastSelectedIdx(null);
+    setItemMenu(null);
+  }, [tab, itemScope, selectedProject]);
+
+  useEffect(() => {
+    if (!itemMenu) return;
+    const close = () => setItemMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [itemMenu]);
+
   async function refreshItems() {
     const [pr, ir, mr] = await Promise.all([
       api.listProjects(),
@@ -150,9 +175,53 @@ export default function App() {
     setProjects(pr.projects);
     setItems(ir.items);
     setMembers(mr.members);
+    const liveIds = new Set(ir.items.map((it) => it.id));
+    setSelectedItemIds((prev) => {
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (liveIds.has(id)) next.add(id);
+      }
+      return next.size === prev.size ? prev : next;
+    });
     // The selected project was deleted (or is no longer visible): show Unassigned.
     const next = liveSelection(selectedProject, pr.projects, 'inbox');
     if (next !== selectedProject) setSelectedProject(next);
+  }
+
+  function canProjectSharePortalItem(it: ItemRow): boolean {
+    return it.permission === 'owner' && !!it.project_id && it.state !== 'discarded';
+  }
+
+  function toggleItemSelection(idx: number, it: ItemRow, opts: { shift?: boolean; toggle?: boolean }) {
+    setSelectedItemIds((prev) => {
+      const next = new Set(prev);
+      if (opts.shift && lastSelectedIdx !== null) {
+        const [lo, hi] = idx < lastSelectedIdx ? [idx, lastSelectedIdx] : [lastSelectedIdx, idx];
+        for (let k = lo; k <= hi; k++) {
+          if (items[k]) next.add(items[k].id);
+        }
+      } else if (opts.toggle) {
+        if (next.has(it.id)) next.delete(it.id);
+        else next.add(it.id);
+      } else {
+        next.clear();
+        next.add(it.id);
+      }
+      return next;
+    });
+    setLastSelectedIdx(idx);
+  }
+
+  async function applyProjectShare(targets: ItemRow[], shared: boolean) {
+    const ids = targets.filter(canProjectSharePortalItem).map((it) => it.id);
+    setItemMenu(null);
+    if (ids.length === 0) return;
+    try {
+      await api.setItemsProjectShared(ids, shared);
+      await refreshItems();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
   }
 
   async function refreshMCP() {
@@ -540,18 +609,104 @@ export default function App() {
                     </div>
                   </form>
 
+                  {selectedItemIds.size > 0 && (() => {
+                    const selectedRows = items.filter((it) => selectedItemIds.has(it.id));
+                    const shareable = selectedRows.filter(canProjectSharePortalItem);
+                    const toShare = shareable.filter((it) => !it.project_shared);
+                    const toUnshare = shareable.filter((it) => !!it.project_shared);
+                    return (
+                      <div className="selection-bar" data-testid="items-selection-bar">
+                        <span>{t('app.items.selected_count', { count: selectedRows.length })}</span>
+                        {toShare.length > 0 && (
+                          <button
+                            className="btn-secondary small"
+                            data-testid="batch-project-share"
+                            onClick={() => void applyProjectShare(toShare, true)}
+                          >
+                            {t('app.items.share_in_project')}
+                            {selectedRows.length > 1 && toShare.length < selectedRows.length ? ` (${toShare.length})` : ''}
+                          </button>
+                        )}
+                        {toUnshare.length > 0 && (
+                          <button
+                            className="btn-ghost small"
+                            data-testid="batch-project-unshare"
+                            onClick={() => void applyProjectShare(toUnshare, false)}
+                          >
+                            {t('app.items.unshare_in_project')}
+                            {selectedRows.length > 1 && toUnshare.length < selectedRows.length ? ` (${toUnshare.length})` : ''}
+                          </button>
+                        )}
+                        <button
+                          className="btn-ghost small"
+                          onClick={() => {
+                            setSelectedItemIds(new Set());
+                            setLastSelectedIdx(null);
+                          }}
+                        >
+                          {t('app.items.clear_selection')}
+                        </button>
+                      </div>
+                    );
+                  })()}
+
                   <ul className="item-list">
-                    {items.map((it) => (
-                      <li key={it.id} className="item-row">
-                        <div>
-                          <div className="item-title">
-                            <code>{it.item_code}</code> {it.title}
-                            <span className="badge">{it.state}</span>
-                            {it.permission !== 'owner' && (
-                              <span className="badge">{it.permission === 'write' ? t('common_ui.can_edit') : t('common_ui.can_view')}</span>
-                            )}
+                    {items.map((it, idx) => {
+                      const isSelected = selectedItemIds.has(it.id);
+                      return (
+                      <li
+                        key={it.id}
+                        className={`item-row ${isSelected ? 'selected' : ''}`}
+                        data-testid="portal-item-row"
+                        onClick={(e) => {
+                          if ((e.target as HTMLElement).closest('button, input')) return;
+                          if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                            toggleItemSelection(idx, it, { shift: e.shiftKey, toggle: e.ctrlKey || e.metaKey });
+                          }
+                        }}
+                        onContextMenu={(e) => {
+                          const targets = isSelected ? items.filter((row) => selectedItemIds.has(row.id)) : [it];
+                          const shareable = targets.filter(canProjectSharePortalItem);
+                          if (shareable.length === 0) return;
+                          e.preventDefault();
+                          if (!isSelected) {
+                            setSelectedItemIds(new Set([it.id]));
+                            setLastSelectedIdx(idx);
+                          }
+                          setItemMenu({ x: e.clientX, y: e.clientY, targets });
+                        }}
+                      >
+                        <div className="item-row-lead">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            aria-label={t('app.items.select_item', { title: it.title })}
+                            onChange={(e) =>
+                              toggleItemSelection(idx, it, {
+                                shift: (e.nativeEvent as MouseEvent).shiftKey,
+                                toggle: true,
+                              })
+                            }
+                          />
+                          <div>
+                            <div className="item-title">
+                              <code>{it.item_code}</code> {it.title}
+                              <span className="badge">{it.state}</span>
+                              {it.project_id && it.permission === 'owner' && (
+                                <span
+                                  className="badge"
+                                  data-testid="item-project-share-state"
+                                  data-project-shared={it.project_shared ? 'true' : 'false'}
+                                >
+                                  {it.project_shared ? t('app.items.project_shared') : t('app.items.private_only')}
+                                </span>
+                              )}
+                              {it.permission !== 'owner' && (
+                                <span className="badge">{it.permission === 'write' ? t('common_ui.can_edit') : t('common_ui.can_view')}</span>
+                              )}
+                            </div>
+                            {it.body_md && <div className="muted small">{it.body_md}</div>}
                           </div>
-                          {it.body_md && <div className="muted small">{it.body_md}</div>}
                         </div>
                         <div className="row-actions">
                           {it.permission !== 'read' && it.state !== 'done' && (
@@ -575,9 +730,48 @@ export default function App() {
                           )}
                         </div>
                       </li>
-                    ))}
+                      );
+                    })}
                     {items.length === 0 && <li className="muted">{t('app.items.empty')}</li>}
                   </ul>
+                  {itemMenu && (() => {
+                    const shareable = itemMenu.targets.filter(canProjectSharePortalItem);
+                    const toShare = shareable.filter((it) => !it.project_shared);
+                    const toUnshare = shareable.filter((it) => !!it.project_shared);
+                    const n = itemMenu.targets.length;
+                    return (
+                      <div
+                        className="item-context-menu"
+                        role="menu"
+                        data-testid="item-context-menu"
+                        style={{ left: itemMenu.x, top: itemMenu.y }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {toShare.length > 0 && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-testid="menu-project-share"
+                            onClick={() => void applyProjectShare(toShare, true)}
+                          >
+                            {t('app.items.share_in_project')}
+                            {n > 1 && toShare.length < n ? ` (${toShare.length})` : ''}
+                          </button>
+                        )}
+                        {toUnshare.length > 0 && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-testid="menu-project-unshare"
+                            onClick={() => void applyProjectShare(toUnshare, false)}
+                          >
+                            {t('app.items.unshare_in_project')}
+                            {n > 1 && toUnshare.length < n ? ` (${toUnshare.length})` : ''}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {activeProject && <ProjectNotesCard project={activeProject} currentUserId={boot.user.id} />}

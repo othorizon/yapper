@@ -193,13 +193,14 @@ func TestOnlyItemOrProjectOwnersMoveItems(t *testing.T) {
 		t.Fatalf("the project owner moved the item into a project she cannot write to: %d", c)
 	}
 
-	// The project owner moves Pat's item to another project.
+	// The project owner moves Pat's shared item to another project; moving resets project_shared to false
+	// so the item does not enter the new project's bank until its owner shares it there.
 	if c, r := e.do("PATCH", "/api/v1/items/"+item, olivia.token, map[string]any{"project_id": other}); c != 200 {
 		t.Fatalf("project owner move: %d %v", c, r)
 	}
 	e.flush()
-	if !e.hs.HasDoc("project_"+other, "item_"+item) {
-		t.Fatalf("the new project's bank should get the item")
+	if e.hs.HasDoc("project_"+other, "item_"+item) {
+		t.Fatalf("moved item must stay private in the new project's bank until its owner shares it")
 	}
 	if !e.hs.HasDoc("project_"+pub, "item_"+item) {
 		t.Fatalf("the old project's bank changed before the scheduler ran")
@@ -207,6 +208,14 @@ func TestOnlyItemOrProjectOwnersMoveItems(t *testing.T) {
 	tick()
 	if e.hs.HasDoc("project_"+pub, "item_"+item) {
 		t.Fatalf("the old project's bank still holds the moved item after a round")
+	}
+	// Once the item's owner shares it in the new project, it enters the new project's bank.
+	if c, r := e.setProjectShared(pat, []string{item}, true); c != 200 {
+		t.Fatalf("owner share in new project: %d %v", c, r)
+	}
+	e.flush()
+	if !e.hs.HasDoc("project_"+other, "item_"+item) {
+		t.Fatalf("the new project's bank should get the item once shared")
 	}
 
 	// The item's owner moves it to Unassigned, even out of a project they do not own.
