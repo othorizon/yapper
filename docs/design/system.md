@@ -1,7 +1,7 @@
 # blurt design system (v0.8)
 
 > **中文摘要**
-> 这是口喷鸡的设计系统 v2，macOS 应用和 Tauri（Windows / Linux）应用已经按它实现；官网之后按它重做，这次没改。
+> 这是口喷鸡的设计系统 v2，macOS 应用和 Tauri（Windows / Linux）应用已经按它实现。Yapper 官网有独立的交互设计，见 §3.8。
 > - **品牌色是薄荷 `#61DBBD`**，含义：口喷鸡正在听、正在截、正在替你动手；另外用于每屏唯一的主操作和列表选中行的浅薄荷底。
 > - **品牌渐变**：清新绿 `#66D97A` → 薄荷 `#61DBBD` → 天蓝 `#4AABE2`，薄荷是中间发亮的分界。大面积版本（field）带弧形分界和细颗粒（grain）。
 > - **主按钮用更深的"按钮渐变"**（`#028932` → `#02866F` → `#087EB3`，同一条色相路径），上面是**白色粗体字**，每一点都 ≥ 4.5 : 1。薄荷小标签、徽章仍用深绿字。
@@ -20,7 +20,7 @@
 
 Status: **v2, implemented; toned down (v2.1, "restrained", §14)** in the macOS app (`skills/blurt/recorder/macos`), the web UI packages (`web/packages/ui`,
 `web/packages/review` → `skills/blurt/scripts/review.html`) and the Tauri app's UI (`web/apps/desktop`,
-`web/apps/overlays`). The site (`site/`) is not migrated (§3.8). It supersedes the v1 colour proposal and the visual
+`web/apps/overlays`). The Yapper site lives in `web/apps/site` (§3.8). It supersedes the v1 colour proposal and the visual
 parts of [desktop-app.md §2.4](desktop-app.md#24-视觉语言).
 
 The user amended the v2 proposal before it shipped; those amendments are folded in below and marked **(amended)**:
@@ -483,21 +483,41 @@ as a 15-frame mask at 10 fps.
   carries `.ai-working` while a process job runs; the empty inbox and sessions use `EmptyState.tsx` (the app-icon mark,
   §3.5).
 
-### 3.8 Web and the site (later)
+### 3.8 Yapper landing page
 
-The site will be redone at the end of this revision on this system. **No site changes are planned now.** For the
-redo:
+The [landing page](../../web/apps/site) builds independently of the team portal. Visitors scroll through one
+example in either direction. The monochrome fawn and a small chapter counter stay in place. The two optional
+footer actions are independent of the film. The music control sits on the left and the link to the public
+[GitHub repository](https://github.com/othorizon/yapper) on the right. Both have 44 px tap targets. Chinese is
+the default and `?lang=en` selects English. A short text equivalent covers the full example for screen readers.
 
-- Neutrals: the light / dark neutrals above; one display face and one text face (the current site fonts are up for
-  review then).
-- Brand: the hero may use one **field** panel (with grain) as its art. One **B** primary per screen (the download), white text.
-  Links I; focus I.
-- Product mock-ups on the site follow the product rules exactly: a recording frame is `rec`, annotations are
-  `markup`, the capture selection is the **G** stroke.
-- The app icon (§6) replaces the yellow tile everywhere (favicon, og image, README logo tile).
-- Yellow is no longer a brand colour. It remains only as `kind.idea`.
-- CSS: the variables and recipes in §5.2 (`--brand-gradient`, `--brand-field`, `--grain`), from the same
-  `tokens.json`.
+- [Afterglow](../../web/apps/site/src/music.ts) is an original 16-bar score at 80 BPM. The browser synthesizes
+  it on demand. The recording scene brings in an arpeggio and the closing scene fades it out. Scrolling
+  backwards changes the arrangement while the beat continues. The first scroll requests playback.
+  If the browser needs user activation, a tap, key press or the music control can start playback.
+  The score pauses in hidden tabs. An explicit pause lasts until the visitor presses Play again.
+
+- A sticky stage fills the current viewport. The next 6.6 screen heights of native scroll set the position
+  in [the story](../../web/apps/site/src/story.ts). The first frame, dictation, annotated snap, recording,
+  handoff, project overview and closing wordmark share one timeline. The layout changes at a width-to-height
+  ratio of 1.09 so the three assignments can stack on phones.
+- A refracting glass sphere surrounds the waveform. As it shrinks, the dictation appears and the filler
+  drops out. The sphere becomes a record and the sleeve becomes the snap. Mint marks the selected region,
+  coral marks the requested edits and red tracks the recording. Three frames move apart to show the changes
+  and their recipients. The particles gather into a globe with one trail per team insight.
+  At the end, a tenth of the particles form the first frame of Yapper’s fawn, up to 192 px wide. The
+  same greeting and idle clips as the app take over. Reduced motion keeps the resting frame.
+- WebGL draws up to 1,050 × 180 points. Idle motion runs at about 30 fps and stops in hidden tabs or with
+  reduced motion. The three WebP layers come from the same shaders and follow the scroll position when WebGL
+  is unavailable. The album, assignments, results and team data are fictional. The film loads no external
+  assets, asks for no microphone or screen access and sends nothing to agents.
+
+From `web/`, run `pnpm dev` for the site or `pnpm --filter @blurt/site build` for a self-contained
+`apps/site/dist/index.html`. `pnpm --filter @blurt/site test:e2e` tests that file in Chromium. Set
+`CHROMIUM_PATH` to use a system browser. From `web/apps/site`, `wrangler deploy` publishes the built
+`dist/` to [yapper.easyagentteam.dev](https://yapper.easyagentteam.dev) using the Cloudflare account
+that manages `easyagentteam.dev`. The [configuration](../../web/apps/site/wrangler.toml) serves only
+static assets and limits the binding to that host.
 
 ### 3.9 Never brand (flat or gradient)
 
@@ -767,7 +787,7 @@ Alt+H's floating Cards panel (卡片面板 · 当前 / 历史 / Cards panel · C
 5. **Island**: level bars are gradient; a glow while listening or capturing (not while recording).
 6. **New surfaces**: onboarding hero, empty-state art, live-text rule (v2.1 kept the hero, replaced the art with the
    app-icon mark and dropped the rule).
-7. **Site**: no migration now; §3.8 says how the redo uses the system.
+7. **Site**: see §3.8 for the public landing page.
 8. Everything else (semantic, kinds, neutrals, rules) is as in v1.
 9. **Amendments** (before shipping): white text on a deeper `gradient.button`; gradient text for large headlines;
    native controls in `brand.accent` via `AccentColor`; the multi-hue spectrum for special moments (v2.1: the
@@ -902,7 +922,7 @@ the system focus colour to the web canvas). Line numbers are at `85783513` (feat
 `attnInk`, `ok`, `err`, `info`, `markup`, and `BrandColor.Island.*` for the always-dark values). `BrandGradient` is §5.1;
 `KindStyle.palette` is generated from `kind.*`. **Gradient** marks where v2 replaces a flat value.
 
-The site (`site/`) is intentionally not in this list (§3.8).
+The site (`web/apps/site`) is intentionally not in this list (§3.8).
 
 ### A.1 Swift: the definitions
 
