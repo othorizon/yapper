@@ -158,6 +158,9 @@ Available tools (each respects project and item sharing permissions): `list_proj
 
 ## CI, E2E Verification & Releases
 
+PRs and pushes that change only [the landing page](site/) skip CI and E2E verification.
+See [site/README.md](site/README.md) for local testing and manual deployment to Cloudflare.
+
 GitHub Actions workflows under [`.github/workflows/`](.github/workflows/) (see [docs/release/workflow.md](docs/release/workflow.md) for the full `dev` → `main` → release workflow):
 
 - **[`ci.yml`](.github/workflows/ci.yml)** — Runs on PRs and `main`: Go vet, race, and PostgreSQL 17 tests; server Docker image build; web typecheck, unit tests, and builds; and `tools/copy-check.py`.

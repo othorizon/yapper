@@ -3,7 +3,7 @@
 ## Branch Model
 
 - **`dev`**: primary day-to-day development branch. All regular feature work and bug fixes land on `dev` first.
-- **`main`**: release-ready branch. Changes enter `main` via Pull Request from `dev`, gated by CI and E2E verification.
+- **`main`**: release-ready branch. Product changes enter `main` via Pull Request from `dev`, gated by CI and E2E verification.
 
 ## 1. Day-to-Day Development (`dev`)
 
@@ -43,6 +43,9 @@ Or run it in GitHub Actions UI: **Actions → Dev Build → Run workflow → Bra
 > Note: GitHub Actions requires `dev-build.yml` to exist on the default branch (`main`) before `workflow_dispatch` can invoke it on `dev`.
 
 ## 3. Merging to `main` (PR + CI + E2E)
+
+Both workflows skip PRs and pushes that change only `site/`. The landing page is
+[tested and published manually](../../site/README.md). Mixed changes still run the product checks.
 
 1. Open a Pull Request from `dev` to `main`.
 2. GitHub Actions automatically runs:

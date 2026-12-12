@@ -1,5 +1,6 @@
-import { Icon, Mascot } from '@blurt/icons'
 import { memo, type CSSProperties } from 'react'
+import { Fawn } from './fawn'
+import { Icon } from './Icon'
 import { ease, en, mix, tasks, unit, type Camera } from './story'
 import './scenes.css'
 
@@ -353,7 +354,7 @@ export function Scenes({ view }: { view: Camera }) {
             opacity: ease(6.23, 6.45, p),
           }}
         >
-          <Mascot clip="hello" then="idle" size={view.logoSize} />
+          <Fawn size={view.logoSize} />
         </div>
       )}
       <div

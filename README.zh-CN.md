@@ -158,6 +158,8 @@ pnpm -C apps/desktop tauri build --bundles nsis,msi
 
 ## CI、端到端验证与版本发布
 
+只改[官网](site/)的 PR 和推送会跳过 CI 和端到端验证。官网在本地测试，手动部署到 Cloudflare，详见[官网说明](site/README.md)。
+
 [`.github/workflows/`](.github/workflows/) 下包含 4 个工作流（完整开发与发版流程见 [docs/release/workflow.md](docs/release/workflow.md)：日常在 `dev` 开发、按需手动触发测试构建，PR 合并到 `main` 后发布正式版）：
 
 - **[`ci.yml`](.github/workflows/ci.yml)** — PR 与 `main` 自动触发，运行 Go 静态检查与 PostgreSQL 17 集成测试、服务端 Docker 镜像构建校验、前端类型检查与构建测试，以及 `tools/copy-check.py` 文案检查。

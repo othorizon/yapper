@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
-import fawn from '../../../../assets/brand/fawn/profile.svg'
+import fawn from './assets/fawn.svg'
 import { camera, chapters, chapterAt, ease, en, end } from './story'
 import { Wave, Voice } from './Wave'
 import './style.css'

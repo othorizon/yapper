@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.wrangler/
+playwright-report/
+test-results/
+*.tsbuildinfo
+.env*
+.dev.vars*
+.DS_Store

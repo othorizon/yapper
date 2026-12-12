@@ -20,7 +20,7 @@
 
 Status: **v2, implemented; toned down (v2.1, "restrained", §14)** in the macOS app (`skills/blurt/recorder/macos`), the web UI packages (`web/packages/ui`,
 `web/packages/review` → `skills/blurt/scripts/review.html`) and the Tauri app's UI (`web/apps/desktop`,
-`web/apps/overlays`). The Yapper site lives in `web/apps/site` (§3.8). It supersedes the v1 colour proposal and the visual
+`web/apps/overlays`). The Yapper site lives in `site/` (§3.8). It supersedes the v1 colour proposal and the visual
 parts of [desktop-app.md §2.4](desktop-app.md#24-视觉语言).
 
 The user amended the v2 proposal before it shipped; those amendments are folded in below and marked **(amended)**:
@@ -485,20 +485,20 @@ as a 15-frame mask at 10 fps.
 
 ### 3.8 Yapper landing page
 
-The [landing page](../../web/apps/site) builds independently of the team portal. Visitors scroll through one
+The [landing page](../../site) builds independently of the apps and server. Visitors scroll through one
 example in either direction. The monochrome fawn and a small chapter counter stay in place. The two optional
 footer actions are independent of the film. The music control sits on the left and the link to the public
 [GitHub repository](https://github.com/othorizon/yapper) on the right. Both have 44 px tap targets. Chinese is
 the default and `?lang=en` selects English. A short text equivalent covers the full example for screen readers.
 
-- [Afterglow](../../web/apps/site/src/music.ts) is an original 16-bar score at 80 BPM. The browser synthesizes
+- [Afterglow](../../site/src/music.ts) is an original 16-bar score at 80 BPM. The browser synthesizes
   it on demand. The recording scene brings in an arpeggio and the closing scene fades it out. Scrolling
   backwards changes the arrangement while the beat continues. The first scroll requests playback.
   If the browser needs user activation, a tap, key press or the music control can start playback.
   The score pauses in hidden tabs. An explicit pause lasts until the visitor presses Play again.
 
 - A sticky stage fills the current viewport. The next 6.6 screen heights of native scroll set the position
-  in [the story](../../web/apps/site/src/story.ts). The first frame, dictation, annotated snap, recording,
+  in [the story](../../site/src/story.ts). The first frame, dictation, annotated snap, recording,
   handoff, project overview and closing wordmark share one timeline. The layout changes at a width-to-height
   ratio of 1.09 so the three assignments can stack on phones.
 - A refracting glass sphere surrounds the waveform. As it shrinks, the dictation appears and the filler
@@ -512,12 +512,11 @@ the default and `?lang=en` selects English. A short text equivalent covers the f
   is unavailable. The album, assignments, results and team data are fictional. The film loads no external
   assets, asks for no microphone or screen access and sends nothing to agents.
 
-From `web/`, run `pnpm dev` for the site or `pnpm --filter @blurt/site build` for a self-contained
-`apps/site/dist/index.html`. `pnpm --filter @blurt/site test:e2e` tests that file in Chromium. Set
-`CHROMIUM_PATH` to use a system browser. From `web/apps/site`, `wrangler deploy` publishes the built
-`dist/` to [yapper.easyagentteam.dev](https://yapper.easyagentteam.dev) using the Cloudflare account
-that manages `easyagentteam.dev`. The [configuration](../../web/apps/site/wrangler.toml) serves only
-static assets and limits the binding to that host.
+The site changes infrequently and ships on its own schedule. It keeps its lockfile, six icons, fawn
+artwork and two animation sheets in `site/` so a checkout of that directory alone can produce
+`dist/index.html`. Updates to the app’s assets do not change the site automatically. Follow the
+[local test and manual deployment instructions](../../site/README.md) to publish to
+[yapper.easyagentteam.dev](https://yapper.easyagentteam.dev).
 
 ### 3.9 Never brand (flat or gradient)
 
@@ -922,7 +921,7 @@ the system focus colour to the web canvas). Line numbers are at `85783513` (feat
 `attnInk`, `ok`, `err`, `info`, `markup`, and `BrandColor.Island.*` for the always-dark values). `BrandGradient` is §5.1;
 `KindStyle.palette` is generated from `kind.*`. **Gradient** marks where v2 replaces a flat value.
 
-The site (`web/apps/site`) is intentionally not in this list (§3.8).
+The site (`site/`) is intentionally not in this list (§3.8).
 
 ### A.1 Swift: the definitions
 

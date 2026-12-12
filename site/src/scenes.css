@@ -433,6 +433,21 @@
   line-height: 0;
   filter: drop-shadow(0 12px 26px #05071980) drop-shadow(0 0 32px #6573ee4a);
 }
+.mascot {
+  display: inline-block;
+  position: relative;
+  vertical-align: middle;
+  pointer-events: none;
+}
+.mascot::before {
+  content: '';
+  position: absolute;
+  inset: calc(-1 * var(--bleed));
+  background-image: var(--sheet);
+  background-position: var(--frame);
+  background-size: var(--grid);
+  background-repeat: no-repeat;
+}
 .finale {
   top: 50.5%;
   transform-origin: top center;
