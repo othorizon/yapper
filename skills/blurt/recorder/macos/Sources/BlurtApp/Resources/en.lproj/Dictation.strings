@@ -55,14 +55,17 @@
 "dictation.voiceprint.starting" = "Starting the microphone…";
 "dictation.voiceprint.recording" = "Recording…";
 "dictation.voiceprint.saving" = "Saving…";
-"dictation.voiceprint.downloading" = "Downloading the voice model (%ld MB)…";
+"dictation.voiceprint.checking" = "Checking the voice model…";
 "dictation.voiceprint.downloading_progress" = "Downloading the voice model · %1$@ of %2$@";
 "dictation.voiceprint.ready" = "Voice model ready";
 "dictation.voiceprint.private" = "The recording isn’t uploaded or kept.";
 "dictation.voiceprint.too_short" = "Too little speech. Read the whole passage.";
 "dictation.voiceprint.mic_failed" = "Can’t start the microphone. Check microphone access in System Settings.";
 "dictation.voiceprint.network" = "Can’t download the voice model. Check your network.";
-"dictation.voiceprint.failed" = "Couldn’t save your voice (%@).";
+"dictation.voiceprint.prepare_failed" = "Couldn’t prepare the voice model. Try again.";
+"dictation.voiceprint.failed" = "Couldn’t save your voice. Try recording again.";
+"dictation.voiceprint.disk_full" = "Your disk is full. Free up space and try again.";
+"dictation.voiceprint.permission" = "Permission denied. Check read and write permissions for “%@” and its contents.";
 
 /* menus */
 "dictation.menu.history" = "Dictation History…";

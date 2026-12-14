@@ -836,7 +836,8 @@ def _use_mirror() -> bool:
     return bool(os.environ.get("BLURT_HF_MIRROR")) or bool((global_config().get("asr") or {}).get("hf_mirror"))
 
 
-def _download_url(urls: list[str], dest: Path, label: str, aux: str | None = None, on_progress=None) -> Path:
+def _download_url(urls: list[str], dest: Path, label: str, aux: str | None = None, on_progress=None,
+                  expected_sha256: str | None = None) -> Path:
     if _use_mirror():  # the China-friendly mirrors first (GitHub releases don't load from there)
         urls = sorted(urls, key=lambda u: not ("hf-mirror" in u or "modelscope.cn" in u))
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -858,6 +859,10 @@ def _download_url(urls: list[str], dest: Path, label: str, aux: str | None = Non
                         serve_said(progress_line(done, total, aux))
                     t0[0] = now
             have = fetch(url, tmp, progress=progress, timeout=30)
+            if expected_sha256 and _sha256(tmp) != expected_sha256:
+                # A mirror may return an HTML page or a short 200 response. Never resume those bytes on the next one.
+                tmp.unlink(missing_ok=True)
+                raise ValueError(f"SHA-256 mismatch for {label}")
             progress(have, have, _final=True)
             replace_atomic(tmp, dest)
             return dest
@@ -867,13 +872,18 @@ def _download_url(urls: list[str], dest: Path, label: str, aux: str | None = Non
     raise Fail(f"could not download {label}: {last}. Set BLURT_HF_MIRROR=1 or download manually to {dest}", "network")
 
 
+def _model_file_ready(path: Path, expected_sha256: str | None) -> bool:
+    return path.is_file() and path.stat().st_size > 0 and (not expected_sha256 or _sha256(path) == expected_sha256)
+
+
 def download(rel: str, aux: str | None = None, on_progress=None) -> Path:
     """A single model file under MODELS_DIR (the VAD, SenseVoice's files, voiceprint's models). `aux`: fetched on the
     way to another model (its progress lines are named so: progress_line)."""
     dest = MODELS_DIR / rel
     if rel == "silero_vad.onnx":
         bundled_vad()
-    if dest.exists() and dest.stat().st_size > 0:
+    expected = VP_SHA256.get(rel)
+    if _model_file_ready(dest, expected):
         return dest
     if os.environ.get("BLURT_NO_DOWNLOAD"):  # live.py: never start a download in the middle of a recording
         raise Fail(f"{rel} is not downloaded", "model_missing")
@@ -882,9 +892,9 @@ def download(rel: str, aux: str | None = None, on_progress=None) -> Path:
     if not urls:
         raise Fail(f"no download source for {rel}", "model_missing")
     with download_lock(f"file-{rel}"):
-        if dest.exists() and dest.stat().st_size > 0:
+        if _model_file_ready(dest, expected):
             return dest
-        return _download_url(urls, dest, rel, aux, on_progress=on_progress)
+        return _download_url(urls, dest, rel, aux, on_progress=on_progress, expected_sha256=expected)
 
 
 def hf_cache() -> Path:
@@ -3933,8 +3943,8 @@ VP_URLS = [
     f"https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/{VP_FILE}",
 ]
 VP_MB = 30                      # both models' download
-VP_FILE_BYTES = 29_550_000      # ~28.2 MiB (used to report combined progress with VP_SEG_FILE)
-VP_SEG_BYTES = 1_550_000        # ~1.5 MiB
+VP_FILE_BYTES = 28_281_165
+VP_SEG_BYTES = 1_540_506
 # speaker turns inside a piece (pyannote segmentation 3.0, MIT, as sherpa-onnx publishes it; int8, 1.5 MB): in a
 # conversation the next person starts within a fraction of a second, too soon for a pause to cut at — on the founder's
 # own tests every reply of a friend sat in one cut with his own words and was typed with them
@@ -3943,6 +3953,11 @@ VP_SEG_URLS = [
     "https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.int8.onnx",
     "https://hf-mirror.com/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.int8.onnx",
 ]
+# Pin the same ONNX bytes across all mirrors, including files cached by earlier releases.
+VP_SHA256 = {
+    VP_FILE: "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b",
+    VP_SEG_FILE: "d582f4b4c6b48205de7e0643c57df0df5615a3c176189be3fc461e9d18827b5d",
+}
 # under this cosine a cut is someone else (record.dictation.voiceprint_threshold overrides). The founder's own cuts:
 # 0.16 % dropped at 0.275 / 0.57 % at 0.30 with a 20 s enrollment, none once learning has a few takes; other people's
 # speech: the highest of 1,150 cuts scored 0.38
@@ -4230,8 +4245,8 @@ class Voiceprint:
         """The model on this Mac (downloaded when missing: GitHub, then Hugging Face and its mirror), then the status.
         Emits combined '  N/M MB' progress lines across both files so the sheet's progress stays monotonic."""
         p1, p2 = MODELS_DIR / VP_FILE, MODELS_DIR / VP_SEG_FILE
-        have1 = p1.stat().st_size if p1.is_file() and p1.stat().st_size > 0 else 0
-        have2 = p2.stat().st_size if p2.is_file() and p2.stat().st_size > 0 else 0
+        have1 = p1.stat().st_size if _model_file_ready(p1, VP_SHA256[VP_FILE]) else 0
+        have2 = p2.stat().st_size if _model_file_ready(p2, VP_SHA256[VP_SEG_FILE]) else 0
         if have1 and have2:
             return cls.status()
         est1 = have1 or VP_FILE_BYTES
@@ -4249,7 +4264,8 @@ class Voiceprint:
         p = cls.profile()
         return {"ok": True, "enrolled": bool(p.get("embeddings")), "stale": bool(p.get("stale")),
                 "takes": len(p.get("takes") or []), "learned": len(p.get("learned") or []), "model": VP_FILE,
-                "model_ready": (MODELS_DIR / VP_FILE).is_file() and (MODELS_DIR / VP_SEG_FILE).is_file(), "model_mb": VP_MB, "updated": p.get("updated")}
+                "model_ready": all(_model_file_ready(MODELS_DIR / name, sha) for name, sha in VP_SHA256.items()),
+                "model_mb": VP_MB, "updated": p.get("updated")}
 
     @classmethod
     def clear(cls) -> dict:
@@ -5689,6 +5705,11 @@ def main():
             server_exit(e.exit_code)
         sys.exit(e.exit_code)
     except Exception as e:  # a server never goes through the interpreter's teardown (server_exit)
+        if a.cmd == "voiceprint":
+            # The app logs the exception class only. Raw messages can contain private paths.
+            code = "disk_full" if disk_full(e) else "permission" if isinstance(e, PermissionError) else "error"
+            emit({"ok": False, "code": code, "cause": type(e).__name__})
+            sys.exit(1)
         if a.cmd == "setup" and disk_full(e):
             print(f"ERROR: {e}", file=sys.stderr)
             emit({"ok": False, "error": str(e)[:300], "code": "disk_full"})
