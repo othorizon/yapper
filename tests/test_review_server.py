@@ -101,6 +101,11 @@ class ReviewServer(Base):
                 self.assertTrue(review.reviewed(scope))
                 self.assertGreater(h.busy, 0)  # the loop's condition: reviewed and not busy → keeps serving
                 t.join(10)
+            # The client finishes once the response bytes arrive, which can race
+            # ahead of the server thread's `finally: H.busy -= 1`.
+            deadline = time.time() + 5
+            while h.busy and time.time() < deadline:
+                time.sleep(0.01)
             self.assertEqual(h.busy, 0)
 
     def test_a_page_nobody_uses_closes(self):
