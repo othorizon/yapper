@@ -20,6 +20,12 @@ const (
 	// OverviewModelID is the Hindsight mental model ID maintained inside project_{pid}.
 	OverviewModelID = "overview"
 
+	// OverviewInsufficientMarker is emitted by the overview prompt when a project only
+	// has sparse or fragmented records that do not support a macro-level overview.
+	// QueryOverview normalizes it to an empty string so callers never see the sentinel,
+	// and subsequent refreshes force a full rebuild instead of running delta ops on it.
+	OverviewInsufficientMarker = "[[NO_OVERVIEW]]"
+
 	// OverviewFullRebuildInterval is how long a delta overview runs before a changed
 	// project does a periodic full rebuild to clear drift (design §6.2).
 	OverviewFullRebuildInterval = 7 * 24 * time.Hour
@@ -95,6 +101,7 @@ func overviewMentalModelRequest(projectID, projectName string) memory.CreateMent
 		Trigger: memory.MentalModelTrigger{
 			Mode:                      "delta",
 			RefreshAfterConsolidation: false,
+			ExcludeMentalModels:       true,
 		},
 	}
 }
@@ -102,20 +109,86 @@ func overviewMentalModelRequest(projectID, projectName string) memory.CreateMent
 func overviewSourceQuery(projectName string) string {
 	var head string
 	if strings.TrimSpace(projectName) != "" {
-		head = fmt.Sprintf("维护项目「%s」的项目全景。", strings.TrimSpace(projectName))
+		head = fmt.Sprintf("为项目「%s」生成全局视角的项目全景。", strings.TrimSpace(projectName))
 	} else {
-		head = "维护该项目的项目全景。"
+		head = "生成该项目的全局视角项目全景。"
 	}
-	return head + `只根据该项目记忆库中明确记录的事实、工单号 [item_code]、PR/模块名、项目笔记与定稿日报，整理三个部分：
-1. 持续推进的事项与最新状态
-2. 已确认的决策
-3. 尚未解除的风险与阻塞
+	return head + `
+【第一步：准入判断（宁缺毋滥）】
+检索项目记忆后，先判断是否具备提炼全局全景的充分依据：
+- 若记忆主要是零散提问、临时测试、单点排查、工具/环境检查或彼此割裂的片段（例如仅一两天的零星会话），既未形成持续推进的项目主线，也缺少明确的架构/阶段性项目笔记：
+  → **严禁为了凑内容而陈列流水，或把零散记录拔高包装成“主线/风险/规划”**。
+  → 仅输出单独一行 ` + "`" + OverviewInsufficientMarker + "`" + `，不要输出标题或任何解释。
 
-规则：
-- 只有新记录明确表明状态变化、新决策或风险解除时，才更新对应条目；
-- 一次性的零散动态留在日报里，不要写入项目全景；
-- 不要推断或编造记录中未出现的结论、起因或计划；
-- 保留工单号、PR/模块名和成员姓名。`
+【第二步：仅在依据充分时，输出高空全局视角的精炼概览】
+读者是项目负责人与核心成员，需要一眼看懂项目大方向、关键隐患与规划建议；日常明细留在项目日报，不要搬进全景。
+
+按以下三个板块输出（**每块均可选**；若某板块缺乏大层面依据，直接省略，绝不凑数）：
+
+## 项目大方向概述
+先用 1 句话概括项目当前所处整体阶段与核心重心；再提炼 **2–4 条** 一级业务/产品/技术主线（每条 1 句话，30–60 字，将同类需求与讨论收束为大方向及当前态势）。
+
+## 风险预警
+只写 **1–3 条** 影响核心目标、用户留存、关键交付或主链路稳定性的**系统性/结构性风险**（每条 1 句话点明实质与影响）。无系统性风险则省略本节。
+
+## 规划建议
+基于已有主线与暴露出的短板，给出 **1–3 条** 聚焦、可落地的优先级收口或验证建议（每条 1 句话，紧扣项目事实，不凭空编造未出现的产品设想）。依据不足则省略本节。
+
+【硬性约束】
+1. **严禁拔高与凑数**：绝不把单句话、单次提问、单次测试、命名讨论或偶发故障包装成“核心主线”“系统风险”或“规划建议”。
+2. **严禁流水账与实现细节**：不按日期罗列动态，不逐条列出具体按钮/卡片文案、表单增删改查字段、样式像素、实现参数（如具体天数/秒数/编号）、个人逐条发言、工单号或一次性临时操作。
+3. **忽略无关噪声**：若记忆库中混入明显属于其他工具或个人临时排查的孤立片段，直接忽略。
+4. **禁止元说明**：不输出“说明与覆盖范围”“证据边界”“口径说明”“本全景依据……”等自我解释段落，直接输出正文。
+5. **精炼易读**：全文控制在 **400–750 字**，高信息密度，避免重复。`
+}
+
+// normalizeOverviewContent hides the insufficient-signal sentinel (including
+// whitespace or backtick-wrapped variants) so callers see an empty overview
+// rather than internal marker text.
+func normalizeOverviewContent(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	unwrapped := strings.TrimSpace(strings.Trim(trimmed, "`"))
+	if strings.EqualFold(unwrapped, OverviewInsufficientMarker) {
+		return ""
+	}
+	upper := strings.ToUpper(trimmed)
+	markerUpper := strings.ToUpper(OverviewInsufficientMarker)
+	if idx := strings.Index(upper, markerUpper); idx >= 0 {
+		rest := strings.TrimSpace(strings.Trim(trimmed[:idx]+trimmed[idx+len(OverviewInsufficientMarker):], "`#*- \t\r\n"))
+		if len([]rune(rest)) < 40 {
+			return ""
+		}
+	}
+	return trimmed
+}
+
+func overviewModelNeedsSync(existing *memory.MentalModel, desired memory.CreateMentalModelRequest) bool {
+	if existing == nil {
+		return true
+	}
+	if strings.TrimSpace(existing.Name) != strings.TrimSpace(desired.Name) {
+		return true
+	}
+	if strings.TrimSpace(existing.SourceQuery) != strings.TrimSpace(desired.SourceQuery) {
+		return true
+	}
+	if !slices.Equal(existing.Tags, desired.Tags) {
+		return true
+	}
+	if existing.MaxTokens != 0 && existing.MaxTokens != desired.MaxTokens {
+		return true
+	}
+	if existing.Trigger != nil {
+		if strings.TrimSpace(existing.Trigger.Mode) != desired.Trigger.Mode ||
+			existing.Trigger.RefreshAfterConsolidation != desired.Trigger.RefreshAfterConsolidation ||
+			existing.Trigger.ExcludeMentalModels != desired.Trigger.ExcludeMentalModels {
+			return true
+		}
+	}
+	return false
 }
 
 // EnsureOverview makes sure projectID has a mental_model_states row and, when
@@ -282,7 +355,7 @@ func (s *Service) queryOverviewForProjects(ctx context.Context, projects []colla
 		mm, err := s.memory.Client().GetMentalModel(ctx, memory.ProjectBankID(pr.ID), OverviewModelID)
 		switch {
 		case err == nil && mm != nil:
-			po.Content = mm.Content
+			po.Content = normalizeOverviewContent(mm.Content)
 		case errors.Is(err, memory.ErrMentalModelNotFound):
 			// Not created or refreshed yet; not degraded.
 		case err != nil:
@@ -461,15 +534,14 @@ func (s *Service) refreshOneOverview(ctx context.Context, p overviewProject, now
 		return err
 	}
 
-	if !force {
-		unchanged := !state.NeedsFullRebuild && sameTimePtr(state.SourceWatermark, sig.Watermark)
-		if unchanged {
-			return nil
-		}
-	}
-
 	bank := memory.ProjectBankID(p.ID)
 	if !sig.HasContent {
+		if !force {
+			unchanged := !state.NeedsFullRebuild && sameTimePtr(state.SourceWatermark, sig.Watermark)
+			if unchanged {
+				return nil
+			}
+		}
 		if err := s.memory.Client().ClearMentalModel(ctx, bank, OverviewModelID); err != nil {
 			s.recordOverviewError(ctx, p.ID, err)
 			return fmt.Errorf("%w: %v", ErrOverviewDegraded, err)
@@ -477,17 +549,32 @@ func (s *Service) refreshOneOverview(ctx context.Context, p overviewProject, now
 		return s.saveOverviewSuccess(ctx, p.ID, now, "clear", nil, true, state.UpdatedAt)
 	}
 
+	desired := overviewMentalModelRequest(p.ID, p.Name)
+	specChanged, baselineEmpty, err := s.syncOverviewMentalModel(ctx, bank, desired)
+	if err != nil {
+		s.recordOverviewError(ctx, p.ID, err)
+		return fmt.Errorf("%w: %v", ErrOverviewDegraded, err)
+	}
+
+	if !force {
+		unchanged := !state.NeedsFullRebuild && !specChanged && sameTimePtr(state.SourceWatermark, sig.Watermark)
+		if unchanged {
+			return nil
+		}
+	}
+
 	mode := "delta"
-	if state.NeedsFullRebuild || state.LastFullRebuildAt == nil || !now.Before(state.LastFullRebuildAt.Add(OverviewFullRebuildInterval)) {
+	if state.NeedsFullRebuild || specChanged || baselineEmpty || state.LastFullRebuildAt == nil || !now.Before(state.LastFullRebuildAt.Add(OverviewFullRebuildInterval)) {
 		mode = "full"
 	}
 
 	_, err = s.memory.Client().RefreshMentalModel(ctx, bank, OverviewModelID, mode)
 	if errors.Is(err, memory.ErrMentalModelNotFound) {
-		if createErr := s.memory.Client().CreateMentalModel(ctx, bank, overviewMentalModelRequest(p.ID, p.Name)); createErr != nil {
+		if createErr := s.memory.Client().CreateMentalModel(ctx, bank, desired); createErr != nil {
 			s.recordOverviewError(ctx, p.ID, createErr)
 			return fmt.Errorf("%w: %v", ErrOverviewDegraded, createErr)
 		}
+		mode = "full"
 		_, err = s.memory.Client().RefreshMentalModel(ctx, bank, OverviewModelID, mode)
 	}
 	if err != nil {
@@ -495,6 +582,39 @@ func (s *Service) refreshOneOverview(ctx context.Context, p overviewProject, now
 		return fmt.Errorf("%w: %v", ErrOverviewDegraded, err)
 	}
 	return s.saveOverviewSuccess(ctx, p.ID, now, mode, sig.Watermark, mode == "full", state.UpdatedAt)
+}
+
+// syncOverviewMentalModel ensures the bank's overview mental model exists and
+// matches desired (name, source_query, tags, max_tokens, trigger). It returns
+// specChanged=true when the model was newly created or patched, and
+// baselineEmpty=true when the stored content is empty or the insufficient-signal
+// sentinel (so the caller avoids running delta ops against an empty/sentinel doc).
+func (s *Service) syncOverviewMentalModel(ctx context.Context, bank string, desired memory.CreateMentalModelRequest) (specChanged, baselineEmpty bool, err error) {
+	mm, err := s.memory.Client().GetMentalModel(ctx, bank, OverviewModelID)
+	if errors.Is(err, memory.ErrMentalModelNotFound) {
+		if createErr := s.memory.Client().CreateMentalModel(ctx, bank, desired); createErr != nil {
+			return false, false, createErr
+		}
+		return true, true, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	baselineEmpty = normalizeOverviewContent(mm.Content) == ""
+	if overviewModelNeedsSync(mm, desired) {
+		tr := desired.Trigger
+		if err := s.memory.Client().UpdateMentalModel(ctx, bank, OverviewModelID, memory.UpdateMentalModelRequest{
+			Name:        desired.Name,
+			SourceQuery: desired.SourceQuery,
+			Tags:        desired.Tags,
+			MaxTokens:   desired.MaxTokens,
+			Trigger:     &tr,
+		}); err != nil {
+			return false, baselineEmpty, err
+		}
+		specChanged = true
+	}
+	return specChanged, baselineEmpty, nil
 }
 
 // finalizeBoundary is today's finalize timestamp (YYYY-MM-DD <finalizeHour>:00:00 in team timezone).

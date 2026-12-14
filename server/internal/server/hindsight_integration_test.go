@@ -28,6 +28,12 @@ type mockMentalModelCreate struct {
 	Req  memory.CreateMentalModelRequest
 }
 
+type mockMentalModelUpdate struct {
+	Bank    string
+	ModelID string
+	Req     memory.UpdateMentalModelRequest
+}
+
 type mockMentalModelRefresh struct {
 	Bank    string
 	ModelID string
@@ -45,8 +51,10 @@ type mockHindsightServer struct {
 	mentalModels  map[string]map[string]memory.MentalModel  // bank -> modelID -> model
 	mmTriggerMode map[string]map[string]string              // bank -> modelID -> trigger.mode
 	mmCreates     []mockMentalModelCreate
+	mmUpdates     []mockMentalModelUpdate
 	mmRefreshes   []mockMentalModelRefresh
 	mmClears      []mockMentalModelClear
+	mmNextContent map[string]string // bank -> next refresh content override (optional)
 	deletedCalls []string
 	bankDeletes  []string
 	// bankDeleteUnsupported answers DELETE /banks/{bank} with 405, like a
@@ -217,16 +225,56 @@ func newMockHindsightServer() *mockHindsightServer {
 				triggerMode = "full"
 			}
 			m.mmTriggerMode[bank][req.ID] = triggerMode
+			tr := req.Trigger
 			m.mentalModels[bank][req.ID] = memory.MentalModel{
 				ID:          req.ID,
 				BankID:      bank,
 				Name:        req.Name,
 				SourceQuery: req.SourceQuery,
 				Tags:        append([]string(nil), req.Tags...),
+				MaxTokens:   req.MaxTokens,
+				Trigger:     &tr,
 				Content:     "",
 			}
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"operation_id":"op_create"}`))
+
+		case r.Method == http.MethodPatch && len(parts) == 3 && parts[1] == "mental-models":
+			modelID := parts[2]
+			mm, ok := m.mentalModels[bank][modelID]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"detail":"mental model not found"}`))
+				return
+			}
+			var req memory.UpdateMentalModelRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			m.mmUpdates = append(m.mmUpdates, mockMentalModelUpdate{Bank: bank, ModelID: modelID, Req: req})
+			if req.Name != "" {
+				mm.Name = req.Name
+			}
+			if req.SourceQuery != "" {
+				mm.SourceQuery = req.SourceQuery
+			}
+			if len(req.Tags) > 0 {
+				mm.Tags = append([]string(nil), req.Tags...)
+			}
+			if req.MaxTokens > 0 {
+				mm.MaxTokens = req.MaxTokens
+			}
+			if req.Trigger != nil {
+				tr := *req.Trigger
+				mm.Trigger = &tr
+				if strings.TrimSpace(tr.Mode) != "" {
+					if m.mmTriggerMode[bank] == nil {
+						m.mmTriggerMode[bank] = map[string]string{}
+					}
+					m.mmTriggerMode[bank][modelID] = strings.TrimSpace(tr.Mode)
+				}
+			}
+			m.mentalModels[bank][modelID] = mm
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(mm)
 
 		case r.Method == http.MethodGet && len(parts) == 3 && parts[1] == "mental-models":
 			modelID := parts[2]
@@ -269,7 +317,12 @@ func newMockHindsightServer() *mockHindsightServer {
 				m.mu.Lock()
 			}
 			m.mmRefreshes = append(m.mmRefreshes, mockMentalModelRefresh{Bank: bank, ModelID: modelID, Mode: effectiveMode})
-			mm.Content = fmt.Sprintf("Overview (%s) across %d docs in %s", effectiveMode, len(m.docs[bank]), bank)
+			if next, ok := m.mmNextContent[bank]; ok {
+				mm.Content = next
+				delete(m.mmNextContent, bank)
+			} else {
+				mm.Content = fmt.Sprintf("Overview (%s) across %d docs in %s", effectiveMode, len(m.docs[bank]), bank)
+			}
 			mm.LastRefreshedAt = time.Now().UTC().Format(time.RFC3339)
 			m.mentalModels[bank][modelID] = mm
 			w.Header().Set("Content-Type", "application/json")
@@ -387,6 +440,41 @@ func (m *mockHindsightServer) MentalModelCreates(bank string) []mockMentalModelC
 		}
 	}
 	return out
+}
+
+func (m *mockHindsightServer) MentalModelUpdates(bank string) []mockMentalModelUpdate {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []mockMentalModelUpdate
+	for _, u := range m.mmUpdates {
+		if bank == "" || u.Bank == bank {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+func (m *mockHindsightServer) SetMentalModelSourceQuery(bank, modelID, query string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.mentalModels[bank] == nil {
+		return
+	}
+	mm, ok := m.mentalModels[bank][modelID]
+	if !ok {
+		return
+	}
+	mm.SourceQuery = query
+	m.mentalModels[bank][modelID] = mm
+}
+
+func (m *mockHindsightServer) SetNextMentalModelContent(bank, content string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.mmNextContent == nil {
+		m.mmNextContent = map[string]string{}
+	}
+	m.mmNextContent[bank] = content
 }
 
 func (m *mockHindsightServer) MentalModelRefreshes(bank string) []mockMentalModelRefresh {

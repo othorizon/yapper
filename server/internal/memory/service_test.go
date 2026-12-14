@@ -155,6 +155,9 @@ func TestDisabledClientDegradesCleanly(t *testing.T) {
 	if err := c.CreateMentalModel(context.Background(), ProjectBankID("p1"), CreateMentalModelRequest{ID: "overview"}); err != nil {
 		t.Fatalf("disabled CreateMentalModel should be no-op: %v", err)
 	}
+	if err := c.UpdateMentalModel(context.Background(), ProjectBankID("p1"), "overview", UpdateMentalModelRequest{SourceQuery: "q"}); err != nil {
+		t.Fatalf("disabled UpdateMentalModel should be no-op: %v", err)
+	}
 	if mm, err := c.GetMentalModel(context.Background(), ProjectBankID("p1"), "overview"); err != nil || mm != nil {
 		t.Fatalf("disabled GetMentalModel should return nil, nil; got %+v, %v", mm, err)
 	}
@@ -249,17 +252,46 @@ func TestHTTPClientMentalModelsContract(t *testing.T) {
 			conflict = true
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"operation_id":"op-1"}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/v1/default/banks/project_p1/mental-models/overview":
+			if created == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			var req UpdateMentalModelRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Name != "" {
+				created.Name = req.Name
+			}
+			if req.SourceQuery != "" {
+				created.SourceQuery = req.SourceQuery
+			}
+			if len(req.Tags) > 0 {
+				created.Tags = req.Tags
+			}
+			if req.MaxTokens > 0 {
+				created.MaxTokens = req.MaxTokens
+			}
+			if req.Trigger != nil {
+				created.Trigger = *req.Trigger
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"overview"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/default/banks/project_p1/mental-models/overview":
 			if created == nil {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
+			tr := created.Trigger
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(MentalModel{
-				ID:      "overview",
-				BankID:  "project_p1",
-				Name:    created.Name,
-				Content: content,
+				ID:          "overview",
+				BankID:      "project_p1",
+				Name:        created.Name,
+				SourceQuery: created.SourceQuery,
+				Tags:        created.Tags,
+				MaxTokens:   created.MaxTokens,
+				Trigger:     &tr,
+				Content:     content,
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/default/banks/project_p1/mental-models/overview/refresh":
 			if created == nil {
@@ -303,12 +335,16 @@ func TestHTTPClientMentalModelsContract(t *testing.T) {
 	if _, err := c.RefreshMentalModel(ctx, bank, "overview", "full"); !errors.Is(err, ErrMentalModelNotFound) {
 		t.Fatalf("expected ErrMentalModelNotFound on refresh before create, got %v", err)
 	}
+	if err := c.UpdateMentalModel(ctx, bank, "overview", UpdateMentalModelRequest{SourceQuery: "v2"}); !errors.Is(err, ErrMentalModelNotFound) {
+		t.Fatalf("expected ErrMentalModelNotFound on update before create, got %v", err)
+	}
 	req := CreateMentalModelRequest{
 		ID:          "overview",
 		Name:        "项目全景",
 		SourceQuery: "status?",
 		Tags:        []string{"project:p1"},
-		Trigger:     MentalModelTrigger{Mode: "delta", RefreshAfterConsolidation: false},
+		MaxTokens:   2048,
+		Trigger:     MentalModelTrigger{Mode: "delta", RefreshAfterConsolidation: false, ExcludeMentalModels: true},
 	}
 	if err := c.CreateMentalModel(ctx, bank, req); err != nil {
 		t.Fatalf("CreateMentalModel failed: %v", err)
@@ -316,8 +352,18 @@ func TestHTTPClientMentalModelsContract(t *testing.T) {
 	if err := c.CreateMentalModel(ctx, bank, req); err != nil {
 		t.Fatalf("second CreateMentalModel (409) should be idempotent, got %v", err)
 	}
-	if created == nil || created.Trigger.Mode != "delta" || created.Trigger.RefreshAfterConsolidation {
+	if created == nil || created.Trigger.Mode != "delta" || created.Trigger.RefreshAfterConsolidation || !created.Trigger.ExcludeMentalModels {
 		t.Fatalf("unexpected create payload: %+v", created)
+	}
+	if err := c.UpdateMentalModel(ctx, bank, "overview", UpdateMentalModelRequest{
+		SourceQuery: "status v2?",
+		MaxTokens:   2048,
+		Trigger:     &MentalModelTrigger{Mode: "delta", RefreshAfterConsolidation: false, ExcludeMentalModels: true},
+	}); err != nil {
+		t.Fatalf("UpdateMentalModel failed: %v", err)
+	}
+	if created.SourceQuery != "status v2?" {
+		t.Fatalf("expected updated source_query, got %q", created.SourceQuery)
 	}
 	if _, err := c.RefreshMentalModel(ctx, bank, "overview", "full"); err != nil {
 		t.Fatalf("RefreshMentalModel(full) failed: %v", err)

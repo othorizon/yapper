@@ -1,0 +1,11 @@
+name = "yapper-landing"
+compatibility_date = "2026-06-01"
+workers_dev = false
+preview_urls = false
+
+[assets]
+directory = "./dist"
+
+[[routes]]
+pattern = "yapper.easyagentteam.dev"
+custom_domain = true

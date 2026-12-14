@@ -23,9 +23,10 @@ import (
 type reportEnv struct {
 	*dictEnv
 
-	mu          sync.Mutex
-	reportCalls map[string]int // project name -> report prompts received
-	dateOrder   []string       // report dates of the prompts received, in order
+	mu             sync.Mutex
+	truncateReport func(records, tokens int) bool // simulate truncation
+	reportCalls    map[string]int                 // project name -> report prompts received
+	dateOrder      []string                       // report dates of the prompts received, in order
 	// answer, when set, replaces the default report answer; it gets the refs
 	// of the prompt's records in order.
 	answer func(refs []string) string
@@ -95,7 +96,8 @@ func newReportEnvWith(t *testing.T, withHindsight bool) *reportEnv {
 	dash := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		var req struct {
-			Messages []struct {
+			MaxTokens int `json:"max_tokens"`
+			Messages  []struct {
 				Content any `json:"content"`
 			} `json:"messages"`
 		}
@@ -106,6 +108,7 @@ func newReportEnvWith(t *testing.T, withHindsight bool) *reportEnv {
 				prompt.WriteString(s + "\n")
 			}
 		}
+		completion := 5
 		content := "ok"
 		switch {
 		case strings.Contains(string(raw), "work_items"):
@@ -114,6 +117,7 @@ func newReportEnvWith(t *testing.T, withHindsight bool) *reportEnv {
 			pStr := prompt.String()
 			e.mu.Lock()
 			hook := e.reportHook
+			truncate := e.truncateReport
 			e.mu.Unlock()
 			if hook != nil {
 				proj, dt := "", ""
@@ -132,12 +136,17 @@ func newReportEnvWith(t *testing.T, withHindsight bool) *reportEnv {
 					break
 				}
 			}
+			if truncate != nil && truncate(len(reportRecordLine.FindAllString(pStr, -1)), req.MaxTokens) {
+				content = `{"summary":"unfinished`
+				completion = req.MaxTokens
+				break
+			}
 			content = e.fakeReport(pStr)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []map[string]any{{"message": map[string]any{"content": content}}},
-			"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+			"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": completion, "total_tokens": 10 + completion},
 		})
 	}))
 	t.Cleanup(dash.Close)

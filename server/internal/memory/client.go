@@ -81,6 +81,7 @@ type ReflectResponse struct {
 type MentalModelTrigger struct {
 	Mode                      string `json:"mode,omitempty"` // "delta" | "full"
 	RefreshAfterConsolidation bool   `json:"refresh_after_consolidation"`
+	ExcludeMentalModels       bool   `json:"exclude_mental_models,omitempty"`
 }
 
 // CreateMentalModelRequest creates a mental model in a Hindsight bank.
@@ -93,15 +94,26 @@ type CreateMentalModelRequest struct {
 	Trigger     MentalModelTrigger `json:"trigger"`
 }
 
+// UpdateMentalModelRequest updates a mental model's definition in a Hindsight bank.
+type UpdateMentalModelRequest struct {
+	Name        string              `json:"name,omitempty"`
+	SourceQuery string              `json:"source_query,omitempty"`
+	Tags        []string            `json:"tags,omitempty"`
+	MaxTokens   int                 `json:"max_tokens,omitempty"`
+	Trigger     *MentalModelTrigger `json:"trigger,omitempty"`
+}
+
 // MentalModel is the state and synthesized content of a Hindsight mental model.
 type MentalModel struct {
-	ID              string   `json:"id"`
-	BankID          string   `json:"bank_id,omitempty"`
-	Name            string   `json:"name,omitempty"`
-	SourceQuery     string   `json:"source_query,omitempty"`
-	Tags            []string `json:"tags,omitempty"`
-	Content         string   `json:"content"`
-	LastRefreshedAt string   `json:"last_refreshed_at,omitempty"`
+	ID              string              `json:"id"`
+	BankID          string              `json:"bank_id,omitempty"`
+	Name            string              `json:"name,omitempty"`
+	SourceQuery     string              `json:"source_query,omitempty"`
+	Tags            []string            `json:"tags,omitempty"`
+	MaxTokens       int                 `json:"max_tokens,omitempty"`
+	Trigger         *MentalModelTrigger `json:"trigger,omitempty"`
+	Content         string              `json:"content"`
+	LastRefreshedAt string              `json:"last_refreshed_at,omitempty"`
 }
 
 // Client abstracts the Hindsight Sidecar HTTP API so unit & integration tests can mock it deterministically.
@@ -112,6 +124,7 @@ type Client interface {
 	Recall(ctx context.Context, bankID string, req RecallRequest) (*RecallResponse, error)
 	Reflect(ctx context.Context, bankID string, req ReflectRequest) (*ReflectResponse, error)
 	CreateMentalModel(ctx context.Context, bankID string, req CreateMentalModelRequest) error
+	UpdateMentalModel(ctx context.Context, bankID, modelID string, req UpdateMentalModelRequest) error
 	GetMentalModel(ctx context.Context, bankID, modelID string) (*MentalModel, error)
 	RefreshMentalModel(ctx context.Context, bankID, modelID, mode string) (*MentalModel, error)
 	ClearMentalModel(ctx context.Context, bankID, modelID string) error
@@ -452,6 +465,36 @@ func (c *HTTPClient) CreateMentalModel(ctx context.Context, bankID string, in Cr
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
 	return fmt.Errorf("%w: hindsight create mental model HTTP %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(body)))
+}
+
+// UpdateMentalModel patches a mental model's configuration in bankID. Returns ErrMentalModelNotFound on 404.
+func (c *HTTPClient) UpdateMentalModel(ctx context.Context, bankID, modelID string, in UpdateMentalModelRequest) error {
+	if !c.Enabled() {
+		return nil
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	endpoint := fmt.Sprintf("%s/v1/default/banks/%s/mental-models/%s", c.baseURL, url.PathEscape(bankID), url.PathEscape(modelID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, endpoint, bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return ErrMentalModelNotFound
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return nil
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
+	return fmt.Errorf("%w: hindsight update mental model HTTP %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(body)))
 }
 
 // GetMentalModel reads a mental model from bankID. Returns ErrMentalModelNotFound on 404.

@@ -298,6 +298,7 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
    - 只有记录里有具体依据（同一 `[item_code]` / 工单 / PR、明确回应前面的反馈、同一事项当天连续推进）时，才合并成一条脉络（`kind = "linked_thread"`），并写明依据（`evidence_reason`）；
    - 只写记录明确支持的进展，不推断没出现的起因、结论或计划；
    - 当天全是零散动态时，一份简短的动态列表就是完整日报。
+   - **长日报**：2026-12-14 排查发现，12 月 7 日的日报在 2,000 个输出 token 处截断，反复重算同一天使 701 条变更积压。每次刷新全景前都要处理这些变更，所以全景也停在 12 月 7 日。现在先给 4,096 个输出 token，超过 24 条记录直接给 8,192。只有 JSON 解析失败且用满额度时才加到 8,192 重试。仍被截断就按时间对半拆分，分批校验来源与历史引用，按原顺序合并摘要和条目。单条仍失败或其他模型错误走原有降级流程，保留已有的正常日报，不写入半份结果。
 3. **引用以前的日报**：
    - 生成日期 `D` 的日报时，从 PostgreSQL 取该项目 `report_date < D` 的相关日报（近期日报、命中同一 `[item_code]` 的日报）作为可引用候选；Hindsight 可用且有明确延续线索时，再对 `project_{pid}` 做一次受限 `recall`（`OccurredEnd = 当天 00:00`）；
    - 历史背景写进条目的 `history_context`，与 `today_progress` 分开；
@@ -311,6 +312,7 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
      - 级联在 `regenerateAndCascade` 里：每次取最小的待算日期，强制重算（不看 `source_watermark`，会调模型），定稿日期保持 `finalized` 并重写 `daily_report:{date}`，到了定稿时刻的未定稿日期按定稿写；内容变了才把引用它的日期加入待算。引用只指向更早的日期，所以一定会结束。晚于今天的日期忽略。
      - 不只事件会触发级联：一轮里今日更新、02:00 定稿、owner 手动刷新，只要某天的内容变了，同样沿引用往后算（例如 02:00 定稿昨天时补进了深夜的新记录，今天已引用昨天的日报会跟着重算）。
 4. **调度**：
+   - 服务启动 1 分钟后检查一次，若有等待超过 30 分钟的项目变更，提前跑一轮正常调度，沿用同样的记忆更新、日报定稿和全景刷新条件。正常的半小时节奏保持不变。
    - **每 30 分钟**一轮：先消费 `project_report_events`；再只为**上次生成后有新听写、新事项或刚处理过事件**的已开启项目更新今日日报（`status = 'updating'`）；
    - **次日 02:00**（团队时区，`DAILY_REPORT_FINALIZE_HOUR` 可调）：先消费事件，再定稿昨日日报（`finalized`）并写入 `daily_report:{date}`；**当天没有任何内容的项目不生成日报**；
    - 查询（`GET /api/v1/reports/daily`、MCP）只读数据库已有的日报，不触发生成。
@@ -327,20 +329,22 @@ macOS（Swift）与 Windows/Linux（Tauri）各自在**本机配置**里保存�
 
 只针对 `overview_enabled = true` 的项目。
 
-1. **定义**：`mental_model_id = "overview"`，`tags = ["project:{pid}"]`，`trigger = {mode: "delta", refresh_after_consolidation: false}`。`source_query` 按与日报一致的克制原则，维护持续推进事项的最新状态、已确认的决策与未解除的风险——只有新记录明确确认状态变化时才更新；一次性的零散动态只留在日报里。
+1. **定义**：`mental_model_id = "overview"`，`tags = ["project:{pid}"]`，`max_tokens = 2048`，`trigger = {mode: "delta", refresh_after_consolidation: false, exclude_mental_models: true}`。`source_query` 面向项目负责人与核心成员的**高空全局视角**，只提炼三个可选板块：**项目大方向概述**（当前阶段与 2–4 条一级业务/产品/技术主线）、**风险预警**（1–3 条系统性/结构性风险）、**规划建议**（1–3 条紧扣项目事实的优先级收口或验证建议）。日常动态、具体 UI/参数细节、工单流水留在日报，不进全景；**宁缺毋滥**——某板块缺少大层面依据时直接省略，项目记录仅为一两天的零散测试/提问/割裂片段、不足以提炼主线且无架构类项目笔记时输出留白标记 `[[NO_OVERVIEW]]`（读接口与 MCP 统一归一化为空字符串 `""`，绝不为了凑内容陈列流水）。
+   - **为什么这样定（2026-12-14 实测）**：早期 `source_query` 要求按「持续推进事项 + 已确认决策 + 未解除风险」逐条保留工单/模块/成员并禁止推断规划，在真实数据上会退化成 3,000–4,400 字的历史流水账，连仅有 1 晚零散提问与麦克风测试的项目也会硬凑出十余条条目和元口径说明。改用「准入判断前置 + 三板块可选 + 400–750 字精炼上限 + `exclude_mental_models: true`」并在真实数据与合成场景（多天活跃项目、单晚零散项目、无主线杂项项目、单篇架构笔记项目及噪声日 `delta` 增量刷新）上验证 4 轮后：活跃项目收敛到 ~900 字全局概览且面对次日 5 条琐碎 UI/运维噪声时 `delta` 保持 `content_unchanged`；两个零散/杂项项目在连续多轮测试中均稳定返回 `[[NO_OVERVIEW]]`；单篇架构笔记项目正常产出概览不误杀。
 2. **每日刷新**（02:00 定稿之后，同项目开了日报则排在其定稿之后）：
    1. 先消费该项目全部待处理事件，确认受影响的记忆文档、日报与下游日报都已更新；
-   2. **上次刷新后没有任何变化**（无新听写、事项、笔记、定稿日报，也无移出或删除）→ **整个跳过**，满 7 天也不重建；
-   3. 有变化时，检查项目是否还有有效内容：未删除且 `included` 的听写、未删除且非 `discarded` 的事项、非空日报、未删除的项目笔记。**四类全空** → 调用 `POST /v1/default/banks/project_{pid}/mental-models/overview/clear`；
-   4. 否则满足任一条件就做全量重建（`{"mode": "full"}`）：`needs_full_rebuild = true`（有移出或删除）；距 `last_full_rebuild_at` 满 7 天（或从未全量重建）。都不满足则增量（请求体省略 `mode`、发送 `{}`，由 Hindsight 1.3.1 按模型的 `trigger.mode = "delta"` 执行；显式传 `{"mode": "delta"}` 会被返回 `422`）；
-   5. 全量重建或清空成功后，清零 `needs_full_rebuild`、`dirty_dates`，重置 `last_full_rebuild_at = now()`。
+   2. 若项目四类有效内容（未删除且 `included` 的听写、未删除且非 `discarded` 的项目内共享事项、非空日报、未删除的项目笔记）**全空**：未变化时跳过，否则调用 `POST /v1/default/banks/project_{pid}/mental-models/overview/clear`；
+   3. 有有效内容时，先读取 `GET /v1/default/banks/project_{pid}/mental-models/overview` 核对定义：404 自动补建；若名称、`source_query`、`tags`、`max_tokens` 或 `trigger` 与当前服务端定义不一致（如升级提示词或项目改名），先调用 `PATCH /v1/default/banks/project_{pid}/mental-models/overview` 同步定义并记为需全量重建；
+   4. **上次刷新后没有任何变化且定义未漂移**（无新听写、事项、笔记、定稿日报，也无移出或删除）→ **整个跳过**，满 7 天也不重建；
+   5. 否则满足任一条件就做全量重建（`{"mode": "full"}`）：`needs_full_rebuild = true`（有移出或删除）；模型定义刚新建或同步；当前存储内容为空或为 `[[NO_OVERVIEW]]`（避免对留白标记跑增量 patch）；距 `last_full_rebuild_at` 满 7 天（或从未全量重建）。都不满足则增量（请求体省略 `mode`、发送 `{}`，由 Hindsight 1.3.1 按模型的 `trigger.mode = "delta"` 执行；显式传 `{"mode": "delta"}` 会被返回 `422`）；
+   6. 全量重建或清空成功后，清零 `needs_full_rebuild`、`dirty_dates`，重置 `last_full_rebuild_at = now()`。
 3. **手动刷新**：与日报相同（成员入口仅 owner；管理后台的管理员可刷新任何项目），同样先消费事件；手动刷新不受"没有变化就跳过"限制。
 4. **没有 Hindsight 时**：全景完全依托 Hindsight，不另建 PostgreSQL 版本。接口返回 `degraded: true`、`degraded_reason`（`"disabled"` 或 `"unreachable"`）与 `notice`，Web 显示不可用，日报不受影响。
 5. **实现（#14，`server/internal/reports/overview.go`）**：
-   - 开关在 Web 项目设置、Windows/Linux 与 Mac 的项目「共享」面板里由 owner 切换（`PATCH /api/v1/projects/{id}` 的 `overview_enabled`，也可在创建项目时传入）。开启时创建 `mental_model_states` 行并向 `POST /v1/default/banks/project_{pid}/mental-models` 发送 `{"id": "overview", "tags": ["project:{pid}"], "trigger": {"mode": "delta", "refresh_after_consolidation": false}}`（409 幂等；若当时连不上 Hindsight 则记录 `last_error`，开关仍保存，下次刷新若遇 404 自动补建）。
+   - 开关在 Web 项目设置、Windows/Linux 与 Mac 的项目「共享」面板里由 owner 切换（`PATCH /api/v1/projects/{id}` 的 `overview_enabled`，也可在创建项目时传入）。开启时创建 `mental_model_states` 行并向 `POST /v1/default/banks/project_{pid}/mental-models` 发送 `{"id": "overview", "tags": ["project:{pid}"], "max_tokens": 2048, "trigger": {"mode": "delta", "refresh_after_consolidation": false, "exclude_mental_models": true}}`（409 幂等；若当时连不上 Hindsight 则记录 `last_error`，开关仍保存，下次刷新若遇 404 自动补建，若定义漂移通过 `PATCH` 同步）。
    - `ProcessPendingEvents` 在标记事件 `processed` 的同一事务里把带 `requires_overview_rebuild = true` 的日期并入 `mental_model_states.dirty_dates` 并置 `needs_full_rebuild = true`。
    - 每日刷新作为 `scheduler.Tick(ctx, now)` 里定稿之后的一步（每天一次，重启后按 `last_refreshed_at >= 当日定稿时刻` 跳过已刷新的项目；失败时不推进当日完成标记，下一轮重试）。`source_watermark` 取该项目有效 `included` 听写、未丢弃事项、已定稿日报与有效项目笔记的最大 `updated_at`。
-   - `GET /api/v1/reports/overview` 与 MCP `get_project_overview` 只读，返回 `{project_id?, degraded?, degraded_reason?, notice?, projects: [{project_id, project_name, permission, content, last_refreshed_at?, last_full_rebuild_at?, last_refresh_mode?, needs_full_rebuild?, dirty_dates?, degraded?, degraded_reason?, notice?}]}`；指定未开启全景的项目返回 `409 overview_off`。
+   - `GET /api/v1/reports/overview` 与 MCP `get_project_overview` 只读，返回 `{project_id?, degraded?, degraded_reason?, notice?, projects: [{project_id, project_name, permission, content, last_refreshed_at?, last_full_rebuild_at?, last_refresh_mode?, needs_full_rebuild?, dirty_dates?, degraded?, degraded_reason?, notice?}]}`；`content` 会过滤 `[[NO_OVERVIEW]]` 留白标记返回空字符串；指定未开启全景的项目返回 `409 overview_off`。
    - 定稿日报写入项目记忆库失败时（#11 遗留问题），`hindsight_doc` 保持为空，后续轮次看到定稿行且 `hindsight_doc = ''` 会直接重试写入 `project_{pid}`，不再重复调模型。
 
 ### 6.3 项目笔记（`memory_notes`）
