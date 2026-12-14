@@ -22,11 +22,18 @@ speaker's cuts are silenced before any recognizer hears them. Settings → Dicta
 - **Enrollment**: Settings asks the user to read a passage aloud (≥ 6 s of speech; it stops by itself at ~12 s of
   speech or 2.5 s after the reading ends; 60 s at most) with the microphone they dictate with. The CLI does it
   (`transcribe.py voiceprint prepare` / `enroll --parent PID`), so the warm server never waits for a download; the
-  download starts when the sheet opens with the same mirror env (`BLURT_HF_MIRROR`, PyPI / Python mirrors for cold
-  `uv` installs in China) as regular model downloads. `voiceprint prepare` streams combined monotonic `N/M MB`
+  check starts when the sheet opens with the same mirror env (`BLURT_HF_MIRROR`, PyPI / Python mirrors for cold
+  `uv` installs in China) as regular model downloads. Both cached files and new downloads must match the SHA-256
+  digests in `VP_SHA256`. A nonempty file left by an earlier version can contain a partial response or an HTML page.
+  Only missing or invalid files are fetched. A bad response is discarded before trying the next mirror, and a verified
+  replacement is installed atomically without changing the profile. The default sources and hf-mirror.com returned
+  identical files (28,281,165 and 1,540,506 bytes, 2026-12-14). Check all sources when updating the pins.
+  `voiceprint prepare` streams combined monotonic `N/M MB`
   progress across both ONNX files (under `download_lock`) so the sheet shows live download progress, a "Voice model
-  ready" state once both files are present, and Retry on failure; Cancel stays enabled while saving and terminates
+  ready" state once both files pass verification, and Retry on failure; Cancel stays enabled while saving and terminates
   any in-flight download or enrollment process cleanly. The switch can only be turned on once a voice is learned.
+  On macOS, failures appear under `[voiceprint]` in `logs/yapper.log` with the stage, error code and exception
+  class when available. The log omits audio, embeddings, paths and raw error messages.
 - **Learning**: a piece with one voice only, ≥ 3 s, scoring ≥ 0.5 **against the enrollment take** (not the grown
   profile, so it can't drift) joins the profile (one per 20 s, the latest 40). v1 learned whole cuts against the
   grown profile and took in the friend: his line scored 0.27 against the enrollment, 0.38 against the profile.

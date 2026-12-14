@@ -8,8 +8,11 @@ speaker-embedding model needed here: Voiceprint's embed/target are faked, the ga
 """
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -290,6 +293,19 @@ class Enrollment(unittest.TestCase):
         self.assertEqual(T.Voiceprint.enroll(wav)["code"], "too_short")
         self.assertFalse(self.path.exists())
 
+    def test_enroll_reports_local_failures_without_exposing_paths(self):
+        for exc, code in [(PermissionError("/private/user"), "permission"), (OSError(28, "/private/user"), "disk_full"),
+                          (RuntimeError("/private/user"), "error")]:
+            with self.subTest(code=code), mock.patch.object(T.sys, "argv", ["transcribe.py", "voiceprint", "enroll", "me.wav"]), \
+                 mock.patch.object(T.Voiceprint, "prepare"), mock.patch.object(T.Voiceprint, "enroll", side_effect=exc), \
+                 mock.patch.object(T.sys, "stdout", new_callable=io.StringIO) as stdout, self.assertRaises(SystemExit):
+                T.main()
+            result = json.loads(stdout.getvalue())
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["code"], code)
+            self.assertEqual(result["cause"], type(exc).__name__)
+            self.assertNotIn("/private/user", stdout.getvalue())
+
     def test_a_missing_wav_is_a_clean_error(self):
         self.assertEqual(T.Voiceprint.enroll(A.Path("/no/such.wav"))["code"], "not_found")
 
@@ -314,8 +330,6 @@ class PrepareDownload(unittest.TestCase):
                 T.os.environ["BLURT_HF_MIRROR"] = old_env
 
     def test_download_url_prefers_mirror_when_config_sets_hf_mirror(self):
-        from unittest import mock
-
         seen = []
         dest = A.Path(A.tempfile.mkdtemp()) / "model.onnx"
 
@@ -343,9 +357,42 @@ class PrepareDownload(unittest.TestCase):
             else:
                 T.os.environ["BLURT_HF_MIRROR"] = old_env
 
-    def test_prepare_emits_monotonic_combined_progress_and_skips_when_ready(self):
-        from unittest import mock
+    def test_prepare_repairs_only_corrupt_model_and_rejects_bad_mirror(self):
+        good = {T.VP_FILE: b"speaker", T.VP_SEG_FILE: b"turns"}
+        hashes = {name: hashlib.sha256(data).hexdigest() for name, data in good.items()}
+        with A.tempfile.TemporaryDirectory() as folder, mock.patch.object(T, "MODELS_DIR", A.Path(folder)), \
+             mock.patch.object(T, "VP_SHA256", hashes), mock.patch.object(T, "fetch") as fetch:
+            speaker, turns = (T.MODELS_DIR / name for name in good)
+            speaker.write_bytes(b"damaged")  # same size, previously accepted through the end of recording
+            turns.write_bytes(good[T.VP_SEG_FILE])
 
+            def mirror(url, tmp, **kwargs):
+                self.assertIn(T.VP_FILE, url)
+                self.assertFalse(tmp.exists())
+                data = b"<html>" if fetch.call_count == 1 else good[T.VP_FILE]
+                tmp.write_bytes(data)
+                return len(data)
+
+            fetch.side_effect = mirror
+            self.assertFalse(T.Voiceprint.status()["model_ready"])
+            self.assertTrue(T.Voiceprint.prepare()["model_ready"])
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(speaker.read_bytes(), good[T.VP_FILE])
+            self.assertEqual(turns.read_bytes(), good[T.VP_SEG_FILE])
+
+    def test_failed_repair_stays_retryable_and_never_installs_bad_bytes(self):
+        with A.tempfile.TemporaryDirectory() as folder, mock.patch.object(T, "MODELS_DIR", A.Path(folder)):
+            def bad_download(url, tmp, **kwargs):
+                tmp.write_bytes(b"partial")
+                return 7
+
+            with mock.patch.object(T, "fetch", side_effect=bad_download), self.assertRaises(T.Fail) as raised:
+                T.Voiceprint.prepare()
+            self.assertEqual(raised.exception.code, "network")
+            self.assertFalse(T.Voiceprint.status()["model_ready"])
+            self.assertEqual(list(T.MODELS_DIR.iterdir()), [])
+
+    def test_prepare_emits_monotonic_combined_progress_and_skips_when_ready(self):
         tmp_models = A.Path(A.tempfile.mkdtemp())
         lines = []
 
@@ -357,7 +404,9 @@ class PrepareDownload(unittest.TestCase):
                 progress(n, n)
             return n
 
-        with mock.patch.object(T, "MODELS_DIR", tmp_models), \
+        hashes = {T.VP_FILE: hashlib.sha256(b"a" * 2_000_000).hexdigest(),
+                  T.VP_SEG_FILE: hashlib.sha256(b"a" * 500_000).hexdigest()}
+        with mock.patch.object(T, "VP_SHA256", hashes), mock.patch.object(T, "MODELS_DIR", tmp_models), \
              mock.patch.object(T, "fetch", side_effect=fake_fetch), \
              mock.patch.object(T, "serve_said", side_effect=lines.append):
             st = T.Voiceprint.prepare()

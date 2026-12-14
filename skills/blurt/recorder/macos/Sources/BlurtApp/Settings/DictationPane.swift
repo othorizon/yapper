@@ -358,8 +358,8 @@ final class VoiceprintModel: ObservableObject {
     @Published var enrolled = false
     /// a profile an older voice model made: it can't be used until the passage is read again
     @Published var stale = false
-    @Published var modelReady = VoiceprintModel.modelFilesReady
-    /// the model is being downloaded (the sheet opened without it)
+    @Published var modelReady = false
+    /// The CLI is verifying cached files or downloading replacements.
     @Published var downloading = false
     /// live download progress ("N/M MB" from transcribe.py), nil before the first progress line arrives
     @Published var downloadProgress: (done: Double, total: Double)?
@@ -379,7 +379,6 @@ final class VoiceprintModel: ObservableObject {
     private var prepareGotOutput = false
     private var prepareTimedOut = false
     private var preparePayload: [String: Any]?
-    private var prepareLastErr = ""
     private var prepareWaiters: [CheckedContinuation<Void, Never>] = []
     private var enrollProc: Process?
     private var enrollWatchdog: Timer?
@@ -405,17 +404,6 @@ final class VoiceprintModel: ObservableObject {
     var canFinish: Bool { phase == .recording && progress * Self.enough >= Self.least }
     var canRetryDownload: Bool { downloadFailed && !modelReady && !downloading && phase == .idle }
 
-    /// Both voiceprint ONNX files already on disk (instant check before any Python CLI answers).
-    nonisolated static var modelFilesReady: Bool {
-        let dir = BlurtPaths.home.appendingPathComponent("models")
-        return StorageModel.voiceprintFiles.allSatisfy { name in
-            let p = dir.appendingPathComponent(name).path
-            guard let attrs = try? FileManager.default.attributesOfItem(atPath: p),
-                  let size = attrs[.size] as? NSNumber else { return false }
-            return size.int64Value > 0
-        }
-    }
-
     /// Mirrors for China networks (matching ModelDownloads + desktop setup.rs): hf-mirror for the models, and
     /// Aliyun / npmmirror for uv's first-time Python & sherpa-onnx sync (user-set env vars always win).
     static func downloadEnv() -> [String: String] {
@@ -431,7 +419,6 @@ final class VoiceprintModel: ObservableObject {
     }
 
     func refresh() {
-        modelReady = Self.modelFilesReady
         request(["cmd": "vp_status"], cli: ["voiceprint", "status"], timeout: 30) { [weak self] r in
             guard let self, let r, r["ok"] as? Bool == true else { return }
             apply(r)
@@ -441,7 +428,6 @@ final class VoiceprintModel: ObservableObject {
     private func apply(_ r: [String: Any]) {
         enrolled = r["enrolled"] as? Bool ?? false
         stale = r["stale"] as? Bool ?? false
-        modelReady = (r["model_ready"] as? Bool ?? false) || Self.modelFilesReady
         // a profile deleted elsewhere (or never made): the switch can't stay on
         if !enrolled, Dictation.onlyMyVoice { Config.shared.set("record.dictation.only_my_voice", nil) }
     }
@@ -450,8 +436,9 @@ final class VoiceprintModel: ObservableObject {
     func prepare() {
         failed = nil
         downloadFailed = false
-        modelReady = Self.modelFilesReady
-        guard !modelReady, !downloading else { return }
+        guard !downloading else { return }
+        // Only prepare verifies both checksums. A nonempty file can be a truncated download from an older build.
+        modelReady = false
         downloading = true
         downloadProgress = nil
         if ScriptRunner.shared.uvPath == nil {
@@ -504,7 +491,6 @@ final class VoiceprintModel: ObservableObject {
         prepareGotOutput = false
         prepareTimedOut = false
         preparePayload = nil
-        prepareLastErr = ""
         let runID = UUID()
         prepareRunID = runID
         do {
@@ -522,15 +508,14 @@ final class VoiceprintModel: ObservableObject {
                 } else if !isErr, t.hasPrefix("{"),
                           let o = (try? JSONSerialization.jsonObject(with: Data(t.utf8))) as? [String: Any] {
                     self.preparePayload = o
-                } else if isErr {
-                    self.prepareLastErr = String(t.prefix(300))
                 }
             }, onExit: { [weak self] status in
                 guard let self, self.prepareRunID == runID else { return }
                 let payload = self.preparePayload
-                let ok = !self.prepareTimedOut && status == 0 && (payload?["ok"] as? Bool == true || Self.modelFilesReady)
+                let ok = !self.prepareTimedOut && status == 0 && payload?["ok"] as? Bool == true
+                    && payload?["model_ready"] as? Bool == true
                 let reason = self.prepareTimedOut ? "timeout"
-                    : (payload?["code"] as? String) ?? (self.prepareLastErr.isEmpty ? "exit_\(status)" : self.prepareLastErr)
+                    : (payload?["code"] as? String) ?? "exit_\(status)"
                 self.finishPrepare(ok: ok, payload: payload, reason: ok ? nil : reason)
             })
             prepareProc = p
@@ -549,7 +534,7 @@ final class VoiceprintModel: ObservableObject {
                 }
             }
         } catch {
-            finishPrepare(ok: false, payload: nil, reason: "\(error)")
+            finishPrepare(ok: false, payload: nil, reason: "launch_failed")
         }
     }
 
@@ -560,18 +545,28 @@ final class VoiceprintModel: ObservableObject {
         downloading = false
         downloadProgress = nil
         emit(["event": "voiceprint_prepare", "op": "exit", "ok": ok, "reason": reason ?? NSNull()])
-        if ok {
+        modelReady = ok
+        if ok, let payload {
             downloadFailed = false
-            if let payload { apply(payload) } else { modelReady = Self.modelFilesReady }
-            if !modelReady { modelReady = Self.modelFilesReady }
+            apply(payload)
         } else {
-            modelReady = Self.modelFilesReady
-            if !modelReady, phase != .saving {
-                failed = T("dictation.voiceprint.network")
-                downloadFailed = true
-            }
+            let code = reason ?? "prepare_failed"
+            let cause = payload?["cause"] as? String ?? "unknown"
+            AppLogFile.error("voiceprint", "prepare code=\(code) cause=\(cause)")
+            downloadFailed = true
+            failed = failureMessage(code, preparing: true)
         }
         resumePrepareWaiters()
+    }
+
+    private func failureMessage(_ code: String, preparing: Bool = false) -> String {
+        switch code {
+        case "too_short": return T("dictation.voiceprint.too_short")
+        case "network", "model_missing": return T("dictation.voiceprint.network")
+        case "disk_full": return T("dictation.voiceprint.disk_full")
+        case "permission": return T("dictation.voiceprint.permission")
+        default: return preparing ? T("dictation.voiceprint.prepare_failed") : T("dictation.voiceprint.failed")
+        }
     }
 
     private func stopPrepare() {
@@ -664,8 +659,7 @@ final class VoiceprintModel: ObservableObject {
             if !self.modelReady {
                 try? FileManager.default.removeItem(at: Self.wavURL)
                 self.phase = .idle
-                self.failed = T("dictation.voiceprint.network")
-                self.downloadFailed = true
+                // finishPrepare already recorded the failure, including when it arrived while saving.
                 return
             }
             let r = await self.runEnroll(wavPath: Self.wavURL.path)
@@ -674,11 +668,11 @@ final class VoiceprintModel: ObservableObject {
             self.phase = .idle
             guard let r, r["ok"] as? Bool == true else {
                 let code = (r?["code"] as? String) ?? "error"
-                let isDownload = code == "network" || code == "model_missing"
-                self.downloadFailed = isDownload
-                self.failed = code == "too_short" ? T("dictation.voiceprint.too_short")
-                    : isDownload ? T("dictation.voiceprint.network")
-                    : T("dictation.voiceprint.failed", code)
+                let cause = r?["cause"] as? String ?? "unknown"
+                AppLogFile.error("voiceprint", "enroll code=\(code) cause=\(cause)")
+                self.downloadFailed = code == "network" || code == "model_missing"
+                if self.downloadFailed { self.modelReady = false }
+                self.failed = self.failureMessage(code)
                 return
             }
             self.apply(r)
@@ -704,9 +698,13 @@ final class VoiceprintModel: ObservableObject {
                        let o = (try? JSONSerialization.jsonObject(with: Data(t.utf8))) as? [String: Any] {
                         self.enrollPayload = o
                     }
-                }, onExit: { [weak self] _ in
+                }, onExit: { [weak self] status in
                     guard let self, self.enrollRunID == runID else { return }
-                    self.finishEnroll(self.enrollTimedOut ? ["ok": false, "code": "timeout"] : self.enrollPayload)
+                    if self.enrollTimedOut {
+                        self.finishEnroll(["ok": false, "code": "timeout"])
+                    } else {
+                        self.finishEnroll(self.enrollPayload ?? ["ok": false, "code": "exit_\(status)"])
+                    }
                 })
                 enrollProc = p
                 enrollWatchdog?.invalidate()
@@ -718,7 +716,7 @@ final class VoiceprintModel: ObservableObject {
                     }
                 }
             } catch {
-                finishEnroll(nil)
+                finishEnroll(["ok": false, "code": "launch_failed"])
             }
         }
     }
@@ -810,10 +808,10 @@ struct VoiceprintSheet: View {
     }
 
     private var downloadStatusText: String {
-        if let dl = vp.downloadProgress, dl.total > 0, dl.done > 0 {
+        if let dl = vp.downloadProgress, dl.total > 0 {
             return T("dictation.voiceprint.downloading_progress", modelSize(dl.done), modelSize(dl.total))
         }
-        return T("dictation.voiceprint.downloading", VoiceprintModel.modelMB)
+        return T("dictation.voiceprint.checking")
     }
 
     @ViewBuilder private var statusRow: some View {
@@ -885,11 +883,6 @@ struct VoiceprintSheet: View {
             }
         }
     }
-}
-
-extension VoiceprintModel {
-    /// the voice model's download size (transcribe.py VP_MB)
-    static let modelMB = 30
 }
 
 /// How much of the passage has been heard, in the brand accent (a native progress bar turns grey while the window
