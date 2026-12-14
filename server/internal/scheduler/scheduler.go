@@ -263,8 +263,7 @@ func (s *Scheduler) recomputeTeamVocab(ctx context.Context, now time.Time) error
 	return nil
 }
 
-// Start runs a round on the wall clock every Interval until Stop. The first
-// round runs one Interval after Start, as before.
+// Start runs a round every Interval, with one earlier check for overdue events.
 func (s *Scheduler) Start() {
 	s.startOnce.Do(func() {
 		s.wg.Add(1)
@@ -282,8 +281,21 @@ func (s *Scheduler) loop() {
 	defer s.wg.Done()
 	ticker := time.NewTicker(Interval)
 	defer ticker.Stop()
+	// Give the memory sidecar time to start. Use the normal serialized round
+	// so catch-up respects event ordering, finalization and overview gates.
+	startup := time.NewTimer(time.Minute)
+	defer startup.Stop()
 	for {
 		select {
+		case now := <-startup.C:
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			overdue, err := s.reports.HasPendingEventsBefore(ctx, now.Add(-Interval))
+			cancel()
+			if err != nil {
+				s.logger.Warn("check overdue project events failed", "err", err)
+			} else if overdue {
+				_ = s.Tick(context.Background(), now)
+			}
 		case <-ticker.C:
 			_ = s.Tick(context.Background(), time.Now())
 		case <-s.stopCh:

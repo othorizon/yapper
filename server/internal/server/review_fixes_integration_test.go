@@ -553,3 +553,66 @@ func TestFallbackRecallEscapesLikeWildcards(t *testing.T) {
 		t.Fatalf("L5: unexpected matched fact: %q", txt)
 	}
 }
+
+// A large historical day used to block every later event and every overview
+// refresh when the model ran out of output tokens mid-JSON.
+func TestTruncatedHistoricalReportDrainsEventsAndRefreshesOverview(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		records int
+		split   bool
+		budgets []int
+	}{
+		{"retry", 3, false, []int{4096, 8192}},
+		{"split", 3, true, []int{4096, 8192, 8192, 8192}},
+		{"large", 47, false, []int{8192}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newReportEnv(t)
+			owner := e.login("owner@company.com", "Owner")
+			pid := e.createProject(owner, map[string]any{"name": "LongDay", "visibility": "private"})["id"].(string)
+			e.setDailyReport(owner, pid, true)
+			e.setOverview(owner, pid, true)
+			day := time.Date(2026, 12, 7, 10, 0, 0, 0, e.app.Reports.Location())
+			for i := 0; i <= tc.records; i++ {
+				e.finalize(owner, fmt.Sprintf("long-%d", i), fmt.Sprintf("完成 PROJ-%d 修复", i+10), pid, day.Add(time.Duration(i)*time.Minute))
+			}
+			e.processEpisodes()
+			e.tick(day.Add(time.Hour))
+			if code, resp := e.moveDictation(owner, fmt.Sprintf("long-%d", tc.records), nil); code != 200 {
+				t.Fatalf("move: %d %v", code, resp)
+			}
+			ctx := context.Background()
+			cutoff := time.Now().Add(time.Minute)
+			if pending, err := e.app.Reports.HasPendingEventsBefore(ctx, cutoff); err != nil || !pending {
+				t.Fatalf("catch-up missed pending events: %v", err)
+			}
+			var budgets []int
+			e.mu.Lock()
+			e.truncateReport = func(n, budget int) bool {
+				e.mu.Lock()
+				defer e.mu.Unlock()
+				budgets = append(budgets, budget)
+				return budget < 8192 || (tc.split && n > 2)
+			}
+			e.mu.Unlock()
+			e.tick(day.AddDate(0, 0, 7))
+			d := e.day(owner, pid, "2026-12-07")
+			if d["status"] != "finalized" || len(d["highlights"].([]any)) != tc.records || strings.Contains(highlightText(d), fmt.Sprintf("PROJ-%d", tc.records+10)) {
+				t.Fatalf("stale report: %v", d)
+			}
+			if len(e.hs.MentalModelRefreshes(memory.ProjectBankID(pid))) != 2 {
+				t.Fatal("overview did not catch up")
+			}
+			if pending, err := e.app.Reports.HasPendingEventsBefore(ctx, cutoff); err != nil || pending {
+				t.Fatalf("catch-up left pending events: %v", err)
+			}
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			want := tc.budgets
+			if !slices.Equal(budgets, want) {
+				t.Fatalf("budgets %v want %v", budgets, want)
+			}
+		})
+	}
+}

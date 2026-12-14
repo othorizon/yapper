@@ -35,6 +35,17 @@ var eventsMu sync.Mutex
 // maxEventsPerRound bounds one consumption pass; the rest waits for the next round.
 const maxEventsPerRound = 5000
 
+// HasPendingEventsBefore lets a restarting worker catch up without running a
+// full scheduler round on every deploy.
+func (s *Service) HasPendingEventsBefore(ctx context.Context, cutoff time.Time) (bool, error) {
+	var pending bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM project_report_events
+			WHERE status = 'pending' AND created_at < $1)
+	`, cutoff).Scan(&pending)
+	return pending, err
+}
+
 type pendingEvent struct {
 	id, projectID, date, subjectType, subjectID, eventType, docID string
 	rebuild                                                       bool

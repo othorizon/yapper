@@ -644,6 +644,18 @@ const reportSystemPrompt = `你整理一个项目某一天的工作记录，写�
 // unusable, every record becomes one standalone entry citing nothing. degraded
 // is true only when an LLM is configured but failed or produced unusable output.
 func (s *Service) organize(ctx context.Context, p reportProject, dateStr string, records []DetailRecord, offered []citableReport) (string, []ProgressEntry, bool, error) {
+	// Large days often exceed 4k with one JSON object per record. Avoid a
+	// predictable failed call, especially when replaying several dates.
+	budget := 4096
+	if len(records) > 24 {
+		budget = maxReportTokens
+	}
+	return s.organizeBatch(ctx, p, dateStr, records, offered, budget)
+}
+
+const maxReportTokens = 8192
+
+func (s *Service) organizeBatch(ctx context.Context, p reportProject, dateStr string, records []DetailRecord, offered []citableReport, budget int) (string, []ProgressEntry, bool, error) {
 	byRef := map[string]DetailRecord{}
 	for _, r := range records {
 		byRef[r.Ref] = r
@@ -677,7 +689,7 @@ func (s *Service) organize(ctx context.Context, p reportProject, dateStr string,
 		{"role": "system", "content": reportSystemPrompt},
 		{"role": "user", "content": user.String()},
 	}
-	raw, _, err := s.proxy.SystemChatCompletion(ctx, "", "report", messages, 2000, true)
+	raw, usage, err := s.proxy.SystemChatCompletion(ctx, "", "report", messages, budget, true)
 	if err != nil {
 		if errors.Is(err, proxy.ErrProviderNotConfigured) {
 			return fallback(false, nil)
@@ -697,8 +709,32 @@ func (s *Service) organize(ctx context.Context, p reportProject, dateStr string,
 		} `json:"highlights"`
 	}
 	if err := json.Unmarshal([]byte(stripJSONFence(raw)), &parsed); err != nil {
-		s.logger.Warn("daily report model answer is not JSON; listing records instead", "project", p.ID, "date", dateStr, "err", err)
-		return fallback(true, fmt.Errorf("invalid report JSON: %w", err))
+		// A fixed ceiling makes a long day fail on every scheduler pass. Only
+		// grow/split for an exhausted output budget, not arbitrary model errors.
+		if usage.CompletionTokens < int64(budget) || ctx.Err() != nil || (budget == maxReportTokens && len(records) <= 1) {
+			s.logger.Warn("daily report model answer is not JSON; listing records instead", "project", p.ID, "date", dateStr, "err", err)
+			return fallback(true, fmt.Errorf("invalid report JSON: %w", err))
+		}
+		s.logger.Warn("daily report output hit token limit", "project", p.ID, "date", dateStr, "records", len(records), "budget", budget)
+		if budget < maxReportTokens {
+			return s.organizeBatch(ctx, p, dateStr, records, offered, maxReportTokens)
+		}
+		// Validate references within each half. Never persist one half
+		// without the other or manufacture links across the boundary.
+		mid := len(records) / 2
+		var summaries []string
+		var entries []ProgressEntry
+		for _, part := range [][]DetailRecord{records[:mid], records[mid:]} {
+			summary, highlights, degraded, partErr := s.organizeBatch(ctx, p, dateStr, part, offered, maxReportTokens)
+			if degraded || partErr != nil {
+				return fallback(true, partErr)
+			}
+			if summary != "" {
+				summaries = append(summaries, summary)
+			}
+			entries = append(entries, highlights...)
+		}
+		return strings.Join(summaries, " "), entries, false, nil
 	}
 	out := make([]ProgressEntry, 0, len(parsed.Highlights))
 	for _, h := range parsed.Highlights {

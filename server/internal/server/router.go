@@ -81,9 +81,6 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 		FinalizeHour: cfg.DailyReportFinalizeHour,
 	}, logger)
 	sched := scheduler.New(reportSvc, logger)
-	if cfg.MemoryWorkerEnabled {
-		sched.Start()
-	}
 	vocabSvc := vocab.NewService(pool, cfg.MemoryWorkerEnabled, logger)
 	proxySvc.SetVocabularyLookup(vocabSvc.ModelWords)
 	sched.SetTeamVocab(vocabSvc)   // nightly team vocabulary pass (#17)
@@ -203,6 +200,9 @@ func NewApp(cfg *config.Config, pool *pgxpool.Pool, ossStore storage.ObjectStore
 		spa.ServeHTTP(w, r)
 	})
 
+	if cfg.MemoryWorkerEnabled {
+		sched.Start()
+	}
 	return &App{
 		Config:    cfg,
 		Pool:      pool,
