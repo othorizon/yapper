@@ -3,8 +3,11 @@ package reports
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/blurt/team-server/internal/memory"
 )
 
 func TestDayBoundsAsiaShanghai(t *testing.T) {
@@ -81,5 +84,71 @@ func TestCitableSignatureNormalizesWhitespace(t *testing.T) {
 	})
 	if a == c {
 		t.Fatalf("semantic highlight change must produce a different citableSignature")
+	}
+}
+
+func TestNormalizeOverviewContentHidesSentinel(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"empty", "", ""},
+		{"whitespace", "   \n\t ", ""},
+		{"exact_marker", OverviewInsufficientMarker, ""},
+		{"backtick_wrapped", "`[[NO_OVERVIEW]]`", ""},
+		{"fenced_with_newline", "```\n[[NO_OVERVIEW]]\n```", ""},
+		{"short_heading_plus_marker", "## 项目全景\n\n[[NO_OVERVIEW]]", ""},
+		{"lowercase_marker", "[[no_overview]]", ""},
+		{"real_overview_preserved", "## 项目大方向概述\n\n核心主线稳步推进。", "## 项目大方向概述\n\n核心主线稳步推进。"},
+	}
+	for _, tc := range cases {
+		if got := normalizeOverviewContent(tc.in); got != tc.want {
+			t.Errorf("%s: normalizeOverviewContent(%q) = %q, want %q", tc.name, tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestOverviewModelNeedsSyncAndPromptContract(t *testing.T) {
+	desired := overviewMentalModelRequest("p1", "Lookee")
+	if !desired.Trigger.ExcludeMentalModels || desired.Trigger.Mode != "delta" || desired.Trigger.RefreshAfterConsolidation {
+		t.Fatalf("unexpected overview trigger: %+v", desired.Trigger)
+	}
+	for _, mustContain := range []string{"项目大方向概述", "风险预警", "规划建议", OverviewInsufficientMarker} {
+		if !strings.Contains(desired.SourceQuery, mustContain) {
+			t.Fatalf("overviewSourceQuery missing %q", mustContain)
+		}
+	}
+
+	tr := desired.Trigger
+	same := &memory.MentalModel{
+		ID:          desired.ID,
+		Name:        desired.Name,
+		SourceQuery: desired.SourceQuery,
+		Tags:        desired.Tags,
+		MaxTokens:   desired.MaxTokens,
+		Trigger:     &tr,
+	}
+	if overviewModelNeedsSync(same, desired) {
+		t.Fatalf("identical mental model should not need sync")
+	}
+
+	staleQuery := *same
+	staleQuery.SourceQuery = "旧版流水账提示词"
+	if !overviewModelNeedsSync(&staleQuery, desired) {
+		t.Fatalf("drifted source_query must trigger sync")
+	}
+
+	renamed := *same
+	renamed.Name = "OldName · 项目全景"
+	if !overviewModelNeedsSync(&renamed, desired) {
+		t.Fatalf("renamed project must trigger sync")
+	}
+
+	oldTrigger := memory.MentalModelTrigger{Mode: "delta", RefreshAfterConsolidation: false, ExcludeMentalModels: false}
+	staleTrigger := *same
+	staleTrigger.Trigger = &oldTrigger
+	if !overviewModelNeedsSync(&staleTrigger, desired) {
+		t.Fatalf("trigger without exclude_mental_models must trigger sync")
 	}
 }

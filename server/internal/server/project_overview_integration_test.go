@@ -534,3 +534,107 @@ func TestFinalizedDailyReportRetriesMemoryWriteAfterHindsightOutage(t *testing.T
 		t.Fatalf("retry should not call LLM again, got %d calls", got)
 	}
 }
+
+// TestProjectOverviewSyncsDriftedSpecAndHidesInsufficientSentinel verifies:
+//   - an existing Hindsight mental model with an outdated source_query is patched via
+//     PATCH /mental-models/overview and rebuilt in full mode even when source_watermark
+//     has not changed, then subsequent unchanged rounds skip normally;
+//   - when Hindsight writes the [[NO_OVERVIEW]] sentinel for a sparse project,
+//     GET /api/v1/reports/overview and MCP get_project_overview expose content="" (never
+//     leaking the sentinel), and the next refresh when new content arrives forces a full
+//     rebuild rather than running delta ops against the sentinel.
+func TestProjectOverviewSyncsDriftedSpecAndHidesInsufficientSentinel(t *testing.T) {
+	e := newReportEnv(t)
+	ctx := context.Background()
+	loc := e.app.Reports.Location()
+	owner := e.login("owner@company.com", "Owner")
+	ownerMCP := e.mcpToken(owner)
+
+	pid := e.createProject(owner, map[string]any{"name": "Alpha", "visibility": "public"})["id"].(string)
+	bank := memory.ProjectBankID(pid)
+	e.setOverview(owner, pid, true)
+
+	if code, resp := e.do("POST", "/api/v1/items", owner.token, map[string]any{
+		"project_id":     pid,
+		"project_shared": true,
+		"title":          "核心架构升级",
+		"kind":           "task",
+	}); code != 201 {
+		t.Fatalf("create item failed: %d %v", code, resp)
+	}
+
+	// Day 1 02:00: initial full refresh succeeds with normal content.
+	day1_0200 := time.Date(2026, 6, 2, 2, 0, 0, 0, loc)
+	if err := e.app.Scheduler.Tick(ctx, day1_0200); err != nil {
+		t.Fatalf("Day 1 Tick failed: %v", err)
+	}
+	if got := e.hs.MentalModelRefreshes(bank); len(got) != 1 || got[0].Mode != "full" {
+		t.Fatalf("expected 1 full refresh on Day 1, got %+v", got)
+	}
+
+	// Simulate an existing production project whose Hindsight mental model still holds an old source_query.
+	e.hs.SetMentalModelSourceQuery(bank, "overview", "legacy chronological prompt")
+
+	// Day 2 02:00: even though source_watermark did NOT change, spec drift triggers PATCH + full rebuild.
+	day2_0200 := time.Date(2026, 6, 3, 2, 0, 0, 0, loc)
+	if err := e.app.Scheduler.Tick(ctx, day2_0200); err != nil {
+		t.Fatalf("Day 2 Tick failed: %v", err)
+	}
+	if updates := e.hs.MentalModelUpdates(bank); len(updates) != 1 {
+		t.Fatalf("expected 1 PATCH update for drifted spec, got %+v", updates)
+	}
+	if got := e.hs.MentalModelRefreshes(bank); len(got) != 2 || got[1].Mode != "full" {
+		t.Fatalf("spec drift must force full rebuild, got %+v", got)
+	}
+
+	// Day 3 02:00: spec now matches and watermark unchanged -> skipped!
+	day3_0200 := time.Date(2026, 6, 4, 2, 0, 0, 0, loc)
+	if err := e.app.Scheduler.Tick(ctx, day3_0200); err != nil {
+		t.Fatalf("Day 3 Tick failed: %v", err)
+	}
+	if got := e.hs.MentalModelRefreshes(bank); len(got) != 2 {
+		t.Fatalf("unchanged synced project should skip on Day 3, got %+v", got)
+	}
+
+	// Now simulate Hindsight returning [[NO_OVERVIEW]] on a sparse project refresh.
+	e.hs.SetNextMentalModelContent(bank, "[[NO_OVERVIEW]]")
+	if code, resp := e.do("POST", "/api/v1/reports/overview/refresh", owner.token, map[string]any{"project_id": pid}); code != 200 {
+		t.Fatalf("manual refresh returning sentinel failed: %d %v", code, resp)
+	}
+
+	// Both HTTP GET and MCP get_project_overview must normalize [[NO_OVERVIEW]] to "".
+	code, ovResp := e.do("GET", "/api/v1/reports/overview?project_id="+pid, owner.token, nil)
+	if code != 200 {
+		t.Fatalf("GET overview failed: %d %v", code, ovResp)
+	}
+	ov := ovResp["overview"].(map[string]any)["projects"].([]any)[0].(map[string]any)
+	if ov["content"] != "" {
+		t.Fatalf("expected sentinel hidden as empty content on HTTP, got %q", ov["content"])
+	}
+	mcpRes, isErr := e.callOverviewMCP(ownerMCP, "get_project_overview", map[string]any{"project_id": pid})
+	if isErr {
+		t.Fatalf("MCP get_project_overview failed: %v", mcpRes)
+	}
+	mcpOv := mcpRes["projects"].([]any)[0].(map[string]any)
+	if mcpOv["content"] != "" {
+		t.Fatalf("expected sentinel hidden as empty content on MCP, got %q", mcpOv["content"])
+	}
+
+	// When new content arrives next day, refresh must force FULL (never run delta on [[NO_OVERVIEW]]).
+	if code, resp := e.do("POST", "/api/v1/items", owner.token, map[string]any{
+		"project_id":     pid,
+		"project_shared": true,
+		"title":          "持续推进的新主线",
+		"kind":           "task",
+	}); code != 201 {
+		t.Fatalf("create second item failed: %d %v", code, resp)
+	}
+	day4_0200 := time.Date(2026, 6, 5, 2, 0, 0, 0, loc)
+	if err := e.app.Scheduler.Tick(ctx, day4_0200); err != nil {
+		t.Fatalf("Day 4 Tick failed: %v", err)
+	}
+	refreshes := e.hs.MentalModelRefreshes(bank)
+	if last := refreshes[len(refreshes)-1]; last.Mode != "full" {
+		t.Fatalf("refresh after [[NO_OVERVIEW]] sentinel must force full mode, got %+v", refreshes)
+	}
+}
