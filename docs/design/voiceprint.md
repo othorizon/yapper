@@ -33,7 +33,8 @@ speaker's cuts are silenced before any recognizer hears them. Settings → Dicta
   ready" state once both files pass verification, and Retry on failure; Cancel stays enabled while saving and terminates
   any in-flight download or enrollment process cleanly. The switch can only be turned on once a voice is learned.
   On macOS, failures appear under `[voiceprint]` in `logs/yapper.log` with the stage, error code and exception
-  class when available. The log omits audio, embeddings, paths and raw error messages.
+  class when available. The log omits audio, embeddings, paths and raw error messages. The sheet shows the local
+  data folder for permission errors because preparation can fail on a model or lock file before a profile exists.
 - **Learning**: a piece with one voice only, ≥ 3 s, scoring ≥ 0.5 **against the enrollment take** (not the grown
   profile, so it can't drift) joins the profile (one per 20 s, the latest 40). v1 learned whole cuts against the
   grown profile and took in the friend: his line scored 0.27 against the enrollment, 0.38 against the profile.

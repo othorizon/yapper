@@ -564,7 +564,9 @@ final class VoiceprintModel: ObservableObject {
         case "too_short": return T("dictation.voiceprint.too_short")
         case "network", "model_missing": return T("dictation.voiceprint.network")
         case "disk_full": return T("dictation.voiceprint.disk_full")
-        case "permission": return T("dictation.voiceprint.permission")
+        case "permission":
+            let folder = (BlurtPaths.home.path as NSString).abbreviatingWithTildeInPath
+            return T("dictation.voiceprint.permission", folder)
         default: return preparing ? T("dictation.voiceprint.prepare_failed") : T("dictation.voiceprint.failed")
         }
     }

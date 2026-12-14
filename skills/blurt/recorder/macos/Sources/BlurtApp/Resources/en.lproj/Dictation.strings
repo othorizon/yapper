@@ -64,8 +64,8 @@
 "dictation.voiceprint.network" = "Can’t download the voice model. Check your network.";
 "dictation.voiceprint.prepare_failed" = "Couldn’t prepare the voice model. Try again.";
 "dictation.voiceprint.failed" = "Couldn’t save your voice. Try recording again.";
-"dictation.voiceprint.disk_full" = "Your disk is full. Free up space and record again.";
-"dictation.voiceprint.permission" = "Can’t access your voice profile. Check the read and write permissions for the data folder.";
+"dictation.voiceprint.disk_full" = "Your disk is full. Free up space and try again.";
+"dictation.voiceprint.permission" = "Permission denied. Check read and write permissions for “%@” and its contents.";
 
 /* menus */
 "dictation.menu.history" = "Dictation History…";
