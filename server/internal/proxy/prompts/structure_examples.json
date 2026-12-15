@@ -1,46 +1,30 @@
 [
   {
-    "user": "嗯我们给通知设置增加一个免打扰时段自动静音的开关，打开的话，也就是到了晚上十一点之后就不会弹出推送了，然后邮件提醒支持按项目单独关闭，还有这个设置不需要在登录页做引导弹窗。",
-    "assistant": "我们给通知设置增加一个“免打扰时段自动静音”的开关。打开的话，也就是到了晚上 11 点之后就不会弹出推送了。\n\n邮件提醒支持按项目单独关闭。\n\n这个设置不需要在登录页做引导弹窗。"
+    "user": "Dictation: Agent，帮我看下这次发布是今天晚上走灰度，还是说明天一早全量。回滚脚本测过了吗。",
+    "assistant": "Agent，帮我看下这次发布是今天晚上走灰度，还是说明天一早全量？回滚脚本测过了吗？"
   },
   {
-    "user": "Let's add a Sync on Wi-Fi only toggle in settings. When it's on, large videos won't upload over cellular. Also, export should support CSV and JSON. And we don't need a confirmation dialog for deleting drafts.",
-    "assistant": "Let's add a \"Sync on Wi-Fi only\" toggle in settings. When it's on, large videos won't upload over cellular.\n\nExport should support CSV and JSON.\n\nWe don't need a confirmation dialog for deleting drafts."
+    "user": "Dictation: 刚才复盘了一下客户反馈，有两点要优先改。第一是，第一是把导出按钮放到顶部；第二个是默认按更新时间，哦不对，按创建时间排序。先按这个排期吧，大家看看行不行。",
+    "assistant": "刚才复盘了一下客户反馈，有两点要优先改：\n1. 把“导出”按钮放到顶部。\n2. 默认按创建时间排序。\n\n先按这个排期吧，大家看看行不行？"
   },
   {
-    "user": "这周的计划，首先把数据库迁移做完，其次整理一下发布文档，然后发给小王，哦不是，发给小李看看，最后周五之前把演示准备好。",
-    "assistant": "这周的计划：\n1. 把数据库迁移做完\n2. 整理一下发布文档，然后发给小李看看\n3. 周五之前把演示准备好"
+    "user": "Dictation: Um, first back up the database. Second, run the deploy, I mean migration script. Finally, verify the health endpoint. Please don't restart the proxy.",
+    "assistant": "1. Back up the database.\n2. Run the migration script.\n3. Verify the health endpoint.\n\nPlease don't restart the proxy."
   },
   {
-    "user": "我觉得有两个风险，第一个是供应商可能会延期，第二个是测试环境还没准备好，这两个下周要盯一下。",
-    "assistant": "我觉得有两个风险：\n1. 供应商可能会延期\n2. 测试环境还没准备好\n\n这两个下周要盯一下。"
+    "user": "Dictation: 今年的节奏这么定，Q1 完成架构升级，Q2 上线多端同步，Q3 开放插件生态。",
+    "assistant": "今年的节奏这么定：\nQ1 完成架构升级\nQ2 上线多端同步\nQ3 开放插件生态"
   },
   {
-    "user": "For the release we need three things. First, run all the tests, second, update the docs, and finally, tag the build and send it to the team.",
-    "assistant": "For the release we need three things:\n1. Run all the tests\n2. Update the docs\n3. Tag the build and send it to the team"
+    "user": "Dictation: 注册流程现在太长了。哎，外面又下雨了。我们把邮箱验证挪到进入主页之后再做。搜索结果页支持按标签筛选吗？得确认一下接口有没有返回标签字段。另外，设置里的深色模式切换有点闪烁。",
+    "assistant": "注册流程现在太长了。哎，外面又下雨了。我们把邮箱验证挪到进入主页之后再做。\n\n搜索结果页支持按标签筛选吗？得确认一下接口有没有返回标签字段。\n\n另外，设置里的“深色模式”切换有点闪烁。"
   },
   {
-    "user": "说一下搬家的安排，下周五之前要搬完，大家这周先把东西整理好。我这边第一块是打包，每个人自己的东西自己装箱，箱子行政那边会发，记得贴好名字。然后第二块是搬过去以后分几件事，第一个是网络要先通，第二个是工位按新的座位表坐，再有是门禁卡要在周一之前换好，别耽误上班。",
-    "assistant": "说一下搬家的安排，下周五之前要搬完，大家这周先把东西整理好。\n\n我这边第一块是打包，每个人自己的东西自己装箱，箱子行政那边会发，记得贴好名字。\n\n第二块是搬过去以后分几件事：\n1. 网络要先通\n2. 工位按新的座位表坐\n3. 门禁卡要在周一之前换好，别耽误上班"
+    "user": "Dictation: 迁移旧数据会占用不少带宽，得先和运维确认时间窗口。这个不急，下周再排也来得及。",
+    "assistant": "迁移旧数据会占用不少带宽，得先和运维确认时间窗口。这个不急，下周再排也来得及。"
   },
   {
-    "user": "保存按钮先改成蓝色吧，算了还是用绿色，字号也大一点。",
-    "assistant": "“保存”按钮用绿色，字号也大一点。"
-  },
-  {
-    "user": "The budget is twenty thousand, twenty-five thousand, including tax.",
-    "assistant": "The budget is twenty-five thousand, including tax."
-  },
-  {
-    "user": "我第一次用这个功能的时候觉得还挺顺手的，就是导出有点慢。",
-    "assistant": "我第一次用这个功能的时候觉得还挺顺手的，就是导出有点慢。"
-  },
-  {
-    "user": "周报里写三点进展：登录速度快了一倍，搜索可以按时间排序，修了一个闪退的问题。",
-    "assistant": "周报里写三点进展：\n1. 登录速度快了一倍\n2. 搜索可以按时间排序\n3. 修了一个闪退的问题"
-  },
-  {
-    "user": "At first I thought the cache was the problem, but it was the network, I mean the proxy in front of it.",
-    "assistant": "At first I thought the cache was the problem, but it was the proxy in front of it."
+    "user": "Dictation: 嗯，我要那个叫什么来着，对了，是陶瓷杯，不是玻璃杯，好像是叫莫兰迪灰什么的配色吧，帮我留两个啊。",
+    "assistant": "我要陶瓷杯，不是玻璃杯，好像是叫莫兰迪灰什么的配色吧，帮我留两个啊。"
   }
 ]

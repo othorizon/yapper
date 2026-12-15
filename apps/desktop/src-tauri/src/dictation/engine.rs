@@ -88,8 +88,8 @@ enum Msg {
     /// the dictation key as Blurt's own window saw it (`forward_key`)
     Forwarded(u32, bool),
     Frame(Vec<f32>),
-    /// a job came back from the speech server: (take, slot, text or error code, ms, chunked, chunks)
-    Heard(u64, Slot, Result<String, String>, u64, bool, usize),
+    /// a job came back from the speech server: (take, slot, text or error code, ms, chunked, chunks, voice_dropped)
+    Heard(u64, Slot, Result<String, String>, u64, bool, usize, Vec<[f64; 2]>),
     /// the field around the cursor, read at the take's start
     Context(u64, Option<Context>),
     /// the other dictation apps running now (Typeless, Wispr Flow)
@@ -326,6 +326,8 @@ struct Take {
     duration: f64,
     /// takes the start's peep back out of what the mic records (cue_eraser.rs): armed when `sound("start")` played
     cue: Option<CueEraser>,
+    /// "Only my voice": spans (seconds in the take) silenced before ASR
+    voice_dropped: Vec<[f64; 2]>,
 }
 
 impl Take {
@@ -453,6 +455,8 @@ struct Done {
     chunked: bool,
     /// number of ASR chunks used for this take (1 = whole recording, N = split into N parts)
     asr_chunks: usize,
+    /// "Only my voice": spans (seconds in the take) silenced before ASR
+    voice_dropped: Vec<[f64; 2]>,
 }
 
 /// What became of a take the paste worker had.
@@ -1040,7 +1044,7 @@ impl Engine {
                     self.apply(out);
                 }
                 Ok(Msg::Frame(f)) => self.frame(f),
-                Ok(Msg::Heard(n, slot, r, ms, chunked, chunks)) => self.heard(n, slot, r, ms, chunked, chunks),
+                Ok(Msg::Heard(n, slot, r, ms, chunked, chunks, voice_dropped)) => self.heard(n, slot, r, ms, chunked, chunks, voice_dropped),
                 Ok(Msg::Context(n, c)) => {
                     if let Some(t) = self.take.as_mut().filter(|t| t.n == n) {
                         if let Some(s) = &t.stream {
@@ -1435,11 +1439,16 @@ impl Engine {
 
     fn arm(&mut self) {
         self.open_mic();
-        if super::cloud::team_managed() {
-            return;
-        }
         let st = self.app.state::<AppState>();
         let runner = st.runner();
+        if super::cloud::team_managed() {
+            if super::voiceprint::enabled() {
+                std::thread::spawn(move || {
+                    super::voiceprint::warm(&runner);
+                });
+            }
+            return;
+        }
         std::thread::spawn(move || {
             let _ = server::ensure(&runner, server::ASR, "transcribe.py", &ASR_ARGS);
         });
@@ -1576,6 +1585,7 @@ impl Engine {
             context: None,
             duration: 0.0,
             cue: start_clip(&self.app).map(|c| CueEraser::new(c.to_vec(), SR as f64)),
+            voice_dropped: vec![],
         });
         // Esc is Blurt's while the take listens
         keys_win::ESC_DICTATION.store(true, SeqCst);
@@ -1684,8 +1694,9 @@ impl Engine {
             .unwrap_or_default();
         if !cloud_specs.is_empty() && t.failed.is_none() {
             let tx = self.tx.clone();
+            let runner = self.app.state::<AppState>().runner();
             for spec in cloud_specs {
-                dispatch_cloud_chunk(t, spec, &tx);
+                dispatch_cloud_chunk(t, spec, &tx, &runner);
             }
         }
         let mut jobs: Vec<(Slot, usize, usize, usize)> = vec![];
@@ -1783,7 +1794,8 @@ impl Engine {
             if t.failed.is_none() {
                 if let Some(tail_spec) = t.cloud_chunker.as_ref().and_then(|cc| cc.finish(&t.audio)) {
                     let tx = self.tx.clone();
-                    dispatch_cloud_chunk(&mut t, tail_spec, &tx);
+                    let runner = self.app.state::<AppState>().runner();
+                    dispatch_cloud_chunk(&mut t, tail_spec, &tx, &runner);
                 }
             }
         } else if whole || streamed {
@@ -1972,7 +1984,8 @@ impl Engine {
         }
     }
 
-    fn heard(&mut self, n: u64, slot: Slot, r: Result<String, String>, ms: u64, chunked: bool, chunks: usize) {
+    #[allow(clippy::too_many_arguments)]
+    fn heard(&mut self, n: u64, slot: Slot, r: Result<String, String>, ms: u64, chunked: bool, chunks: usize, voice_dropped: Vec<[f64; 2]>) {
         if dropped(n) {
             return;
         }
@@ -1984,6 +1997,12 @@ impl Engine {
         };
         let Some(t) = t else { return };
         t.asr_ms += ms;
+        if !voice_dropped.is_empty() {
+            for [a, b] in voice_dropped {
+                t.voice_dropped.push([(a * 100.0).round() / 100.0, (b * 100.0).round() / 100.0]);
+            }
+            t.voice_dropped.sort_by(|x, y| x[0].total_cmp(&y[0]));
+        }
         match slot {
             Slot::Piece(i) => match r {
                 Ok(s) => {
@@ -2216,6 +2235,7 @@ impl Engine {
                         looped: LOOPED.lock().unwrap().as_mut().is_some_and(|l| l.remove(&t.n)),
                         chunked: t.cloud_chunked,
                         asr_chunks,
+                        voice_dropped: t.voice_dropped,
                     });
                 }
             }
@@ -2321,6 +2341,7 @@ impl Engine {
             context: None,
             duration: m.duration,
             cue: None,
+            voice_dropped: vec![],
         };
         let _ = self.asr.send(Job { n, slot: Slot::Whole, wav, prior: String::new(), before: AsrCtx::default(), temp: false });
         self.flight.push_back(t);
@@ -2774,14 +2795,13 @@ impl Engine {
     }
 }
 
-/// Slice `spec` from `t.audio`, encode WAV, and dispatch an async Team Cloud pre-upload chunk.
-fn dispatch_cloud_chunk(t: &mut Take, spec: ChunkSpec, tx: &Sender<Msg>) {
+/// Slice `spec` from `t.audio`, encode WAV (gating via Python voiceprint when enabled), and dispatch an async Team Cloud pre-upload chunk.
+fn dispatch_cloud_chunk(t: &mut Take, spec: ChunkSpec, tx: &Sender<Msg>, runner: &crate::scripts::Runner) {
     let start = spec.start.min(t.audio.len());
     let end = spec.end.min(t.audio.len());
     if end <= start {
         return;
     }
-    let wav_bytes = super::team_asr::encode_f32_wav(&t.audio[start..end]);
     let field = t.before();
     // Only chunk 0 sends field context_before; chunks 1..N must leave it empty.
     let before = if spec.index == 0 { field.before } else { String::new() };
@@ -2805,16 +2825,37 @@ fn dispatch_cloud_chunk(t: &mut Take, spec: ChunkSpec, tx: &Sender<Msg>) {
     t.cloud_chunked = true;
     let n = t.n;
     let tx = tx.clone();
-    let abort = super::team_asr::spawn_chunk(
-        wav_bytes,
-        language,
-        ctx,
-        "chunk",
-        "dictation",
-        move |res, ms| {
-            let _ = tx.send(Msg::Heard(n, Slot::CloudChunk(idx), res, ms, true, 1));
-        },
-    );
+    let abort = if super::voiceprint::enabled() {
+        let offset_s = start as f64 / SR as f64;
+        let samples = t.audio[start..end].to_vec();
+        super::team_asr::spawn_chunk_gated(
+            samples,
+            runner.clone(),
+            language,
+            ctx,
+            "chunk",
+            "dictation",
+            move |res, ms, spans| {
+                let shifted: Vec<[f64; 2]> = spans
+                    .into_iter()
+                    .map(|[a, b]| [offset_s + a, offset_s + b])
+                    .collect();
+                let _ = tx.send(Msg::Heard(n, Slot::CloudChunk(idx), res, ms, true, 1, shifted));
+            },
+        )
+    } else {
+        let wav_bytes = super::team_asr::encode_f32_wav(&t.audio[start..end]);
+        super::team_asr::spawn_chunk(
+            wav_bytes,
+            language,
+            ctx,
+            "chunk",
+            "dictation",
+            move |res, ms| {
+                let _ = tx.send(Msg::Heard(n, Slot::CloudChunk(idx), res, ms, true, 1, vec![]));
+            },
+        )
+    };
     t.cloud_aborts.push(abort);
 }
 
@@ -2952,7 +2993,7 @@ fn stream_take(app: AppHandle, back: Sender<Msg>, n: u64, rx: Receiver<StreamMsg
                     _ => {}
                 }
             }
-            let _ = back.send(Msg::Heard(n, Slot::Whole, Err("stream_failed".into()), 0, false, 0));
+            let _ = back.send(Msg::Heard(n, Slot::Whole, Err("stream_failed".into()), 0, false, 0, vec![]));
             return;
         };
         let mut ok = st.send(&pending);
@@ -2970,19 +3011,22 @@ fn stream_take(app: AppHandle, back: Sender<Msg>, n: u64, rx: Receiver<StreamMsg
             }
         }
         if !ok {
-            let _ = back.send(Msg::Heard(n, Slot::Whole, Err("stream_failed".into()), 0, false, 0));
+            let _ = back.send(Msg::Heard(n, Slot::Whole, Err("stream_failed".into()), 0, false, 0, vec![]));
             return;
         }
         let t_up = Instant::now();
         // the service's own wait after key-up (10 s + its backlog), a little more for the answer to come back
         let wait = Duration::from_secs_f64(15.0 + 0.4 * seconds);
-        let r = match st.finish(wait, &|| dropped(n)) {
-            Some(v) if v["ok"] == json!(true) => Ok(v["text"].as_str().unwrap_or("").trim().to_string()),
-            Some(v) => Err(v["code"].as_str().unwrap_or("error").to_string()),
-            None if dropped(n) => Err("cancelled".into()),
-            None => Err("timeout".into()),
+        let (r, voice_dropped) = match st.finish(wait, &|| dropped(n)) {
+            Some(v) if v["ok"] == json!(true) => (
+                Ok(v["text"].as_str().unwrap_or("").trim().to_string()),
+                super::voiceprint::parse_verdict(&v).dropped_spans().to_vec(),
+            ),
+            Some(v) => (Err(v["code"].as_str().unwrap_or("error").to_string()), vec![]),
+            None if dropped(n) => (Err("cancelled".into()), vec![]),
+            None => (Err("timeout".into()), vec![]),
         };
-        let _ = back.send(Msg::Heard(n, Slot::Whole, r, t_up.elapsed().as_millis() as u64, false, 1));
+        let _ = back.send(Msg::Heard(n, Slot::Whole, r, t_up.elapsed().as_millis() as u64, false, 1, voice_dropped));
     });
 }
 
@@ -3035,15 +3079,15 @@ fn asr_worker(app: AppHandle, back: Sender<Msg>) -> Sender<Job> {
             let runner = app.state::<AppState>().runner();
             let give_up = move || dropped(n);
             LOOPED_NOW.with(|c| c.set(Some(n)));
-            let (r, chunked, chunks) = match recognise_with_meta(&runner, &j.wav, &j.prior, Some("dictation"), &j.before, Some(&give_up), None) {
-                Ok(tr) => (Ok(tr.text), tr.chunked, tr.chunks),
-                Err(e) => (Err(e), false, 0),
+            let (r, chunked, chunks, voice_dropped) = match recognise_with_meta(&runner, &j.wav, &j.prior, Some("dictation"), &j.before, Some(&give_up), None) {
+                Ok(tr) => (Ok(tr.text), tr.chunked, tr.chunks, tr.voice_dropped),
+                Err(e) => (Err(e), false, 0, vec![]),
             };
             LOOPED_NOW.with(|c| c.set(None));
             if j.temp {
                 let _ = std::fs::remove_file(&j.wav);
             }
-            if back.send(Msg::Heard(n, j.slot, r, t0.elapsed().as_millis() as u64, chunked, chunks)).is_err() {
+            if back.send(Msg::Heard(n, j.slot, r, t0.elapsed().as_millis() as u64, chunked, chunks, voice_dropped)).is_err() {
                 break;
             }
         }
@@ -3111,7 +3155,9 @@ fn recognise_with_meta(
     give_up: Option<&dyn Fn() -> bool>,
     stage_override: Option<&str>,
 ) -> Result<super::team_asr::TranscribeResult, String> {
-    // Team Cloud mode: call the Team Server unified ASR endpoint directly in Rust (no uv / Python / local model loading).
+    // Team Cloud mode: call the Team Server unified ASR endpoint directly in Rust (no local ASR model loading).
+    // When "Only my voice" is enabled for dictation, run the warm Python voiceprint gate (`vp_gate`) first and mask
+    // dropped spans in memory before uploading, leaving the recorded WAV on disk untouched.
     if super::cloud::team_managed() {
         let ctx = super::team_asr::Context {
             before: field.before.clone(),
@@ -3123,6 +3169,35 @@ fn recognise_with_meta(
             project_id: field.project_id.clone(),
         };
         let team_purpose = field.source_type.as_deref().or(purpose);
+        if team_purpose == Some("dictation") && super::voiceprint::enabled() {
+            match super::voiceprint::gate_wav(runner, wav, wav_seconds(wav), give_up) {
+                super::voiceprint::GateVerdict::DropAll { spans } => {
+                    return Ok(super::team_asr::TranscribeResult {
+                        text: String::new(),
+                        chunked: false,
+                        chunks: 0,
+                        model: super::team_asr::configured_model(),
+                        voice_dropped: spans,
+                    });
+                }
+                super::voiceprint::GateVerdict::Mask { spans } => {
+                    if let Ok(raw_bytes) = std::fs::read(wav) {
+                        let masked = super::voiceprint::mask_wav_bytes(&raw_bytes, &spans);
+                        let mut tr = super::team_asr::transcribe_wav_bytes_with_meta(
+                            wav,
+                            masked,
+                            team_purpose,
+                            &ctx,
+                            give_up,
+                            stage_override,
+                        )?;
+                        tr.voice_dropped = spans;
+                        return Ok(tr);
+                    }
+                }
+                super::voiceprint::GateVerdict::Pass => {}
+            }
+        }
         if stage_override == Some("preview") {
             return super::team_asr::transcribe_preview_with_meta(wav, team_purpose, &ctx, give_up);
         }
@@ -3208,6 +3283,7 @@ fn recognise_with_meta(
                 chunked,
                 chunks,
                 model,
+                voice_dropped: super::voiceprint::parse_verdict(&v).dropped_spans().to_vec(),
             })
         }
         Some(v) => Err(v["code"].as_str().unwrap_or("error").to_string()),
@@ -5066,6 +5142,9 @@ fn history(d: &Done, p: &Polished, text: &str, app: Option<&Front>, insert: &str
     let mut row = row;
     if d.looped {
         row["looped"] = json!(true); // a repetition loop was cut out of it (the Dictation Lab, feedback reports)
+    }
+    if !d.voice_dropped.is_empty() {
+        row["voice_dropped"] = json!(d.voice_dropped);
     }
     super::history::append_line(&row);
 }

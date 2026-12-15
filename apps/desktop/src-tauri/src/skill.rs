@@ -1,5 +1,5 @@
 //! The skill the app carries (the Mac's BlurtCore BundledSkill): `<resources>/skill` — SKILL.md, scripts/, reference/,
-//! assets/ and a `.version` stamp, staged by build.rs (`gen/skill`) — copied to `$BLURT_HOME/skill` (paths::skill_dir)
+//! assets/, Silero VAD and a `.version` stamp, staged by build.rs (`gen/skill`) — copied to `$BLURT_HOME/skill` (paths::skill_dir)
 //! at launch whenever that copy's stamp isn't the bundle's. The app runs its scripts from that copy and Connect links
 //! agents to it: never the install folder (Program Files / an AppImage mount / /usr/lib), which an update replaces or
 //! unmounts, and never a bare scripts folder (an agent needs SKILL.md). The new copy is made next to the old one
@@ -138,6 +138,18 @@ mod tests {
         std::fs::create_dir_all(dir.join("reference")).unwrap();
         std::fs::write(dir.join("reference/asr.md"), body).unwrap();
         std::fs::write(dir.join(STAMP), version).unwrap();
+    }
+
+    #[test]
+    fn offline_voiceprint_can_find_silero_in_the_installed_skill() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("skill");
+        sync(&manifest.join("gen/skill"), &dest).unwrap();
+        let model = "models/silero_vad.onnx";
+        let installed = std::fs::read(dest.join(model)).unwrap();
+        let source = std::fs::read(manifest.join("../../../skills/blurt").join(model)).unwrap();
+        assert!(!installed.is_empty() && installed == source);
     }
 
     #[test]

@@ -16,6 +16,7 @@ import (
 	"github.com/blurt/team-server/internal/assets"
 	"github.com/blurt/team-server/internal/auth"
 	"github.com/blurt/team-server/internal/httpx"
+	"github.com/blurt/team-server/internal/users"
 )
 
 // RegisterRoutes mounts Bailian model proxy, unified ASR, and server-managed dictation polish routes.
@@ -81,20 +82,11 @@ func (s *Service) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Always route client proxy calls to the server-configured vision or text model;
+	// ignore any legacy client-supplied "model" field so admin switches take effect immediately.
 	isVision := payloadHasImage(payload)
-	model, _ := payload["model"].(string)
-	if strings.TrimSpace(model) == "" {
-		if isVision {
-			model = prov.DefaultVision
-		} else {
-			model = prov.DefaultText
-		}
-		payload["model"] = model
-	}
-	if !prov.IsModelAllowed(model) {
-		httpx.WriteError(w, http.StatusForbidden, "model_not_allowed", "requested model is not enabled by team admin")
-		return
-	}
+	model := resolveChatProxyModel(prov, isVision)
+	payload["model"] = model
 	if _, hasThink := payload["enable_thinking"]; !hasThink {
 		payload["enable_thinking"] = false
 	}
@@ -173,6 +165,19 @@ func (s *Service) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 			Timestamp:    time.Now().UTC(),
 		})
 	}
+}
+
+func resolveChatProxyModel(prov *users.ProviderSettings, isVision bool) string {
+	if isVision {
+		if m := strings.TrimSpace(prov.DefaultVision); m != "" {
+			return m
+		}
+		return "qwen3.6-flash"
+	}
+	if m := strings.TrimSpace(prov.DefaultText); m != "" {
+		return m
+	}
+	return "deepseek-v4.1-flash"
 }
 
 func classifyJobType(header string, isVision bool) string {

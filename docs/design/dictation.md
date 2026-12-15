@@ -581,13 +581,12 @@ errors on the founder's 95 takes, against 2.0 % for the same service on the whol
 field's text, on 3 the word list. A short piece is little speech and a lot of context to repeat, and the DashScope
 backend had no echo net. Now:
 
-- **A cloud recogniser hears the whole take at key-up** (`DictationStream.Options.wholeAtKeyUp`, set by `Dictation` when
-  `selected_cloud`): one request with the words and the field's last 300 characters (`DashScope.max_chunk` 50 s: a
-  longer take is cut at its pauses into ≤ 50 s parts, sent side by side — `CLOUD_WORKERS` 4). While talking, the pieces
-  are heard by macOS's recogniser only: the live text, as before (its interim text too), and the second transcript cloud
-  polish gets (§Second transcript) — never billed, never a reason for the safety path. Polish then runs once over the
-  whole take. Where macOS's recogniser can't run (macOS 13–15, a language it doesn't speak, its files not here yet), the
-  take isn't cut at all (`streaming` off for it): the same one request at key-up, no live text.
+- **Cloud recognition finishes at key-up** (`DictationStream.Options.wholeAtKeyUp`). Volcengine can stream
+  audio throughout the take. Team Cloud and DashScope can upload chunks while the speaker talks (25 s soft,
+  45 s hard limit) or send a short take at key-up. When available, macOS recognition supplies live text and
+  an optional second transcript. For explicit Structured with cloud polish, `cloudWhole()` passes the assembled
+  transcript and any second transcript to a single `structure_light` call (§Styles). Auto and local MLX
+  still run Light first.
 - **The echo net on the DashScope backend** (`DashScope.transcribe`, the MLX backend's `echoes_prior` rule): an answer
   that repeats the field's text (≥ 12 characters of it in a row, or more syllables than the audio can hold) is asked
   once more with the words only, and the second answer is kept when it is clearly shorter (< 80 %) — or when it is empty
@@ -1356,35 +1355,39 @@ BlurtCore's `DictationTakeFlow.swift`, `DictationTakeFlowTests`):
 
 ### Cloud polish (v1.0.4)
 
+**2026-12-14 / 2026-12-15 update.** The current cloud bundle (`2026-12-15.1`, distilled from v5b) uses a `Dictation: ` boundary in all three prompts.
+The model handles questions, exclusions and corrections. Exact ASR loops are shortened only in model input.
+The two holdouts showed no model answers to dictated questions. We dropped the Chinese and English intent
+rules because they can reject valid edits and need ongoing maintenance. For the mechanical checks, routing
+and 172-input replay, see [Dictation styles §3.11](dictation-styles.md#311-model-first-cloud-polish-2026-12-14-distilled-2026-12-15).
+The measurements below describe the original release.
+
 Settings → Models, the Polish row (`speech.polish`; v1.0.8: `CloudStore`, `Settings/CloudServicesPane.swift`, the rules in
 BlurtCore `CloudServices.swift`): Light's windows and Structured's pass at key-up go to the Polish job's model — Auto is
 the best connected cloud service (DeepSeek first: `deepseek-flash`, thinking off), else this Mac's model; or a model the
-user picked from a connected service's live list — through the same warm polish server (`polish.py` `cloud_polish`, `scripts/polish_cloud.py`). Every failure — no network, a refused key,
-past its time (4 s + 6 ms a character), an answer the guard refuses — is answered by the local model instead
-(`cloud_error` in the answer); without a local polish model the cloud one is the only one.
+user picked from a connected service's live list — through the same warm polish server (`polish.py` `cloud_polish`, `scripts/polish_cloud.py`).
+On a network error, timeout, refused key or guard rejection, direct providers can retry locally when enabled
+and a local model is available. Team Cloud and callers with `local_fallback=false` keep the stage input.
+The caller can then select another pass according to the chosen style.
 
 - **Measured** (30 of the user's takes, blind, Opus subagents and Codex): local Gemma 4 E2B 4.2 / 10, DeepSeek Flash
   with this prompt and the recent dictations 7.2 (the local prompt on DeepSeek: 6.2; Qwen3.6 27B 6.7, 35B-A3B 6.0,
   Qwen3.5 9B 5.5, Claude Haiku 5.5 6.3); the manual edits a take 3.9 → 1.4. DeepSeek from Beijing: 0.95 s median a
   call, p90 2.1 s; ≈ ¥0.0013 a take (¥3–4 a month at 80 takes a day, peak price).
-- **The prompt** (`polish_cloud.LIGHT`): fix misheard words from the sentence, the words, the recent dictations, the
-  app and what the model knows — only to a word that sounds alike; punctuate by meaning, not by pauses; leave out
-  fillers, restarts and taken-back words; keep every point, number, name and the speaker's tone; never answer the
-  text. Its examples name none of the evaluated takes' words.
+- **The prompt** (`polish_cloud.LIGHT`) uses the sentence and vocabulary to fix clear recognition errors.
+  The app identifies the destination. Uncertain names stay as heard. The model preserves questions and
+  exclusions, removes empty restarts and keeps the speaker's final choice after an explicit correction.
 - **What it is told besides the text**: the custom words (ranked as for the local model), the app's name (and the chat
   / terminal note), the text around the cursor, the stream's text so far (as the turn before), and the last 3
   dictations in the same app in the last 30 minutes (`DictationCloud.recent`, only with `context` on): they named
   the topic — 豆宝 → 豆包 needed them.
-- **Structured stays two passes** (Light while talking, the structuring prompt over the whole take at key-up, as
-  locally): one combined prompt, even tuned, left the 8-point list of a 241 s take a paragraph (lists in 2 of 3
-  enumerating takes; two passes: 3 of 3).
-- **The guard** trusts a cloud answer (`cloud=True`; the user's call, v1.0.4: the word-by-word rules were made for a 2B
-  model and refused good answers — a fixed word in the other script (请问 → Qwen) was "translated", a joined take with
-  three such fixes went back to the transcript). Only what is plainly not the dictation any more is refused: nothing
-  at all, another language (the text's CJK share moved by > 0.25), a summary (more lost than Structured allows), an
-  answer or a preface added, a list in Light. No word counts, no kept-word check, no number check, no repair. Every
-  answer of the six evaluated models on the 30 takes passes; an answer to the text, or a summary, is still refused
-  (`tests/test_polish_cloud.py`). The stitch guard over the joined windows uses the same allowance.
+- **Structured** can run after Light or combine both jobs in `structure_light`. The original two-pass route
+  produced lists on 3 of 3 enumerated takes, compared with 2 of 3 for the original combined prompt.
+- **The cloud guard** (`cloud=True`) checks for empty output, a shift in CJK share above 0.25, excessive loss
+  or growth, unsupported additions at the edges and new lists in Light. Only the loss calculation folds
+  repeated unit sequences across punctuation. It allows `max(12, 40% of core)` plus four units per Structured
+  list line. An input question mark disappearing from the entire output triggers `answer` only when at least
+  two units and at least 30% of the output are new. The stitch guard uses the same cloud thresholds.
 - **The key** is in an owner-only file (`SecretFile`, desktop-app.md §3 Secrets; the login Keychain before 2026-12-06) (service "Yapper Cloud Polish", account = the service's id: deepseek, dashscope,
   openai, anthropic as before, `custom-N` for the user's own); the app sends it with each request to the local server,
   never to a file or a log. Test (in the service's sheet) reads the model list, then runs `polish_cloud.py check` with
@@ -1416,18 +1419,18 @@ names 79 → 89 %). macOS's own recogniser runs on every Mac with macOS 26, in-p
 - **What it hears**: each window's audio (the 1.7B's 30 s, the 0.6B's 20 s windows: `closeWindow`), or each piece's
   when the take isn't heard again, on its own queue (`secondQ`) beside the speech model — the same words as contextual
   strings. With a cloud recogniser (§Cloud recognition) the pieces it already heard for the live text are it.
-- **Polish runs once, over the whole take at key-up** (`Options.polishAtKeyUp`, `DictationStream.polishTake`), with
-  the units' second transcripts joined as context `second`: `polish_cloud.messages` puts `Also heard: …` right before
-  `Dictation: …` and one paragraph after the prompt (`SECOND_NOTE`, the eval's `run_polish.py` prompt word for word).
-  Window by window — the streaming design for the local model — the same polish made the takes worse (below); at
-  key-up it is one cloud request either way (~0.8 s, ~1.1 s for a minute-long take: eval §5), so the wait after
-  key-up grows by about 0.3 s on long takes. It waits for the last second transcript at most `secondWait` (2 s);
-  a unit without one is left out. Esc while it polishes types the transcript, as before.
+- **The second transcript covers the whole take** (`Options.polishAtKeyUp`). `DictationStream.assemble` joins the
+  available transcripts as context `second` for `structure_light` or for Light (`polishTake`).
+  The system prompt adds `SECOND_NOTE` and the user message puts `Also heard: …` right before `Dictation: …`.
+  In the evaluation below, polishing window by window made the takes worse. At key-up, Light alone took
+  one cloud request (~0.8 s, ~1.1 s for a minute-long take, eval §5). All units share a single `secondWait`
+  deadline (2 s). Missing transcripts are left out. Esc while polishing types the transcript.
 - **The request** (≈ 100 tokens more): the words, the app, the recent dictations, the text near the cursor, `Also
   heard`, the dictation; thinking off where the host allows it (`polish_cloud.THINKING_OFF`; checked live 2026-10-31:
   DeepSeek V4.1 Flash on Model Studio with `enable_thinking: false` and `deepseek-flash` on deepseek.com with
-  `thinking: disabled` answer with no reasoning tokens, 0.72 / 0.84 s). The history keeps each window's `second`
-  (`windows[].second`), and `dictation_second` / `dictation_polish_take` are logged.
+  `thinking: disabled` answer with no reasoning tokens, 0.72 / 0.84 s). The stream records each window's `second`
+  in `Result.windows`. It logs `dictation_second` for the recogniser, `dictation_polish_take` for a separate
+  whole-take Light call and `dictation_structure` with `light: true` for a combined call.
 - **The Lab** replays it: `cloud=on` hears each window with macOS's recogniser (`Servers.second`: the Blurt executable's
   `--speech`) and polishes the take once (`second=off`: window by window without it, as before); its config key adds
   `second=apple`.
@@ -1535,10 +1538,12 @@ went 7 % → 22 % (Qwen3 4B) and 12 % → 63 % (Gemma 3 4B). So the examples avo
 
 ### Content-loss guard
 
-Every output is checked. On any failure the dictation types the **raw** text, and the history marks it "fell back"
-with the reason. Units counted: each CJK character, each Latin word, each digit. What was said twice in a row is
-counted once (a stutter is no content). **Mechanical only** (§Rules vs model): alignment, counts, scripts, layout —
-no filler, correction-marker, question or preface word lists; what the words mean is the model's job.
+Each refused pass keeps its unfiltered stage input. Light falls back to its transcript. A second Structured
+pass keeps Light's result, which may already contain edits. A combined pass starts from the text the client
+supplied. The client may retry Light as described below. The guard records the reason for refusal.
+
+The table describes **local MLX**. It counts each CJK character, Latin word and digit, discounting stutters
+for the loss estimate. Cloud checks use the [separate thresholds above](#cloud-polish-v104).
 
 | Check | Falls back when |
 |---|---|
@@ -1669,8 +1674,8 @@ polish above — stays the default everywhere and never restructures. Which styl
 |---|---|---|
 | Verbatim | the transcript (custom words fixed), its punctuation | polish skipped for the whole take (decided at the key-down) |
 | Light (default) | polish's text: every word said, self-corrections included; never a list | unchanged |
-| Structured | Light's text after one more pass of the same model: self-corrections resolved, and what the speaker enumerated as `1. …` lines (the sentence before them a line ending in 「：」/ ":") — or a paragraph when nothing was enumerated | polish.py `structure` on the stitched text at key-up (`DictationStream.finish(structure:)`); its own guard; a refusal types Light's |
-| Auto lists | Light, and the structured text only when the model made it a list (≥ 2 list lines) | the same pass |
+| Structured | The speaker's settled wording, split into paragraphs or numbered lines for an enumeration | Cloud polish combines Light and layout in `structure_light` at key-up. Local MLX runs Light then `structure`. A refusal types Light's text. |
+| Auto lists | Light, and the structured text only when the model made it a list (≥ 2 list lines) | Light then `structure` |
 
 - **Router** (`DictationStyleRouter`, the user's choices): explicit this take (⇧, the island, Fn+⇧) > the app's own
   style (`styles.apps`) > its category's > `styles.default` > light. Categories (`DictationAppCategory`, exact bundle
@@ -1683,14 +1688,14 @@ polish above — stays the default everywhere and never restructures. Which styl
   of a one-sentence message goes (not ？！, an ellipsis or a decimal), blank lines become single ones; code and
   terminals get one line (a multi-line paste collapses into "[Pasted N lines]" in Claude Code), unless a list was
   typed; mail and notes as light. Layout only.
-- **The structuring pass** (`polish.py` `Engine.structure`, `SYSTEM_STRUCTURE` + 11 examples, its own cached prefix; cloud single-call `SYSTEM_STRUCTURE_LIGHT` + `STRUCTURE_LIGHT_EXAMPLES`, `structure_light_system`):
+- **The structuring pass** (`polish.py` `Engine.structure`, `SYSTEM_STRUCTURE` with 7 strict local examples or all 8 cloud examples; cloud single-call `SYSTEM_STRUCTURE_LIGHT` + `STRUCTURE_LIGHT_EXAMPLES`, `structure_light_system`):
   redesigned (2026-12-07, `dictation-styles.md` §3.10) as paragraph-first structured plain text:
   1. **Paragraphs (primary):** distinct topics, requirements, or points — even in short/medium dictations — go into separate blank-line paragraphs (`\n\n`), keeping closely related sentences together and dropping hollow topic-transition bridges (`然后`, `还有`, `另外`, `also`, `and then`) when clean; single-topic takes stay one paragraph.
   2. **Punctuation & quotation marks:** punctuate by meaning (not pauses), wrap UI labels/switches/buttons/status strings/named concepts/quotes in double quotes (`“…”` in Chinese, `"..."` in English), write natural digits and mixed-script spacing.
   3. **Numbered lists (only when enumerated):** `1. …` lines with a `：`/`:` intro line and `\n\n` closing paragraph only when the speaker counts off or announces items — otherwise paragraphs, never forced numbering.
   4. **Self-corrections & cleanup:** keep only the settled version, drop residual fillers/stutters, stay faithful (never rewrite away meaning, summarize, add headings/bold, translate, or answer).
-  Output (`clean_structured`): Markdown emphasis and heading marks taken off, `\n\n` paragraph breaks preserved while blank lines inside list blocks are tightened; `DictationStyleVariant` preserves Structured paragraphs in chat and code apps; the guard in structured mode (§Guard: numbers aren't words, a run > 14 units lost is `dropped`, a number not said is `number`).
-- **At key-up** the windows finish as for Light (the last one included), the stitch guard checks the joined text, then
+  Output (`clean_structured`): Markdown emphasis and heading marks taken off, `\n\n` paragraph breaks preserved while blank lines inside list blocks are tightened; `DictationStyleVariant` preserves Structured paragraphs in chat and code apps; the local guard in structured mode (§Guard: numbers aren't words, a run > 14 units lost is `dropped`, a number not said is `number`).
+- **At key-up with local polish** the windows finish as for Light (the last one included), the stitch guard checks the joined text, then
   the structuring pass runs once on it (`structure_timeout_ms`, 10 s); the island stays on "polishing". Tried and
   measured, not kept: feeding the last piece to the structuring pass as heard (skipping its Light window) saved
   ~120 ms after key-up but resolved fewer corrections (25 vs 28 of 34 on one round) — the model had to tidy and
@@ -1704,17 +1709,19 @@ polish above — stays the default everywhere and never restructures. Which styl
   two calls' 2. On the 8 structured fixtures: self-corrections 8 → 7 (zh-05 left both days in), and sentences
   without their punctuation (zh-06, en-03, mix-10). The structuring prompt alone in one call left 26 fillers where
   two calls leave 8 of the 46-case set. 0.3 s isn't worth lost words; the priority above was the wait.
-- **With cloud polish: one call at key-up** (2026-11-12; `DictationStream.lightInStructure`, `polish.py`
-  `structure_light_system`, cloud mode `structure_light`). In the cloud the two serial calls cost a second, not 120 ms:
-  on the founder's Structured takes in Claude (DeepSeek Flash), key-up waited for the last window's Light (~1 s) and
-  then the structuring call (~0.8 s), median 2.3 s from key-up to text, long takes 5–6 s. Now, in explicit Structured
-  with a cloud model, windows polished after key-up skip their Light call and the structuring call does Light's job
-  too (the cloud Light prompt's rules, then the structuring prompt's; the speaker's words, the app, the field and the
-  recent dictations go with it). Windows closed while talking still get Light then (out of sight). If the one call
-  fails, the skipped Light runs on the text as before; the local fall-back runs Light then structure. Auto is
-  unchanged (it may make no structure at all). Measured: 53 of the founder's Structured takes, same recognizer text,
-  key-up time median 1.83 → 0.93 s, p90 4.29 → 2.36 s (through the real path with the guard: 0.91 s, no fall-backs);
-  two blind Opus judges preferred one call 30 times, two calls 28, 48 ties. On the fixtures: self-corrections resolved
+- **One cloud call at key-up** (`DictationStream.lightInStructure`, `polish.py` `structure_light_system`).
+  On the founder's Structured takes in Claude (DeepSeek Flash, 2026-11-12), key-up waited for the last window's Light (~1 s) and
+  then the structuring call (~0.8 s), median 2.3 s from key-up to text, long takes 5–6 s. With v5b
+  (`dictation-styles.md` §3.11), macOS uses one `structure_light` request for explicit Structured with cloud polish,
+  matching Windows and Linux. This includes cloud recognition (`wholeAtKeyUp`), joined pieces or windows with
+  a second transcript (`polishAtKeyUp`), retries and re-recognition previews. Speech windows already polished
+  while speaking keep their output. The combined call takes over any Light work left at key-up. If it fails or the
+  guard refuses the result, the app calls Light once with the same text, variant and context, including any
+  `Also heard` transcript. Auto and local MLX keep both passes. Translation runs on the selected result.
+  The combined call counts toward `structure_ms`, a separate Light fallback toward `polish_ms`.
+  An earlier comparison used the same recognizer text on 53 of the founder's Structured takes. Median
+  key-up time fell from 1.83 to 0.93 s and p90 from 4.29 to 2.36 s (0.91 s median with the guard, no fallbacks).
+  Two blind Opus judges preferred one call 30 times, two calls 28, 48 ties. On the fixtures: self-corrections resolved
   7 / 8 against 8 / 8 (`polish_eval.jsonl` structured cases; missed en-03), ordinary words kept 55 / 55 against
   47 / 55 (`dictation_false_corrections.jsonl`: the two-call path turned 8 real "cloud" into Claude). In the app (test
   build, a 36 s take): window 0 Light while talking, window 1 skipped, structuring with Light 835 ms, text 0.86 s
@@ -1728,9 +1735,9 @@ polish above — stays the default everywhere and never restructures. Which styl
   transcript (its prompt also tidies hesitations and punctuation).
 - **Reformat-last** (`⌥⇧L`, `record.hotkeys.reformat`, configurable in Settings → Shortcuts; no clash with Blurt's
   ⌥⇧ keys, ⌥⌘D or the lab's ⌥⌘L): the last take in the next style of the cycle verbatim → light → structured →
-  verbatim that reads differently. Light for a verbatim take and the structured text for a light one are made on demand
-  by the same model passes (`withLight`, `withStructured`; off the dictation's path; a take that was typed Structured
-  keeps its pass's text). It replaces the text in the field only while it is exactly as typed, between the same
+  verbatim that reads differently. Reformat generates missing versions on demand. A verbatim or combined
+  Structured take can get Light through `withLight`. A Light take gets Structured through `withStructured`.
+  Reformat replaces the text in the field only while it is exactly as typed, between the same
   40-character anchors (`DictationReformat.span`; the field re-read, the span selected — the test pad's text view,
   another app's field through Accessibility, read back — and pasted as a dictation is); otherwise, after 5 minutes, or
   in a field that can't be read (WeChat), the new version goes to the clipboard and the island says so. The island
@@ -1819,6 +1826,13 @@ rounds, warm models (M5 Max). Key-up → paste (`total_ms`):
   above show its latency unchanged).
 
 ## Rules vs model
+
+Current polish keeps linguistic choices in the prompt. Before generation, a scan of the original code points
+folds only uninterrupted Han cycles of length 1–8 repeated at least six times over at least 20 characters.
+The scan repeats until stable and protects paths, quotes, code markers, numeric cycles and single-character
+laughter while leaving ASCII digits untouched rather than skipping the whole take. The response retains the
+original stage input. The cleaner preserves literal leading labels and `<think>` tags present in that input.
+See [Dictation styles §3.11](dictation-styles.md#311-model-first-cloud-polish-2026-12-14-distilled-2026-12-15).
 
 The user's principle (the model-first work): "use the model's intelligence, not hard-coded rules. Regexes and word
 lists for understanding language shouldn't appear." Every hard-coded language rule the dictation pipeline had, and

@@ -12,9 +12,13 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/blurt/team-server/internal/proxy/prompts"
+	"github.com/blurt/team-server/internal/users"
 )
 
 func TestPromptBuilders(t *testing.T) {
+	if prompts.PromptVersion != "2026-12-15.1" {
+		t.Fatalf("unexpected prompt version %s", prompts.PromptVersion)
+	}
 	ctx := &prompts.PolishContext{
 		App:      "飞书",
 		Recent:   []string{"这篇文章讲豆包的电脑软件。"},
@@ -39,7 +43,7 @@ func TestPromptBuilders(t *testing.T) {
 	}
 
 	structLight := prompts.StructureLightMessages("测试一下结构化分段", []string{"Yapper"}, &prompts.PolishContext{App: "Cursor"}, "code")
-	if !strings.Contains(structLight[0].Content, "Organize into paragraphs") {
+	if !strings.Contains(structLight[0].Content, "App: only names the destination app") {
 		t.Fatalf("expected structure_light system prompt")
 	}
 	if strings.Contains(structLight[0].Content, "Also heard:") {
@@ -49,12 +53,45 @@ func TestPromptBuilders(t *testing.T) {
 		t.Fatalf("expected Words line in structure_light message")
 	}
 
-	twoPass := prompts.StructureMessages("我们给勋章增加一个开关。手动发放支持批量手机号。")
-	if !strings.Contains(twoPass[0].Content, "Paragraphs (primary)") {
+	twoPass := prompts.StructureMessages("Keep the literal Dictation: header.")
+	if !strings.Contains(twoPass[0].Content, "Separate independent topics, requirements, or questions with a blank line") {
 		t.Fatalf("expected structure system prompt")
 	}
-	if twoPass[len(twoPass)-1].Content != "我们给勋章增加一个开关。手动发放支持批量手机号。" {
+	for i := 1; i < len(twoPass)-1; i += 2 {
+		if !strings.HasPrefix(twoPass[i].Content, "Dictation: ") {
+			t.Fatalf("expected dictation-only structure example at %d, got %q", i, twoPass[i].Content)
+		}
+	}
+	if twoPass[len(twoPass)-1].Content != "Dictation: Keep the literal Dictation: header." {
 		t.Fatalf("unexpected two-pass user message: %q", twoPass[len(twoPass)-1].Content)
+	}
+
+	// Standard vs high structure prompt variants and version tracking.
+	if prompts.PromptVersionFor("light", "high") != prompts.PromptVersion {
+		t.Fatalf("light must keep base prompt version even when level=high")
+	}
+	if prompts.PromptVersionFor("translate", "high") != prompts.PromptVersion {
+		t.Fatalf("translate must keep base prompt version even when level=high")
+	}
+	if prompts.PromptVersionFor("structure_light", "standard") != prompts.PromptVersion {
+		t.Fatalf("structure_light standard must keep base prompt version")
+	}
+	if prompts.PromptVersionFor("structure_light", "high") != prompts.PromptVersionStructureHigh ||
+		prompts.PromptVersionFor("structure", "high") != prompts.PromptVersionStructureHigh {
+		t.Fatalf("structured high must use %s", prompts.PromptVersionStructureHigh)
+	}
+	const conservativeClause = "if unsure or if both items are complete, keep both"
+	const implicitClause = "Speakers also self-correct without cue words"
+	if !strings.Contains(structLight[0].Content, conservativeClause) || strings.Contains(structLight[0].Content, implicitClause) {
+		t.Fatalf("standard structure_light should keep conservative self-correction clause")
+	}
+	structLightHigh := prompts.StructureLightMessagesWithLevel("这批丝带每卷是15厘米，15米", nil, nil, "", "high")
+	if !strings.Contains(structLightHigh[0].Content, implicitClause) || strings.Contains(structLightHigh[0].Content, conservativeClause) {
+		t.Fatalf("high structure_light should use relaxed implicit self-correction clause")
+	}
+	twoPassHigh := prompts.StructureMessagesWithLevel("这批丝带每卷是15厘米，15米", "high")
+	if !strings.Contains(twoPassHigh[0].Content, implicitClause) || strings.Contains(twoPassHigh[0].Content, conservativeClause) {
+		t.Fatalf("high structure should use relaxed implicit self-correction clause")
 	}
 
 	tr := prompts.TranslateMessages("我们下午开会。", "auto:zh|en", []string{"Yapper"}, true)
@@ -92,6 +129,46 @@ func TestCleanOutputAndStructured(t *testing.T) {
 	want := "标题\n\n我们给勋章增加一个“未获得时是否展示”的开关。\n\n手动发放支持批量手机号。\n\n计划如下：\n1. 第一项\n2. 第二项\n\n总结一句。"
 	if got := cleanStructured(in); got != want {
 		t.Fatalf("cleanStructured mismatch:\ngot:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func TestLiteralPolishFraming(t *testing.T) {
+	for _, raw := range []string{"Dictation: example", "Output: hi", "result：ok", "keep <think>this</think> tag", "literal <think>"} {
+		if cleanOutput(raw, raw) != raw || cleanStructured(raw, raw) != raw {
+			t.Errorf("removed dictated text from %q", raw)
+		}
+	}
+	if got := cleanStructured("<think>hidden</think>Result: hello", "hello"); got != "hello" {
+		t.Errorf("model framing left in %q", got)
+	}
+}
+
+func TestSanitizeExtremeASR(t *testing.T) {
+	loop := strings.Repeat("春夏秋冬", 6)
+	nested := strings.Repeat(strings.Repeat("甲", 20)+strings.Repeat("乙", 20), 10)
+	for raw, want := range map[string]string{
+		strings.Repeat("山", 20):       "山",
+		"🌱" + loop + "。":              "🌱春夏秋冬。",
+		strings.Repeat("青山绿水春夏秋冬", 6): "青山绿水春夏秋冬",
+		nested:                          "甲乙",
+		"重复" + strings.Repeat("哈喽", 10): "重复哈喽",
+		"7" + loop:                      "7春夏秋冬",
+		"v2 版本 " + strings.Repeat("山", 20) + " 100 次": "v2 版本 山 100 次",
+		"下午 3 点" + loop + "，第 2 项":                    "下午 3 点春夏秋冬，第 2 项",
+	} {
+		if got := sanitizeExtremeASR(raw); got != want || sanitizeExtremeASR(got) != got {
+			t.Errorf("folded to %q, want stable %q", got, want)
+		}
+	}
+	for _, raw := range []string{
+		strings.Repeat("山", 19), strings.Repeat("春夏秋冬", 5), strings.Repeat("山河湖", 6),
+		strings.Repeat("春夏秋冬，", 6), strings.Repeat("青山绿水春夏秋冬天", 6),
+		strings.Repeat("一二三四", 6), strings.Repeat("哈", 20), strings.Repeat("7", 30),
+		"dir/" + loop, "“" + loop + "”", loop + "=",
+	} {
+		if got := sanitizeExtremeASR(raw); got != raw {
+			t.Errorf("changed protected input %q to %q", raw, got)
+		}
 	}
 }
 
@@ -143,6 +220,40 @@ func TestCloudGuardAndStripEcho(t *testing.T) {
 	}
 }
 
+func TestCloudMechanicalChecks(t *testing.T) {
+	// Same boundaries as test_cloud_mechanical_checks in test_polish.py.
+	items := "第一种方案可以先试着开窗，第二种方案可以先试着关门"
+	list := "1. 开窗\n2. 关门"
+	for _, tc := range []struct {
+		raw, out string
+		core     int
+		reason   string
+	}{
+		{strings.Repeat("等一下，", 6), "等一下。", 3, ""},
+		{"走，走，走", "走", 3, ""},
+		{"C L I tools, CLI tools", "CLI tools", 2, ""},
+		{"走，走，走，走", "走", 1, ""},
+		{"one two three four five six seven eight, one two three four five six seven eight", "one two three four five six seven eight", 8, ""},
+		{strings.Repeat("1234,", 6), "1234", 24, "shrunk"},
+		{items, list, 24, ""},
+		{"请" + items, list, 25, "shrunk"},
+		{"哪天开会？", "明天上午开会。", 4, "answer"},
+		{"can we meet at the park today?", "we can meet at the park today after lunch instead", 7, "answer"},
+		{"can we meet at the park today?", "we can meet at the park today after lunch", 7, ""},
+		{"哪天开会？", "明天开会。", 4, ""},
+		{"开会在哪天？", "开会在周五?", 5, ""},
+		{"开会在哪天。", "开会在周五。", 5, ""},
+	} {
+		g := cloudGuard(tc.raw, tc.out, nil, true)
+		if g.Reason != tc.reason || g.Stats.Core != tc.core || g.Pass != (tc.reason == "") {
+			t.Errorf("%q: got %+v, want core=%d reason=%q", tc.raw, g, tc.core, tc.reason)
+		}
+	}
+	if g := cloudGuard("哪天开会？", "明天上午开会。", allowedUnits([]string{"上午"}, nil), false); !g.Pass {
+		t.Errorf("context counted as novel: %+v", g)
+	}
+}
+
 func TestTranslateGuard(t *testing.T) {
 	if why := translateGuard("我们明天下午三点开会。", "We are meeting tomorrow at 3 PM.", "en", nil); why != "" {
 		t.Fatalf("expected valid en translation, got %q", why)
@@ -155,6 +266,60 @@ func TestTranslateGuard(t *testing.T) {
 	}
 	if why := translateGuard("git status", "git status", "en|keep", nil); why != "" {
 		t.Fatalf("expected unchanged command to pass, got %q", why)
+	}
+}
+
+func TestResolvePolishModel(t *testing.T) {
+	prov := &users.ProviderSettings{
+		DefaultText:          "deepseek-v4.1-flash",
+		DefaultStructureHigh: "qwen3.8-max",
+	}
+	cases := []struct {
+		name       string
+		structured bool
+		level      string
+		want       string
+	}{
+		{"light standard", false, "standard", "deepseek-v4.1-flash"},
+		{"light ignores high tier", false, "high", "deepseek-v4.1-flash"},
+		{"structured standard", true, "standard", "deepseek-v4.1-flash"},
+		{"structured high", true, "high", "qwen3.8-max"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolvePolishModel(prov, tc.structured, tc.level); got != tc.want {
+				t.Fatalf("resolvePolishModel(structured=%v, level=%q) = %q, want %q",
+					tc.structured, tc.level, got, tc.want)
+			}
+		})
+	}
+	// Empty settings fall back cleanly.
+	empty := &users.ProviderSettings{}
+	if got := resolvePolishModel(empty, false, "standard"); got != "deepseek-v4.1-flash" {
+		t.Fatalf("fallback standard = %q, want deepseek-v4.1-flash", got)
+	}
+	if got := resolvePolishModel(empty, true, "high"); got != "qwen3.8-max" {
+		t.Fatalf("fallback high = %q, want qwen3.8-max", got)
+	}
+}
+
+func TestResolveChatProxyModel(t *testing.T) {
+	prov := &users.ProviderSettings{
+		DefaultText:   "deepseek-v4.1-flash",
+		DefaultVision: "qwen3.6-flash",
+	}
+	if got := resolveChatProxyModel(prov, false); got != "deepseek-v4.1-flash" {
+		t.Fatalf("text model = %q, want deepseek-v4.1-flash", got)
+	}
+	if got := resolveChatProxyModel(prov, true); got != "qwen3.6-flash" {
+		t.Fatalf("vision model = %q, want qwen3.6-flash", got)
+	}
+	empty := &users.ProviderSettings{}
+	if got := resolveChatProxyModel(empty, false); got != "deepseek-v4.1-flash" {
+		t.Fatalf("fallback text = %q", got)
+	}
+	if got := resolveChatProxyModel(empty, true); got != "qwen3.6-flash" {
+		t.Fatalf("fallback vision = %q", got)
 	}
 }
 

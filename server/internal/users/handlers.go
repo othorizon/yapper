@@ -1,6 +1,7 @@
 package users
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -8,14 +9,17 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/blurt/team-server/internal/auth"
 	"github.com/blurt/team-server/internal/httpx"
 )
 
-// RegisterMemberRoutes mounts bootstrap & team directory endpoints for authenticated users.
+// RegisterMemberRoutes mounts bootstrap, preferences & team directory endpoints for authenticated users.
 func (s *Service) RegisterMemberRoutes(r chi.Router) {
 	r.Get("/api/v1/bootstrap", s.handleBootstrap)
+	r.Get("/api/v1/me/preferences", s.handleGetPreferences)
+	r.Patch("/api/v1/me/preferences", s.handleUpdatePreferences)
 	r.Get("/api/v1/models", s.handleModels)
 	r.Get("/api/v1/team/members", s.handleTeamMembers)
 }
@@ -45,6 +49,9 @@ func (s *Service) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok":   true,
 		"user": u,
+		"preferences": UserPreferences{
+			StructureLevel: NormalizeStructureLevel(u.StructureLevel),
+		},
 		"quota": map[string]any{
 			"token_limit":           u.TokenLimit,
 			"token_used":            u.TokenUsed,
@@ -59,10 +66,11 @@ func (s *Service) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 			"asr_base_url":    s.cfg.PublicBaseURL + "/api/v1/asr/transcribe",
 			"polish_base_url": s.cfg.PublicBaseURL + "/api/v1/dictation/polish",
 			"defaults": map[string]string{
-				"asr":       prov.DefaultASR,
-				"polish":    prov.DefaultText,
-				"translate": prov.DefaultText,
-				"vision":    prov.DefaultVision,
+				"asr":            prov.DefaultASR,
+				"polish":         prov.DefaultText,
+				"structure_high": prov.DefaultStructureHigh,
+				"translate":      prov.DefaultText,
+				"vision":         prov.DefaultVision,
 			},
 			"available": prov.Models,
 		},
@@ -80,6 +88,46 @@ func (s *Service) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Service) handleGetPreferences(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.FromContext(r.Context())
+	u, err := s.GetUser(r.Context(), p.UserID)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "user_load_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok": true,
+		"preferences": UserPreferences{
+			StructureLevel: NormalizeStructureLevel(u.StructureLevel),
+		},
+	})
+}
+
+func (s *Service) handleUpdatePreferences(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.FromContext(r.Context())
+	var in UpdateUserPreferencesInput
+	if err := httpx.DecodeJSON(r, &in, 16<<10); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	prefs, err := s.UpdateUserPreferences(r.Context(), p.UserID, in)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrInvalidPreference):
+			httpx.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+		case errors.Is(err, pgx.ErrNoRows):
+			httpx.WriteError(w, http.StatusNotFound, "not_found", "user not found")
+		default:
+			httpx.WriteError(w, http.StatusInternalServerError, "update_failed", err.Error())
+		}
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"preferences": prefs,
+	})
+}
+
 func (s *Service) handleModels(w http.ResponseWriter, r *http.Request) {
 	prov, err := s.GetProviderSettings(r.Context())
 	if err != nil {
@@ -90,10 +138,11 @@ func (s *Service) handleModels(w http.ResponseWriter, r *http.Request) {
 		"ok":       true,
 		"provider": prov.Provider,
 		"defaults": map[string]string{
-			"asr":       prov.DefaultASR,
-			"polish":    prov.DefaultText,
-			"translate": prov.DefaultText,
-			"vision":    prov.DefaultVision,
+			"asr":            prov.DefaultASR,
+			"polish":         prov.DefaultText,
+			"structure_high": prov.DefaultStructureHigh,
+			"translate":      prov.DefaultText,
+			"vision":         prov.DefaultVision,
 		},
 		"models": prov.Models,
 	})

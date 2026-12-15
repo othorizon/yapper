@@ -2422,9 +2422,8 @@ class DashScope:
         eff_prompt = (prompt or "").strip()
         eff_lang = None if language in (None, "", "auto") else str(language).strip()
 
+        # Team Server owns ASR model selection; never send a client-cached model field.
         fields: list[tuple[str, str]] = []
-        if self.model:
-            fields.append(("model", self.model))
         if eff_lang:
             fields.append(("language", eff_lang))
         fields.append(("stage", eff_stage))
@@ -2462,6 +2461,8 @@ class DashScope:
         text = data.get("text")
         if text is None:
             raise Fail(f"ASR API answered without a transcript: {json.dumps(data)[:300]}", "bad_response")
+        if data.get("model"):
+            self.model = str(data["model"]).strip() or self.model
         tag: dict = {}
         if data.get("echo"):
             tag["echo"] = True
@@ -4972,8 +4973,11 @@ def cmd_serve(a):
                             resp["interim"] = True
                     elif req.get("cmd") == "vp_gate":
                         # only my voice for a piece macOS's recogniser hears (dictation on Apple Speech, or a cloud
-                        # recogniser's live text): the verdict alone, the app silences the dropped spans itself
+                        # recogniser's live text), or Windows Team Cloud dictation before Rust uploads to Team Server:
+                        # the verdict alone, the app silences the dropped spans itself
                         last = time.time()
+                        uses.append(last)
+                        del uses[:-50]
                         resp = voiceprint_verdict(Path(req["wav"]))
                     elif req.get("cmd") == "vp_status":      # enrolling (it may download) is the CLI's: never here
                         resp = Voiceprint.status()

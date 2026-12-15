@@ -90,6 +90,7 @@ func VerifySchema(ctx context.Context, pool *pgxpool.Pool) error {
 		{"projects", "overview_enabled"},
 		{"projects", "memory_purged_at"},
 		{"items", "project_shared"},
+		{"users", "structure_level"},
 	}
 	requiredTables := []string{
 		"project_report_events",

@@ -1755,6 +1755,23 @@ final class Dictation {
         return r["speaker"] as? [String: Any]
     }
 
+    /// Short takes skip generation. Light's optional mid-sentence case check also applies when Structured
+    /// takes over Light's job.
+    private static func shortPolish(_ raw: String, vocab: [[String: Any]], context: [String: Any]?,
+                                    cloud: [String: Any]?) -> [String: Any] {
+        var r: [String: Any] = ["ok": true, "raw": raw, "text": raw, "fell_back": false, "reason": "short", "ms": 0, "load_ms": 0]
+        // For "I think ▮" + "Fine.", ask an already loaded model whether the capital only starts a sentence.
+        let so = (context?["dictated"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? context?["before"] as? String ?? ""
+        if cloud?["provider"] as? String != "team", let ctx = context, DictationStitch.midSentence(so),
+           WarmServer.running("polish-serve"),
+           let c = WarmServer.call("polish-serve", ["cmd": "case", "text": raw, "context": ctx, "vocab": vocab], timeout: 0.6),
+           c["ok"] as? Bool == true, let t = c["text"] as? String, !t.isEmpty {
+            r["text"] = t
+            if let info = c["case"] { r["case"] = info }
+        }
+        return r
+    }
+
     /// The warm polish server. A model still coming up (the server starting, the weights loading) gets `loadBudget`
     /// — that time never counts against `timeout`, which the server applies to the generation alone once the model is
     /// loaded. nil = no polish (raw text, not a fall-back). Blocking: off the main thread.
@@ -1762,18 +1779,7 @@ final class Dictation {
                        variant: String? = nil, cloud: [String: Any]? = nil) -> [String: Any]? {
         // nothing to tidy: polish.py would answer "short" without its model — no wait for a server or a load
         if DictationStitch.nothingToPolish(raw) {
-            var r: [String: Any] = ["ok": true, "raw": raw, "text": raw, "fell_back": false, "reason": "short", "ms": 0, "load_ms": 0]
-            // …but one that continues the field's sentence ("I think ▮" + "Fine.") asks a model already loaded whether
-            // its capital is only a sentence start's (polish.py `case`: answered at once, never a load)
-            let so = (context?["dictated"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? context?["before"] as? String ?? ""
-            if cloud?["provider"] as? String != "team", let ctx = context, DictationStitch.midSentence(so),
-               WarmServer.running("polish-serve"),
-               let c = WarmServer.call("polish-serve", ["cmd": "case", "text": raw, "context": ctx, "vocab": vocab], timeout: 0.6),
-               c["ok"] as? Bool == true, let t = c["text"] as? String, !t.isEmpty {
-                r["text"] = t
-                if let info = c["case"] { r["case"] = info }
-            }
-            return r
+            return shortPolish(raw, vocab: vocab, context: context, cloud: cloud)
         }
         let t0 = Date()
         // tests: BLURT_TEST_POLISH_DELAY=<s> makes polish that slow (a busy GPU), to see "Still polishing… Type Now"
@@ -1807,7 +1813,9 @@ final class Dictation {
                           cloud: [String: Any]? = nil, localFallback: Bool = true, light: Bool = false,
                           context: [String: Any]? = nil, variant: String? = nil) -> [String: Any]? {
         if DictationStitch.nothingToPolish(text) {
-            return ["ok": true, "raw": text, "text": text, "fell_back": false, "reason": "short", "list": false, "ms": 0]
+            var r = shortPolish(text, vocab: vocab, context: light ? context : nil, cloud: cloud)
+            r["list"] = false
+            return r
         }
         ensurePolishServer()
         let until = Date().addingTimeInterval(loadBudget)

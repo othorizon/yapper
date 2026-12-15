@@ -12,6 +12,7 @@ import {
   type ProjectVisibility,
   type ProviderSettings,
   type ShareEntry,
+  type StructureLevel,
   type TeamMember,
   type UserRow,
 } from './api';
@@ -94,6 +95,7 @@ export default function App() {
   const [adminProjects, setAdminProjects] = useState<ProjectRow[]>([]);
   const [providerCfg, setProviderCfg] = useState<ProviderSettings | null>(null);
   const [providerKeyInput, setProviderKeyInput] = useState('');
+  const [savingPrefs, setSavingPrefs] = useState(false);
   const [notice, setNotice] = useState('');
 
   async function loadSession() {
@@ -264,6 +266,31 @@ export default function App() {
   const showMembers = shareTarget?.kind === 'item' || settingsProject?.visibility === 'invite_only';
   const activeProject =
     selectedProject && selectedProject !== 'inbox' ? projects.find((p) => p.id === selectedProject) : undefined;
+
+  const structureLevel: StructureLevel = boot?.preferences?.structure_level ?? boot?.user.structure_level ?? 'standard';
+  const highStructureModel = boot?.models.defaults.structure_high || 'qwen3.8-max';
+
+  async function handleStructureLevelChange(next: StructureLevel) {
+    if (!boot || next === structureLevel || savingPrefs) return;
+    setSavingPrefs(true);
+    try {
+      const res = await api.updatePreferences({ structure_level: next });
+      setBoot((prev) =>
+        prev
+          ? {
+              ...prev,
+              preferences: res.preferences,
+              user: { ...prev.user, structure_level: res.preferences.structure_level },
+            }
+          : prev,
+      );
+      setNotice(t('app.overview.structure_level_saved'));
+    } catch {
+      setNotice(t('app.overview.structure_level_failed'));
+    } finally {
+      setSavingPrefs(false);
+    }
+  }
 
   if (loading) {
     return <div className="center-shell">{t('common_ui.loading')}</div>;
@@ -466,6 +493,53 @@ export default function App() {
                     <code>{boot.models.defaults.vision}</code>
                   </li>
                 </ul>
+              </div>
+              <div className="card" data-testid="card-dictation-preferences">
+                <div className="card-label">{t('app.overview.dictation_prefs')}</div>
+                <div className="pref-title">{t('app.overview.structure_level')}</div>
+                <p className="muted small pref-desc">{t('app.overview.structure_level_desc')}</p>
+                <div
+                  className="pref-options"
+                  role="radiogroup"
+                  aria-label={t('app.overview.structure_level')}
+                >
+                  {(
+                    [
+                      {
+                        value: 'standard' as const,
+                        label: t('app.overview.structure_level.standard'),
+                        desc: t('app.overview.structure_level.standard_desc'),
+                        model: boot.models.defaults.polish,
+                      },
+                      {
+                        value: 'high' as const,
+                        label: t('app.overview.structure_level.high'),
+                        desc: t('app.overview.structure_level.high_desc'),
+                        model: highStructureModel,
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const active = structureLevel === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        data-testid={`structure-level-${opt.value}`}
+                        className={`pref-option${active ? ' active' : ''}`}
+                        disabled={savingPrefs}
+                        onClick={() => void handleStructureLevelChange(opt.value)}
+                      >
+                        <span className="pref-option-head">
+                          <span className="pref-option-label">{opt.label}</span>
+                          <code>{opt.model}</code>
+                        </span>
+                        <span className="muted small">{opt.desc}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
               <div className="card">
                 <div className="card-label">{t('app.overview.storage_dir')}</div>
@@ -978,9 +1052,28 @@ export default function App() {
                   api_key: providerKeyInput.trim() || undefined,
                   default_asr: providerCfg.default_asr,
                   default_text: providerCfg.default_text,
+                  default_structure_high: providerCfg.default_structure_high,
                   default_vision: providerCfg.default_vision,
                 });
                 setProviderCfg(res.provider);
+                setBoot((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        models: {
+                          ...prev.models,
+                          defaults: {
+                            ...prev.models.defaults,
+                            asr: res.provider.default_asr,
+                            polish: res.provider.default_text,
+                            structure_high: res.provider.default_structure_high,
+                            translate: res.provider.default_text,
+                            vision: res.provider.default_vision,
+                          },
+                        },
+                      }
+                    : prev,
+                );
                 setProviderKeyInput('');
                 setNotice(t('app.provider.saved'));
               }}
@@ -1013,6 +1106,14 @@ export default function App() {
                 <input
                   value={providerCfg.default_text}
                   onChange={(e) => setProviderCfg({ ...providerCfg, default_text: e.target.value })}
+                />
+              </label>
+              <label>
+                <span>{t('app.provider.default_structure_high')}</span>
+                <input
+                  data-testid="provider-default-structure-high"
+                  value={providerCfg.default_structure_high}
+                  onChange={(e) => setProviderCfg({ ...providerCfg, default_structure_high: e.target.value })}
                 />
               </label>
               <label>

@@ -141,12 +141,12 @@ enum CloudSpeech {
         if let c = cached { return c }
         var env: [String: String] = [:]
         // Yapper Team Cloud: route ASR through Team Server's unified /api/v1/asr/transcribe endpoint.
+        // Team Server owns ASR model selection; never forward a client-cached DASHSCOPE_ASR_MODEL.
         if let team = TeamAuthStore.currentCredentials() {
             env["YAPPER_TEAM_SERVER_URL"] = team.serverURL
             env["YAPPER_TEAM_TOKEN"] = team.accessToken
             env["BLURT_TEAM_SERVER_URL"] = team.serverURL
             env["BLURT_TEAM_TOKEN"] = team.accessToken
-            env["DASHSCOPE_ASR_MODEL"] = team.defaults.asr
             env["BLURT_AVAILABLE_ASR"] = dashScopeModel
             cached = env
             return env
@@ -284,7 +284,6 @@ enum CloudSpeech {
                         "YAPPER_TEAM_TOKEN": team.accessToken,
                         "BLURT_TEAM_SERVER_URL": team.serverURL,
                         "BLURT_TEAM_TOKEN": team.accessToken,
-                        "DASHSCOPE_ASR_MODEL": team.defaults.asr,
                     ]
                 }
                 var available = Set<String>()

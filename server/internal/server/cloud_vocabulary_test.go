@@ -82,8 +82,18 @@ func TestCloudVocabularyAtInference(t *testing.T) {
 				fields["use_cloud_vocab"] = "false"
 			}
 			if format == "native" {
-				fields["model"] = "qwen-audio-3.1-asr-flash"
+				if code, body := e.do("PUT", "/api/v1/admin/provider", admin.token, map[string]any{
+					"default_asr": "qwen-audio-3.1-asr-flash",
+				}); code != 200 {
+					t.Fatal(code, body)
+				}
 				fields["language"] = "zh"
+			} else {
+				if code, body := e.do("PUT", "/api/v1/admin/provider", admin.token, map[string]any{
+					"default_asr": "qwen3-asr-flash",
+				}); code != 200 {
+					t.Fatal(code, body)
+				}
 			}
 			res, out := postASRTranscribe(t, e.ts.URL, user.token, testWAVBytes(), fields)
 			if res.StatusCode != 200 {

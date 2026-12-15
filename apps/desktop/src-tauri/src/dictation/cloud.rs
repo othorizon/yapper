@@ -294,18 +294,15 @@ pub fn route(job: &str) -> Option<(Value, String)> {
 /// In Yapper Team Cloud, all polish/translate/vision jobs route exclusively through the Team Server's proxy.
 pub fn payload(job: &str) -> Option<Value> {
     if team_managed() {
-        let (server_url, token, defaults, _) = crate::team_auth::current_credentials()?;
-        let model = team_model_for(job, &defaults);
+        let (server_url, token, _, _) = crate::team_auth::current_credentials()?;
+        // Team Server owns model selection; never send client-cached model fields in Team Cloud requests.
         return Some(json!({
             "provider": "team",
             "service": "team",
             "base_url": format!("{server_url}/api/v1/proxy"),
             "polish_url": format!("{server_url}/api/v1/dictation/polish"),
-            "model": model,
             "protocol": "openai",
             "key": token,
-            "translate_model": team_model_for("translate", &defaults),
-            "vision_model": team_model_for("vision", &defaults),
             "job": job,
         }));
     }
@@ -358,16 +355,15 @@ pub fn attach_app_meta(v: &mut Value, app_name: &str, app_bundle: &str, project_
 /// address when one was set), an OpenAI one the OpenAI-compatible recogniser's. Only for transcribe.py — never in the
 /// environment of anything else Blurt starts.
 pub fn speech_env() -> Vec<(&'static str, String)> {
-    if let Some((server_url, token, defaults, _)) = crate::team_auth::current_credentials() {
-        let asr_model = team_model_for("asr", &defaults);
+    if let Some((server_url, token, _, _)) = crate::team_auth::current_credentials() {
+        // Team Server owns ASR model selection; never forward DASHSCOPE_ASR_MODEL in Team Cloud mode.
         return vec![
             ("YAPPER_TEAM_SERVER_URL", server_url.clone()),
             ("YAPPER_TEAM_TOKEN", token.clone()),
             ("BLURT_TEAM_SERVER_URL", server_url),
             ("BLURT_TEAM_TOKEN", token.clone()),
             ("DASHSCOPE_API_KEY", token),
-            ("DASHSCOPE_ASR_MODEL", asr_model.clone()),
-            ("BLURT_AVAILABLE_ASR", asr_model),
+            ("BLURT_AVAILABLE_ASR", "qwen3-asr-flash".to_string()),
         ];
     }
     if team_managed() {

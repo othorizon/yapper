@@ -53,25 +53,32 @@ type UsageMetrics struct {
 	ASRSeconds       int64
 }
 
-// CheckQuota verifies that the user has remaining balance for the requested job type.
-func (s *Service) CheckQuota(ctx context.Context, userID uuid.UUID, isASR bool) error {
+// CheckQuotaWithUser verifies remaining quota for the requested job type and returns the loaded user row
+// so callers can reuse user fields (such as structure_level) without a second database query.
+func (s *Service) CheckQuotaWithUser(ctx context.Context, userID uuid.UUID, isASR bool) (*users.UserRow, error) {
 	u, err := s.users.GetUser(ctx, userID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if u.Status != "active" {
-		return ErrAccountDisabled
+		return nil, ErrAccountDisabled
 	}
 	if isASR {
 		if u.ASRSecondsLimit > 0 && u.ASRSecondsUsed >= u.ASRSecondsLimit {
-			return ErrQuotaExceeded
+			return nil, ErrQuotaExceeded
 		}
-		return nil
+		return u, nil
 	}
 	if u.TokenLimit > 0 && u.TokenUsed >= u.TokenLimit {
-		return ErrQuotaExceeded
+		return nil, ErrQuotaExceeded
 	}
-	return nil
+	return u, nil
+}
+
+// CheckQuota verifies that the user has remaining balance for the requested job type.
+func (s *Service) CheckQuota(ctx context.Context, userID uuid.UUID, isASR bool) error {
+	_, err := s.CheckQuotaWithUser(ctx, userID, isASR)
+	return err
 }
 
 // RecordUsage atomically appends a usage_ledger entry and increments user usage counters.

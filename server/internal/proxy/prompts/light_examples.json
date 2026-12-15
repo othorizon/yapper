@@ -1,14 +1,26 @@
 [
   {
-    "user": "Words: Claude Code, tmux\nDictation: 嗯我刚才用cloud code在t mux里面那个跑了一下测试。然后。测试都过了",
-    "assistant": "我刚才用 Claude Code 在 tmux 里面跑了一下测试，测试都过了。"
+    "user": "Dictation: Agent，帮我检查一下导出按钮的样式问题，先列原因，别改代码。",
+    "assistant": "Agent，帮我检查一下“导出”按钮的样式问题，先列原因，别改代码。"
   },
   {
-    "user": "App: 飞书 (a chat message: keep its tone)\nDictation: 那个下午两点哦不三点开会吧，讨论一下新版本的那个发布计划呗",
-    "assistant": "下午三点开会吧，讨论一下新版本的发布计划呗。"
+    "user": "Dictation: 咱们是周四下午演示，还是说推到下周一。另外好像叫林宇什么的同事也会参加吗。",
+    "assistant": "咱们是周四下午演示，还是说推到下周一？另外好像叫林宇什么的同事也会参加吗？"
   },
   {
-    "user": "Recent dictations:\n- 这次微调主要是改学习率，权重先不动。\nDictation: 那个全中衰减。也调小一点吧，然后呢。看一下 loss 的曲线",
-    "assistant": "权重衰减也调小一点吧，然后看一下 loss 的曲线。"
+    "user": "App: Messages (a chat message: keep its tone)\nDictation: 嗯，今晚外卖我点叫什么来着，酸汤肥牛，不对，是番茄牛腩，不要香菜啊，记得帮我备注少油少盐吧。",
+    "assistant": "今晚外卖我点番茄牛腩，不要香菜啊，记得帮我备注少油少盐吧。"
+  },
+  {
+    "user": "Dictation: Um, send the draft to Leo, I mean Maya, by 3 PM. Don't copy the whole team.",
+    "assistant": "Send the draft to Maya by 3 PM. Don't copy the whole team."
+  },
+  {
+    "user": "App: Slack\nDictation: 你帮我跑一下 git status，再看下点 env 文件里的 S S O 配置，另外把新版的布署文档和北郊的网关日志也留一份。",
+    "assistant": "你帮我跑一下 git status，再看下 .env 文件里的 SSO 配置，另外把新版的部署文档和北郊的网关日志也留一份。"
+  },
+  {
+    "user": "Dictation: 登录页的报错文案太生硬了，改温和一点，这个不急，等这版发完再弄。另外大概有十几条历史工单还没归档，顺便导出成表格。",
+    "assistant": "登录页的报错文案太生硬了，改温和一点，这个不急，等这版发完再弄。\n\n另外大概有十几条历史工单还没归档，顺便导出成表格。"
   }
 ]

@@ -1488,9 +1488,20 @@
 .vp-sheet .st-passage.on + .st-passage-bar svg {
   color: var(--brand-ink);
 }
-.vp-sheet p[aria-live] {
-  min-height: 1.4em;
+.vp-sheet .vp-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 1.6em;
   margin: 8px 0 0;
+}
+.vp-sheet .vp-status-row p {
+  margin: 0;
+}
+.vp-sheet .vp-side {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .vp-sheet .st-dim {
   color: var(--faint);

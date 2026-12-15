@@ -1171,3 +1171,60 @@ select {
 .item-context-menu button:hover {
   background: #f4f4f5;
 }
+
+.pref-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.pref-desc {
+  margin: 0 0 10px;
+}
+
+.pref-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pref-option {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.pref-option:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.pref-option.active {
+  border-color: var(--accent);
+  background: #eff6ff;
+}
+
+.pref-option:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.pref-option-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.pref-option-label {
+  font-size: 13px;
+  font-weight: 600;
+}

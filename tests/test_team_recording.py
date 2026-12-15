@@ -114,7 +114,7 @@ class RecordingTest(unittest.TestCase):
             self.assertEqual(call.args[1]["YAPPER_TEAM_TOKEN"], Team.access_token)
             self.assertEqual(call.args[1]["BLURT_TEAM_SERVER_URL"], Team.server_url)
             self.assertEqual(call.args[1]["BLURT_TEAM_TOKEN"], Team.access_token)
-            self.assertEqual(call.args[1]["DASHSCOPE_ASR_MODEL"], "team-asr")
+            self.assertNotIn("DASHSCOPE_ASR_MODEL", call.args[1])
             self.assertEqual(call.args[1]["BLURT_SOURCE_TYPE"], "recording")
             self.assertNotIn("DASHSCOPE_BASE_URL", call.args[1])
             self.assertEqual(payload["transcript"], "[00:01-00:02] sample")
