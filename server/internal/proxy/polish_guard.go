@@ -18,7 +18,7 @@ const (
 	guardAddedRun         = 3
 	guardStructShrinkFlat = 12.0
 	guardStructShrinkFrac = 0.4
-	guardStructItemUnits  = 2.0
+	guardStructItemUnits  = 4.0
 	guardCloudScriptShift = 0.25
 	guardLineSentinel     = "\n"
 	echoMinUnits          = 2
@@ -77,13 +77,14 @@ func collapseSpelledLetters(s string) string {
 	for i < n {
 		if isASCIILower(s[i]) && (i == 0 || !isASCIILower(s[i-1])) {
 			j := i
-			count := 1
+			// Stop before the next word in a spelling such as "c l i tools".
 			for j+2 < n && s[j+1] == ' ' && isASCIILower(s[j+2]) {
+				if j+3 < n && isASCIILower(s[j+3]) {
+					break
+				}
 				j += 2
-				count++
 			}
-			// Must not end right before another ASCII letter (e.g. "a cat" has 'a' then 'c' followed by 'a').
-			if count >= 2 && (j+1 >= n || !isASCIILower(s[j+1])) {
+			if j > i {
 				for k := i; k <= j; k += 2 {
 					b.WriteByte(s[k])
 				}
@@ -439,13 +440,16 @@ func stripSpacesBetweenCJK(s string) string {
 	return string(out)
 }
 
-// cleanOutput strips <think> blocks, outer fences, echoed request labels, single wrapping quotes,
-// and stray spaces between CJK characters (matching polish.py clean_output).
-func cleanOutput(text string) string {
-	t := strings.TrimSpace(reThinkBlock.ReplaceAllString(text, ""))
-	t = reFenceStart.ReplaceAllString(t, "")
+// Preserve thought tags and leading labels when the speaker dictated them.
+func cleanOutput(text string, raw ...string) string {
+	if len(raw) == 0 || !strings.Contains(raw[0], "<think>") {
+		text = reThinkBlock.ReplaceAllString(text, "")
+	}
+	t := reFenceStart.ReplaceAllString(strings.TrimSpace(text), "")
 	t = strings.TrimSpace(reFenceEnd.ReplaceAllString(t, ""))
-	t = strings.TrimSpace(reOutputLabel.ReplaceAllString(t, ""))
+	if len(raw) == 0 || !reOutputLabel.MatchString(strings.TrimSpace(raw[0])) {
+		t = strings.TrimSpace(reOutputLabel.ReplaceAllString(t, ""))
+	}
 	quotePairs := [][2]string{
 		{`"`, `"`},
 		{"“", "”"},
@@ -465,8 +469,8 @@ func cleanOutput(text string) string {
 
 // cleanStructured applies cleanOutput, strips Markdown bold/headings, preserves single blank lines
 // between paragraphs, and tightens stray blank lines inside list blocks (matching polish.py clean_structured).
-func cleanStructured(text string) string {
-	t := strings.ReplaceAll(strings.ReplaceAll(cleanOutput(text), "\r\n", "\n"), "\r", "\n")
+func cleanStructured(text string, raw ...string) string {
+	t := strings.ReplaceAll(strings.ReplaceAll(cleanOutput(text, raw...), "\r\n", "\n"), "\r", "\n")
 	t = reBold.ReplaceAllString(t, "$1")
 	lines := strings.Split(t, "\n")
 	for i, ln := range lines {
@@ -583,6 +587,30 @@ func cjkUnitShare(us []string) float64 {
 	return float64(cjk) / float64(len(us))
 }
 
+// Count repeated phrases across punctuation only for the loss estimate.
+// A bounded search for the shortest period keeps the scan linear.
+func foldedUnitCount(us []string) int {
+	count := 0
+	for i := 0; i < len(us); {
+		width, end := 1, i+1
+		numeric := true
+		for n := 1; n <= 8 && i+2*n <= len(us); n++ {
+			numeric = numeric && isAllASCIIDigits(us[i+n-1])
+			if numeric {
+				continue
+			}
+			j := repeatEnd(us, i, n)
+			if j-i >= max(4, 2*n) {
+				width, end = n, j
+				break
+			}
+		}
+		count += width
+		i = end
+	}
+	return count
+}
+
 // cloudGuard mirrors polish.guard(..., cloud=True) for light and structured modes.
 func cloudGuard(raw, out string, allowed map[string]struct{}, structured bool) polishGuardResult {
 	outForUnits := out
@@ -622,7 +650,7 @@ func cloudGuard(raw, out string, allowed map[string]struct{}, structured bool) p
 	}
 	stats := polishGuardStats{
 		Raw:        len(rawU),
-		Core:       len(coreU),
+		Core:       min(len(coreU), foldedUnitCount(rawU)),
 		Out:        len(outU),
 		Novel:      len(novel),
 		NovelUnits: novelSample,
@@ -635,6 +663,9 @@ func cloudGuard(raw, out string, allowed map[string]struct{}, structured bool) p
 	if len(rawU) > 0 && len(outU) == 0 {
 		return verdict("empty")
 	}
+	if strings.ContainsAny(raw, "?？") && !strings.ContainsAny(out, "?？") && stats.Novel >= 2 && 10*stats.Novel >= 3*stats.Out {
+		return verdict("answer")
+	}
 	if len(coreU) > 0 && len(outU) > 0 && math.Abs(cjkUnitShare(coreU)-cjkUnitShare(outU)) > guardCloudScriptShift {
 		return verdict("script_swap")
 	}
@@ -642,8 +673,8 @@ func cloudGuard(raw, out string, allowed map[string]struct{}, structured bool) p
 	if structured {
 		numbered = guardStructItemUnits * float64(countListLines(out))
 	}
-	maxDrop := math.Max(guardStructShrinkFlat, guardStructShrinkFrac*float64(len(coreU))) + numbered
-	if float64(len(coreU)-len(outU)) > maxDrop {
+	maxDrop := math.Max(guardStructShrinkFlat, guardStructShrinkFrac*float64(stats.Core)) + numbered
+	if float64(stats.Core-stats.Out) > maxDrop {
 		return verdict("shrunk")
 	}
 	if float64(len(outU)) > float64(len(rawU))*guardGrowRatio+guardGrowSlack {

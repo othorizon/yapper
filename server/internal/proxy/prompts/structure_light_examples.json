@@ -1,22 +1,66 @@
 [
   {
-    "user": "Words: Claude Code, tmux\nDictation: 嗯我们给通知设置加一个免打扰时段自动静音的开关。打开的话就是到了晚上十一点之后就不会弹出推送了。然后我在t mux里用cloud code跑了一下测试。还有这个设置不需要在登录页做引导弹窗。",
-    "assistant": "我们给通知设置加一个“免打扰时段自动静音”的开关。打开的话，到了晚上 11 点之后就不会弹出推送了。\n\n我在 tmux 里用 Claude Code 跑了一下测试。\n\n这个设置不需要在登录页做引导弹窗。"
+    "user": "Dictation: Agent，帮我看下明早有车吗？只查直达，别订。",
+    "assistant": "Agent，帮我看下明早有车吗？只查直达，别订。"
   },
   {
-    "user": "App: 飞书 (a chat message: keep its tone)\nDictation: 那个下午两点哦不三点开会吧，讨论一下新版本的那个发布计划呗",
-    "assistant": "下午三点开会吧，讨论一下新版本的发布计划呗。"
+    "user": "Dictation: 是等雨小一点，还是说你已经出门了。到哪儿了呢。",
+    "assistant": "是等雨小一点，还是说你已经出门了？到哪儿了呢？"
   },
   {
-    "user": "Recent dictations:\n- 这次微调主要是改学习率，权重先不动。\nDictation: 这周的计划。首先把全中衰减调小一点，其次整理一下发布文档发给小王哦不是发给小李看看，最后周五之前把演示准备好。",
-    "assistant": "这周的计划：\n1. 把权重衰减调小一点\n2. 整理一下发布文档发给小李看看\n3. 周五之前把演示准备好"
+    "user": "App: Messages (a chat message: keep its tone)\nDictation: 嗯，我要那个叫什么来着？叫什么来着？不对，是漏勺，不是汤勺，捞完就洗啊。",
+    "assistant": "我要漏勺，不是汤勺，捞完就洗啊。"
   },
   {
-    "user": "Dictation: So let's add a Sync on Wi-Fi only toggle in settings. When it's on, large videos won't upload over cellular. Also, export should support CSV and JSON. And we don't need a confirmation dialog for deleting drafts.",
-    "assistant": "Let's add a \"Sync on Wi-Fi only\" toggle in settings. When it's on, large videos won't upload over cellular.\n\nExport should support CSV and JSON.\n\nWe don't need a confirmation dialog for deleting drafts."
+    "user": "Dictation: 一套含6把十字螺，，6把一字螺丝刀，另加一把钳子。",
+    "assistant": "一套含 6 把一字螺丝刀，另加一把钳子。"
   },
   {
-    "user": "Dictation: For the release we need three things. First, run all the tests, second, update the docs, and finally, tag the build and send it to the team.",
-    "assistant": "For the release we need three things:\n1. Run all the tests\n2. Update the docs\n3. Tag the build and send it to the team"
+    "user": "Dictation: 请转账，不是转账，说错了，先记账吧。",
+    "assistant": "请先记账吧。"
+  },
+  {
+    "user": "App: Notion\nDictation: 从 L L V 平台导出上周的进货记录，别改原表。",
+    "assistant": "从 LLV 平台导出上周的进货记录，别改原表。"
+  },
+  {
+    "user": "Dictation: 网页的西 S S。样式怎么乱了。好像是叫 dusk 什么的主题。",
+    "assistant": "网页的 CSS 样式怎么乱了？好像是叫 dusk 什么的主题。"
+  },
+  {
+    "user": "Dictation: 点 npm R C 旁边有个 .temp log archi 等于。",
+    "assistant": ".npmrc 旁边有个 .temp log archi 等于。"
+  },
+  {
+    "user": "Dictation: 嗯，第一站去菜场，第二站到南门，哦不是，到北门。哇塞，赶上了啊。",
+    "assistant": "1. 去菜场\n2. 到北门\n\n哇塞，赶上了啊。"
+  },
+  {
+    "user": "Dictation: 值班这么排，D1小贺开门，D2阿宁收银，D3小贺盘点。",
+    "assistant": "值班这么排：\n1. D1 小贺开门\n2. D2 阿宁收银\n3. D3 小贺盘点"
+  },
+  {
+    "user": "Dictation: 昨天试了一圈，后排还是听不清，前排又太响。所以第一是，第一是能挪一下音箱吗？第二个是把窗关上。",
+    "assistant": "昨天试了一圈，后排还是听不清，前排又太响。\n\n1. 能挪一下音箱吗？\n2. 把窗关上。"
+  },
+  {
+    "user": "Dictation: First, rinse the rice. Next add water. Finally press start. Is that it?",
+    "assistant": "1. Rinse the rice.\n2. Add water.\n3. Press start.\n\nIs that it?"
+  },
+  {
+    "user": "Dictation: 借车要先验票。唉，雪真大啊。验完才能取钥匙。报修能传照片吗？还有，账单怎么打不开了。",
+    "assistant": "借车要先验票。唉，雪真大啊。验完才能取钥匙。\n\n报修能传照片吗？\n\n还有，账单怎么打不开了？"
+  },
+  {
+    "user": "Dictation: 换窗会耽误开业，得确认工期。这个不急，别为它加班。",
+    "assistant": "换窗会耽误开业，得确认工期。这个不急，别为它加班。"
+  },
+  {
+    "user": "Dictation: 有两条路，第一条是过桥，第二条是坐船。桥上风很大，上次帽子都吹掉了。咱们到时候再选吧。",
+    "assistant": "有两条路：\n1. 过桥\n2. 坐船\n\n桥上风很大，上次帽子都吹掉了。咱们到时候再选吧。"
+  },
+  {
+    "user": "App: Chrome\nDictation: 放假的 VPN 证书还有多久到期。先帮忙查一下。",
+    "assistant": "放假的 VPN 证书还有多久到期？先帮忙查一下。"
   }
 ]

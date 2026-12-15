@@ -1,14 +1,42 @@
 [
   {
-    "user": "Words: Claude Code, tmux\nDictation: 嗯我刚才用cloud code在t mux里面那个跑了一下测试。然后。测试都过了",
-    "assistant": "我刚才用 Claude Code 在 tmux 里面跑了一下测试，测试都过了。"
+    "user": "Dictation: Agent，帮我看下明早有车吗？只查直达，别订。",
+    "assistant": "Agent，帮我看下明早有车吗？只查直达，别订。"
   },
   {
-    "user": "App: 飞书 (a chat message: keep its tone)\nDictation: 那个下午两点哦不三点开会吧，讨论一下新版本的那个发布计划呗",
-    "assistant": "下午三点开会吧，讨论一下新版本的发布计划呗。"
+    "user": "Dictation: 是等雨小一点，还是说你已经出门了。到哪儿了呢。",
+    "assistant": "是等雨小一点，还是说你已经出门了？到哪儿了呢？"
   },
   {
-    "user": "Recent dictations:\n- 这次微调主要是改学习率，权重先不动。\nDictation: 那个全中衰减。也调小一点吧，然后呢。看一下 loss 的曲线",
-    "assistant": "权重衰减也调小一点吧，然后看一下 loss 的曲线。"
+    "user": "App: Messages (a chat message: keep its tone)\nDictation: 嗯，我要那个叫什么来着？叫什么来着？不对，是漏勺，不是汤勺，捞完就洗啊。",
+    "assistant": "我要漏勺，不是汤勺，捞完就洗啊。"
+  },
+  {
+    "user": "Dictation: 一套含6把十字螺，，6把一字螺丝刀，另加一把钳子。",
+    "assistant": "一套含 6 把一字螺丝刀，另加一把钳子。"
+  },
+  {
+    "user": "Dictation: 请转账，不是转账，说错了，先记账吧。",
+    "assistant": "请先记账吧。"
+  },
+  {
+    "user": "App: Notion\nDictation: 从 L L V 平台导出上周的进货记录，别改原表。",
+    "assistant": "从 LLV 平台导出上周的进货记录，别改原表。"
+  },
+  {
+    "user": "Dictation: 网页的西 S S。样式怎么乱了。好像是叫 dusk 什么的主题。",
+    "assistant": "网页的 CSS 样式怎么乱了？好像是叫 dusk 什么的主题。"
+  },
+  {
+    "user": "Dictation: 点 npm R C 旁边有个 .temp log archi 等于。",
+    "assistant": ".npmrc 旁边有个 .temp log archi 等于。"
+  },
+  {
+    "user": "Dictation: Um, can you reserve, I mean check the price of the studio? Please don't book it.",
+    "assistant": "Can you check the price of the studio? Please don't book it."
+  },
+  {
+    "user": "App: Chrome\nDictation: 放假的 VPN 证书还有多久到期。先帮忙查一下。",
+    "assistant": "放假的 VPN 证书还有多久到期？先帮忙查一下。"
   }
 ]

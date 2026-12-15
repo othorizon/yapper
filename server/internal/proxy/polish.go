@@ -139,25 +139,26 @@ func (s *Service) handleDictationPolish(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var msgs []prompts.ChatMessage
-	var maxTokens int
 	target := strings.TrimSpace(req.Target)
 	if target == "" {
 		target = "auto"
 	}
-	rawRunes := utf8.RuneCountInString(raw)
+	// Keep raw for the response and for fallback if the model output is rejected.
+	input := raw
+	if mode != "translate" {
+		input = sanitizeExtremeASR(raw)
+	}
+	maxTokens := utf8.RuneCountInString(input)*2 + 200
 	switch mode {
 	case "light":
-		msgs = prompts.LightMessages(raw, terms, req.Context, req.Variant)
-		maxTokens = rawRunes*2 + 200
+		msgs = prompts.LightMessages(input, terms, req.Context, req.Variant)
 	case "structure_light":
-		msgs = prompts.StructureLightMessages(raw, terms, req.Context, req.Variant)
-		maxTokens = rawRunes*2 + 200
+		msgs = prompts.StructureLightMessages(input, terms, req.Context, req.Variant)
 	case "structure":
-		msgs = prompts.StructureMessages(raw)
-		maxTokens = rawRunes*2 + 200
+		msgs = prompts.StructureMessages(input)
 	case "translate":
 		msgs = prompts.TranslateMessages(raw, target, terms, req.Spoken)
-		maxTokens = rawRunes*3 + 200
+		maxTokens = utf8.RuneCountInString(raw)*3 + 200
 	}
 
 	reply, usage, status, callErr := s.invokePolishUpstream(r.Context(), prov.BaseURL, prov.APIKey, model, msgs, maxTokens)
@@ -211,7 +212,7 @@ func (s *Service) handleDictationPolish(w http.ResponseWriter, r *http.Request) 
 	ms := int(time.Since(t0).Milliseconds())
 
 	if mode == "translate" {
-		cleaned := cleanOutput(reply)
+		cleaned := cleanOutput(reply, raw)
 		if strings.TrimSpace(cleaned) == "" {
 			httpx.WriteJSON(w, http.StatusOK, map[string]any{
 				"ok":             true,
@@ -257,21 +258,21 @@ func (s *Service) handleDictationPolish(w http.ResponseWriter, r *http.Request) 
 
 	var out string
 	if structured {
-		out = cleanStructured(reply)
+		out = cleanStructured(reply, raw)
 	} else {
-		out = cleanOutput(reply)
+		out = cleanOutput(reply, raw)
 	}
 	cleaned := out
 	echoCount := 0
 	if !structured && req.Context != nil {
 		beforeText := strings.TrimSpace(strings.TrimSpace(req.Context.Before) + " " + strings.TrimSpace(req.Context.Dictated))
 		if beforeText != "" {
-			out, echoCount = stripEcho(out, beforeText, raw)
+			out, echoCount = stripEcho(out, beforeText, input)
 		}
 	}
 
 	allowed := allowedUnits(terms, req.Context)
-	g := cloudGuard(raw, out, allowed, structured)
+	g := cloudGuard(input, out, allowed, structured)
 
 	finalText := raw
 	fellBack := !g.Pass

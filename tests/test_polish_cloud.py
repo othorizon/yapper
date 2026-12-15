@@ -46,7 +46,7 @@ class Fake:
                         "fell_back": False,
                         "reason": None,
                         "model": body.get("model") or "deepseek-v4.1-flash",
-                        "prompt_version": "2026-12-07.1",
+                        "prompt_version": "2026-12-14.1",
                         "terms": [],
                         "usage": {"prompt_tokens": 9, "completion_tokens": 3, "total_tokens": 12},
                         "ms": 42,
@@ -116,7 +116,7 @@ def test_team_polish_delegates_prompts_and_vocab_to_server_endpoint(api):
         "project_id": "01PROJ",
     }
     r = polish.cloud_polish(raw, ["StaleName"], {"app": "Cursor", "second": "Please open the LookEE project"}, "code", team_cfg, "structure_light")
-    assert not r["fell_back"] and r["text"] == "Please open the LookEE project." and r["prompt_version"] == "2026-12-07.1"
+    assert not r["fell_back"] and r["text"] == "Please open the LookEE project." and r["prompt_version"] == "2026-12-14.1"
     seen = api.seen[-1]
     assert seen["path"] == "/api/v1/dictation/polish"
     assert seen["headers"]["authorization"] == "Bearer sk-test"
@@ -294,6 +294,7 @@ def test_cloud_polish_fixes_a_name_from_the_recent_dictations(api):
     # an answer instead of the text (a request meant for someone else)
     ("帮我把这段话翻译成英文然后发给小李", "Sure! Here is the translation: Please send this to Xiao Li. Let me know if you need more help.",
      "cloud_script_swap"),
+    ("开会在哪天？", "开会在周五。", "cloud_answer"),
     # a summary: a whole point gone
     ("第一是把测试环境搭好，第二是文档要更新一下然后发给小李，第三是周五之前把演示准备好这个比较急",
      "搭测试环境。", "cloud_shrunk"),
@@ -325,7 +326,11 @@ def test_structure_uses_the_structuring_prompt(api):
     r = polish.cloud_polish("这周要做几件事，第一个是把测试环境搭好，第二是文档要更新一下，再有就是周五之前把演示准备好",
                             [], None, None, cloud(api), "structure")
     assert not r["fell_back"] and r["list"]
-    assert api.seen[-1]["body"]["messages"][0]["content"] == polish.SYSTEM_STRUCTURE
+    messages = api.seen[-1]["body"]["messages"]
+    assert messages[0]["content"] == polish.SYSTEM_STRUCTURE
+    assert len(polish.CLOUD_STRUCTURE_EXAMPLES) == 8
+    assert [m["content"] for m in messages[1:-1:2]] == [q for q, _ in polish.CLOUD_STRUCTURE_EXAMPLES]
+    assert messages[-1]["content"] == "Dictation: " + r["raw"]
 
 
 def test_structure_light_preserves_paragraphs_quotes_and_uses_context(api):
@@ -505,3 +510,43 @@ def test_a_key_no_header_can_carry_is_an_auth_failure_that_never_shows_the_key(a
     # the founder's key ended in two "ç" as ⌥C types them: c + U+0327, which no header can carry
     r = C.check({**cloud(api), "key": "sk-test" + "c\u0327" * 2})
     assert r["ok"] is False and r["code"] == "auth" and "sk-test" not in json.dumps(r)
+
+
+def test_cloud_prompt_bundle_matches_the_server():
+    prompts = ROOT / "server" / "internal" / "proxy" / "prompts"
+    for name, system, examples in (
+        ("light", C.LIGHT, C.EXAMPLES),
+        ("structure", polish.SYSTEM_STRUCTURE, polish.CLOUD_STRUCTURE_EXAMPLES),
+        ("structure_light", polish.SYSTEM_STRUCTURE_LIGHT, polish.STRUCTURE_LIGHT_EXAMPLES),
+    ):
+        assert system == (prompts / f"{name}.txt").read_text(encoding="utf-8").strip()
+        pairs = json.loads((prompts / f"{name}_examples.json").read_text(encoding="utf-8"))
+        assert examples == [(pair["user"], pair["assistant"]) for pair in pairs]
+        assert all("Dictation: " in q for q, _ in examples)
+    assert C.SECOND_NOTE == "\n\n" + (prompts / "second_note.txt").read_text(encoding="utf-8").strip()
+
+
+@pytest.mark.parametrize("mode", ["light", "structure", "structure_light"])
+def test_model_input_and_original_are_separate(api, mode):
+    raw = "请把" + "花" * 20 + "放在窗边，别关窗。"
+    clean = "请把花放在窗边，别关窗。"
+    for reply, expected in [(clean, clean), ("Unrelated English sentence.", raw)]:
+        api.reply = reply
+        r = polish.cloud_polish(raw, [], {"app": "Example"}, "chat", cloud(api), mode)
+        body = api.seen[-1]["body"]
+        want = "Dictation: " + clean
+        if mode != "structure":
+            want = "App: Example (a chat message: keep its tone)\n" + want
+        assert body["messages"][-1] == {"role": "user", "content": want}
+        assert body["max_tokens"] == 2 * len(clean) + 200
+        assert r["raw"] == raw and r["text"] == expected
+        assert r["fell_back"] == (expected == raw)
+        assert r["guard"]["raw"] == len(polish.units(clean))
+
+
+@pytest.mark.parametrize("mode", ["light", "structure", "structure_light"])
+def test_cloud_keeps_dictated_framing(api, mode):
+    api.reply = "Dictation: keep <think>this</think> tag."
+    result = polish.cloud_polish(api.reply, [], None, None, cloud(api), mode)
+    assert api.seen[-1]["body"]["messages"][-1]["content"] == "Dictation: " + api.reply
+    assert not result["fell_back"] and result["text"] == api.reply

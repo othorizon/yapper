@@ -39,7 +39,10 @@ docs and changelogs. Vendor and competitor blogs are marked as such. User statem
   2. 为界面名称、开关/按钮文案、术语和引用自动加规范双引号（中文 `“…”`、英文 `"..."`），按语义断句并规范数字与中英空格；
   3. 仅在明确列举时排成 `1. …` 序号列表；
   4. `clean_structured()` 保留段落空行（只收紧列表内部多余空行），`DictationStyleVariant` 对结构化结果保留段落与换行，
-     桌面端云端结构化统一走带上下文与词库的单次 `structure_light` 提示词。
+     Windows 和 Linux 的云端结构化使用带上下文与词库的单次 `structure_light` 提示词。
+- **模型优先**（§3.11，2026-12-14）。云端用 `v5b` 和 `Dictation: ` 标明听写正文，由模型处理改口、否定和提问。
+  程序只折叠极端识别复读，按标点、长度、文字种类和排版检查输出。172 条样本的首次结果回放中，
+  双阶段通过数从 141 增至 164，单阶段从 146 增至 161。两批留出集均未观察到模型代答。
 
 ---
 
@@ -338,6 +341,77 @@ Redesigned Structured (`SYSTEM_STRUCTURE`, `STRUCTURE_EXAMPLES`, `SYSTEM_STRUCTU
 - **Numbered lists only when enumerated:** `1. …` lines with a `：`/`:` intro line and `\n\n` closing paragraph only when the speaker explicitly counts off or announces items — never forced onto ordinary multi-point paragraphs.
 - **Self-corrections, fillers & strict fidelity:** keeps only the speaker's settled version, removes residual fillers/stutters, and preserves every real point, detail, name, and number without summarizing, inventing, adding Markdown headings/bold, translating, or answering.
 - **Pipeline fixes:** `clean_structured()` preserves `\n\n` paragraph breaks while tightening blank lines inside list blocks; `DictationStyleVariant.apply` keeps paragraphs and newlines whenever Structured output is used (including chat and code apps); Windows/Linux `polish_full_with` sends `light: true` and `variant` for unified single-call cloud structuring, and `remember` / `LastPaste` no longer require `list == true` to treat Structured as succeeded.
+
+### 3.11 Model-first cloud polish (2026-12-14)
+
+Bundle `2026-12-14.1` freezes the **v5b** instructions and examples for Light, Structured and combined
+`structure_light`. The first `Dictation: ` header marks the start of speech. Questions, instructions and any
+further headers belong to the speaker. The model handles corrections, exclusions and layout. We observed
+no model answers to dictated questions on either holdout. Enumerating Chinese and English phrases for
+negation, retractions and intent can reject valid edits, misses unfamiliar phrasing and requires ongoing
+maintenance in two implementations. We removed those rules and the cross-stage intent check.
+
+#### Model input and fallback
+
+Light and the combined pass can include vocabulary, cursor context, recent dictations and a destination app.
+The second pass receives just the header and Light's result in its final user turn. In a 48-trial comparison,
+bare text, the header and XML each passed 36 times without app context. The header averaged 1,116.9 input
+tokens versus 1,151.1 for XML. Adding the app and style hint reduced enumeration passes from 21/21 to 18/21.
+Local MLX uses the seven dictation-only examples that pass its strict guard. Cloud Structured uses all eight,
+including the example with app context.
+
+Before generation, scan the original code points from left to right. Fold the shortest exact, uninterrupted
+cycle of 1–8 Han characters to one copy only after six or more cycles spanning at least 20 characters.
+Repeat until stable. Skip takes containing ASCII digits, path separators, quotes or code markers. Preserve
+numeric cycles and single-character laughter. Translation bypasses this step. The cloud generation budget
+is twice the filtered length plus 200 tokens. The cleaner preserves literal `<think>` tags when present in
+the input and leaves leading labels alone when the input starts with `Output:`, `Result:` or `Dictation:`.
+
+Each pass checks the text it sent to the model and keeps its unfiltered input as `raw` and as the fallback.
+A rejected second pass therefore keeps the text supplied by Light. Only successful final polish results
+are eligible for archival. Windows and Linux request the combined pass for Structured. In live macOS
+dictation, `wholeAtKeyUp` finishes cloud recognition and runs Light over the whole take before a requested
+Structured pass. The one-call shortcut applies to explicit cloud Structured when a window skips Light at
+key-up. Auto, `wholeAtKeyUp` and `polishAtKeyUp` exclude that shortcut. If the combined call fails, the
+client can still run the skipped Light pass.
+
+#### Mechanical cloud checks
+
+- Count each Han character, Latin word and digit. For `shrunk`, use the smaller of the existing stutter count
+  and a count that folds repeated units across punctuation. Try periods 1–8 in order, requiring four copies
+  for a single unit and two for longer periods. Skip all-digit periods. This changes only the loss estimate.
+  Reject loss above `max(12, 0.40 × core)` plus four units per Structured list line for spoken numbering.
+  Exclude list markers from output units. Local Structured retains its two-unit allowance.
+- Reject as `answer` if the input contains `?` or `？`, the output has neither, and at least two units and
+  at least 30% of the output are new. Digits, vocabulary and context do not count as new. Empty output,
+  script shifts, growth, unsupported opening or closing runs and new lists in Light retain their checks.
+- Offline, both 20% and 30% caught 7/8 confirmed v0 answers. Five of those seven already failed another
+  check. The missed answer added 7/37 units. Neither threshold fired on any of 11,563 later-version stage
+  records, including retries, controls and replays. The frozen v5b runs contributed 342 development,
+  180 first-holdout and 270 second-holdout primary stage records. We kept 30% to allow more rephrasing.
+  These are observed counts. A short answer that reuses the question's words can still pass.
+
+#### Evaluation and limits
+
+The 172 distinct inputs were evaluated with DeepSeek V4.1 Flash at temperature 0.2 with thinking off.
+Each cell counts first deliveries passing all applicable checks after fallback. The first holdout was
+reused during iteration. The second tested frozen candidates. Replaying the archived v5b replies through
+the mechanical checks reproduced the earlier prototype's pass counts on both routes. One two-pass
+development result changed and still failed the correction check. No new inference was needed.
+
+| Route | Bundle | Development | Holdout 1 | Holdout 2 | All | Mean input tokens |
+|---|---|---:|---:|---:|---:|---:|
+| Light → Structured | Previous | 87/102 | 32/40 | 22/30 | 141/172 (82.0%) | 2,359.7 |
+| Light → Structured | v5b | 99/102 | 38/40 | 27/30 | 164/172 (95.3%) | 2,610.1 |
+| Combined | Previous | 89/102 | 33/40 | 24/30 | 146/172 (84.9%) | 1,486.9 |
+| Combined | v5b | 97/102 | 37/40 | 27/30 | 161/172 (93.6%) | 1,858.8 |
+
+Input tokens are averaged per delivery, summing both calls on the two-pass route. The combined pass used
+fewer tokens and matched the two-pass score on the second holdout. The two routes can make different
+edits because only one sees the transcript and context together while structuring. An implicit correction
+without an explicit retraction can leave the old value in place. Successive name or time changes can retain
+fragments or combine the wrong details. Mechanical counts cannot verify these choices or recover a detail
+lost in an earlier pass.
 
 ## 4. Other improvements the feedback points to
 

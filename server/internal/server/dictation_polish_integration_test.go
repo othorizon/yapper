@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/blurt/team-server/internal/config"
 	"github.com/blurt/team-server/internal/db"
@@ -147,23 +146,7 @@ func TestDictationPolishEndpointAndArchival(t *testing.T) {
 		t.Fatalf("unexpected response: %v", out)
 	}
 
-	// Wait briefly for async voice_assets archival.
-	var polishedText string
-	var metaRaw []byte
-	for i := 0; i < 40; i++ {
-		if err := pool.QueryRow(ctx, `SELECT polished_text, metadata FROM voice_assets WHERE take_id = $1`, "take-polish-1").Scan(&polishedText, &metaRaw); err == nil && polishedText != "" {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if polishedText != upstreamReply {
-		t.Fatalf("archived polished_text = %q, want %q", polishedText, upstreamReply)
-	}
-	var meta map[string]any
-	_ = json.Unmarshal(metaRaw, &meta)
-	if meta["prompt_version"] != prompts.PromptVersion || meta["polish_mode"] != "structure_light" {
-		t.Fatalf("unexpected archived metadata: %v", meta)
-	}
+	accepted := upstreamReply
 
 	// 3. Translate mode with check=true validates translation and returns translated text.
 	mu.Lock()
@@ -185,8 +168,7 @@ func TestDictationPolishEndpointAndArchival(t *testing.T) {
 	beforeCount := len(captured)
 	mu.Unlock()
 	resp, shortOut := doJSON(http.MethodPost, "/api/v1/dictation/polish", bobJWT, map[string]any{
-		"mode": "light",
-		"text": "好的",
+		"mode": "light", "text": "好的", "take_id": "take-short",
 	})
 	mu.Lock()
 	afterCount := len(captured)
@@ -195,15 +177,80 @@ func TestDictationPolishEndpointAndArchival(t *testing.T) {
 		t.Fatalf("short fast-path failed: status=%d out=%v upstreamCalls=%d->%d", resp.StatusCode, shortOut, beforeCount, afterCount)
 	}
 
-	// 5. Upstream 429 maps to 429 upstream_rate_limited.
+	// Only the model input and token budget are shortened. Refusals keep the stage input.
+	noisy := "请把" + strings.Repeat("花", 20) + "放在窗边。"
+	input := "请把花放在窗边。"
+	literal := "Dictation: keep <think>this</think> tag."
+	noArchive := []string{"take-short", "take-rate-limit", "take-translate"}
+	for _, tc := range []struct {
+		id, mode, text, modelInput, reply, reason string
+	}{
+		{"take-clean", "light", noisy, input, input, ""},
+		{"take-literal", "structure", literal, literal, literal, ""},
+		{"take-script", "structure_light", noisy, input, "A different language.", "script_swap"},
+		{"take-answer", "structure", "哪天开会？", "哪天开会？", "明天上午开会。", "answer"},
+		{"take-empty", "light", noisy, input, "<think>hidden</think>", "empty"},
+		{"take-translate", "translate", noisy, noisy, "Place the flower by the window.", ""},
+	} {
+		mu.Lock()
+		upstreamReply = tc.reply
+		mu.Unlock()
+		body := map[string]any{"mode": tc.mode, "text": tc.text, "take_id": tc.id, "stage": "final"}
+		wantText := tc.reply
+		if tc.reason != "" {
+			wantText = tc.text
+			noArchive = append(noArchive, tc.id)
+		}
+		resp, result := doJSON(http.MethodPost, "/api/v1/dictation/polish", bobJWT, body)
+		if resp.StatusCode != http.StatusOK || result["raw"] != tc.text || result["text"] != wantText ||
+			result["fell_back"] != (tc.reason != "") || (tc.reason != "" && result["reason"] != tc.reason) {
+			t.Fatalf("%s: unexpected response %d %+v", tc.mode, resp.StatusCode, result)
+		}
+		mu.Lock()
+		request := captured[len(captured)-1]
+		mu.Unlock()
+		msgs := request["messages"].([]any)
+		want, factor := "Dictation: "+tc.modelInput, 2
+		if tc.mode == "translate" {
+			want, factor = tc.modelInput, 3
+		}
+		if got := msgs[len(msgs)-1].(map[string]any)["content"]; got != want || request["max_tokens"] != float64(len([]rune(tc.modelInput))*factor+200) {
+			t.Fatalf("%s: user message %q, budget %v", tc.mode, got, request["max_tokens"])
+		}
+	}
+
+	// Upstream 429 maps to 429 upstream_rate_limited.
 	mu.Lock()
 	upstreamStatus = http.StatusTooManyRequests
 	mu.Unlock()
 	resp, errOut := doJSON(http.MethodPost, "/api/v1/dictation/polish", bobJWT, map[string]any{
-		"mode": "light",
-		"text": "这是一段需要云端润色的测试文本。",
+		"mode": "light", "text": "这是一段需要云端润色的测试文本。", "take_id": "take-rate-limit",
 	})
 	if resp.StatusCode != http.StatusTooManyRequests || !strings.Contains(errOut["code"].(string), "rate_limited") {
 		t.Fatalf("expected 429 rate limited, got %d %v", resp.StatusCode, errOut)
+	}
+
+	// Drain the worker before checking for absent rows as well as successful writes.
+	app.Assets.Stop()
+	var polishedText string
+	var metaRaw []byte
+	if err := pool.QueryRow(ctx, `SELECT polished_text, metadata FROM voice_assets WHERE take_id = $1`, "take-polish-1").Scan(&polishedText, &metaRaw); err != nil || polishedText != accepted {
+		t.Fatalf("archived polished_text = %q, want %q, err = %v", polishedText, accepted, err)
+	}
+	var meta map[string]any
+	_ = json.Unmarshal(metaRaw, &meta)
+	if meta["prompt_version"] != prompts.PromptVersion || meta["polish_mode"] != "structure_light" {
+		t.Fatalf("unexpected archived metadata: %v", meta)
+	}
+	var cleanedArchived string
+	if err := pool.QueryRow(ctx, `SELECT polished_text FROM voice_assets WHERE take_id = $1`, "take-clean").Scan(&cleanedArchived); err != nil || cleanedArchived != input {
+		t.Fatalf("take-clean archived polished_text = %q, want %q, err = %v", cleanedArchived, input, err)
+	}
+
+	for _, id := range noArchive {
+		var exists bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM voice_assets WHERE take_id = $1)`, id).Scan(&exists); err != nil || exists {
+			t.Fatalf("unexpected archive for %s: exists=%v err=%v", id, exists, err)
+		}
 	}
 }

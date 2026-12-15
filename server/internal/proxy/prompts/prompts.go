@@ -9,7 +9,7 @@ import (
 
 // PromptVersion identifies the server-managed dictation prompt bundle.
 // Recorded in responses and voice_assets metadata for observability.
-const PromptVersion = "2026-12-07.1"
+const PromptVersion = "2026-12-14.1"
 
 //go:embed light.txt
 var rawLightSystem string
@@ -224,7 +224,7 @@ func StructureMessages(text string) []ChatMessage {
 			ChatMessage{Role: "assistant", Content: ex.Assistant},
 		)
 	}
-	msgs = append(msgs, ChatMessage{Role: "user", Content: text})
+	msgs = append(msgs, ChatMessage{Role: "user", Content: "Dictation: " + text})
 	return msgs
 }
 

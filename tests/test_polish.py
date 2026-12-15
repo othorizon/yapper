@@ -32,6 +32,46 @@ def cases() -> list[dict]:
     return [json.loads(ln) for ln in EVAL.read_text(encoding="utf-8").splitlines() if ln.strip()]
 
 
+def test_sanitize_extreme_asr():
+    loop = "春夏秋冬" * 6
+    nested = ("甲" * 20 + "乙" * 20) * 10
+    for raw, want in (("山" * 20, "山"), ("🌱" + loop + "。", "🌱春夏秋冬。"),
+                      ("青山绿水春夏秋冬" * 6, "青山绿水春夏秋冬"), (nested, "甲乙"),
+                      ("重复" + "哈喽" * 10, "重复哈喽")):
+        assert polish.sanitize_extreme_asr(raw) == want
+        assert polish.sanitize_extreme_asr(want) == want
+    for raw in ("山" * 19, "春夏秋冬" * 5, "山河湖" * 6, "春夏秋冬，" * 6, "青山绿水春夏秋冬天" * 6,
+                "一二三四" * 6, "哈" * 20, "7" + loop, "dir/" + loop, "“" + loop + "”", loop + "="):
+        assert polish.sanitize_extreme_asr(raw) == raw
+
+
+def test_cloud_mechanical_checks():
+    # Same boundaries as TestCloudMechanicalChecks in polish_test.go.
+    items = "第一种方案可以先试着开窗，第二种方案可以先试着关门"
+    listed = "1. 开窗\n2. 关门"
+    phrase = "one two three four five six seven eight"
+    for raw, out, core, reason in (
+        ("等一下，" * 6, "等一下。", 3, None),
+        ("走，走，走", "走", 3, None),
+        ("C L I tools, CLI tools", "CLI tools", 2, None),
+        ("走，走，走，走", "走", 1, None),
+        (phrase + ", " + phrase, phrase, 8, None),
+        ("1234," * 6, "1234", 24, "shrunk"),
+        (items, listed, 24, None),
+        ("请" + items, listed, 25, "shrunk"),
+        ("哪天开会？", "明天上午开会。", 4, "answer"),
+        ("can we meet at the park today?", "we can meet at the park today after lunch instead", 7, "answer"),
+        ("can we meet at the park today?", "we can meet at the park today after lunch", 7, None),
+        ("哪天开会？", "明天开会。", 4, None),
+        ("开会在哪天？", "开会在周五?", 5, None),
+        ("开会在哪天。", "开会在周五。", 5, None),
+    ):
+        g = polish.guard(raw, out, mode="structured", cloud=True)
+        assert (g["stats"]["core"], g["reason"], g["pass"]) == (core, reason, reason is None), raw
+    assert polish.guard("哪天开会？", "明天上午开会。", allowed=set("上午"), cloud=True)["pass"]
+    assert polish.guard(items, listed, mode="structured")["reason"] == "shrunk"
+
+
 class Guard(unittest.TestCase):
     def check(self, raw, out, reason, **kw):
         g = polish.guard(raw, polish.clean_output(out), **kw)
@@ -212,24 +252,23 @@ class LightKeepsCorrections(unittest.TestCase):
                 self.assertIn(w, a)
 
     def test_structured_prompt_resolves_and_lists_only_real_enumerations(self):
-        s = polish.SYSTEM_STRUCTURE
-        self.assertIn("keep only the version they settled on", s)
-        self.assertIn("separate paragraphs separated by a blank line", s)
-        self.assertIn("quotation marks", s)
-        self.assertIn("do not force numbers", s)
-        sl = polish.structure_light_system()
-        self.assertIn("separate paragraph" if "separate paragraph" in sl else "blank line", sl)
-        self.assertIn("quotation marks", sl)
-        self.assertIn("do not force numbers", sl)
+        for system in (polish.SYSTEM_STRUCTURE, polish.structure_light_system()):
+            self.assertIn("Preserve each independent question", system)
+            self.assertIn("保留最终选择", system)
+            self.assertIn("Quote UI labels naturally", system)
+            self.assertIn("never list ordinary actions", system)
+            self.assertIn("blank line", system.lower())
         lists = [a for _q, a in polish.STRUCTURE_EXAMPLES if polish.list_lines(a) >= 2]
         prose = [a for _q, a in polish.STRUCTURE_EXAMPLES if polish.list_lines(a) == 0]
         paragraphs = [a for _q, a in polish.STRUCTURE_EXAMPLES if "\n\n" in a and polish.list_lines(a) == 0]
         self.assertGreaterEqual(len(lists), 2)
         self.assertGreaterEqual(len(prose), 2)
-        self.assertGreaterEqual(len(paragraphs), 2)
-        # every example passes the structured guard and survives clean_structured unchanged
+        self.assertTrue(any(a.count("\n\n") >= 2 for a in paragraphs))
+        # Context and framing are outside the text checked by the guard.
         for q, a in polish.STRUCTURE_EXAMPLES:
-            self.assertTrue(polish.guard(q, a, mode="structured")["pass"], q)
+            self.assertTrue(q.startswith("Dictation: "))
+            src = q.removeprefix("Dictation: ")
+            self.assertTrue(polish.guard(src, a, mode="structured", cloud=False)["pass"], q)
             self.assertEqual(polish.clean_structured(a), a, q)
         for _q, a in polish.STRUCTURE_LIGHT_EXAMPLES:
             self.assertEqual(polish.clean_structured(a), a)
@@ -364,6 +403,12 @@ class CleanOutput(unittest.TestCase):
         self.assertEqual(c("“你好。”"), "你好。")
         self.assertEqual(c("```\nHello.\n```"), "Hello.")
         self.assertEqual(c('She said "hi" to me.'), 'She said "hi" to me.')       # inner quotes stay
+
+    def test_preserves_dictated_headers_and_thought_tags(self):
+        for raw in ("Dictation: example", "Output: hi", "result：ok", "keep <think>this</think> tag", "literal <think>"):
+            self.assertEqual(polish.clean_output(raw, raw), raw)
+            self.assertEqual(polish.clean_structured(raw, raw), raw)
+        self.assertEqual(polish.clean_structured("<think>hidden</think>Result: hello", "hello"), "hello")
 
     def test_structured_output(self):
         self.assertEqual(polish.clean_structured("**明天要做三件事：**\n\n1. 跑测试\n2. 写文档\n"), "明天要做三件事：\n1. 跑测试\n2. 写文档")
@@ -577,7 +622,7 @@ class EngineStructure(unittest.TestCase):
         r = e.structure(src, "fake", 10, [])
         self.assertEqual(e.asked[0][2], "structure")
         self.assertEqual(e.asked[0][1][0]["content"], polish.SYSTEM_STRUCTURE)
-        self.assertEqual(e.asked[0][1][-1]["content"], src)
+        self.assertEqual(e.asked[0][1][-1]["content"], "Dictation: " + src)
         self.assertEqual((r["fell_back"], r["list"]), (False, True))
         self.assertEqual(r["text"], "明天要做三件事：\n1. 把测试跑完\n2. 更新文档\n3. 发给小李")
 
@@ -615,11 +660,25 @@ class EngineStructure(unittest.TestCase):
         self.assertEqual(e.structure("好的", "fake", 10, [])["reason"], "short")
         self.assertEqual(e.asked, [])
 
+    def test_local_model_sees_only_sanitized_input(self):
+        raw = "请把" + "花" * 20 + "放在窗边。"
+        clean = "请把花放在窗边。"
+        for mode in ("light", "structure"):
+            e = FakeEngine(lambda text: text)
+            method = e.polish if mode == "light" else e.structure
+            r = method(raw, "fake", 10, [])
+            self.assertEqual(e.asked[0][0], clean)
+            self.assertEqual((r["raw"], r["text"], r["fell_back"]), (raw, clean, False))
+            refused = FakeEngine("")
+            method = refused.polish if mode == "light" else refused.structure
+            self.assertEqual(method(raw, "fake", 10, [])["text"], raw)
+
     def test_two_cached_prefixes(self):
         light = polish.messages("你好")
         struct = polish.messages("你好", mode="structure")
         self.assertNotEqual(light[0]["content"], struct[0]["content"])
-        self.assertEqual(len(struct), 2 + 2 * len(polish.STRUCTURE_EXAMPLES))
+        self.assertEqual(len(polish.STRUCTURE_EXAMPLES), 7)
+        self.assertEqual([m["content"] for m in struct[1:-1:2]], [q for q, _ in polish.STRUCTURE_EXAMPLES])
         self.assertEqual(polish.Engine.MODES, ("light", "structure"))
 
 
