@@ -65,15 +65,17 @@ pub struct Context {
 }
 
 /// Result of `transcribe_with_meta` / `transcribe_preview_with_meta`, including chunk count and ASR model.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TranscribeResult {
     pub text: String,
     pub chunked: bool,
     pub chunks: usize,
     pub model: Option<String>,
+    /// Spans (`[start_s, end_s]`) dropped by "Only my voice" before ASR.
+    pub voice_dropped: Vec<[f64; 2]>,
 }
 
-fn configured_model() -> Option<String> {
+pub(super) fn configured_model() -> Option<String> {
     team_auth::current_credentials()
         .map(|(_, _, d, _)| d.asr)
         .map(|m| m.trim().to_string())
@@ -567,7 +569,7 @@ async fn post_chunk(
                 ),
             );
         }
-        return Ok((text, resp_model.or(model)));
+        return Ok((text, resp_model.or_else(configured_model)));
     }
 }
 
@@ -603,6 +605,70 @@ pub fn spawn_chunk_meta(
         ensure_legacy_words_imported().await;
         let res = post_chunk(&wav_bytes, language.as_deref(), &ctx, stage, source_type).await;
         on_done(res, t0.elapsed().as_millis() as u64);
+    })
+    .abort_handle()
+}
+
+struct CancelOnDrop(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Spawn a live pre-upload chunk gated by the Python voiceprint server (`vp_gate`) before uploading.
+/// Aborting the returned handle cancels both the blocking voiceprint check and the HTTP upload.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_chunk_gated(
+    samples: Vec<f32>,
+    runner: crate::scripts::Runner,
+    language: Option<String>,
+    ctx: Context,
+    stage: &'static str,
+    source_type: &'static str,
+    on_done: impl FnOnce(Result<String, String>, u64, Vec<[f64; 2]>) + Send + 'static,
+) -> tokio::task::AbortHandle {
+    rt().spawn(async move {
+        let t0 = Instant::now();
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _cancel_guard = CancelOnDrop(cancelled.clone());
+        let cancel_flag = cancelled.clone();
+        let gated = tokio::task::spawn_blocking(move || {
+            let give_up = || cancel_flag.load(std::sync::atomic::Ordering::Relaxed);
+            match super::voiceprint::gate_samples(&runner, &samples, Some(&give_up)) {
+                super::voiceprint::GateVerdict::DropAll { spans } => (None, spans),
+                super::voiceprint::GateVerdict::Mask { spans } => {
+                    let masked = super::voiceprint::mask_samples(&samples, &spans, SR);
+                    (Some(encode_f32_wav(&masked)), spans)
+                }
+                super::voiceprint::GateVerdict::Pass => (Some(encode_f32_wav(&samples)), vec![]),
+            }
+        })
+        .await;
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let (wav_bytes, spans) = match gated {
+            Ok((Some(bytes), spans)) => (bytes, spans),
+            Ok((None, spans)) => {
+                on_done(Ok(String::new()), t0.elapsed().as_millis() as u64, spans);
+                return;
+            }
+            Err(_) => {
+                on_done(Err("error".into()), t0.elapsed().as_millis() as u64, vec![]);
+                return;
+            }
+        };
+        let Ok(_permit) = chunk_semaphore().acquire().await else {
+            on_done(Err("error".into()), 0, spans);
+            return;
+        };
+        ensure_legacy_words_imported().await;
+        let res = post_chunk(&wav_bytes, language.as_deref(), &ctx, stage, source_type)
+            .await
+            .map(|(text, _)| text);
+        on_done(res, t0.elapsed().as_millis() as u64, spans);
     })
     .abort_handle()
 }
@@ -667,6 +733,18 @@ pub fn transcribe_preview_with_meta(
     transcribe_with_options(wav, purpose, ctx, give_up, Some("preview"))
 }
 
+/// Transcribe pre-loaded WAV bytes (e.g. voiceprint-masked audio) without touching the original WAV on disk.
+pub fn transcribe_wav_bytes_with_meta(
+    wav: &Path,
+    wav_bytes: Vec<u8>,
+    purpose: Option<&str>,
+    ctx: &Context,
+    give_up: Option<&dyn Fn() -> bool>,
+    stage_override: Option<&str>,
+) -> Result<TranscribeResult, String> {
+    transcribe_bytes_with_options(wav, wav_bytes, purpose, ctx, give_up, stage_override)
+}
+
 fn transcribe_with_options(
     wav: &Path,
     purpose: Option<&str>,
@@ -681,12 +759,27 @@ fn transcribe_with_options(
         app_log::error("team-asr", &format!("failed to read {}: {e}", wav.display()));
         "error".to_string()
     })?;
+    transcribe_bytes_with_options(wav, wav_bytes, purpose, ctx, give_up, stage_override)
+}
+
+fn transcribe_bytes_with_options(
+    wav: &Path,
+    wav_bytes: Vec<u8>,
+    purpose: Option<&str>,
+    ctx: &Context,
+    give_up: Option<&dyn Fn() -> bool>,
+    stage_override: Option<&str>,
+) -> Result<TranscribeResult, String> {
+    if give_up.is_some_and(|g| g()) {
+        return Err("cancelled".into());
+    }
     if wav_pcm_bytes(&wav_bytes) < MIN_PCM_BYTES {
         return Ok(TranscribeResult {
             text: String::new(),
             chunked: false,
             chunks: 0,
             model: configured_model(),
+            voice_dropped: vec![],
         });
     }
 
@@ -733,6 +826,7 @@ fn transcribe_with_options(
                         chunked: false,
                         chunks: 1,
                         model,
+                        voice_dropped: vec![],
                     });
                 let _ = tx.send(res);
             }
@@ -749,6 +843,7 @@ fn transcribe_with_options(
                         chunked: true,
                         chunks: total_chunks,
                         model,
+                        voice_dropped: vec![],
                     });
                 let _ = tx.send(res);
             }
@@ -761,6 +856,7 @@ fn transcribe_with_options(
                         chunked: true,
                         chunks: total_chunks,
                         model,
+                        voice_dropped: vec![],
                     });
                 let _ = tx.send(res);
             }

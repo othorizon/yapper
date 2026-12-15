@@ -64,7 +64,7 @@
 | 19 | 麦克风打不开：「麦克风不可用」/「未获得麦克风权限 · 打开设置」 | 「无法打开麦克风」 | 对齐：读 Windows 隐私开关，拒绝时按钮打开 `ms-settings:privacy-microphone`，否则「麦克风不可用 · 声音设置」（`ms-settings:sound`） | 已做 |
 | 20 | 免手持没人停：20 s 没说话「还在听 · 按 键 结束 · Esc 取消」，4:30 起时钟倒数（注意色），5 分钟到点说出来，之后 4 s 内那一下是停止 | 只有 5 分钟上限 | 对齐（`flow::Runaway`；岛上的倒数在 `island.ts` 的 `dictClock`） | 已做 |
 | 21 | 录屏时、语音备注时听写不可用 | 只拦录屏 | 对齐 | 已做 |
-| 22 | 只听我的声音（声纹） | 无 | 对齐：识别服务按 `record.dictation.only_my_voice` 自己读（请求带 `purpose: dictation`），所以设置一开就生效；录声纹的界面归设置页那位；声纹模型在 Windows 上能不能跑没验证 | 未验证 |
+| 22 | 只听我的声音（声纹） | 无 | 对齐：Team Cloud 模式下仅在开启 `record.dictation.only_my_voice` 且本地存在声纹档案时按需拉起 `transcribe.py serve --no-download`（仅预热声纹模型，不加载本地 ASR），听写整段与 25s/45s 预上传切片均先经 `vp_gate` 门控并在 Rust 内存中 10ms 淡出静音（全他人语音直接跳过上传，原始 WAV 保留不变并记录 `voice_dropped`）；设置页已放开并对齐进度/重试/取消流程；Windows Server 2025 上已验证本地裁决、设置搜索、取消和无麦提示 | 真实账号和云端上传待验收 |
 
 ## 文字
 
@@ -155,7 +155,7 @@
 4. 取消键 Ctrl+Esc：Claude Code 里按 Esc 不应取消，Ctrl+Esc 取消且不传给终端。
 5. Typeless / Wispr Flow 的进程名。
 6. 改键 / 方式不用重启；听的时候改键会结束那一段。
-7. 声纹（只听我的声音）在 Windows 上能不能跑。
+7. 声纹（只听我的声音）：使用真实 Team 登录和实体麦克风验证注册、云端整段及切片上传、历史回放。
 8. Alt+Shift+L：记事本 / Word / Chrome 里替换（UIA 的「字符」单位和 UTF-16 对不上时会退成复制）；微信里应复制；先改一个字再按，应复制改后的文字。
 9. 改字学词：在记事本里把刚听写的一个词改掉，一分钟后应出「记住了“X”」。
 10. 云端识别：连 Model Studio，选 Qwen3-ASR Flash（模型页），听写一段，看历史的 `asr_model`；火山：抬键后到出字应在 1 s 左右（流式），服务的日志里有 `stream`。

@@ -16,7 +16,7 @@ fn main() {
 }
 
 /// The skill the app carries (skill.rs; the Mac's release-mac.sh does the same for Blurt.app): SKILL.md, scripts/,
-/// reference/ and assets/ of skills/blurt — not models/ (bundled on their own) nor the Mac recorder's source — staged
+/// reference/, assets/ and the small Silero VAD of skills/blurt — staged
 /// into gen/skill (git-ignored) with a `.version` stamp, which tauri.conf.json bundles as `skill/`. The stamp is the
 /// app's version and a hash of every staged file, so any change to the skill (a dev build too) is copied to
 /// $BLURT_HOME/skill at the next launch, and an unchanged one never is.
@@ -25,7 +25,9 @@ fn stage_skill() {
     let src = manifest.join("../../../skills/blurt");
     let out = manifest.join("gen/skill");
     println!("cargo:rerun-if-changed=../../../skills/blurt/SKILL.md");
-    let mut files: Vec<PathBuf> = vec![PathBuf::from("SKILL.md")];
+    // Offline vp_gate looks for Silero beside the installed skill. The separate resources/models
+    // directory isn't copied to the data folder when the app syncs the skill at launch.
+    let mut files: Vec<PathBuf> = vec![PathBuf::from("SKILL.md"), PathBuf::from("models/silero_vad.onnx")];
     let mut dirs: Vec<PathBuf> = Vec::new();
     for d in ["scripts", "reference", "assets"] {
         walk(&src, Path::new(d), &mut files, &mut dirs);

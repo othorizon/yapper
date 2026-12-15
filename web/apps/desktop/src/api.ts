@@ -712,7 +712,7 @@ export const api = {
   modelDownloadCancel: () => invoke<boolean>('model_download_cancel'),
   // Only my voice (housekeeping.rs): the voice profile; the take's progress comes as 'voiceprint://changed'
   voiceprintStatus: () => invoke<VoiceprintStatus>('voiceprint_status'),
-  voiceprintPrepare: () => invoke<VoiceprintStatus & { ok: boolean; code?: string }>('voiceprint_prepare'),
+  voiceprintPrepare: () => invoke<VoiceprintStatus & { ok: boolean; code?: string; data_dir?: string }>('voiceprint_prepare'),
   voiceprintStart: () => invoke<void>('voiceprint_start'),
   voiceprintStop: (finish: boolean) => invoke<void>('voiceprint_stop', { finish }),
   voiceprintClear: () => invoke<VoiceprintStatus>('voiceprint_clear'),
@@ -849,14 +849,20 @@ export interface VoiceprintStatus {
   recording?: boolean;
 }
 export interface VoiceprintEvent {
-  phase: 'starting' | 'recording' | 'saving' | 'idle';
+  phase?: 'starting' | 'recording' | 'saving' | 'idle';
   progress?: number;
   level?: number;
   can_finish?: boolean;
   failed?: string;
+  data_dir?: string;
   learned?: boolean;
   enrolled?: boolean;
   stale?: boolean;
+  prepare?: boolean;
+  downloading?: boolean;
+  done_mb?: number;
+  total_mb?: number;
+  model_ready?: boolean;
 }
 export interface AgentSetupStep {
   kind: 'connect' | 'use' | 'download' | 'verify' | string;

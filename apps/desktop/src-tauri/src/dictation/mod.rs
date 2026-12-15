@@ -46,3 +46,4 @@ pub mod voice;
 pub mod snap_voice;
 pub mod server;
 pub mod team_asr;
+pub mod voiceprint;

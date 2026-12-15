@@ -32,7 +32,15 @@ speaker's cuts are silenced before any recognizer hears them. Settings → Dicta
   progress across both ONNX files (under `download_lock`) so the sheet shows live download progress, a "Voice model
   ready" state once both files pass verification, and Retry on failure; Cancel stays enabled while saving and terminates
   any in-flight download or enrollment process cleanly. The switch can only be turned on once a voice is learned.
-  On macOS, failures appear under `[voiceprint]` in `logs/yapper.log` with the stage, error code and exception
+  On Windows, stopping `uv` alone leaves its Python children running with the download lock and output pipes
+  open. The worker that spawned the command stops the whole tree on cancellation or timeout. To test cancellation,
+  hold the missing model's download lock, open the sheet and cancel while preparation is waiting. Check that all
+  `voiceprint prepare` processes exit before releasing the lock.
+  The gate also needs the bundled Silero VAD for speech detection. On Windows and Linux,
+  `build.rs` stages it at `skill/models/silero_vad.onnx` so the installed script can copy it to the model cache.
+  A copy only in the app's separate resources folder leaves a fresh offline server returning
+  `speaker: null` with `why: "model_missing"` even when both voiceprint digests match.
+  On macOS and desktop (Windows/Linux), failures appear under `[voiceprint]` in `logs/yapper.log` with the stage, error code and exception
   class when available. The log omits audio, embeddings, paths and raw error messages. The sheet shows the local
   data folder for permission errors because preparation can fail on a model or lock file before a profile exists.
 - **Learning**: a piece with one voice only, ≥ 3 s, scoring ≥ 0.5 **against the enrollment take** (not the grown
@@ -55,6 +63,7 @@ Only dictation (`purpose == "dictation"`). Voice notes and recordings keep every
 | Live text (interim) | gated too, but only cuts with ≥ 1.5 s of speech are judged: a shorter one is too little to tell, and the final piece decides it |
 | macOS's recogniser as the dictation model, or a cloud model's live text | the server judges the piece first (`vp_gate`), macOS's recogniser hears the masked audio; the server starts for this even when no speech model is used |
 | Cloud model, whole take at key-up | `note` gates the whole take (~0.2 s for 30 s of audio) |
+| Windows/Linux Team Cloud dictation (single-shot & 25 s/45 s pre-upload chunks) | when `only_my_voice` is on and a profile exists, `transcribe.py serve --no-download` starts on demand (warming voiceprint models only, no local ASR preload); Rust calls `vp_gate`, skips upload if `match == false`, or masks dropped spans in memory with 10 ms ramps before `team_asr` upload (recorded WAV stays untouched, `voice_dropped` recorded in history) |
 | Volcengine streaming | the audio goes out as it is said; at key-up the server gates the take while it waits for the final text and leaves out the sentences (`show_utterances` times) that lie mostly in dropped spans |
 
 Not covered: words said over each other (the user's turn wins); the safety path when macOS's recogniser is the

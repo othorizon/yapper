@@ -22,7 +22,7 @@
 //!   feedback          feedback.py send (the Dictation page's Send Feedback…).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -1149,8 +1149,49 @@ const VP_NO_SPEECH: f64 = 8.0;
 /// the take being read: Some(stop) while the microphone runs — send true to finish (learn), false to cancel
 static VP_TAKE: Mutex<Option<std::sync::mpsc::Sender<bool>>> = Mutex::new(None);
 
+#[derive(Default)]
+struct VpPrepareState {
+    run_id: u64,
+    in_flight: bool,
+    ready: bool,
+    cancelled: bool,
+    failed_code: Option<String>,
+}
+
+struct VpPrepareSync {
+    state: Mutex<VpPrepareState>,
+    done: std::sync::Condvar,
+}
+
+fn vp_prepare_sync() -> &'static VpPrepareSync {
+    static SYNC: OnceLock<VpPrepareSync> = OnceLock::new();
+    SYNC.get_or_init(|| VpPrepareSync {
+        state: Mutex::new(VpPrepareState::default()),
+        done: std::sync::Condvar::new(),
+    })
+}
+
+// Each take keeps its own cancellation generation, even when the sheet is reopened immediately.
+static VP_ENROLL_GENERATION: AtomicU64 = AtomicU64::new(0);
+
 fn vp_wav() -> PathBuf {
     std::env::temp_dir().join("blurt-voiceprint.wav")
+}
+
+fn vp_data_dir() -> String {
+    paths::blurt_home().to_string_lossy().into_owned()
+}
+
+fn vp_normalize_code(raw: &str, preparing: bool) -> &'static str {
+    match raw {
+        "too_short" => "too_short",
+        "network" | "model_missing" => "network",
+        "disk_full" => "disk_full",
+        "permission" => "permission",
+        "cancelled" => "cancelled",
+        _ if preparing => "prepare_failed",
+        _ => "failed",
+    }
 }
 
 /// The warm speech server when it runs (no process start), else the CLI.
@@ -1183,19 +1224,241 @@ pub fn voiceprint_status(state: tauri::State<'_, AppState>) -> Value {
     v
 }
 
-/// The sheet opened: the model comes down while the passage is read. {ok, …status} or {ok: false, code: "network"}.
-#[tauri::command(async)]
-pub fn voiceprint_prepare(state: tauri::State<'_, AppState>) -> Value {
-    if crate::dictation::cloud::team_managed() { return json!({"ok": false, "code": "team_managed"}); }
-    let args: Vec<String> = ["voiceprint", "prepare"].iter().map(|s| s.to_string()).collect();
-    match state.runner().run("transcribe.py", &args, None, Duration::from_secs(600)) {
-        Ok(r) if r["ok"] == true => {
-            let mut v = vp_apply(&r);
-            v["ok"] = json!(true);
-            v
+#[derive(Clone, Copy)]
+struct VpTimeouts {
+    initial: Duration,
+    idle: Duration,
+    max: Duration,
+}
+
+/// Stream a `transcribe.py voiceprint ...` child process with idle/overall watchdogs, live stderr callback,
+/// and cancellation tracking. Only this worker ends the process tree. Killing uv alone leaves
+/// Python downloading or enrolling and keeps the output pipes open on Windows.
+fn run_vp_script(
+    runner: &scripts::Runner,
+    args: &[String],
+    timeouts: VpTimeouts,
+    is_cancelled: impl Fn() -> bool,
+    on_stderr_line: impl Fn(&str) + Send + 'static,
+) -> (Option<Value>, &'static str) {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    let argv = match runner.argv("transcribe.py", args) {
+        Ok(v) => v,
+        Err(_) => return (None, "uv_missing"),
+    };
+    let mut cmd = scripts::daemon_command(&argv);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => return (None, "launch_failed"),
+    };
+
+    let activity = std::sync::Arc::new(Mutex::new((Instant::now(), false)));
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let act_out = activity.clone();
+    let out_handle = std::thread::spawn(move || {
+        let mut last_json: Option<Value> = None;
+        if let Some(s) = stdout {
+            for line in BufReader::new(s).lines().map_while(Result::ok) {
+                let t = line.trim();
+                if !t.is_empty() {
+                    let mut a = act_out.lock().unwrap();
+                    a.0 = Instant::now();
+                    a.1 = true;
+                    if t.starts_with('{') {
+                        if let Ok(v) = serde_json::from_str::<Value>(t) {
+                            last_json = Some(v);
+                        }
+                    }
+                }
+            }
         }
-        _ => json!({"ok": false, "code": "network"}),
+        last_json
+    });
+
+    let act_err = activity.clone();
+    let err_handle = std::thread::spawn(move || {
+        if let Some(s) = stderr {
+            for line in BufReader::new(s).lines().map_while(Result::ok) {
+                let t = line.trim();
+                if !t.is_empty() {
+                    {
+                        let mut a = act_err.lock().unwrap();
+                        a.0 = Instant::now();
+                        a.1 = true;
+                    }
+                    on_stderr_line(t);
+                }
+            }
+        }
+    });
+
+    let started = Instant::now();
+    let mut timed_out = false;
+    let mut cancelled = false;
+    let exit_code = loop {
+        if is_cancelled() {
+            cancelled = true;
+            scripts::kill_tree(&mut child);
+            break None;
+        }
+        match child.try_wait() {
+            Ok(Some(st)) => break st.code(),
+            Ok(None) => {
+                let (last_act, got_output) = *activity.lock().unwrap();
+                let idle_limit = if got_output { timeouts.idle } else { timeouts.initial };
+                if last_act.elapsed() >= idle_limit || started.elapsed() >= timeouts.max {
+                    timed_out = true;
+                    scripts::kill_tree(&mut child);
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => break None,
+        }
+    };
+    let payload = out_handle.join().ok().flatten();
+    let _ = err_handle.join();
+
+    if cancelled {
+        return (None, "cancelled");
     }
+    if timed_out {
+        return (payload, "timeout");
+    }
+    if exit_code == Some(0) {
+        return (payload, "ok");
+    }
+    (payload, "exit_error")
+}
+
+/// The sheet opened: verify cached models and download missing/damaged ONNX files while the passage is read.
+/// Streams monotonic download progress over `voiceprint://changed`.
+#[tauri::command(async)]
+pub fn voiceprint_prepare(app: AppHandle, state: tauri::State<'_, AppState>) -> Value {
+    let sync = vp_prepare_sync();
+    let run_id = {
+        let mut st = sync.state.lock().unwrap();
+        st.run_id += 1;
+        st.in_flight = true;
+        st.ready = false;
+        st.cancelled = false;
+        st.failed_code = None;
+        st.run_id
+    };
+
+    let _ = app.emit("voiceprint://changed", json!({"prepare": true, "downloading": true}));
+
+    let args: Vec<String> = vec![
+        "voiceprint".into(),
+        "prepare".into(),
+        "--parent".into(),
+        std::process::id().to_string(),
+    ];
+    let runner = state.runner();
+    let app_prog = app.clone();
+    let last_ratio = std::sync::Arc::new(Mutex::new(0.0f64));
+    let last_ratio_cb = last_ratio.clone();
+
+    let (payload, status) = run_vp_script(
+        &runner,
+        &args,
+        VpTimeouts {
+            initial: Duration::from_secs(90),
+            idle: Duration::from_secs(60),
+            max: Duration::from_secs(600),
+        },
+        || {
+            let st = sync.state.lock().unwrap();
+            st.run_id != run_id || st.cancelled
+        },
+        move |line| {
+            if let Some((done, total)) = crate::dictation::voiceprint::parse_progress_mb(line) {
+                let ratio = (done / total).clamp(0.0, 1.0);
+                let mut prev = last_ratio_cb.lock().unwrap();
+                if ratio + 1e-6 >= *prev {
+                    *prev = ratio;
+                    let _ = app_prog.emit(
+                        "voiceprint://changed",
+                        json!({
+                            "prepare": true,
+                            "downloading": true,
+                            "done_mb": (done.min(total) * 10.0).round() / 10.0,
+                            "total_mb": (total * 10.0).round() / 10.0,
+                        }),
+                    );
+                }
+            }
+        },
+    );
+
+    if status == "cancelled" {
+        let mut st = sync.state.lock().unwrap();
+        if st.run_id == run_id {
+            st.in_flight = false;
+            sync.done.notify_all();
+        }
+        return json!({"ok": false, "code": "cancelled"});
+    }
+
+    let ok = status == "ok"
+        && payload.as_ref().is_some_and(|p| p["ok"] == true && p["model_ready"] == true);
+
+    if ok {
+        let p = payload.unwrap_or_else(|| json!({}));
+        let mut v = vp_apply(&p);
+        v["ok"] = json!(true);
+        v["model_ready"] = json!(true);
+        {
+            let mut st = sync.state.lock().unwrap();
+            if st.run_id == run_id {
+                st.in_flight = false;
+                st.ready = true;
+                st.failed_code = None;
+                sync.done.notify_all();
+            }
+        }
+        let _ = app.emit("voiceprint://changed", json!({"prepare": true, "downloading": false, "model_ready": true}));
+        return v;
+    }
+
+    let raw_code = if status == "timeout" {
+        "timeout"
+    } else if status == "uv_missing" || status == "launch_failed" {
+        status
+    } else {
+        payload
+            .as_ref()
+            .and_then(|p| p["code"].as_str())
+            .unwrap_or("prepare_failed")
+    };
+    let cause = payload
+        .as_ref()
+        .and_then(|p| p["cause"].as_str())
+        .unwrap_or("unknown");
+    crate::app_log::error("voiceprint", &format!("prepare code={raw_code} cause={cause}"));
+    let code = vp_normalize_code(raw_code, true);
+    let data_dir = vp_data_dir();
+    {
+        let mut st = sync.state.lock().unwrap();
+        if st.run_id == run_id {
+            st.in_flight = false;
+            st.ready = false;
+            st.failed_code = Some(code.to_string());
+            sync.done.notify_all();
+        }
+    }
+    let _ = app.emit(
+        "voiceprint://changed",
+        json!({"prepare": true, "downloading": false, "model_ready": false, "failed": code, "data_dir": data_dir}),
+    );
+    json!({"ok": false, "code": code, "data_dir": data_dir})
 }
 
 /// Delete Voice Profile: the switch goes off with it.
@@ -1206,25 +1469,34 @@ pub fn voiceprint_clear(state: tauri::State<'_, AppState>) -> Value {
     vp_apply(&r)
 }
 
-/// Done (true: learn what was read, once there is enough of it) or Cancel (false).
+/// Done (true: learn what was read, once there is enough of it) or Cancel (false: also stops any in-flight download/enroll).
 #[tauri::command]
 pub fn voiceprint_stop(finish: bool) {
     if let Some(tx) = VP_TAKE.lock().unwrap().as_ref() {
         let _ = tx.send(finish);
     }
+    if !finish {
+        let sync = vp_prepare_sync();
+        {
+            let mut st = sync.state.lock().unwrap();
+            st.cancelled = true;
+            sync.done.notify_all();
+        }
+        VP_ENROLL_GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// Start Recording: the microphone dictation uses (record.dictation.mic), the passage heard as `voiceprint://changed`
 /// {phase: starting | recording | saving | idle, progress 0…1, level, can_finish, failed?: too_short | mic_failed |
-/// network | <code>, learned?: true}. It ends itself once the passage is read (or the reader stopped after enough of
-/// it), after a minute, or when nobody reads into it.
+/// network | disk_full | permission | prepare_failed | failed, data_dir?, learned?: true}. It ends itself once the
+/// passage is read (or the reader stopped after enough of it), after a minute, or when nobody reads into it.
 #[tauri::command]
 pub fn voiceprint_start(app: AppHandle) -> R<()> {
-    if crate::dictation::cloud::team_managed() { return Err("team_managed".into()); }
     let mut slot = VP_TAKE.lock().unwrap();
     if slot.is_some() {
         return Ok(());
     }
+    let generation = VP_ENROLL_GENERATION.load(Ordering::Relaxed);
     let (stop_tx, stop_rx) = std::sync::mpsc::channel::<bool>();
     *slot = Some(stop_tx);
     drop(slot);
@@ -1247,26 +1519,72 @@ pub fn voiceprint_start(app: AppHandle) -> R<()> {
             }
             Ok(true) => {
                 emit(json!({"phase": "saving", "progress": 1}));
-                let args: Vec<String> = vec!["voiceprint".into(), "enroll".into(), scripts::s(&wav)];
-                let runner = app.state::<AppState>().runner();
-                let r = match runner.run("transcribe.py", &args, None, Duration::from_secs(600)) {
-                    Ok(v) => v,
-                    Err(e) => serde_json::from_str::<Value>(e.stdout.lines().last().unwrap_or("")).unwrap_or_else(|_| json!({"ok": false, "code": "error"})),
+                // Wait for any in-flight model preparation before running enroll so both don't contend on downloads.
+                let sync = vp_prepare_sync();
+                let (prep_cancelled, prep_failed) = {
+                    let mut st = sync.state.lock().unwrap();
+                    while st.in_flight && !st.cancelled {
+                        st = sync.done.wait(st).unwrap();
+                    }
+                    (st.cancelled, st.failed_code.clone())
                 };
+                if prep_cancelled || VP_ENROLL_GENERATION.load(Ordering::Relaxed) != generation {
+                    let _ = std::fs::remove_file(&wav);
+                    emit(json!({"phase": "idle", "progress": 0}));
+                    return;
+                }
+                if let Some(code) = prep_failed {
+                    let _ = std::fs::remove_file(&wav);
+                    emit(json!({"phase": "idle", "progress": 0, "failed": code, "data_dir": vp_data_dir()}));
+                    return;
+                }
+
+                let args: Vec<String> = vec![
+                    "voiceprint".into(),
+                    "enroll".into(),
+                    scripts::s(&wav),
+                    "--parent".into(),
+                    std::process::id().to_string(),
+                ];
+                let runner = app.state::<AppState>().runner();
+                let (payload, status) = run_vp_script(
+                    &runner,
+                    &args,
+                    VpTimeouts {
+                        initial: Duration::from_secs(120),
+                        idle: Duration::from_secs(120),
+                        max: Duration::from_secs(120),
+                    },
+                    || VP_ENROLL_GENERATION.load(Ordering::Relaxed) != generation,
+                    |_| {},
+                );
                 let _ = std::fs::remove_file(&wav);
-                if r["ok"] == true {
+                if status == "cancelled" {
+                    emit(json!({"phase": "idle", "progress": 0}));
+                    return;
+                }
+                let r = payload.unwrap_or_else(|| json!({"ok": false, "code": status}));
+                if status == "ok" && r["ok"] == true {
                     set_config(&["record", "dictation", "only_my_voice"], Some(json!(true)));
                     let mut v = vp_apply(&r);
                     v["phase"] = json!("idle");
                     v["learned"] = json!(true);
                     emit(v);
+                    // Pre-warm the voiceprint server in the background so the next dictation is already hot.
+                    let warm_runner = runner.clone();
+                    std::thread::spawn(move || {
+                        crate::dictation::voiceprint::warm(&warm_runner);
+                    });
                 } else {
-                    let code = match r["code"].as_str().unwrap_or("error") {
-                        "too_short" => "too_short",
-                        "network" | "model_missing" => "network",
-                        c => c,
+                    let raw_code = if status == "timeout" {
+                        "timeout"
+                    } else {
+                        r["code"].as_str().unwrap_or("error")
                     };
-                    emit(json!({"phase": "idle", "progress": 0, "failed": code}));
+                    let cause = r["cause"].as_str().unwrap_or("unknown");
+                    crate::app_log::error("voiceprint", &format!("enroll code={raw_code} cause={cause}"));
+                    let code = vp_normalize_code(raw_code, false);
+                    emit(json!({"phase": "idle", "progress": 0, "failed": code, "data_dir": vp_data_dir()}));
                 }
             }
         }

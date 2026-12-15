@@ -275,7 +275,7 @@ export function DictationPane({ cfg, save, goModels, goTranslate, keyOf, portalK
                   ...(typeof d.mic === 'string' && d.mic && !(mics?.devices ?? []).includes(d.mic) ? [[d.mic, d.mic] as [string, string]] : [])]}
                 onChange={(v) => set({ mic: v || undefined })} />
             </Row>
-            {!teamManaged && <OnlyMyVoiceRow on={d.only_my_voice === true} set={(v) => set({ only_my_voice: v ? true : undefined })} />}
+            <OnlyMyVoiceRow on={d.only_my_voice === true} set={(v) => set({ only_my_voice: v ? true : undefined })} />
             <Toggle id="dictation.sounds" on={d.sounds !== false} set={(v) => set({ sounds: v ? undefined : false })} />
             <Toggle id="dictation.stop_sound" on={d.stop_sound === true} set={(v) => set({ stop_sound: v ? true : undefined })} />
           </div>
@@ -493,28 +493,80 @@ function OnlyMyVoiceRow({ on, set }: { on: boolean; set: (v: boolean) => void })
 }
 
 /** Reading the passage (the Mac's VoiceprintSheet): the text, the microphone's level, how much has been heard; the
- *  model downloads meanwhile. Done is there once enough was heard; the take also ends by itself. */
+ *  model verifies/downloads meanwhile with live progress, Retry on failure, and clean cancellation. */
 function VoiceprintSheet({ ready, onClose, onLearned }: { ready: boolean; onClose: () => void; onLearned: (s: VoiceprintStatus) => void }) {
-  const [phase, setPhase] = useState<VoiceprintEvent['phase']>('idle');
+  const [phase, setPhase] = useState<'starting' | 'recording' | 'saving' | 'idle'>('idle');
   const [progress, setProgress] = useState(0);
   const [canFinish, setCanFinish] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
-  const [downloading, setDownloading] = useState(!ready);
+  const [dataDir, setDataDir] = useState<string>('');
+  const [downloading, setDownloading] = useState(true);
+  const [modelReady, setModelReady] = useState(false);
+  const [dlProgress, setDlProgress] = useState<{ done: number; total: number } | null>(null);
+  const [downloadFailed, setDownloadFailed] = useState(false);
   const live = useRef(true);
+  const runPrepare = () => {
+    setFailed(null);
+    setDownloadFailed(false);
+    setModelReady(false);
+    setDownloading(true);
+    setDlProgress(null);
+    api.voiceprintPrepare().then((r) => {
+      if (!live.current) return;
+      setDownloading(false);
+      setDlProgress(null);
+      if (r.code === 'cancelled') return;
+      if (r.ok && r.model_ready) {
+        setModelReady(true);
+        setDownloadFailed(false);
+      } else {
+        setModelReady(false);
+        setDownloadFailed(true);
+        if (r.data_dir) setDataDir(r.data_dir);
+        setFailed(r.code || 'prepare_failed');
+      }
+    }, () => {
+      if (!live.current) return;
+      setDownloading(false);
+      setDlProgress(null);
+      setModelReady(false);
+      setDownloadFailed(true);
+      setFailed('network');
+    });
+  };
   useEffect(() => {
     live.current = true;
-    if (!ready) {
-      api.voiceprintPrepare().then((r) => {
-        if (!live.current) return;
-        setDownloading(false);
-        if (!r.ok) setFailed('network');
-      }, () => live.current && (setDownloading(false), setFailed('network')));
-    }
+    // Always verify cached ONNX checksums on open (a partial download from an earlier build can be non-empty).
+    void ready;
+    runPrepare();
     const off = listen<VoiceprintEvent>('voiceprint://changed', (e) => {
-      setPhase(e.phase);
-      setProgress(e.progress ?? 0);
+      if (!live.current) return;
+      if (e.prepare) {
+        if (typeof e.downloading === 'boolean') setDownloading(e.downloading);
+        if (typeof e.model_ready === 'boolean') setModelReady(e.model_ready);
+        if (typeof e.done_mb === 'number' && typeof e.total_mb === 'number' && e.total_mb > 0) {
+          setDlProgress({ done: e.done_mb, total: e.total_mb });
+        } else if (e.downloading === false) {
+          setDlProgress(null);
+        }
+        if (e.data_dir) setDataDir(e.data_dir);
+        if (e.failed) {
+          setDownloadFailed(true);
+          setFailed(e.failed);
+        }
+        return;
+      }
+      if (e.phase) setPhase(e.phase);
+      if (typeof e.progress === 'number') setProgress(e.progress);
       setCanFinish(!!e.can_finish);
-      if (e.failed) setFailed(e.failed);
+      if (e.data_dir) setDataDir(e.data_dir);
+      if (e.failed) {
+        setFailed(e.failed);
+        if (e.failed === 'network' || e.failed === 'prepare_failed' || e.failed === 'disk_full' || e.failed === 'permission') {
+          setDownloadFailed(true);
+          setModelReady(false);
+        }
+      }
       if (e.learned) onLearned({ enrolled: true, stale: false, model_ready: true });
     });
     const k = (e: KeyboardEvent) => e.key === 'Escape' && cancel();
@@ -529,15 +581,36 @@ function VoiceprintSheet({ ready, onClose, onLearned }: { ready: boolean; onClos
     api.voiceprintStop(false).catch(() => {});
     onClose();
   };
+  const fmtMb = (mb: number) => `${mb.toFixed(1)} MB`;
+  const dlStatus = dlProgress && dlProgress.total > 0
+    ? S('dictation.voiceprint.downloading_progress', fmtMb(dlProgress.done), fmtMb(dlProgress.total))
+    : S('dictation.voiceprint.checking');
   const failure = (c: string) =>
-    c === 'too_short' ? S('dictation.voiceprint.too_short') : c === 'mic_failed' ? S('dictation.voiceprint.mic_failed') : c === 'network' ? S('dictation.voiceprint.network') : S('dictation.voiceprint.failed', c);
-  const status = failed
+    c === 'too_short' ? S('dictation.voiceprint.too_short')
+      : c === 'mic_failed' ? S('dictation.voiceprint.mic_failed')
+        : c === 'network' ? S('dictation.voiceprint.network')
+          : c === 'disk_full' ? S('dictation.voiceprint.disk_full')
+            : c === 'permission' ? S('dictation.voiceprint.permission', dataDir || '~/.yapper')
+              : c === 'prepare_failed' ? S('dictation.voiceprint.prepare_failed')
+                : S('dictation.voiceprint.failed');
+  const recording = phase === 'recording';
+  const start = () => {
+    setFailed(null);
+    setProgress(0);
+    if (!modelReady && !downloading) runPrepare();
+    api.voiceprintStart().catch(() => setFailed('mic_failed'));
+  };
+  const mainStatus = failed
     ? failure(failed)
     : phase === 'starting' ? S('dictation.voiceprint.starting')
       : phase === 'recording' ? S('dictation.voiceprint.recording')
-        : phase === 'saving' ? S(downloading ? 'dictation.voiceprint.downloading' : 'dictation.voiceprint.saving', 28)
-          : downloading ? S('dictation.voiceprint.downloading', 28) : '\u00a0';
-  const recording = phase === 'recording';
+        : phase === 'saving' ? (downloading ? dlStatus : S('dictation.voiceprint.saving'))
+          : downloading ? dlStatus
+            : modelReady ? S('dictation.voiceprint.ready') : '\u00a0';
+  const sideStatus = !failed && (phase === 'starting' || phase === 'recording')
+    ? (downloading ? dlStatus : modelReady ? S('dictation.voiceprint.ready') : null)
+    : null;
+  const canRetry = !!failed && downloadFailed && phase === 'idle' && !downloading;
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && cancel()}>
       <div className="sheet st-sheet vp-sheet" role="dialog" aria-label={S('dictation.voiceprint.title')} data-testid="voiceprint-sheet">
@@ -549,14 +622,18 @@ function VoiceprintSheet({ ready, onClose, onLearned }: { ready: boolean; onClos
             <Icon name="mic" size={14} />
             <span className="st-bar"><span style={{ width: `${Math.round(progress * 100)}%` }} /></span>
           </div>
-          <p className={`st-foot ${failed ? 'st-warn' : ''}`} aria-live="polite">{status}</p>
+          <div className="vp-status-row" aria-live="polite">
+            <p className={`st-foot ${failed ? 'st-warn' : ''}`}>{mainStatus}</p>
+            {sideStatus && <span className="st-foot st-dim vp-side">{sideStatus}</span>}
+            {canRetry && <button className="st-small" onClick={runPrepare}>{S('dictation.history.retry')}</button>}
+          </div>
           <div className="st-ctl" style={{ marginTop: 12 }}>
             <span className="st-foot st-dim" style={{ marginRight: 'auto' }}>{S('dictation.voiceprint.private')}</span>
             <button onClick={cancel}>{S('dictation.voiceprint.cancel')}</button>
             {recording || phase === 'saving' ? (
               <button className="primary" disabled={!canFinish || phase === 'saving'} onClick={() => api.voiceprintStop(true)}>{S('dictation.voiceprint.done')}</button>
             ) : (
-              <button className="primary" disabled={phase === 'starting'} onClick={() => (setFailed(null), setProgress(0), api.voiceprintStart().catch(() => setFailed('mic_failed')))}>{S('dictation.voiceprint.start')}</button>
+              <button className="primary" disabled={phase === 'starting'} onClick={start}>{S('dictation.voiceprint.start')}</button>
             )}
           </div>
         </div>
