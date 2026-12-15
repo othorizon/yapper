@@ -1355,11 +1355,11 @@ BlurtCore's `DictationTakeFlow.swift`, `DictationTakeFlowTests`):
 
 ### Cloud polish (v1.0.4)
 
-**2026-12-14 update.** The current cloud bundle uses v5b and a `Dictation: ` boundary in all three prompts.
+**2026-12-14 / 2026-12-15 update.** The current cloud bundle (`2026-12-15.1`, distilled from v5b) uses a `Dictation: ` boundary in all three prompts.
 The model handles questions, exclusions and corrections. Exact ASR loops are shortened only in model input.
 The two holdouts showed no model answers to dictated questions. We dropped the Chinese and English intent
 rules because they can reject valid edits and need ongoing maintenance. For the mechanical checks, routing
-and 172-input replay, see [Dictation styles §3.11](dictation-styles.md#311-model-first-cloud-polish-2026-12-14).
+and 172-input replay, see [Dictation styles §3.11](dictation-styles.md#311-model-first-cloud-polish-2026-12-14-distilled-2026-12-15).
 The measurements below describe the original release.
 
 Settings → Models, the Polish row (`speech.polish`; v1.0.8: `CloudStore`, `Settings/CloudServicesPane.swift`, the rules in
@@ -1829,9 +1829,10 @@ rounds, warm models (M5 Max). Key-up → paste (`total_ms`):
 
 Current polish keeps linguistic choices in the prompt. Before generation, a scan of the original code points
 folds only uninterrupted Han cycles of length 1–8 repeated at least six times over at least 20 characters.
-The scan repeats until stable and protects digits, paths, quotes, code markers, numeric cycles and single-character
-laughter. The response retains the original stage input. The cleaner preserves literal leading labels and
-`<think>` tags present in that input. See [Dictation styles §3.11](dictation-styles.md#311-model-first-cloud-polish-2026-12-14).
+The scan repeats until stable and protects paths, quotes, code markers, numeric cycles and single-character
+laughter while leaving ASCII digits untouched rather than skipping the whole take. The response retains the
+original stage input. The cleaner preserves literal leading labels and `<think>` tags present in that input.
+See [Dictation styles §3.11](dictation-styles.md#311-model-first-cloud-polish-2026-12-14-distilled-2026-12-15).
 
 The user's principle (the model-first work): "use the model's intelligence, not hard-coded rules. Regexes and word
 lists for understanding language shouldn't appear." Every hard-coded language rule the dictation pipeline had, and

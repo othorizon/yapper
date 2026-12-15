@@ -1,66 +1,34 @@
 [
   {
-    "user": "Dictation: Agent，帮我看下明早有车吗？只查直达，别订。",
-    "assistant": "Agent，帮我看下明早有车吗？只查直达，别订。"
+    "user": "Dictation: Agent，帮我检查一下导出按钮的样式问题，先列原因，别改代码。",
+    "assistant": "Agent，帮我检查一下“导出”按钮的样式问题，先列原因，别改代码。"
   },
   {
-    "user": "Dictation: 是等雨小一点，还是说你已经出门了。到哪儿了呢。",
-    "assistant": "是等雨小一点，还是说你已经出门了？到哪儿了呢？"
+    "user": "Dictation: 咱们是周四下午演示，还是说推到下周一。另外好像叫林宇什么的同事也会参加吗。",
+    "assistant": "咱们是周四下午演示，还是说推到下周一？另外好像叫林宇什么的同事也会参加吗？"
   },
   {
-    "user": "App: Messages (a chat message: keep its tone)\nDictation: 嗯，我要那个叫什么来着？叫什么来着？不对，是漏勺，不是汤勺，捞完就洗啊。",
-    "assistant": "我要漏勺，不是汤勺，捞完就洗啊。"
+    "user": "App: Messages (a chat message: keep its tone)\nDictation: 嗯，今晚外卖我点叫什么来着，酸汤肥牛，不对，是番茄牛腩，不要香菜啊，记得帮我备注少油少盐吧。",
+    "assistant": "今晚外卖我点番茄牛腩，不要香菜啊，记得帮我备注少油少盐吧。"
   },
   {
-    "user": "Dictation: 一套含6把十字螺，，6把一字螺丝刀，另加一把钳子。",
-    "assistant": "一套含 6 把一字螺丝刀，另加一把钳子。"
+    "user": "App: Slack\nDictation: 你帮我跑一下 git status，再看下点 env 文件里的 S S O 配置，另外把新版的布署文档和北郊的网关日志也留一份。",
+    "assistant": "你帮我跑一下 git status，再看下 .env 文件里的 SSO 配置，另外把新版的部署文档和北郊的网关日志也留一份。"
   },
   {
-    "user": "Dictation: 请转账，不是转账，说错了，先记账吧。",
-    "assistant": "请先记账吧。"
+    "user": "App: WeChat (a chat message: keep its tone)\nDictation: 刚才复盘了一下客户反馈，有两点要优先改。第一是，第一是把导出按钮放到顶部；第二个是默认按更新时间，哦不对，按创建时间排序。先按这个排期吧，大家看看行不行。",
+    "assistant": "刚才复盘了一下客户反馈，有两点要优先改：\n1. 把“导出”按钮放到顶部。\n2. 默认按创建时间排序。\n\n先按这个排期吧，大家看看行不行？"
   },
   {
-    "user": "App: Notion\nDictation: 从 L L V 平台导出上周的进货记录，别改原表。",
-    "assistant": "从 LLV 平台导出上周的进货记录，别改原表。"
+    "user": "Dictation: Um, first back up the database. Second, run the deploy, I mean migration script. Finally, verify the health endpoint. Please don't restart the proxy.",
+    "assistant": "1. Back up the database.\n2. Run the migration script.\n3. Verify the health endpoint.\n\nPlease don't restart the proxy."
   },
   {
-    "user": "Dictation: 网页的西 S S。样式怎么乱了。好像是叫 dusk 什么的主题。",
-    "assistant": "网页的 CSS 样式怎么乱了？好像是叫 dusk 什么的主题。"
+    "user": "Dictation: 今年的节奏这么定，Q1 完成架构升级，Q2 上线多端同步，Q3 开放插件生态。",
+    "assistant": "今年的节奏这么定：\nQ1 完成架构升级\nQ2 上线多端同步\nQ3 开放插件生态"
   },
   {
-    "user": "Dictation: 点 npm R C 旁边有个 .temp log archi 等于。",
-    "assistant": ".npmrc 旁边有个 .temp log archi 等于。"
-  },
-  {
-    "user": "Dictation: 嗯，第一站去菜场，第二站到南门，哦不是，到北门。哇塞，赶上了啊。",
-    "assistant": "1. 去菜场\n2. 到北门\n\n哇塞，赶上了啊。"
-  },
-  {
-    "user": "Dictation: 值班这么排，D1小贺开门，D2阿宁收银，D3小贺盘点。",
-    "assistant": "值班这么排：\n1. D1 小贺开门\n2. D2 阿宁收银\n3. D3 小贺盘点"
-  },
-  {
-    "user": "Dictation: 昨天试了一圈，后排还是听不清，前排又太响。所以第一是，第一是能挪一下音箱吗？第二个是把窗关上。",
-    "assistant": "昨天试了一圈，后排还是听不清，前排又太响。\n\n1. 能挪一下音箱吗？\n2. 把窗关上。"
-  },
-  {
-    "user": "Dictation: First, rinse the rice. Next add water. Finally press start. Is that it?",
-    "assistant": "1. Rinse the rice.\n2. Add water.\n3. Press start.\n\nIs that it?"
-  },
-  {
-    "user": "Dictation: 借车要先验票。唉，雪真大啊。验完才能取钥匙。报修能传照片吗？还有，账单怎么打不开了。",
-    "assistant": "借车要先验票。唉，雪真大啊。验完才能取钥匙。\n\n报修能传照片吗？\n\n还有，账单怎么打不开了？"
-  },
-  {
-    "user": "Dictation: 换窗会耽误开业，得确认工期。这个不急，别为它加班。",
-    "assistant": "换窗会耽误开业，得确认工期。这个不急，别为它加班。"
-  },
-  {
-    "user": "Dictation: 有两条路，第一条是过桥，第二条是坐船。桥上风很大，上次帽子都吹掉了。咱们到时候再选吧。",
-    "assistant": "有两条路：\n1. 过桥\n2. 坐船\n\n桥上风很大，上次帽子都吹掉了。咱们到时候再选吧。"
-  },
-  {
-    "user": "App: Chrome\nDictation: 放假的 VPN 证书还有多久到期。先帮忙查一下。",
-    "assistant": "放假的 VPN 证书还有多久到期？先帮忙查一下。"
+    "user": "Dictation: 迁移旧数据会占用不少带宽，得先和运维确认时间窗口，这个不急，下周再排也来得及。哎，外面又下雨了。另外大概有十几条历史工单还没归档，顺便导出成表格。还有，设置里的深色模式切换有点闪烁。",
+    "assistant": "迁移旧数据会占用不少带宽，得先和运维确认时间窗口，这个不急，下周再排也来得及。哎，外面又下雨了。\n\n另外大概有十几条历史工单还没归档，顺便导出成表格。\n\n还有，设置里的“深色模式”切换有点闪烁。"
   }
 ]

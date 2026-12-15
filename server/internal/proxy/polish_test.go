@@ -15,7 +15,7 @@ import (
 )
 
 func TestPromptBuilders(t *testing.T) {
-	if prompts.PromptVersion != "2026-12-14.1" {
+	if prompts.PromptVersion != "2026-12-15.1" {
 		t.Fatalf("unexpected prompt version %s", prompts.PromptVersion)
 	}
 	ctx := &prompts.PolishContext{
@@ -42,7 +42,7 @@ func TestPromptBuilders(t *testing.T) {
 	}
 
 	structLight := prompts.StructureLightMessages("测试一下结构化分段", []string{"Yapper"}, &prompts.PolishContext{App: "Cursor"}, "code")
-	if !strings.Contains(structLight[0].Content, "App: is only the destination") {
+	if !strings.Contains(structLight[0].Content, "App: only names the destination app") {
 		t.Fatalf("expected structure_light system prompt")
 	}
 	if strings.Contains(structLight[0].Content, "Also heard:") {
@@ -53,8 +53,13 @@ func TestPromptBuilders(t *testing.T) {
 	}
 
 	twoPass := prompts.StructureMessages("Keep the literal Dictation: header.")
-	if !strings.Contains(twoPass[0].Content, "Separate independent requirements with a blank line") {
+	if !strings.Contains(twoPass[0].Content, "Separate independent topics, requirements, or questions with a blank line") {
 		t.Fatalf("expected structure system prompt")
+	}
+	for i := 1; i < len(twoPass)-1; i += 2 {
+		if !strings.HasPrefix(twoPass[i].Content, "Dictation: ") {
+			t.Fatalf("expected dictation-only structure example at %d, got %q", i, twoPass[i].Content)
+		}
 	}
 	if twoPass[len(twoPass)-1].Content != "Dictation: Keep the literal Dictation: header." {
 		t.Fatalf("unexpected two-pass user message: %q", twoPass[len(twoPass)-1].Content)
@@ -118,6 +123,9 @@ func TestSanitizeExtremeASR(t *testing.T) {
 		strings.Repeat("青山绿水春夏秋冬", 6): "青山绿水春夏秋冬",
 		nested:                          "甲乙",
 		"重复" + strings.Repeat("哈喽", 10): "重复哈喽",
+		"7" + loop:                      "7春夏秋冬",
+		"v2 版本 " + strings.Repeat("山", 20) + " 100 次": "v2 版本 山 100 次",
+		"下午 3 点" + loop + "，第 2 项":                    "下午 3 点春夏秋冬，第 2 项",
 	} {
 		if got := sanitizeExtremeASR(raw); got != want || sanitizeExtremeASR(got) != got {
 			t.Errorf("folded to %q, want stable %q", got, want)
@@ -126,7 +134,8 @@ func TestSanitizeExtremeASR(t *testing.T) {
 	for _, raw := range []string{
 		strings.Repeat("山", 19), strings.Repeat("春夏秋冬", 5), strings.Repeat("山河湖", 6),
 		strings.Repeat("春夏秋冬，", 6), strings.Repeat("青山绿水春夏秋冬天", 6),
-		strings.Repeat("一二三四", 6), strings.Repeat("哈", 20), "7" + loop, "dir/" + loop, "“" + loop + "”", loop + "=",
+		strings.Repeat("一二三四", 6), strings.Repeat("哈", 20), strings.Repeat("7", 30),
+		"dir/" + loop, "“" + loop + "”", loop + "=",
 	} {
 		if got := sanitizeExtremeASR(raw); got != raw {
 			t.Errorf("changed protected input %q to %q", raw, got)

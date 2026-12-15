@@ -37,11 +37,14 @@ def test_sanitize_extreme_asr():
     nested = ("甲" * 20 + "乙" * 20) * 10
     for raw, want in (("山" * 20, "山"), ("🌱" + loop + "。", "🌱春夏秋冬。"),
                       ("青山绿水春夏秋冬" * 6, "青山绿水春夏秋冬"), (nested, "甲乙"),
-                      ("重复" + "哈喽" * 10, "重复哈喽")):
+                      ("重复" + "哈喽" * 10, "重复哈喽"),
+                      ("7" + loop, "7春夏秋冬"),
+                      ("v2 版本 " + "山" * 20 + " 100 次", "v2 版本 山 100 次"),
+                      ("下午 3 点" + loop + "，第 2 项", "下午 3 点春夏秋冬，第 2 项")):
         assert polish.sanitize_extreme_asr(raw) == want
         assert polish.sanitize_extreme_asr(want) == want
     for raw in ("山" * 19, "春夏秋冬" * 5, "山河湖" * 6, "春夏秋冬，" * 6, "青山绿水春夏秋冬天" * 6,
-                "一二三四" * 6, "哈" * 20, "7" + loop, "dir/" + loop, "“" + loop + "”", loop + "="):
+                "一二三四" * 6, "哈" * 20, "7" * 30, "dir/" + loop, "“" + loop + "”", loop + "="):
         assert polish.sanitize_extreme_asr(raw) == raw
 
 
@@ -253,11 +256,13 @@ class LightKeepsCorrections(unittest.TestCase):
 
     def test_structured_prompt_resolves_and_lists_only_real_enumerations(self):
         for system in (polish.SYSTEM_STRUCTURE, polish.structure_light_system()):
-            self.assertIn("Preserve each independent question", system)
-            self.assertIn("保留最终选择", system)
-            self.assertIn("Quote UI labels naturally", system)
-            self.assertIn("never list ordinary actions", system)
+            self.assertIn("Keep each independent question", system)
+            self.assertIn("keeping only the final settled version", system)
+            self.assertIn("quote UI labels naturally", system)
+            self.assertIn("never force numbered lists for ordinary actions", system)
+            self.assertIn("do not prepend extra", system)
             self.assertIn("blank line", system.lower())
+        self.assertEqual(polish.CLOUD_STRUCTURE_EXAMPLES, polish.STRUCTURE_EXAMPLES)
         lists = [a for _q, a in polish.STRUCTURE_EXAMPLES if polish.list_lines(a) >= 2]
         prose = [a for _q, a in polish.STRUCTURE_EXAMPLES if polish.list_lines(a) == 0]
         paragraphs = [a for _q, a in polish.STRUCTURE_EXAMPLES if "\n\n" in a and polish.list_lines(a) == 0]

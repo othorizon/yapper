@@ -9,7 +9,7 @@ import (
 
 // PromptVersion identifies the server-managed dictation prompt bundle.
 // Recorded in responses and voice_assets metadata for observability.
-const PromptVersion = "2026-12-14.1"
+const PromptVersion = "2026-12-15.1"
 
 //go:embed light.txt
 var rawLightSystem string
