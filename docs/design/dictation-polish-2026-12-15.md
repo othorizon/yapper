@@ -213,3 +213,33 @@ Holdout #2 ×3 stability to **27/30 passed 3/3 (0 flaky)**.
 - **Scorer modernization**: future offline evaluations should update the approximate-number and business-label
   checks so natural `十几` and unnumbered `Q1/A 方案` lines are scored directly rather than tracked as
   legacy regex diffs.
+
+---
+
+## 7. Server-Side Per-User Structured Quality Tier (`structure_level`, `2026-12-15.2-high`)
+
+Follow-up 2×2 evaluation on the distilled `2026-12-15.1` prompts compared `deepseek-v4.1-flash` against
+`qwen3.8-max` (`enable_thinking: false`, `temperature: 0.2`) across the conservative self-correction clause
+(`if unsure or if both items are complete, keep both`) and a relaxed single-slot implicit self-correction
+clause (`structure_high.txt` / `structure_light_high.txt`):
+
+| Single-stage `structure_light` config | `H12 / B12 / A28` (×10) | Synthetic challenge (24×3, 3/3 stable) | All 172 (adjusted) | Guard fallbacks | Interleaved P50 latency |
+|---|---:|---:|---:|---:|---:|
+| `deepseek-v4.1-flash` + conservative (`standard`) | `0 / 7 / 10` | `43/72` (13/24) | `160/172` | 1 | `2.46s` |
+| `deepseek-v4.1-flash` + relaxed | `1 / 10 / 10` | `60/72` (20/24) | `161/172` | 1 | — |
+| `qwen3.8-max` + conservative | `7 / 10 / 10` | `52/72` (16/24) | `161/172` | 0 | — |
+| **`qwen3.8-max` + relaxed (`high`)** | **`10 / 10 / 10`** | **`68/72` (22/24)** | **`162/172`** | **0** | **`3.66s` (+1.20s)** |
+
+Because `deepseek-v4.1-flash` still hallucinates blended phrases or drops revised values when the conservative
+guard clause is relaxed, while `qwen3.8-max` resolves implicit single-slot self-corrections cleanly at +1.2s
+median latency and higher token cost, Team Cloud exposes a two-tier per-user preference (`users.structure_level`):
+- `standard` (default): `default_text` (`deepseek-v4.1-flash`) + `2026-12-15.1` conservative prompts.
+- `high`: `default_structure_high` (default `qwen3.8-max`, admin-configurable in Model Studio settings) +
+  `2026-12-15.2-high` relaxed implicit self-correction prompts (`structure_high.txt`, `structure_light_high.txt`).
+- Scoped strictly to `mode == "structure" || mode == "structure_light"`; `light` and `translate` remain on
+  `default_text` and `2026-12-15.1`.
+- Managed via `GET/PATCH /api/v1/me/preferences` and exposed in `GET /api/v1/bootstrap` (`preferences.structure_level`,
+  `models.defaults.structure_high`) and the Team Web Portal (`Overview & Quota` → `Dictation Preferences`).
+- `POST /api/v1/dictation/polish` reuses the single `users` lookup from `CheckQuotaWithUser` (0 extra DB
+  queries), honors an explicit request `structure_level` override when sent, and automatically upgrades legacy
+  clients forwarding `default_text` when the user's stored tier is `high`.

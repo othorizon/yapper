@@ -137,5 +137,6 @@ who did not write them. Builds, tests and other engineering checks can run along
 | Copying an item's image and text directly (distinct from agent handoff instruction / full text) | 复制图文 · 已复制图文 · 无法复制图文 | Copy image and text (menus: Copy Image and Text) · Image and text copied · Couldn’t copy image and text |
 | Screenshot Copy Only mode (per-capture toggle in note bubble + 5 s toast fallback) | 仅复制 · 复制 · 存为事项 · 无法复制 | Copy Only · Copy · Save as Item · Couldn’t copy |
 | Item project-level sharing (private by default inside a project; context menu single & batch toggle) | 设为项目内共享 · 取消项目内共享 · 项目内共享 · 已设为项目内共享 · 已将 %ld 条事项设为项目内共享 · 已改为仅自己可见 · 已将 %ld 条事项改为仅自己可见 · 无法更改共享状态 | Share in Project · Stop Sharing in Project · Shared in project · Shared in project · Shared %ld items in project · Set to private · Set %ld items to private · Couldn’t update sharing |
+| Server-side structured dictation quality tier (Team Web Portal `Overview & Quota` & Model Studio settings) | 听写偏好 · 结构化听写质量 · 标准 · 高质量 · 默认结构化听写模型（高质量） | Dictation Preferences · Structured Dictation Quality · Standard · High · Default Structured Dictation Model (High) |
 
 Add to this table whenever a new concept reaches the UI.

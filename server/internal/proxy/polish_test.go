@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/blurt/team-server/internal/proxy/prompts"
+	"github.com/blurt/team-server/internal/users"
 )
 
 func TestPromptBuilders(t *testing.T) {
@@ -63,6 +64,34 @@ func TestPromptBuilders(t *testing.T) {
 	}
 	if twoPass[len(twoPass)-1].Content != "Dictation: Keep the literal Dictation: header." {
 		t.Fatalf("unexpected two-pass user message: %q", twoPass[len(twoPass)-1].Content)
+	}
+
+	// Standard vs high structure prompt variants and version tracking.
+	if prompts.PromptVersionFor("light", "high") != prompts.PromptVersion {
+		t.Fatalf("light must keep base prompt version even when level=high")
+	}
+	if prompts.PromptVersionFor("translate", "high") != prompts.PromptVersion {
+		t.Fatalf("translate must keep base prompt version even when level=high")
+	}
+	if prompts.PromptVersionFor("structure_light", "standard") != prompts.PromptVersion {
+		t.Fatalf("structure_light standard must keep base prompt version")
+	}
+	if prompts.PromptVersionFor("structure_light", "high") != prompts.PromptVersionStructureHigh ||
+		prompts.PromptVersionFor("structure", "high") != prompts.PromptVersionStructureHigh {
+		t.Fatalf("structured high must use %s", prompts.PromptVersionStructureHigh)
+	}
+	const conservativeClause = "if unsure or if both items are complete, keep both"
+	const implicitClause = "Speakers also self-correct without cue words"
+	if !strings.Contains(structLight[0].Content, conservativeClause) || strings.Contains(structLight[0].Content, implicitClause) {
+		t.Fatalf("standard structure_light should keep conservative self-correction clause")
+	}
+	structLightHigh := prompts.StructureLightMessagesWithLevel("这批丝带每卷是15厘米，15米", nil, nil, "", "high")
+	if !strings.Contains(structLightHigh[0].Content, implicitClause) || strings.Contains(structLightHigh[0].Content, conservativeClause) {
+		t.Fatalf("high structure_light should use relaxed implicit self-correction clause")
+	}
+	twoPassHigh := prompts.StructureMessagesWithLevel("这批丝带每卷是15厘米，15米", "high")
+	if !strings.Contains(twoPassHigh[0].Content, implicitClause) || strings.Contains(twoPassHigh[0].Content, conservativeClause) {
+		t.Fatalf("high structure should use relaxed implicit self-correction clause")
 	}
 
 	tr := prompts.TranslateMessages("我们下午开会。", "auto:zh|en", []string{"Yapper"}, true)
@@ -237,6 +266,37 @@ func TestTranslateGuard(t *testing.T) {
 	}
 	if why := translateGuard("git status", "git status", "en|keep", nil); why != "" {
 		t.Fatalf("expected unchanged command to pass, got %q", why)
+	}
+}
+
+func TestResolvePolishModel(t *testing.T) {
+	prov := &users.ProviderSettings{
+		DefaultText:          "deepseek-v4.1-flash",
+		DefaultStructureHigh: "qwen3.8-max",
+	}
+	cases := []struct {
+		name       string
+		requested  string
+		structured bool
+		level      string
+		want       string
+	}{
+		{"light default standard", "", false, "standard", "deepseek-v4.1-flash"},
+		{"light ignores high tier", "", false, "high", "deepseek-v4.1-flash"},
+		{"light with legacy default_text ignores high tier", "deepseek-v4.1-flash", false, "high", "deepseek-v4.1-flash"},
+		{"structured standard default", "", true, "standard", "deepseek-v4.1-flash"},
+		{"structured high omitted model", "", true, "high", "qwen3.8-max"},
+		{"structured high legacy client forwarding default_text", "deepseek-v4.1-flash", true, "high", "qwen3.8-max"},
+		{"structured high explicit high model", "qwen3.8-max", true, "high", "qwen3.8-max"},
+		{"structured high explicit custom model preserved", "qwen3.8-plus", true, "high", "qwen3.8-plus"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolvePolishModel(tc.requested, prov, tc.structured, tc.level); got != tc.want {
+				t.Fatalf("resolvePolishModel(%q, structured=%v, level=%q) = %q, want %q",
+					tc.requested, tc.structured, tc.level, got, tc.want)
+			}
+		})
 	}
 }
 

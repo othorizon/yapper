@@ -19,6 +19,7 @@ import (
 	"github.com/blurt/team-server/internal/auth"
 	"github.com/blurt/team-server/internal/httpx"
 	"github.com/blurt/team-server/internal/proxy/prompts"
+	"github.com/blurt/team-server/internal/users"
 )
 
 const (
@@ -27,29 +28,31 @@ const (
 )
 
 type dictationPolishRequest struct {
-	Mode          string                 `json:"mode"` // light | structure | structure_light | translate
-	Text          string                 `json:"text"`
-	Model         string                 `json:"model,omitempty"`
-	Variant       string                 `json:"variant,omitempty"` // chat | terminal | code | prose
-	Context       *prompts.PolishContext `json:"context,omitempty"`
-	Target        string                 `json:"target,omitempty"`          // translate only
-	Spoken        bool                   `json:"spoken,omitempty"`          // translate only
-	Check         bool                   `json:"check,omitempty"`           // translate only
-	UseCloudVocab *bool                  `json:"use_cloud_vocab,omitempty"` // default true
-	Vocabulary    []string               `json:"vocabulary,omitempty"`
-	TakeID        string                 `json:"take_id,omitempty"`
-	SourceType    string                 `json:"source_type,omitempty"`
-	Stage         string                 `json:"stage,omitempty"`
-	AppName       string                 `json:"app_name,omitempty"`
-	AppBundle     string                 `json:"app_bundle,omitempty"`
-	ProjectID     string                 `json:"project_id,omitempty"`
+	Mode           string                 `json:"mode"` // light | structure | structure_light | translate
+	Text           string                 `json:"text"`
+	Model          string                 `json:"model,omitempty"`
+	StructureLevel string                 `json:"structure_level,omitempty"` // standard | high (overrides user preference)
+	Variant        string                 `json:"variant,omitempty"`         // chat | terminal | code | prose
+	Context        *prompts.PolishContext `json:"context,omitempty"`
+	Target         string                 `json:"target,omitempty"`          // translate only
+	Spoken         bool                   `json:"spoken,omitempty"`          // translate only
+	Check          bool                   `json:"check,omitempty"`           // translate only
+	UseCloudVocab  *bool                  `json:"use_cloud_vocab,omitempty"` // default true
+	Vocabulary     []string               `json:"vocabulary,omitempty"`
+	TakeID         string                 `json:"take_id,omitempty"`
+	SourceType     string                 `json:"source_type,omitempty"`
+	Stage          string                 `json:"stage,omitempty"`
+	AppName        string                 `json:"app_name,omitempty"`
+	AppBundle      string                 `json:"app_bundle,omitempty"`
+	ProjectID      string                 `json:"project_id,omitempty"`
 }
 
 func (s *Service) handleDictationPolish(w http.ResponseWriter, r *http.Request) {
 	t0 := time.Now()
 	u, _ := auth.FromContext(r.Context())
 
-	if err := s.CheckQuota(r.Context(), u.UserID, false); err != nil {
+	userRow, err := s.CheckQuotaWithUser(r.Context(), u.UserID, false)
+	if err != nil {
 		writeQuotaErr(w, err)
 		return
 	}
@@ -71,6 +74,16 @@ func (s *Service) handleDictationPolish(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	structureLevel := users.NormalizeStructureLevel(userRow.StructureLevel)
+	if strings.TrimSpace(req.StructureLevel) != "" {
+		parsed, ok := users.ParseStructureLevel(req.StructureLevel)
+		if !ok {
+			httpx.WriteError(w, http.StatusBadRequest, "bad_request", "structure_level must be standard or high")
+			return
+		}
+		structureLevel = parsed
+	}
+
 	prov, err := s.users.GetProviderSettings(r.Context())
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "provider_error", err.Error())
@@ -81,20 +94,15 @@ func (s *Service) handleDictationPolish(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	model := strings.TrimSpace(req.Model)
-	if model == "" {
-		model = strings.TrimSpace(prov.DefaultText)
-		if model == "" {
-			model = "deepseek-v4.1-flash"
-		}
-	}
+	structured := mode == "structure" || mode == "structure_light"
+	model := resolvePolishModel(req.Model, prov, structured, structureLevel)
 	if !prov.IsModelAllowed(model) {
 		httpx.WriteError(w, http.StatusForbidden, "model_not_allowed", "requested polish model is not enabled by team admin")
 		return
 	}
 
+	promptVersion := prompts.PromptVersionFor(mode, structureLevel)
 	raw := strings.TrimSpace(req.Text)
-	structured := mode == "structure" || mode == "structure_light"
 	if mode == "translate" {
 		if raw == "" {
 			httpx.WriteJSON(w, http.StatusOK, map[string]any{
@@ -103,7 +111,7 @@ func (s *Service) handleDictationPolish(w http.ResponseWriter, r *http.Request) 
 				"raw":            "",
 				"fell_back":      false,
 				"model":          model,
-				"prompt_version": prompts.PromptVersion,
+				"prompt_version": promptVersion,
 				"ms":             0,
 			})
 			return
@@ -117,7 +125,7 @@ func (s *Service) handleDictationPolish(w http.ResponseWriter, r *http.Request) 
 			"fell_back":      false,
 			"reason":         "short",
 			"model":          model,
-			"prompt_version": prompts.PromptVersion,
+			"prompt_version": promptVersion,
 			"terms":          []string{},
 			"vocabulary":     []string{},
 			"ms":             0,
@@ -125,6 +133,7 @@ func (s *Service) handleDictationPolish(w http.ResponseWriter, r *http.Request) 
 		if structured {
 			resp["structured"] = nil
 			resp["list"] = false
+			resp["structure_level"] = structureLevel
 		}
 		httpx.WriteJSON(w, http.StatusOK, resp)
 		return
@@ -153,9 +162,9 @@ func (s *Service) handleDictationPolish(w http.ResponseWriter, r *http.Request) 
 	case "light":
 		msgs = prompts.LightMessages(input, terms, req.Context, req.Variant)
 	case "structure_light":
-		msgs = prompts.StructureLightMessages(input, terms, req.Context, req.Variant)
+		msgs = prompts.StructureLightMessagesWithLevel(input, terms, req.Context, req.Variant, structureLevel)
 	case "structure":
-		msgs = prompts.StructureMessages(input)
+		msgs = prompts.StructureMessagesWithLevel(input, structureLevel)
 	case "translate":
 		msgs = prompts.TranslateMessages(raw, target, terms, req.Spoken)
 		maxTokens = utf8.RuneCountInString(raw)*3 + 200
@@ -222,7 +231,7 @@ func (s *Service) handleDictationPolish(w http.ResponseWriter, r *http.Request) 
 				"fell_back":      true,
 				"reason":         "empty",
 				"model":          model,
-				"prompt_version": prompts.PromptVersion,
+				"prompt_version": promptVersion,
 				"usage":          usageMap,
 				"ms":             ms,
 			})
@@ -244,7 +253,7 @@ func (s *Service) handleDictationPolish(w http.ResponseWriter, r *http.Request) 
 			"raw":            raw,
 			"fell_back":      fellBack,
 			"model":          model,
-			"prompt_version": prompts.PromptVersion,
+			"prompt_version": promptVersion,
 			"usage":          usageMap,
 			"ms":             ms,
 		}
@@ -290,7 +299,7 @@ func (s *Service) handleDictationPolish(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if s.assets != nil && takeID != "" && stage != "window" && stage != "preview" && !fellBack && finalText != "" {
-		s.assets.EnqueuePolish(assets.PolishArchiveEvent{
+		ev := assets.PolishArchiveEvent{
 			UserID:        u.UserID,
 			TakeID:        takeID,
 			SourceType:    sourceType,
@@ -299,10 +308,14 @@ func (s *Service) handleDictationPolish(w http.ResponseWriter, r *http.Request) 
 			AppName:       appName,
 			AppBundle:     appBundle,
 			ProjectID:     projectID,
-			PromptVersion: prompts.PromptVersion,
+			PromptVersion: promptVersion,
 			PolishMode:    mode,
 			Timestamp:     time.Now().UTC(),
-		})
+		}
+		if structured {
+			ev.StructureLevel = structureLevel
+		}
+		s.assets.EnqueuePolish(ev)
 	}
 
 	if terms == nil {
@@ -315,7 +328,7 @@ func (s *Service) handleDictationPolish(w http.ResponseWriter, r *http.Request) 
 		"polished":       cleaned,
 		"fell_back":      fellBack,
 		"model":          model,
-		"prompt_version": prompts.PromptVersion,
+		"prompt_version": promptVersion,
 		"terms":          matchedTerms,
 		"vocabulary":     terms,
 		"guard":          g.Stats,
@@ -333,8 +346,33 @@ func (s *Service) handleDictationPolish(w http.ResponseWriter, r *http.Request) 
 	if structured {
 		resp["structured"] = cleaned
 		resp["list"] = isList
+		resp["structure_level"] = structureLevel
 	}
 	httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+// resolvePolishModel selects the upstream model for a dictation polish call.
+// For structured modes at the "high" tier, both omitted model fields and legacy clients
+// forwarding the team's default text model route to DefaultStructureHigh.
+func resolvePolishModel(requested string, prov *users.ProviderSettings, structured bool, structureLevel string) string {
+	defaultText := strings.TrimSpace(prov.DefaultText)
+	if defaultText == "" {
+		defaultText = "deepseek-v4.1-flash"
+	}
+	model := strings.TrimSpace(requested)
+	if structured && structureLevel == users.StructureLevelHigh {
+		if model == "" || model == defaultText {
+			if high := strings.TrimSpace(prov.DefaultStructureHigh); high != "" {
+				return high
+			}
+			return "qwen3.8-max"
+		}
+		return model
+	}
+	if model == "" {
+		return defaultText
+	}
+	return model
 }
 
 func buildPolishVocabHint(raw string, ctx *prompts.PolishContext) string {

@@ -41,12 +41,13 @@ type Config struct {
 	DefaultASRSecondsLimit int64
 
 	// Bailian (DashScope) provider defaults
-	DashScopeBaseURL      string
-	DashScopeAPIKey       string
-	DefaultASRModel       string
-	DefaultTextModel      string
-	DefaultVisionModel    string
-	DefaultEmbeddingModel string
+	DashScopeBaseURL          string
+	DashScopeAPIKey           string
+	DefaultASRModel           string
+	DefaultTextModel          string
+	DefaultStructureHighModel string
+	DefaultVisionModel        string
+	DefaultEmbeddingModel     string
 
 	// Alibaba Cloud OSS (server-exclusive credentials for presigning & voice asset archival)
 	OSSRegion          string
@@ -76,46 +77,47 @@ type Config struct {
 // Load reads configuration from environment variables with sensible defaults.
 func Load() (*Config, error) {
 	cfg := &Config{
-		Port:                   envInt("PORT", 8080),
-		PublicBaseURL:          strings.TrimRight(envStr("PUBLIC_BASE_URL", "http://localhost:8080"), "/"),
-		DatabaseURL:            envStr("DATABASE_URL", "postgres://blurt:blurt_dev_password@127.0.0.1:54329/blurt_team?sslmode=disable"),
-		JWTSigningKey:          envStr("JWT_SIGNING_KEY", "dev-insecure-jwt-signing-key-change-me"),
-		EncryptionKey:          envStr("ENCRYPTION_KEY", "dev-insecure-encryption-key-change-me"),
-		OIDCIssuerURL:          strings.TrimRight(envStr("OIDC_ISSUER_URL", ""), "/"),
-		OIDCClientID:           envStr("OIDC_CLIENT_ID", ""),
-		OIDCClientSecret:       envStr("OIDC_CLIENT_SECRET", ""),
-		OIDCScopes:             splitCSV(envStr("OIDC_SCOPES", "openid,profile,email")),
-		InitialAdminEmails:     toLowerSet(splitCSV(envStr("INITIAL_ADMIN_EMAILS", ""))),
-		InitialAdminSubs:       toSet(splitCSV(envStr("INITIAL_ADMIN_SUBS", ""))),
-		DevLocalAuth:           envBool("DEV_LOCAL_AUTH_ENABLED", false),
-		AccessTokenTTL:         time.Duration(envInt("ACCESS_TOKEN_TTL_MINUTES", 15)) * time.Minute,
-		RefreshTokenTTL:        time.Duration(envInt("REFRESH_TOKEN_TTL_DAYS", 30)) * 24 * time.Hour,
-		DesktopCodeTTL:         60 * time.Second,
-		HandoffTokenTTL:        time.Duration(envInt("HANDOFF_TOKEN_TTL_HOURS", 24)) * time.Hour,
-		DefaultTokenLimit:      envInt64("DEFAULT_TOKEN_LIMIT", 50_000_000),
-		DefaultASRSecondsLimit: envInt64("DEFAULT_ASR_SECONDS_LIMIT", 360_000),
-		DashScopeBaseURL:       strings.TrimRight(envStr("DASHSCOPE_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"), "/"),
-		DashScopeAPIKey:        envStr("DASHSCOPE_API_KEY", ""),
-		DefaultASRModel:         envStr("DEFAULT_ASR_MODEL", "qwen3-asr-flash"),
-		DefaultTextModel:        envStr("DEFAULT_TEXT_MODEL", "deepseek-v4.1-flash"),
-		DefaultVisionModel:      envStr("DEFAULT_VISION_MODEL", "qwen3.6-flash"),
-		DefaultEmbeddingModel:   envStr("DEFAULT_EMBEDDING_MODEL", "text-embedding-v3"),
-		OSSRegion:               envStr("OSS_REGION", "cn-hangzhou"),
-		OSSEndpoint:             strings.TrimRight(envStr("OSS_ENDPOINT", "https://oss-cn-hangzhou.aliyuncs.com"), "/"),
-		OSSBucket:               envStr("OSS_BUCKET", ""),
-		OSSAccessKeyID:          envStr("OSS_ACCESS_KEY_ID", ""),
-		OSSAccessKeySecret:      envStr("OSS_ACCESS_KEY_SECRET", ""),
-		OSSPresignTTL:           time.Duration(envInt("OSS_PRESIGN_TTL_SECONDS", 600)) * time.Second,
-		OSSPrefix:               strings.Trim(envStr("OSS_PREFIX", ""), "/"),
-		HindsightBaseURL:        strings.TrimRight(envStr("HINDSIGHT_BASE_URL", ""), "/"),
-		HindsightInternalToken:  envStr("HINDSIGHT_INTERNAL_TOKEN", ""),
-		TeamTimezone:            envStr("TEAM_TIMEZONE", "Asia/Shanghai"),
-		DailyReportFinalizeHour: envInt("DAILY_REPORT_FINALIZE_HOUR", 2),
-		MemoryWindowIdle:        time.Duration(envInt("MEMORY_WINDOW_IDLE_MINUTES", 10)) * time.Minute,
-		MemoryWindowMaxSpan:     time.Duration(envInt("MEMORY_WINDOW_MAX_SPAN_MINUTES", 15)) * time.Minute,
-		MemoryWorkerEnabled:     envBool("MEMORY_WORKER_ENABLED", true),
-		AssetWorkers:            envInt("ASSET_WORKERS", 4),
-		OrganizeWorkers:         envInt("ORGANIZE_WORKERS", 2),
+		Port:                      envInt("PORT", 8080),
+		PublicBaseURL:             strings.TrimRight(envStr("PUBLIC_BASE_URL", "http://localhost:8080"), "/"),
+		DatabaseURL:               envStr("DATABASE_URL", "postgres://blurt:blurt_dev_password@127.0.0.1:54329/blurt_team?sslmode=disable"),
+		JWTSigningKey:             envStr("JWT_SIGNING_KEY", "dev-insecure-jwt-signing-key-change-me"),
+		EncryptionKey:             envStr("ENCRYPTION_KEY", "dev-insecure-encryption-key-change-me"),
+		OIDCIssuerURL:             strings.TrimRight(envStr("OIDC_ISSUER_URL", ""), "/"),
+		OIDCClientID:              envStr("OIDC_CLIENT_ID", ""),
+		OIDCClientSecret:          envStr("OIDC_CLIENT_SECRET", ""),
+		OIDCScopes:                splitCSV(envStr("OIDC_SCOPES", "openid,profile,email")),
+		InitialAdminEmails:        toLowerSet(splitCSV(envStr("INITIAL_ADMIN_EMAILS", ""))),
+		InitialAdminSubs:          toSet(splitCSV(envStr("INITIAL_ADMIN_SUBS", ""))),
+		DevLocalAuth:              envBool("DEV_LOCAL_AUTH_ENABLED", false),
+		AccessTokenTTL:            time.Duration(envInt("ACCESS_TOKEN_TTL_MINUTES", 15)) * time.Minute,
+		RefreshTokenTTL:           time.Duration(envInt("REFRESH_TOKEN_TTL_DAYS", 30)) * 24 * time.Hour,
+		DesktopCodeTTL:            60 * time.Second,
+		HandoffTokenTTL:           time.Duration(envInt("HANDOFF_TOKEN_TTL_HOURS", 24)) * time.Hour,
+		DefaultTokenLimit:         envInt64("DEFAULT_TOKEN_LIMIT", 50_000_000),
+		DefaultASRSecondsLimit:    envInt64("DEFAULT_ASR_SECONDS_LIMIT", 360_000),
+		DashScopeBaseURL:          strings.TrimRight(envStr("DASHSCOPE_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"), "/"),
+		DashScopeAPIKey:           envStr("DASHSCOPE_API_KEY", ""),
+		DefaultASRModel:           envStr("DEFAULT_ASR_MODEL", "qwen3-asr-flash"),
+		DefaultTextModel:          envStr("DEFAULT_TEXT_MODEL", "deepseek-v4.1-flash"),
+		DefaultStructureHighModel: envStr("DEFAULT_STRUCTURE_HIGH_MODEL", "qwen3.8-max"),
+		DefaultVisionModel:        envStr("DEFAULT_VISION_MODEL", "qwen3.6-flash"),
+		DefaultEmbeddingModel:     envStr("DEFAULT_EMBEDDING_MODEL", "text-embedding-v3"),
+		OSSRegion:                 envStr("OSS_REGION", "cn-hangzhou"),
+		OSSEndpoint:               strings.TrimRight(envStr("OSS_ENDPOINT", "https://oss-cn-hangzhou.aliyuncs.com"), "/"),
+		OSSBucket:                 envStr("OSS_BUCKET", ""),
+		OSSAccessKeyID:            envStr("OSS_ACCESS_KEY_ID", ""),
+		OSSAccessKeySecret:        envStr("OSS_ACCESS_KEY_SECRET", ""),
+		OSSPresignTTL:             time.Duration(envInt("OSS_PRESIGN_TTL_SECONDS", 600)) * time.Second,
+		OSSPrefix:                 strings.Trim(envStr("OSS_PREFIX", ""), "/"),
+		HindsightBaseURL:          strings.TrimRight(envStr("HINDSIGHT_BASE_URL", ""), "/"),
+		HindsightInternalToken:    envStr("HINDSIGHT_INTERNAL_TOKEN", ""),
+		TeamTimezone:              envStr("TEAM_TIMEZONE", "Asia/Shanghai"),
+		DailyReportFinalizeHour:   envInt("DAILY_REPORT_FINALIZE_HOUR", 2),
+		MemoryWindowIdle:          time.Duration(envInt("MEMORY_WINDOW_IDLE_MINUTES", 10)) * time.Minute,
+		MemoryWindowMaxSpan:       time.Duration(envInt("MEMORY_WINDOW_MAX_SPAN_MINUTES", 15)) * time.Minute,
+		MemoryWorkerEnabled:       envBool("MEMORY_WORKER_ENABLED", true),
+		AssetWorkers:              envInt("ASSET_WORKERS", 4),
+		OrganizeWorkers:           envInt("ORGANIZE_WORKERS", 2),
 	}
 
 	cfg.OSSReleasesPrefix = ReleasesPrefix(envStr("OSS_RELEASES_PREFIX", ""), cfg.OSSPrefix)

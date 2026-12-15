@@ -9,7 +9,18 @@ import (
 
 // PromptVersion identifies the server-managed dictation prompt bundle.
 // Recorded in responses and voice_assets metadata for observability.
-const PromptVersion = "2026-12-15.1"
+const (
+	PromptVersion              = "2026-12-15.1"
+	PromptVersionStructureHigh = "2026-12-15.2-high"
+)
+
+// PromptVersionFor returns the prompt bundle version used for a polish mode and structure level.
+func PromptVersionFor(mode, structureLevel string) string {
+	if (mode == "structure" || mode == "structure_light") && strings.EqualFold(strings.TrimSpace(structureLevel), "high") {
+		return PromptVersionStructureHigh
+	}
+	return PromptVersion
+}
 
 //go:embed light.txt
 var rawLightSystem string
@@ -20,11 +31,17 @@ var rawLightExamples []byte
 //go:embed structure.txt
 var rawStructureSystem string
 
+//go:embed structure_high.txt
+var rawStructureHighSystem string
+
 //go:embed structure_examples.json
 var rawStructureExamples []byte
 
 //go:embed structure_light.txt
 var rawStructureLightSystem string
+
+//go:embed structure_light_high.txt
+var rawStructureLightHighSystem string
 
 //go:embed structure_light_examples.json
 var rawStructureLightExamples []byte
@@ -66,19 +83,23 @@ const (
 )
 
 var (
-	lightSystem           string
-	lightExamples         []Example
-	structureSystem       string
-	structureExamples     []Example
-	structureLightSystem  string
-	structureLightExample []Example
-	secondNote            string
+	lightSystem              string
+	lightExamples            []Example
+	structureSystem          string
+	structureHighSystem      string
+	structureExamples        []Example
+	structureLightSystem     string
+	structureLightHighSystem string
+	structureLightExample    []Example
+	secondNote               string
 )
 
 func init() {
 	lightSystem = strings.TrimSpace(rawLightSystem)
 	structureSystem = strings.TrimSpace(rawStructureSystem)
+	structureHighSystem = strings.TrimSpace(rawStructureHighSystem)
 	structureLightSystem = strings.TrimSpace(rawStructureLightSystem)
+	structureLightHighSystem = strings.TrimSpace(rawStructureLightHighSystem)
 	secondNote = strings.TrimSpace(rawSecondNote)
 
 	mustUnmarshal(rawLightExamples, &lightExamples, "light_examples.json")
@@ -214,10 +235,19 @@ func LightMessages(text string, terms []string, ctx *PolishContext, variant stri
 	return msgs
 }
 
-// StructureMessages builds the chat messages for two-pass Structured formatting.
+// StructureMessages builds the chat messages for two-pass Structured formatting (standard tier).
 func StructureMessages(text string) []ChatMessage {
+	return StructureMessagesWithLevel(text, "standard")
+}
+
+// StructureMessagesWithLevel builds the chat messages for two-pass Structured formatting at the given tier.
+func StructureMessagesWithLevel(text, level string) []ChatMessage {
+	sys := structureSystem
+	if strings.EqualFold(strings.TrimSpace(level), "high") {
+		sys = structureHighSystem
+	}
 	msgs := make([]ChatMessage, 0, 2+len(structureExamples)*2)
-	msgs = append(msgs, ChatMessage{Role: "system", Content: structureSystem})
+	msgs = append(msgs, ChatMessage{Role: "system", Content: sys})
 	for _, ex := range structureExamples {
 		msgs = append(msgs,
 			ChatMessage{Role: "user", Content: ex.User},
@@ -228,9 +258,17 @@ func StructureMessages(text string) []ChatMessage {
 	return msgs
 }
 
-// StructureLightMessages builds the chat messages for single-call Structured polish.
+// StructureLightMessages builds the chat messages for single-call Structured polish (standard tier).
 func StructureLightMessages(text string, terms []string, ctx *PolishContext, variant string) []ChatMessage {
+	return StructureLightMessagesWithLevel(text, terms, ctx, variant, "standard")
+}
+
+// StructureLightMessagesWithLevel builds the chat messages for single-call Structured polish at the given tier.
+func StructureLightMessagesWithLevel(text string, terms []string, ctx *PolishContext, variant, level string) []ChatMessage {
 	sys := structureLightSystem
+	if strings.EqualFold(strings.TrimSpace(level), "high") {
+		sys = structureLightHighSystem
+	}
 	if SecondOf(ctx) != "" {
 		sys += "\n\n" + secondNote
 	}

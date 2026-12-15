@@ -248,4 +248,46 @@ describe('admin console calls', () => {
     expect(url).toBe('/api/v1/releases/latest?channel=stable');
     expect(init.credentials).toBe('include');
   });
+
+  it('reads and updates member dictation preferences', async () => {
+    const fetchMock = stubFetch(200, { ok: true, preferences: { structure_level: 'high' } });
+    const getRes = await api.getPreferences();
+    expect(getRes.preferences.structure_level).toBe('high');
+    const patchRes = await api.updatePreferences({ structure_level: 'standard' });
+    expect(patchRes.preferences.structure_level).toBe('high');
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
+    expect(calls[0][0]).toBe('/api/v1/me/preferences');
+    expect(calls[0][1].method).toBeUndefined();
+    expect(calls[1][0]).toBe('/api/v1/me/preferences');
+    expect(calls[1][1].method).toBe('PATCH');
+    expect(JSON.parse(calls[1][1].body as string)).toEqual({ structure_level: 'standard' });
+  });
+
+  it('sends default_structure_high when updating admin provider settings', async () => {
+    const fetchMock = stubFetch(200, {
+      ok: true,
+      provider: {
+        provider: 'dashscope',
+        base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        has_api_key: true,
+        default_asr: 'qwen3-asr-flash',
+        default_text: 'deepseek-v4.1-flash',
+        default_structure_high: 'qwen3.8-max',
+        default_vision: 'qwen3.6-flash',
+        models: [],
+      },
+    });
+    const res = await api.adminUpdateProvider({
+      base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      default_asr: 'qwen3-asr-flash',
+      default_text: 'deepseek-v4.1-flash',
+      default_structure_high: 'qwen3.8-max',
+      default_vision: 'qwen3.6-flash',
+    });
+    expect(res.provider.default_structure_high).toBe('qwen3.8-max');
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('/api/v1/admin/provider');
+    expect(init.method).toBe('PUT');
+    expect(JSON.parse(init.body as string).default_structure_high).toBe('qwen3.8-max');
+  });
 });

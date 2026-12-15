@@ -17,6 +17,47 @@ import (
 	"github.com/blurt/team-server/internal/httpx"
 )
 
+// ErrInvalidPreference is returned when a user preference value fails validation.
+var ErrInvalidPreference = errors.New("invalid preference")
+
+// Structure quality tiers for structured dictation formatting (structure / structure_light).
+const (
+	StructureLevelStandard = "standard"
+	StructureLevelHigh     = "high"
+
+	defaultStructureHighModelFallback = "qwen3.8-max"
+)
+
+// ParseStructureLevel validates and normalizes an explicit structure_level input.
+func ParseStructureLevel(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case StructureLevelStandard:
+		return StructureLevelStandard, true
+	case StructureLevelHigh:
+		return StructureLevelHigh, true
+	default:
+		return "", false
+	}
+}
+
+// NormalizeStructureLevel returns a valid structure_level, defaulting empty/unknown values to standard.
+func NormalizeStructureLevel(raw string) string {
+	if level, ok := ParseStructureLevel(raw); ok {
+		return level
+	}
+	return StructureLevelStandard
+}
+
+// UserPreferences holds member-configurable dictation preferences stored on the users row.
+type UserPreferences struct {
+	StructureLevel string `json:"structure_level"`
+}
+
+// UpdateUserPreferencesInput updates member-configurable dictation preferences.
+type UpdateUserPreferencesInput struct {
+	StructureLevel *string `json:"structure_level"`
+}
+
 // UserRow is the full user record including quota usage.
 type UserRow struct {
 	ID              uuid.UUID `json:"id"`
@@ -27,6 +68,7 @@ type UserRow struct {
 	AvatarURL       string    `json:"avatar_url"`
 	Role            string    `json:"role"`
 	Status          string    `json:"status"`
+	StructureLevel  string    `json:"structure_level"`
 	TokenLimit      int64     `json:"token_limit"`
 	TokenUsed       int64     `json:"token_used"`
 	ASRSecondsLimit int64     `json:"asr_seconds_limit"`
@@ -54,22 +96,24 @@ type ModelOption struct {
 
 // ProviderSettings stores the Bailian (DashScope) provider configuration.
 type ProviderSettings struct {
-	Provider      string        `json:"provider"`
-	BaseURL       string        `json:"base_url"`
-	APIKey        string        `json:"-"` // decrypted in memory only
-	HasAPIKey     bool          `json:"has_api_key"`
-	DefaultASR    string        `json:"default_asr"`
-	DefaultText   string        `json:"default_text"`
-	DefaultVision string        `json:"default_vision"`
-	Models        []ModelOption `json:"models"`
-	UpdatedAt     time.Time     `json:"updated_at"`
+	Provider             string        `json:"provider"`
+	BaseURL              string        `json:"base_url"`
+	APIKey               string        `json:"-"` // decrypted in memory only
+	HasAPIKey            bool          `json:"has_api_key"`
+	DefaultASR           string        `json:"default_asr"`
+	DefaultText          string        `json:"default_text"`
+	DefaultStructureHigh string        `json:"default_structure_high"`
+	DefaultVision        string        `json:"default_vision"`
+	Models               []ModelOption `json:"models"`
+	UpdatedAt            time.Time     `json:"updated_at"`
 }
 
 type storedModelsJSON struct {
-	DefaultASR    string        `json:"default_asr"`
-	DefaultText   string        `json:"default_text"`
-	DefaultVision string        `json:"default_vision"`
-	Models        []ModelOption `json:"models"`
+	DefaultASR           string        `json:"default_asr"`
+	DefaultText          string        `json:"default_text"`
+	DefaultStructureHigh string        `json:"default_structure_high,omitempty"`
+	DefaultVision        string        `json:"default_vision"`
+	Models               []ModelOption `json:"models"`
 }
 
 // UsageLedgerRow represents one metered model invocation (user_id is nil for background system jobs).
@@ -111,27 +155,51 @@ func NewService(cfg *config.Config, pool *pgxpool.Pool) *Service {
 	return &Service{cfg: cfg, pool: pool}
 }
 
-// GetUser fetches a user with quota balances.
+// GetUser fetches a user with quota balances and dictation preferences.
 func (s *Service) GetUser(ctx context.Context, id uuid.UUID) (*UserRow, error) {
 	var u UserRow
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, oidc_issuer, oidc_sub, email, display_name, avatar_url, role, status,
+		SELECT id, oidc_issuer, oidc_sub, email, display_name, avatar_url, role, status, structure_level,
 		       token_limit, token_used, asr_seconds_limit, asr_seconds_used, created_at, updated_at
 		FROM users WHERE id = $1
 	`, id).Scan(
-		&u.ID, &u.OIDCIssuer, &u.OIDCSub, &u.Email, &u.DisplayName, &u.AvatarURL, &u.Role, &u.Status,
+		&u.ID, &u.OIDCIssuer, &u.OIDCSub, &u.Email, &u.DisplayName, &u.AvatarURL, &u.Role, &u.Status, &u.StructureLevel,
 		&u.TokenLimit, &u.TokenUsed, &u.ASRSecondsLimit, &u.ASRSecondsUsed, &u.CreatedAt, &u.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
+	u.StructureLevel = NormalizeStructureLevel(u.StructureLevel)
 	return &u, nil
+}
+
+// UpdateUserPreferences updates a member's personal dictation preferences.
+func (s *Service) UpdateUserPreferences(ctx context.Context, id uuid.UUID, in UpdateUserPreferencesInput) (*UserPreferences, error) {
+	if in.StructureLevel == nil {
+		return nil, fmt.Errorf("%w: structure_level is required", ErrInvalidPreference)
+	}
+	level, ok := ParseStructureLevel(*in.StructureLevel)
+	if !ok {
+		return nil, fmt.Errorf("%w: structure_level must be standard or high", ErrInvalidPreference)
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE users
+		SET structure_level = $2, updated_at = now()
+		WHERE id = $1
+	`, id, level)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, pgx.ErrNoRows
+	}
+	return &UserPreferences{StructureLevel: level}, nil
 }
 
 // ListUsers lists all users for the admin portal.
 func (s *Service) ListUsers(ctx context.Context) ([]UserRow, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, oidc_issuer, oidc_sub, email, display_name, avatar_url, role, status,
+		SELECT id, oidc_issuer, oidc_sub, email, display_name, avatar_url, role, status, structure_level,
 		       token_limit, token_used, asr_seconds_limit, asr_seconds_used, created_at, updated_at
 		FROM users ORDER BY created_at ASC
 	`)
@@ -143,11 +211,12 @@ func (s *Service) ListUsers(ctx context.Context) ([]UserRow, error) {
 	for rows.Next() {
 		var u UserRow
 		if err := rows.Scan(
-			&u.ID, &u.OIDCIssuer, &u.OIDCSub, &u.Email, &u.DisplayName, &u.AvatarURL, &u.Role, &u.Status,
+			&u.ID, &u.OIDCIssuer, &u.OIDCSub, &u.Email, &u.DisplayName, &u.AvatarURL, &u.Role, &u.Status, &u.StructureLevel,
 			&u.TokenLimit, &u.TokenUsed, &u.ASRSecondsLimit, &u.ASRSecondsUsed, &u.CreatedAt, &u.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
+		u.StructureLevel = NormalizeStructureLevel(u.StructureLevel)
 		out = append(out, u)
 	}
 	return out, rows.Err()
@@ -227,34 +296,45 @@ func (s *Service) UpdateUser(ctx context.Context, id uuid.UUID, in AdminUpdateUs
 
 // DefaultProviderSettings returns the out-of-the-box Bailian configuration from environment variables.
 func (s *Service) DefaultProviderSettings() *ProviderSettings {
-	return &ProviderSettings{
-		Provider:      "dashscope",
-		BaseURL:       s.cfg.DashScopeBaseURL,
-		APIKey:        s.cfg.DashScopeAPIKey,
-		HasAPIKey:     s.cfg.DashScopeAPIKey != "",
-		DefaultASR:    s.cfg.DefaultASRModel,
-		DefaultText:   s.cfg.DefaultTextModel,
-		DefaultVision: s.cfg.DefaultVisionModel,
-		Models: []ModelOption{
-			{
-				ID:           s.cfg.DefaultASRModel,
-				Name:         "Qwen3-ASR Flash",
-				Capabilities: []string{"asr"},
-				DefaultFor:   []string{"asr"},
-			},
-			{
-				ID:           s.cfg.DefaultTextModel,
-				Name:         "DeepSeek V4.1 Flash",
-				Capabilities: []string{"polish", "translate"},
-				DefaultFor:   []string{"polish", "translate"},
-			},
-			{
-				ID:           s.cfg.DefaultVisionModel,
-				Name:         "Qwen3.6 Flash (Vision)",
-				Capabilities: []string{"vision"},
-				DefaultFor:   []string{"vision"},
-			},
+	structureHigh := firstOr(s.cfg.DefaultStructureHighModel, defaultStructureHighModelFallback)
+	models := []ModelOption{
+		{
+			ID:           s.cfg.DefaultASRModel,
+			Name:         "Qwen3-ASR Flash",
+			Capabilities: []string{"asr"},
+			DefaultFor:   []string{"asr"},
 		},
+		{
+			ID:           s.cfg.DefaultTextModel,
+			Name:         "DeepSeek V4.1 Flash",
+			Capabilities: []string{"polish", "translate"},
+			DefaultFor:   []string{"polish", "translate"},
+		},
+	}
+	if structureHigh != "" && structureHigh != s.cfg.DefaultTextModel {
+		models = append(models, ModelOption{
+			ID:           structureHigh,
+			Name:         "Qwen3.8 Max",
+			Capabilities: []string{"polish"},
+			DefaultFor:   []string{"structure_high"},
+		})
+	}
+	models = append(models, ModelOption{
+		ID:           s.cfg.DefaultVisionModel,
+		Name:         "Qwen3.6 Flash (Vision)",
+		Capabilities: []string{"vision"},
+		DefaultFor:   []string{"vision"},
+	})
+	return &ProviderSettings{
+		Provider:             "dashscope",
+		BaseURL:              s.cfg.DashScopeBaseURL,
+		APIKey:               s.cfg.DashScopeAPIKey,
+		HasAPIKey:            s.cfg.DashScopeAPIKey != "",
+		DefaultASR:           s.cfg.DefaultASRModel,
+		DefaultText:          s.cfg.DefaultTextModel,
+		DefaultStructureHigh: structureHigh,
+		DefaultVision:        s.cfg.DefaultVisionModel,
+		Models:               models,
 	}
 }
 
@@ -297,6 +377,9 @@ func (s *Service) GetProviderSettings(ctx context.Context) (*ProviderSettings, e
 			if m.DefaultText != "" {
 				out.DefaultText = m.DefaultText
 			}
+			if m.DefaultStructureHigh != "" {
+				out.DefaultStructureHigh = m.DefaultStructureHigh
+			}
 			if m.DefaultVision != "" {
 				out.DefaultVision = m.DefaultVision
 			}
@@ -311,12 +394,13 @@ func (s *Service) GetProviderSettings(ctx context.Context) (*ProviderSettings, e
 
 // UpdateProviderInput updates the stored Bailian provider configuration.
 type UpdateProviderInput struct {
-	BaseURL       string        `json:"base_url"`
-	APIKey        *string       `json:"api_key,omitempty"` // nil = keep existing
-	DefaultASR    string        `json:"default_asr"`
-	DefaultText   string        `json:"default_text"`
-	DefaultVision string        `json:"default_vision"`
-	Models        []ModelOption `json:"models,omitempty"`
+	BaseURL              string        `json:"base_url"`
+	APIKey               *string       `json:"api_key,omitempty"` // nil = keep existing
+	DefaultASR           string        `json:"default_asr"`
+	DefaultText          string        `json:"default_text"`
+	DefaultStructureHigh string        `json:"default_structure_high"`
+	DefaultVision        string        `json:"default_vision"`
+	Models               []ModelOption `json:"models,omitempty"`
 }
 
 // UpdateProviderSettings saves updated Bailian provider settings with AES-256-GCM key encryption.
@@ -338,10 +422,11 @@ func (s *Service) UpdateProviderSettings(ctx context.Context, adminID uuid.UUID,
 		return nil, err
 	}
 	models := storedModelsJSON{
-		DefaultASR:    firstOr(in.DefaultASR, cur.DefaultASR),
-		DefaultText:   firstOr(in.DefaultText, cur.DefaultText),
-		DefaultVision: firstOr(in.DefaultVision, cur.DefaultVision),
-		Models:        cur.Models,
+		DefaultASR:           firstOr(in.DefaultASR, cur.DefaultASR),
+		DefaultText:          firstOr(in.DefaultText, cur.DefaultText),
+		DefaultStructureHigh: firstOr(in.DefaultStructureHigh, cur.DefaultStructureHigh),
+		DefaultVision:        firstOr(in.DefaultVision, cur.DefaultVision),
+		Models:               cur.Models,
 	}
 	if len(in.Models) > 0 {
 		models.Models = in.Models
@@ -372,7 +457,7 @@ func (p *ProviderSettings) IsModelAllowed(model string) bool {
 	if model == "" {
 		return false
 	}
-	if model == p.DefaultASR || model == p.DefaultText || model == p.DefaultVision {
+	if model == p.DefaultASR || model == p.DefaultText || model == p.DefaultStructureHigh || model == p.DefaultVision {
 		return true
 	}
 	for _, m := range p.Models {

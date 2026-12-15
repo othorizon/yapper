@@ -4,6 +4,12 @@ export interface AuthProviders {
   dev_local_auth: boolean;
 }
 
+export type StructureLevel = 'standard' | 'high';
+
+export interface UserPreferences {
+  structure_level: StructureLevel;
+}
+
 export interface UserRow {
   id: string;
   oidc_issuer: string;
@@ -13,6 +19,7 @@ export interface UserRow {
   avatar_url: string;
   role: 'admin' | 'member';
   status: 'active' | 'disabled';
+  structure_level?: StructureLevel;
   token_limit: number;
   token_used: number;
   asr_seconds_limit: number;
@@ -37,6 +44,7 @@ export interface ModelOption {
 
 export interface BootstrapData {
   user: UserRow;
+  preferences?: UserPreferences;
   quota: {
     token_limit: number;
     token_used: number;
@@ -53,6 +61,7 @@ export interface BootstrapData {
     defaults: {
       asr: string;
       polish: string;
+      structure_high?: string;
       translate: string;
       vision: string;
     };
@@ -143,6 +152,7 @@ export interface ProviderSettings {
   has_api_key: boolean;
   default_asr: string;
   default_text: string;
+  default_structure_high: string;
   default_vision: string;
   models: ModelOption[];
 }
@@ -524,6 +534,13 @@ export const api = {
     }),
   revokeMCPToken: (id: string) => request<{ ok: boolean }>(`/api/v1/auth/mcp-tokens/${id}`, { method: 'DELETE' }),
 
+  getPreferences: () => request<{ preferences: UserPreferences }>('/api/v1/me/preferences'),
+  updatePreferences: (payload: { structure_level: StructureLevel }) =>
+    request<{ preferences: UserPreferences }>('/api/v1/me/preferences', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
   adminListUsers: () => request<{ users: UserRow[] }>('/api/v1/admin/users'),
   adminUpdateUser: (id: string, patch: { role?: string; status?: string; token_limit?: number; asr_seconds_limit?: number }) =>
     request<{ user: UserRow }>(`/api/v1/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
@@ -533,6 +550,7 @@ export const api = {
     api_key?: string;
     default_asr: string;
     default_text: string;
+    default_structure_high: string;
     default_vision: string;
   }) => request<{ provider: ProviderSettings }>('/api/v1/admin/provider', { method: 'PUT', body: JSON.stringify(payload) }),
   adminUsageLedger: (params?: UsageLedgerQuery) =>

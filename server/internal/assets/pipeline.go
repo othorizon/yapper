@@ -85,35 +85,36 @@ type ASRArchiveEvent struct {
 
 // PolishArchiveEvent is dispatched asynchronously after a polish call returns.
 type PolishArchiveEvent struct {
-	UserID        uuid.UUID
-	TakeID        string
-	SourceType    string
-	PolishedText  string
-	PolishModel   string
-	AppName       string
-	AppBundle     string
+	UserID       uuid.UUID
+	TakeID       string
+	SourceType   string
+	PolishedText string
+	PolishModel  string
+	AppName      string
+	AppBundle    string
 	// ProjectID is the client's current project at take start ("" = Unassigned).
-	ProjectID     string
-	PromptVersion string
-	PolishMode    string
-	Timestamp     time.Time
+	ProjectID      string
+	PromptVersion  string
+	PolishMode     string
+	StructureLevel string
+	Timestamp      time.Time
 }
 
 // FinalizeInput is sent by clients at take completion or when the user edits a transcript.
 type FinalizeInput struct {
-	TakeID        string  `json:"take_id"`
-	SourceType    string  `json:"source_type,omitempty"`
+	TakeID         string  `json:"take_id"`
+	SourceType     string  `json:"source_type,omitempty"`
 	RawText        *string `json:"raw_text,omitempty"`
 	PolishedText   *string `json:"polished_text,omitempty"`
 	CorrectedText  *string `json:"corrected_text,omitempty"`
 	ClearCorrected bool    `json:"clear_corrected,omitempty"`
-	AudioFileID   *string `json:"audio_file_id,omitempty"`
-	AudioPath     *string `json:"audio_path,omitempty"`
-	DurationMS    *int    `json:"duration_ms,omitempty"`
-	ASRModel      *string `json:"asr_model,omitempty"`
-	PolishModel   *string `json:"polish_model,omitempty"`
-	AppName       *string `json:"app_name,omitempty"`
-	AppBundle     *string `json:"app_bundle,omitempty"`
+	AudioFileID    *string `json:"audio_file_id,omitempty"`
+	AudioPath      *string `json:"audio_path,omitempty"`
+	DurationMS     *int    `json:"duration_ms,omitempty"`
+	ASRModel       *string `json:"asr_model,omitempty"`
+	PolishModel    *string `json:"polish_model,omitempty"`
+	AppName        *string `json:"app_name,omitempty"`
+	AppBundle      *string `json:"app_bundle,omitempty"`
 	// ProjectID is the client's current project at take start. Absent or null
 	// leaves the take where it is; a project the speaker cannot write to counts as Unassigned.
 	ProjectID *string        `json:"project_id,omitempty"`
@@ -463,6 +464,9 @@ func (p *Pipeline) processPolish(ctx context.Context, ev PolishArchiveEvent) err
 	}
 	if m := strings.TrimSpace(ev.PolishMode); m != "" {
 		meta["polish_mode"] = m
+	}
+	if l := strings.TrimSpace(ev.StructureLevel); l != "" {
+		meta["structure_level"] = l
 	}
 	metaBytes, _ := json.Marshal(meta)
 
