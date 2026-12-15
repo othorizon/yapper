@@ -180,12 +180,15 @@ func TestDictationPolishEndpointAndArchival(t *testing.T) {
 	// Only the model input and token budget are shortened. Refusals keep the stage input.
 	noisy := "请把" + strings.Repeat("花", 20) + "放在窗边。"
 	input := "请把花放在窗边。"
+	noisyDigit := "下午 3 点把" + strings.Repeat("花", 20) + "放在窗边。"
+	inputDigit := "下午 3 点把花放在窗边。"
 	literal := "Dictation: keep <think>this</think> tag."
 	noArchive := []string{"take-short", "take-rate-limit", "take-translate"}
 	for _, tc := range []struct {
 		id, mode, text, modelInput, reply, reason string
 	}{
 		{"take-clean", "light", noisy, input, input, ""},
+		{"take-clean-digit", "light", noisyDigit, inputDigit, inputDigit, ""},
 		{"take-literal", "structure", literal, literal, literal, ""},
 		{"take-script", "structure_light", noisy, input, "A different language.", "script_swap"},
 		{"take-answer", "structure", "哪天开会？", "哪天开会？", "明天上午开会。", "answer"},

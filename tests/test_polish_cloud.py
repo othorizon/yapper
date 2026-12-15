@@ -46,7 +46,7 @@ class Fake:
                         "fell_back": False,
                         "reason": None,
                         "model": body.get("model") or "deepseek-v4.1-flash",
-                        "prompt_version": "2026-12-14.1",
+                        "prompt_version": "2026-12-15.1",
                         "terms": [],
                         "usage": {"prompt_tokens": 9, "completion_tokens": 3, "total_tokens": 12},
                         "ms": 42,
@@ -116,7 +116,7 @@ def test_team_polish_delegates_prompts_and_vocab_to_server_endpoint(api):
         "project_id": "01PROJ",
     }
     r = polish.cloud_polish(raw, ["StaleName"], {"app": "Cursor", "second": "Please open the LookEE project"}, "code", team_cfg, "structure_light")
-    assert not r["fell_back"] and r["text"] == "Please open the LookEE project." and r["prompt_version"] == "2026-12-14.1"
+    assert not r["fell_back"] and r["text"] == "Please open the LookEE project." and r["prompt_version"] == "2026-12-15.1"
     seen = api.seen[-1]
     assert seen["path"] == "/api/v1/dictation/polish"
     assert seen["headers"]["authorization"] == "Bearer sk-test"
@@ -328,7 +328,7 @@ def test_structure_uses_the_structuring_prompt(api):
     assert not r["fell_back"] and r["list"]
     messages = api.seen[-1]["body"]["messages"]
     assert messages[0]["content"] == polish.SYSTEM_STRUCTURE
-    assert len(polish.CLOUD_STRUCTURE_EXAMPLES) == 8
+    assert len(polish.CLOUD_STRUCTURE_EXAMPLES) == 7
     assert [m["content"] for m in messages[1:-1:2]] == [q for q, _ in polish.CLOUD_STRUCTURE_EXAMPLES]
     assert messages[-1]["content"] == "Dictation: " + r["raw"]
 
@@ -523,6 +523,8 @@ def test_cloud_prompt_bundle_matches_the_server():
         pairs = json.loads((prompts / f"{name}_examples.json").read_text(encoding="utf-8"))
         assert examples == [(pair["user"], pair["assistant"]) for pair in pairs]
         assert all("Dictation: " in q for q, _ in examples)
+        if name == "structure":
+            assert all(q.startswith("Dictation: ") for q, _ in examples)
     assert C.SECOND_NOTE == "\n\n" + (prompts / "second_note.txt").read_text(encoding="utf-8").strip()
 
 

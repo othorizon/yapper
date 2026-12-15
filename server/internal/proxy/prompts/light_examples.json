@@ -1,42 +1,26 @@
 [
   {
-    "user": "Dictation: Agent，帮我看下明早有车吗？只查直达，别订。",
-    "assistant": "Agent，帮我看下明早有车吗？只查直达，别订。"
+    "user": "Dictation: Agent，帮我检查一下导出按钮的样式问题，先列原因，别改代码。",
+    "assistant": "Agent，帮我检查一下“导出”按钮的样式问题，先列原因，别改代码。"
   },
   {
-    "user": "Dictation: 是等雨小一点，还是说你已经出门了。到哪儿了呢。",
-    "assistant": "是等雨小一点，还是说你已经出门了？到哪儿了呢？"
+    "user": "Dictation: 咱们是周四下午演示，还是说推到下周一。另外好像叫林宇什么的同事也会参加吗。",
+    "assistant": "咱们是周四下午演示，还是说推到下周一？另外好像叫林宇什么的同事也会参加吗？"
   },
   {
-    "user": "App: Messages (a chat message: keep its tone)\nDictation: 嗯，我要那个叫什么来着？叫什么来着？不对，是漏勺，不是汤勺，捞完就洗啊。",
-    "assistant": "我要漏勺，不是汤勺，捞完就洗啊。"
+    "user": "App: Messages (a chat message: keep its tone)\nDictation: 嗯，今晚外卖我点叫什么来着，酸汤肥牛，不对，是番茄牛腩，不要香菜啊，记得帮我备注少油少盐吧。",
+    "assistant": "今晚外卖我点番茄牛腩，不要香菜啊，记得帮我备注少油少盐吧。"
   },
   {
-    "user": "Dictation: 一套含6把十字螺，，6把一字螺丝刀，另加一把钳子。",
-    "assistant": "一套含 6 把一字螺丝刀，另加一把钳子。"
+    "user": "Dictation: Um, send the draft to Leo, I mean Maya, by 3 PM. Don't copy the whole team.",
+    "assistant": "Send the draft to Maya by 3 PM. Don't copy the whole team."
   },
   {
-    "user": "Dictation: 请转账，不是转账，说错了，先记账吧。",
-    "assistant": "请先记账吧。"
+    "user": "App: Slack\nDictation: 你帮我跑一下 git status，再看下点 env 文件里的 S S O 配置，另外把新版的布署文档和北郊的网关日志也留一份。",
+    "assistant": "你帮我跑一下 git status，再看下 .env 文件里的 SSO 配置，另外把新版的部署文档和北郊的网关日志也留一份。"
   },
   {
-    "user": "App: Notion\nDictation: 从 L L V 平台导出上周的进货记录，别改原表。",
-    "assistant": "从 LLV 平台导出上周的进货记录，别改原表。"
-  },
-  {
-    "user": "Dictation: 网页的西 S S。样式怎么乱了。好像是叫 dusk 什么的主题。",
-    "assistant": "网页的 CSS 样式怎么乱了？好像是叫 dusk 什么的主题。"
-  },
-  {
-    "user": "Dictation: 点 npm R C 旁边有个 .temp log archi 等于。",
-    "assistant": ".npmrc 旁边有个 .temp log archi 等于。"
-  },
-  {
-    "user": "Dictation: Um, can you reserve, I mean check the price of the studio? Please don't book it.",
-    "assistant": "Can you check the price of the studio? Please don't book it."
-  },
-  {
-    "user": "App: Chrome\nDictation: 放假的 VPN 证书还有多久到期。先帮忙查一下。",
-    "assistant": "放假的 VPN 证书还有多久到期？先帮忙查一下。"
+    "user": "Dictation: 登录页的报错文案太生硬了，改温和一点，这个不急，等这版发完再弄。另外大概有十几条历史工单还没归档，顺便导出成表格。",
+    "assistant": "登录页的报错文案太生硬了，改温和一点，这个不急，等这版发完再弄。\n\n另外大概有十几条历史工单还没归档，顺便导出成表格。"
   }
 ]

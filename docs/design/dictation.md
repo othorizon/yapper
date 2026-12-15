@@ -1825,9 +1825,10 @@ rounds, warm models (M5 Max). Key-up → paste (`total_ms`):
 
 Current polish keeps linguistic choices in the prompt. Before generation, a scan of the original code points
 folds only uninterrupted Han cycles of length 1–8 repeated at least six times over at least 20 characters.
-The scan repeats until stable and protects digits, paths, quotes, code markers, numeric cycles and single-character
-laughter. The response retains the original stage input. The cleaner preserves literal leading labels and
-`<think>` tags present in that input. See [Dictation styles §3.11](dictation-styles.md#311-model-first-cloud-polish-2026-12-14).
+The scan repeats until stable and protects paths, quotes, code markers, numeric cycles and single-character
+laughter while leaving ASCII digits untouched rather than skipping the whole take. The response retains the
+original stage input. The cleaner preserves literal leading labels and `<think>` tags present in that input.
+See [Dictation styles §3.11](dictation-styles.md#311-model-first-cloud-polish-2026-12-14-distilled-2026-12-15).
 
 The user's principle (the model-first work): "use the model's intelligence, not hard-coded rules. Regexes and word
 lists for understanding language shouldn't appear." Every hard-coded language rule the dictation pipeline had, and

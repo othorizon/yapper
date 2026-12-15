@@ -17,7 +17,7 @@ func repeatEnd[T comparable](seq []T, start, width int) int {
 // Only shorten the model input. Work on the original code points, without
 // normalization. A fold can expose another loop, so repeat until stable.
 func sanitizeExtremeASR(text string) string {
-	const protected = "0123456789\x60/\\{}[]_=<>$#@\"'“”‘’「」『』"
+	const protected = "\x60/\\{}[]_=<>$#@\"'“”‘’「」『』"
 	const numerals = "零〇一二三四五六七八九十百千万亿两幺壹贰叁肆伍陆柒捌玖拾"
 	if len(text) < 20*3 || strings.ContainsAny(text, protected) {
 		return text
