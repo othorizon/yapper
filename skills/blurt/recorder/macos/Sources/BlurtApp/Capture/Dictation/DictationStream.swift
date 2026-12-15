@@ -222,6 +222,36 @@ final class DictationStream {
         /// Number of ASR chunks/pieces that produced this transcript (1 = whole recording, >1 = split)
         var asrChunks: Int?
         var empty: Bool { raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+        mutating func mergePolishContext(_ reply: [String: Any]) {
+            for term in reply["terms"] as? [String] ?? [] where !terms.contains(term) { terms.append(term) }
+            contextUsed = contextUsed || reply["context"] as? Bool == true
+        }
+
+        /// Light ran after assembly. Keep the Lab's whole-take record in sync without attributing that
+        /// result to an individual recognition window or to macOS's live transcript.
+        mutating func recordLight(_ reply: [String: Any], elapsed: Int) {
+            mergePolishContext(reply)
+            polished = reply["polished"] as? String
+            model = reply["model"] as? String
+            reason = reply["reason"] as? String
+            fellBack = reply["fell_back"] as? Bool == true
+            polishCloudError = reply["cloud_error"] as? String
+            repaired += reply["repaired"] as? [String] ?? []
+            timing["load_ms", default: 0] += reply["load_ms"] as? Int ?? 0
+            if !fellBack, let t = reply["text"] as? String, !t.isEmpty { text = t }
+
+            let fields: [String: Any] = ["text": text, "polish_ms": elapsed, "fell_back": fellBack,
+                                         "reason": reason ?? NSNull()]
+            if let i = windows.indices.last, windows[i]["polish_in"] as? String == raw {
+                windows[i].merge(fields) { _, new in new }
+            } else if let i = pieces.indices.last, pieces[i]["polish_in"] as? String == raw {
+                pieces[i].merge(fields) { _, new in new }
+                pieces[i]["polished"] = polished ?? NSNull()
+                pieces[i]["repaired"] = repaired
+                pieces[i]["case"] = reply["case"] ?? NSNull()
+            }
+        }
     }
 
     /// A take to translate at key-up (Dictation.translateJob): Settings' target, the style it is typed in (the
@@ -337,10 +367,14 @@ final class DictationStream {
     /// polishQ only: the last window's unfinished clause (the typed text and polish's own output) and the
     /// punctuation it ended in — polished again with the next piece
     private var carry = "", carryPolished = "", carryEnd = ""
-    /// Structured with the cloud: from key-up on, windows skip their Light call and the structuring call does Light's
-    /// job too (one cloud call at key-up instead of two; docs/design/dictation.md §Cloud polish). `lightSkipped`: some
-    /// of the take's text did not go through Light.
+    /// Cloud Structured combines Light and layout at key-up. Only request both when a window or the whole
+    /// take actually skipped Light. Keep its second transcript for either the combined call or Light on failure.
+    /// All three fields are protected by lock.
     private var lightInStructure = false, lightSkipped = false
+    private var deferredSecond: String?
+    /// Esc can deliver the cloud transcript while the combined request is in flight. The live pieces are
+    /// from a different recogniser and cannot stand in for it. Protected by lock.
+    private var unpolishedWhole: Result?
     // the live text (main thread): when to decode the open piece, and what the interim requests said per piece
     private var live = DictationLiveDecode(sampleRate: NoteVoice.rate)
     private var interims: [Int: (text: String, arrived: CFTimeInterval)] = [:]
@@ -405,9 +439,9 @@ final class DictationStream {
     /// soon as the transcripts are in — the polish under way (or a model still loading) is not waited for, and its
     /// answer, when it comes, is dropped. The take falls back the way a refused polish does (reason "skipped").
     func skipPolish() {
-        lock.locked { skipped = true }
-        // the whole take in the cloud: what it heard goes in unpolished (whole() looks at `skipped`); the pieces were
-        // only macOS's live text
+        let ready = lock.locked { skipped = true; return unpolishedWhole }
+        if let ready { return deliver(ready) }
+        // The cloud answer is still being assembled. whole() checks skipped before asking for polish.
         if opt.wholeAtKeyUp { return }
         asrQ.async {
             guard !self.cancelled, let r = self.spokenResult() else { return }
@@ -422,6 +456,13 @@ final class DictationStream {
         let done: ((Result) -> Void)? = lock.locked {
             if delivered { return nil }
             delivered = true
+            if skipped, let whole = unpolishedWhole {
+                r = whole
+                r.fellBack = true
+                r.reason = "skipped"
+                r.timing["total_ms"] = Int((CACurrentMediaTime() - keyUp) * 1000)
+            }
+            unpolishedWhole = nil
             // the history keeps what was left out (merged, in seconds of the take as recorded)
             var spans: [[Double]] = []
             for m in muted.sorted(by: { $0.lowerBound < $1.lowerBound }) {
@@ -881,8 +922,7 @@ final class DictationStream {
         p.polishInput = input
         let t0 = CACurrentMediaTime()
         // after key-up in Structured with the cloud: no Light call — the structuring call does it (`lightInStructure`)
-        let skipLight = lock.locked { lightInStructure }
-        if skipLight { lock.locked { lightSkipped = true } }
+        let skipLight = deferLight()
         if windowCloud != nil { windowCloud?["stage"] = p.last ? "final" : "window" }
         let r = skipLight ? nil : Dictation.polish(input, timeout: opt.polishTimeout, loadBudget: opt.loadBudget, vocab: opt.vocab,
                                                    context: ctx.isEmpty ? nil : ctx, variant: opt.variant, cloud: windowCloud)
@@ -1011,14 +1051,34 @@ final class DictationStream {
 
     // MARK: key-up
 
+    /// A retry can reuse the stream with a different style. Decide afresh which pass owns Light.
+    private func preparePolish(structure: Bool, onlyForLists: Bool) {
+        let oneCall = structure && !onlyForLists && currentCloud != nil && opt.polish
+        lock.locked {
+            self.onlyForLists = onlyForLists
+            lightInStructure = oneCall
+            lightSkipped = false
+            deferredSecond = nil
+            unpolishedWhole = nil
+            skipped = false
+        }
+    }
+
+    private func deferLight(second: String? = nil) -> Bool {
+        lock.locked {
+            guard lightInStructure else { return false }
+            lightSkipped = true
+            if opt.second, let second, !second.isEmpty { deferredSecond = second }
+            return true
+        }
+    }
+
     /// The last piece, then everything joined; `structure` (Structured / Auto at key-up): the joined text then goes
     /// through the polish model's structuring pass once. `done` runs on the main queue.
     func finish(keyUp: CFTimeInterval, structure: Bool = false, onlyForLists: Bool = false, translate: TranslateJob? = nil,
                 _ done: @escaping (Result) -> Void) {
         self.keyUp = keyUp
-        self.onlyForLists = onlyForLists
-        let oneCall = structure && !onlyForLists && currentCloud != nil && opt.polish && !opt.polishAtKeyUp && !opt.wholeAtKeyUp
-        lock.locked { lightInStructure = oneCall }
+        preparePolish(structure: structure, onlyForLists: onlyForLists)
         lock.locked { finished = done; delivered = false }
         live.stop()             // no more interim requests: an answer under way still shows until its piece is in
         lock.locked { finalCounts = (interimSent, interimShown) }
@@ -1072,8 +1132,8 @@ final class DictationStream {
                 }
                 guard !self.cancelled, !self.lock.locked({ self.delivered }) else { return }
                 var r = self.opt.wholeAtKeyUp ? self.cloudWhole() : self.assemble()
-                if structure, !r.empty, !self.lock.locked({ self.skipped }) { self.structure(&r) }
-                if let j = translate, !r.empty, !self.lock.locked({ self.skipped }) { self.translate(&r, j) }
+                if structure, !r.empty, !self.cancelled, !self.lock.locked({ self.skipped }) { self.structure(&r) }
+                if let j = translate, !r.empty, !self.cancelled, !self.lock.locked({ self.skipped }) { self.translate(&r, j) }
                 self.deliver(r)
             }
         }
@@ -1228,6 +1288,7 @@ final class DictationStream {
         if r.asrError == nil, !ps.isEmpty {
             r.pieces = ps.map { var d = describe($0, gaps); d["heard_by"] = AppleSpeech.modelID; return d }
         }
+        lock.locked { if lightSkipped { unpolishedWhole = r } }
         return r
     }
 
@@ -1238,39 +1299,45 @@ final class DictationStream {
         // Auto asks the pass only whether there is a list: in the cloud it gets the polish's own limit, and when the
         // cloud is slower than that Light's text is typed (a 4.6 s wait for a one-sentence take, v1.0.4) — no second
         // wait for the local model
-        let light = lock.locked { lightSkipped }
+        let (light, sec) = lock.locked { (lightSkipped, deferredSecond) }
         var ctx = lock.locked { context }?.payload ?? [:]
         var structureCloud = currentCloud
         if structureCloud != nil, !opt.recent.isEmpty { ctx["recent"] = opt.recent }
+        if light, let sec, !sec.isEmpty { ctx["second"] = sec }
         if opt.stage == "preview", structureCloud != nil { structureCloud?["stage"] = "preview" }
-        let s = onlyForLists && structureCloud != nil
-            ? Dictation.structure(r.text, timeout: DictationCloud.requestBudget(chars: r.text.count), loadBudget: opt.loadBudget,
-                                  vocab: opt.vocab, cloud: structureCloud, localFallback: false)
-            : Dictation.structure(r.text, timeout: opt.structureTimeout, loadBudget: opt.loadBudget, vocab: opt.vocab, cloud: structureCloud,
-                                  light: light, context: light && !ctx.isEmpty ? ctx : nil, variant: light ? opt.variant : nil)
-        if light, s?["fell_back"] as? Bool != false {
-            // the one call failed: the text whose Light was skipped still gets it, as without the shortcut
-            let l = Dictation.polish(r.text, timeout: opt.polishTimeout, loadBudget: opt.loadBudget, vocab: opt.vocab,
-                                     context: ctx.isEmpty ? nil : ctx, variant: opt.variant, cloud: structureCloud)
-            if let l {
-                r.polished = l["polished"] as? String
-                r.model = l["model"] as? String
-                r.reason = l["reason"] as? String
-                r.fellBack = l["fell_back"] as? Bool == true
-                r.polishCloudError = l["cloud_error"] as? String
-                if let t = l["text"] as? String, !t.isEmpty, !r.fellBack { r.text = t }
-            }
-        }
+        // A failed combined call comes back here for Light. Otherwise the server would first run both local passes.
+        let cloudAuto = onlyForLists && structureCloud != nil
+        let timeout = cloudAuto ? DictationCloud.requestBudget(chars: r.text.count) : opt.structureTimeout
+        let lightContext = light && !ctx.isEmpty ? ctx : nil
+        let s = Dictation.structure(r.text, timeout: timeout, loadBudget: opt.loadBudget, vocab: opt.vocab, cloud: structureCloud,
+                                    localFallback: !cloudAuto && !light, light: light, context: lightContext, variant: light ? opt.variant : nil)
         let ms = Int((CACurrentMediaTime() - t0) * 1000)
+        guard !cancelled, !lock.locked({ skipped }) else { return }
+        if let s, s["fell_back"] as? Bool != true, let t = s["text"] as? String,
+           !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            r.structured = t
+            r.structureModel = s["model"] as? String
+            if light {
+                r.mergePolishContext(s)
+                if s["reason"] as? String == "short" { r.reason = "short" }
+            }
+        } else if light {
+            // the one call failed: the text whose Light was skipped still gets it, as without the shortcut
+            let start = CACurrentMediaTime()
+            let l = Dictation.polish(r.text, timeout: opt.polishTimeout, loadBudget: opt.loadBudget, vocab: opt.vocab,
+                                     context: lightContext, variant: opt.variant, cloud: structureCloud)
+            let elapsed = Int((CACurrentMediaTime() - start) * 1000)
+            r.timing["polish_ms", default: 0] += elapsed
+            if let all = r.timing["polish_ms_all"] { r.timing["polish_ms_all"] = all + elapsed }
+            if let l { r.recordLight(l, elapsed: elapsed) }
+        }
         r.timing["structure_ms"] = ms
         r.timing["total_ms"] = Int((CACurrentMediaTime() - keyUp) * 1000)
-        r.structureReason = s?["fell_back"] as? Bool == true ? (s?["reason"] as? String ?? "error") : nil
-        if let t = s?["text"] as? String, !t.isEmpty, s?["fell_back"] as? Bool != true {
-            r.structured = t
-            r.structureModel = s?["model"] as? String
+        if r.structured == nil, light || s?["fell_back"] as? Bool == true {
+            r.structureReason = s?["reason"] as? String ?? "error"
         }
         emit(["event": "dictation_structure", "id": id, "ms": ms, "list": s?["list"] as? Bool ?? false, "light": light,
-              "fell_back": s?["fell_back"] as? Bool ?? (s == nil), "reason": s?["reason"] ?? NSNull()])
+              "fell_back": r.structured == nil, "reason": s?["reason"] ?? NSNull()])
     }
     /// Translate: the text in its style (Structured's when it picked it) through polish.py's `translate`, into the other
     /// language of the one the speech model heard — or Settings' fixed target; nothing is sent when the take is
@@ -1312,8 +1379,19 @@ final class DictationStream {
         }
         let raw = DictationStitch.joinPieces(us.map(\.raw), pauses: gaps)
         let heard = DictationStitch.joinPieces(us.map(\.asrText), pauses: gaps)
-        if opt.polish, opt.polishAtKeyUp, let last = us.last, !raw.isEmpty, !lock.locked({ skipped }) {
-            polishTake(raw, into: last, units: us, gaps: gaps)
+        if opt.polish, opt.polishAtKeyUp, let last = us.last, !raw.isEmpty, !cancelled, !lock.locked({ skipped }) {
+            // Both routes use the same deadline for the whole take, including any missing transcripts.
+            let until = DispatchTime.now() + DictationStream.secondWait
+            let secs = us.map { secondOf($0, until: until) ?? "" }
+            let second = DictationStitch.joinPieces(secs, pauses: gaps)
+            if !cancelled, !lock.locked({ skipped }) {
+                last.polishInput = raw
+                if deferLight(second: second) {
+                    last.text = raw
+                } else {
+                    polishTake(raw, into: last, second: second, transcripts: secs)
+                }
+            }
         }
         // polish's windows, then the clause still carried (the dictation ended in it: its ending stays); or the one
         // polish at key-up
@@ -1365,15 +1443,11 @@ final class DictationStream {
 
     /// The whole take's transcript polished once at key-up (`polishAtKeyUp`), with every unit's second transcript
     /// joined as "Also heard": what it gives is the last unit's text (the history's `polish_in` / `text` show it there).
-    private func polishTake(_ raw: String, into last: Piece, units us: [Piece], gaps: [Double?]) {
+    private func polishTake(_ raw: String, into last: Piece, second: String, transcripts: [String]) {
         var ctx = lock.locked { context }?.payload ?? [:]
         let takeCloud = currentCloud
         if takeCloud != nil, !opt.recent.isEmpty { ctx["recent"] = opt.recent }
-        let until = DispatchTime.now() + DictationStream.secondWait
-        let secs = us.map { secondOf($0, until: until) ?? "" }
-        let second = DictationStitch.joinPieces(secs, pauses: gaps)
         if !second.isEmpty { ctx["second"] = second }
-        last.polishInput = raw
         let t0 = CACurrentMediaTime()
         let r = Dictation.polish(raw, timeout: opt.polishTimeout, loadBudget: opt.loadBudget, vocab: opt.vocab,
                                  context: ctx.isEmpty ? nil : ctx, variant: opt.variant, cloud: takeCloud)
@@ -1383,8 +1457,8 @@ final class DictationStream {
         let out = (r?["text"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? raw
         last.text = out
         last.polishedPart = (r?["polished"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? out
-        emit(["event": "dictation_polish_take", "id": id, "units": us.count, "in_units": DictationStitch.units(raw).count,
-              "second_units": DictationStitch.units(second).count, "seconds": secs.filter { !$0.isEmpty }.count,
+        emit(["event": "dictation_polish_take", "id": id, "units": transcripts.count, "in_units": DictationStitch.units(raw).count,
+              "second_units": DictationStitch.units(second).count, "seconds": transcripts.filter { !$0.isEmpty }.count,
               "ms": Int((last.polishSpan.1 - last.polishSpan.0) * 1000), "fell_back": r?["fell_back"] as? Bool ?? (r == nil),
               "reason": r?["reason"] ?? NSNull(), "cloud": r?["cloud"] as? Bool ?? false])
     }
@@ -1428,14 +1502,14 @@ final class DictationStream {
     /// Retry (the island's, the history's): the whole recording again, after a failure — the same passes as at key-up.
     /// `done` on the main queue.
     func retry(structure: Bool, onlyForLists: Bool = false, translate: TranslateJob? = nil, _ done: @escaping (Result) -> Void) {
-        self.onlyForLists = onlyForLists
         cancelled = false
         keyUp = CACurrentMediaTime()
         polishQ.async {
+            self.preparePolish(structure: structure, onlyForLists: onlyForLists)
             var r = self.whole(max(1, self.segments))
-            if structure, !r.empty, r.asrError == nil { self.structure(&r) }
-            if let j = translate, !r.empty, r.asrError == nil { self.translate(&r, j) }
-            DispatchQueue.main.async { done(r) }
+            if structure, !r.empty, r.asrError == nil, !self.cancelled { self.structure(&r) }
+            if let j = translate, !r.empty, r.asrError == nil, !self.cancelled { self.translate(&r, j) }
+            DispatchQueue.main.async { [r] in done(r) }
         }
     }
 
@@ -1443,18 +1517,18 @@ final class DictationStream {
     /// queue without archiving, writing to history, or touching the clipboard. `done` runs on the main queue unless
     /// cancelled.
     func previewWhole(structure: Bool, onlyForLists: Bool = false, _ done: @escaping (Result) -> Void) {
-        self.onlyForLists = onlyForLists
         cancelled = false
         keyUp = CACurrentMediaTime()
         polishQ.async {
             guard !self.cancelled else { return }
+            self.preparePolish(structure: structure, onlyForLists: onlyForLists)
             var r = self.whole(1)
             guard !self.cancelled else { return }
             if structure, !r.empty, r.asrError == nil {
                 self.structure(&r)
             }
             guard !self.cancelled else { return }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [r] in
                 guard !self.cancelled else { return }
                 done(r)
             }
@@ -1491,18 +1565,18 @@ final class DictationStream {
         let r = answer
         let t1 = CACurrentMediaTime()
         let raw = (r["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        var wctx = lock.locked { context }?.payload
-        var polishCloud = currentCloud
-        if polishCloud != nil, !opt.recent.isEmpty { wctx = (wctx ?? [:]).merging(["recent": opt.recent]) { a, _ in a } }
-        if opt.second, let sec = second, !sec.isEmpty { wctx = (wctx ?? [:]).merging(["second": sec]) { a, _ in a } }
         // Esc while it is still polishing (skipPolish, a cloud recogniser's take): what was heard, unpolished
         let skip = lock.locked { skipped }
-        if opt.stage == "preview", polishCloud != nil { polishCloud?["stage"] = "preview" }
-        let pol = opt.polish && !raw.isEmpty && !skip && !cancelled
-            ? Dictation.polish(raw, timeout: opt.polishTimeout, loadBudget: opt.loadBudget,
-                               vocab: opt.vocab, context: wctx, variant: opt.variant,
-                               cloud: polishCloud)
-            : nil
+        var pol: [String: Any]?
+        if opt.polish, !raw.isEmpty, !skip, !cancelled, !deferLight(second: second) {
+            var ctx = lock.locked { context }?.payload ?? [:]
+            var polishCloud = currentCloud
+            if polishCloud != nil, !opt.recent.isEmpty { ctx["recent"] = opt.recent }
+            if opt.second, let second, !second.isEmpty { ctx["second"] = second }
+            if opt.stage == "preview" { polishCloud?["stage"] = "preview" }
+            pol = Dictation.polish(raw, timeout: opt.polishTimeout, loadBudget: opt.loadBudget, vocab: opt.vocab,
+                                   context: ctx.isEmpty ? nil : ctx, variant: opt.variant, cloud: polishCloud)
+        }
         let t2 = CACurrentMediaTime()
         let text = (pol?["text"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? raw
         var timing = ["asr_ms": Int((t1 - t0) * 1000), "polish_ms": Int((t2 - t1) * 1000), "segments": n,

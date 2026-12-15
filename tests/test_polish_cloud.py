@@ -115,7 +115,9 @@ def test_team_polish_delegates_prompts_and_vocab_to_server_endpoint(api):
         "app_name": "Cursor",
         "project_id": "01PROJ",
     }
-    r = polish.cloud_polish(raw, ["StaleName"], {"app": "Cursor", "second": "Please open the LookEE project"}, "code", team_cfg, "structure_light")
+    r = polish.Engine().structure(raw, terms=["StaleName"], context={"app": "Cursor", "second": "Please open the LookEE project"},
+                                  variant="code", cloud=team_cfg, local_fallback=False, light=True)
+    assert len(api.seen) == 1
     assert not r["fell_back"] and r["text"] == "Please open the LookEE project." and r["prompt_version"] == "2026-12-14.1"
     seen = api.seen[-1]
     assert seen["path"] == "/api/v1/dictation/polish"
@@ -344,11 +346,35 @@ def test_structure_light_preserves_paragraphs_quotes_and_uses_context(api):
         "然后手动发放支持批量手机号，还有这个勋章不需要在小程序里面做弹窗的逻辑"
     )
     ctx = {"app": "飞书", "second": "我们给勋章增加一个未获得时是否展示在勋章墙的开关"}
-    r = polish.cloud_polish(raw, ["勋章墙"], ctx, "chat", cloud(api), "structure_light")
+    r = polish.Engine().structure(raw, terms=["勋章墙"], context=ctx, variant="chat", cloud=cloud(api), local_fallback=False, light=True)
+    assert len(api.seen) == 1
     assert not r["fell_back"] and not r["list"] and r["text"] == api.reply
     sent = api.seen[-1]["body"]["messages"]
     assert sent[0]["content"] == polish.SYSTEM_STRUCTURE_LIGHT + C.SECOND_NOTE
     assert "Words: 勋章墙" in sent[-1]["content"] and "Also heard:" in sent[-1]["content"]
+
+
+def test_combined_refusal_returns_to_client_for_light_with_same_second_transcript(api):
+    eng = polish.Engine()
+    raw = "开会在哪天？"
+    ctx = {"app": "Slack", "second": "开会在哪一天", "recent": ["会议安排"]}
+    api.reply = "开会在周五。"
+    refused = eng.structure(raw, terms=[], context=ctx, cloud=cloud(api), variant="chat", local_fallback=False, light=True)
+    assert refused["fell_back"] and refused["reason"] == "cloud_answer" and refused["text"] == raw
+    api.reply = raw
+    light = eng.polish(raw, terms=[], context=ctx, cloud=cloud(api), variant="chat")
+    assert not light["fell_back"] and light["text"] == raw
+    combined, fallback = [call["body"]["messages"] for call in api.seen]
+    assert combined[0]["content"] == polish.SYSTEM_STRUCTURE_LIGHT + C.SECOND_NOTE
+    assert fallback[0]["content"] == C.LIGHT + C.SECOND_NOTE
+    assert combined[-1] == fallback[-1]
+    assert combined[-1]["content"].endswith("Also heard: 开会在哪一天\nDictation: " + raw)
+
+
+def test_combined_short_take_never_calls_cloud(api):
+    r = polish.Engine().structure("好的", terms=[], context={"second": "好"}, cloud=cloud(api), local_fallback=False, light=True)
+    assert r["reason"] == "short" and not r["fell_back"] and r["text"] == "好的"
+    assert not api.seen
 
 
 # ------------------------------------------------------------------ dictation's translate (docs/design/dictation-translate.md)

@@ -369,11 +369,14 @@ the input and leaves leading labels alone when the input starts with `Output:`, 
 
 Each pass checks the text it sent to the model and keeps its unfiltered input as `raw` and as the fallback.
 A rejected second pass therefore keeps the text supplied by Light. Only successful final polish results
-are eligible for archival. Windows and Linux request the combined pass for Structured. In live macOS
-dictation, `wholeAtKeyUp` finishes cloud recognition and runs Light over the whole take before a requested
-Structured pass. The one-call shortcut applies to explicit cloud Structured when a window skips Light at
-key-up. Auto, `wholeAtKeyUp` and `polishAtKeyUp` exclude that shortcut. If the combined call fails, the
-client can still run the skipped Light pass.
+are eligible for archival.
+
+With cloud polish enabled, macOS now requests `structure_light` for explicit Structured at key-up, as
+Windows and Linux do. This includes the cloud recogniser's whole transcript (`wholeAtKeyUp`) and a take
+assembled with a second transcript (`polishAtKeyUp`). The combined request gets the available second
+transcript as `Also heard`. If the request fails or the guard rejects it, macOS runs Light once with the
+same input and context. Speech windows polished while speaking keep their Light output. macOS Auto and local
+MLX still run Light followed by Structured. Auto needs Light's text whenever Structured finds no list.
 
 #### Mechanical cloud checks
 

@@ -134,6 +134,25 @@ class AppWiring(unittest.TestCase):
     def src(self, rel):
         return (MAC / "Sources/BlurtApp" / rel).read_text()
 
+    def test_cloud_structured_includes_whole_and_second_transcript_routes(self):
+        stream = self.src("Capture/Dictation/DictationStream.swift")
+
+        def body(name):
+            return stream.split(f"func {name}(", 1)[1].split("\n    }", 1)[0]
+
+        # A whole-take recogniser and a second transcript used to force a separate Light request.
+        self.assertNotIn("AtKeyUp", body("preparePolish"))
+        self.assertIn("structure && !onlyForLists && currentCloud != nil && opt.polish", body("preparePolish"))
+        for entry in ("finish", "retry", "previewWhole"):
+            self.assertIn("preparePolish(", body(entry))
+        for route in ("whole", "assemble"):
+            self.assertIn("deferLight(second: second)", body(route))
+        self.assertIn('ctx["second"] = sec', body("structure"))
+        self.assertEqual(body("structure").count("context: lightContext"), 2)
+        # A combined success has no Light model. Team Cloud must use the model saved in history.
+        takes = self.src("Capture/Dictation/DictationTakes.swift")
+        self.assertRegex(takes, r'entry\.model \?\? r\.model.*finalizePayload\["polish_model"\]')
+
     def test_organisers_stop_with_the_app_and_one_per_recording(self):
         app = self.src("App/AppDelegate.swift")
         self.assertIn("func applicationShouldTerminate(", app)

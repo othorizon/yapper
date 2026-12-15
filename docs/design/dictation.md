@@ -584,8 +584,9 @@ backend had no echo net. Now:
 - **Cloud recognition finishes at key-up** (`DictationStream.Options.wholeAtKeyUp`). Volcengine can stream
   audio throughout the take. Team Cloud and DashScope can upload chunks while the speaker talks (25 s soft,
   45 s hard limit) or send a short take at key-up. When available, macOS recognition supplies live text and
-  an optional second transcript. With polish enabled, `cloudWhole()` runs Light on the assembled transcript.
-  A requested Structured pass then runs on that result. This route excludes the combined-call shortcut.
+  an optional second transcript. For explicit Structured with cloud polish, `cloudWhole()` passes the assembled
+  transcript and any second transcript to a single `structure_light` call (§Styles). Auto and local MLX
+  still run Light first.
 - **The echo net on the DashScope backend** (`DashScope.transcribe`, the MLX backend's `echoes_prior` rule): an answer
   that repeats the field's text (≥ 12 characters of it in a row, or more syllables than the audio can hold) is asked
   once more with the words only, and the second answer is kept when it is clearly shorter (< 80 %) — or when it is empty
@@ -1418,18 +1419,18 @@ names 79 → 89 %). macOS's own recogniser runs on every Mac with macOS 26, in-p
 - **What it hears**: each window's audio (the 1.7B's 30 s, the 0.6B's 20 s windows: `closeWindow`), or each piece's
   when the take isn't heard again, on its own queue (`secondQ`) beside the speech model — the same words as contextual
   strings. With a cloud recogniser (§Cloud recognition) the pieces it already heard for the live text are it.
-- **Polish runs once, over the whole take at key-up** (`Options.polishAtKeyUp`, `DictationStream.polishTake`), with
-  the units' second transcripts joined as context `second`: `polish_cloud.messages` puts `Also heard: …` right before
-  `Dictation: …` and one paragraph after the prompt (`SECOND_NOTE`, the eval's `run_polish.py` prompt word for word).
-  Window by window — the streaming design for the local model — the same polish made the takes worse (below); at
-  key-up it is one cloud request either way (~0.8 s, ~1.1 s for a minute-long take: eval §5), so the wait after
-  key-up grows by about 0.3 s on long takes. It waits for the last second transcript at most `secondWait` (2 s);
-  a unit without one is left out. Esc while it polishes types the transcript, as before.
+- **The second transcript covers the whole take** (`Options.polishAtKeyUp`). `DictationStream.assemble` joins the
+  available transcripts as context `second` for `structure_light` or for Light (`polishTake`).
+  The system prompt adds `SECOND_NOTE` and the user message puts `Also heard: …` right before `Dictation: …`.
+  In the evaluation below, polishing window by window made the takes worse. At key-up, Light alone took
+  one cloud request (~0.8 s, ~1.1 s for a minute-long take, eval §5). All units share a single `secondWait`
+  deadline (2 s). Missing transcripts are left out. Esc while polishing types the transcript.
 - **The request** (≈ 100 tokens more): the words, the app, the recent dictations, the text near the cursor, `Also
   heard`, the dictation; thinking off where the host allows it (`polish_cloud.THINKING_OFF`; checked live 2026-10-31:
   DeepSeek V4.1 Flash on Model Studio with `enable_thinking: false` and `deepseek-flash` on deepseek.com with
-  `thinking: disabled` answer with no reasoning tokens, 0.72 / 0.84 s). The history keeps each window's `second`
-  (`windows[].second`), and `dictation_second` / `dictation_polish_take` are logged.
+  `thinking: disabled` answer with no reasoning tokens, 0.72 / 0.84 s). The stream records each window's `second`
+  in `Result.windows`. It logs `dictation_second` for the recogniser, `dictation_polish_take` for a separate
+  whole-take Light call and `dictation_structure` with `light: true` for a combined call.
 - **The Lab** replays it: `cloud=on` hears each window with macOS's recogniser (`Servers.second`: the Blurt executable's
   `--speech`) and polishes the take once (`second=off`: window by window without it, as before); its config key adds
   `second=apple`.
@@ -1673,8 +1674,8 @@ polish above — stays the default everywhere and never restructures. Which styl
 |---|---|---|
 | Verbatim | the transcript (custom words fixed), its punctuation | polish skipped for the whole take (decided at the key-down) |
 | Light (default) | polish's text: every word said, self-corrections included; never a list | unchanged |
-| Structured | Light's text after one more pass of the same model: self-corrections resolved, and what the speaker enumerated as `1. …` lines (the sentence before them a line ending in 「：」/ ":") — or a paragraph when nothing was enumerated | polish.py `structure` on the stitched text at key-up (`DictationStream.finish(structure:)`); its own guard; a refusal types Light's |
-| Auto lists | Light, and the structured text only when the model made it a list (≥ 2 list lines) | the same pass |
+| Structured | The speaker's settled wording, split into paragraphs or numbered lines for an enumeration | Cloud polish combines Light and layout in `structure_light` at key-up. Local MLX runs Light then `structure`. A refusal types Light's text. |
+| Auto lists | Light, and the structured text only when the model made it a list (≥ 2 list lines) | Light then `structure` |
 
 - **Router** (`DictationStyleRouter`, the user's choices): explicit this take (⇧, the island, Fn+⇧) > the app's own
   style (`styles.apps`) > its category's > `styles.default` > light. Categories (`DictationAppCategory`, exact bundle
@@ -1708,16 +1709,19 @@ polish above — stays the default everywhere and never restructures. Which styl
   two calls' 2. On the 8 structured fixtures: self-corrections 8 → 7 (zh-05 left both days in), and sentences
   without their punctuation (zh-06, en-03, mix-10). The structuring prompt alone in one call left 26 fillers where
   two calls leave 8 of the 46-case set. 0.3 s isn't worth lost words; the priority above was the wait.
-- **With cloud polish: one call at key-up** (2026-11-12; `DictationStream.lightInStructure`, `polish.py`
-  `structure_light_system`, cloud mode `structure_light`). In the cloud the two serial calls cost a second, not 120 ms:
-  on the founder's Structured takes in Claude (DeepSeek Flash), key-up waited for the last window's Light (~1 s) and
-  then the structuring call (~0.8 s), median 2.3 s from key-up to text, long takes 5–6 s. On macOS, explicit cloud
-  Structured can combine the two jobs when a window skips Light after key-up. Windows closed while talking
-  still get Light. Auto and the whole-take routes (`wholeAtKeyUp` or `polishAtKeyUp`) skip this optimization.
-  If the combined call fails, the app runs the skipped Light pass. Windows and Linux request `structure_light`
-  for Structured and can request Light separately on failure. Measured: 53 of the founder's Structured takes, same recognizer text,
-  key-up time median 1.83 → 0.93 s, p90 4.29 → 2.36 s (through the real path with the guard: 0.91 s, no fall-backs);
-  two blind Opus judges preferred one call 30 times, two calls 28, 48 ties. On the fixtures: self-corrections resolved
+- **One cloud call at key-up** (`DictationStream.lightInStructure`, `polish.py` `structure_light_system`).
+  On the founder's Structured takes in Claude (DeepSeek Flash, 2026-11-12), key-up waited for the last window's Light (~1 s) and
+  then the structuring call (~0.8 s), median 2.3 s from key-up to text, long takes 5–6 s. With v5b
+  (`dictation-styles.md` §3.11), macOS uses one `structure_light` request for explicit Structured with cloud polish,
+  matching Windows and Linux. This includes cloud recognition (`wholeAtKeyUp`), joined pieces or windows with
+  a second transcript (`polishAtKeyUp`), retries and re-recognition previews. Speech windows already polished
+  while speaking keep their output. The combined call takes over any Light work left at key-up. If it fails or the
+  guard refuses the result, the app calls Light once with the same text, variant and context, including any
+  `Also heard` transcript. Auto and local MLX keep both passes. Translation runs on the selected result.
+  The combined call counts toward `structure_ms`, a separate Light fallback toward `polish_ms`.
+  An earlier comparison used the same recognizer text on 53 of the founder's Structured takes. Median
+  key-up time fell from 1.83 to 0.93 s and p90 from 4.29 to 2.36 s (0.91 s median with the guard, no fallbacks).
+  Two blind Opus judges preferred one call 30 times, two calls 28, 48 ties. On the fixtures: self-corrections resolved
   7 / 8 against 8 / 8 (`polish_eval.jsonl` structured cases; missed en-03), ordinary words kept 55 / 55 against
   47 / 55 (`dictation_false_corrections.jsonl`: the two-call path turned 8 real "cloud" into Claude). In the app (test
   build, a 36 s take): window 0 Light while talking, window 1 skipped, structuring with Light 835 ms, text 0.86 s
@@ -1731,9 +1735,9 @@ polish above — stays the default everywhere and never restructures. Which styl
   transcript (its prompt also tidies hesitations and punctuation).
 - **Reformat-last** (`⌥⇧L`, `record.hotkeys.reformat`, configurable in Settings → Shortcuts; no clash with Blurt's
   ⌥⇧ keys, ⌥⌘D or the lab's ⌥⌘L): the last take in the next style of the cycle verbatim → light → structured →
-  verbatim that reads differently. Light for a verbatim take and the structured text for a light one are made on demand
-  by the same model passes (`withLight`, `withStructured`; off the dictation's path; a take that was typed Structured
-  keeps its pass's text). It replaces the text in the field only while it is exactly as typed, between the same
+  verbatim that reads differently. Reformat generates missing versions on demand. A verbatim or combined
+  Structured take can get Light through `withLight`. A Light take gets Structured through `withStructured`.
+  Reformat replaces the text in the field only while it is exactly as typed, between the same
   40-character anchors (`DictationReformat.span`; the field re-read, the span selected — the test pad's text view,
   another app's field through Accessibility, read back — and pasted as a dictation is); otherwise, after 5 minutes, or
   in a field that can't be read (WeChat), the new version goes to the clipboard and the island says so. The island

@@ -652,7 +652,7 @@ extension Dictation {
                 // the take's project as it was at the key-down; a retry from the history leaves the server's as it is
                 if let pid = take.stream.opt.projectID { finalizePayload["project_id"] = pid }
                 if let m = r.asrModel, !m.isEmpty { finalizePayload["asr_model"] = m }
-                if let m = r.model, !m.isEmpty { finalizePayload["polish_model"] = m }
+                if let m = entry.model ?? r.model, !m.isEmpty { finalizePayload["polish_model"] = m }
                 let wavURL = take.wav
                 let uploadFullWav = r.chunked
                 let shouldRemoveWav = !keep && deferWavRemoval

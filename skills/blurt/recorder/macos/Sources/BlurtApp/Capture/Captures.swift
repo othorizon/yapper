@@ -416,6 +416,7 @@ final class Snapper {
                 }
                 let picked = effectiveStyle.pick(light: r.text, structured: r.structured).text
                     .trimmingCharacters(in: .whitespacesAndNewlines)
+                let polishModel = effectiveStyle == .structured ? r.structureModel ?? r.model : r.model
                 let failed = r.asrError != nil
                 let text: String? = failed ? nil : picked
                 if let self = self, take == self.wordsTake[key] ?? 0 {
@@ -429,7 +430,7 @@ final class Snapper {
                                                     polished: picked, duration: dur,
                                                     appName: st.opt.appName, appBundle: st.opt.appBundle,
                                                     projectID: currentProjectID, asrModel: r.asrModel,
-                                                    polishModel: r.model, wavURL: wav, chunked: r.chunked)
+                                                    polishModel: polishModel, wavURL: wav, chunked: r.chunked)
                         if currentProjectID != initialProjectID {
                             Dictation.moveVoiceMemoAsset(takeID: st.id, projectID: currentProjectID)
                         }
@@ -441,7 +442,7 @@ final class Snapper {
                 attached.onFinished?(text)
                 emit(["event": "voice_stream_done", "n": s.n, "ok": !failed, "chars": picked.count,
                       "ms": Int((CACurrentMediaTime() - t0) * 1000), "asr_ms": r.timing["asr_ms"] ?? -1,
-                      "polish_ms": r.timing["polish_ms"] ?? -1, "polished": r.model != nil,
+                      "polish_ms": r.timing["polish_ms"] ?? -1, "polished": polishModel != nil,
                       "fell_back": r.fellBack, "reason": r.reason ?? NSNull()])
                 guard let self = self else { return }
                 self.wordsArrived(s, text, key: key, take: take, via: "stream", why: r.asrError?.code)
