@@ -729,8 +729,8 @@ extension Dictation {
                 if !t.fellBack, t.source != "app" { self.checkTranslateSuggestion(bundle: bundle) }
             }
             var out: [String: Any] = ["event": "dictation_text", "id": id, "ok": true, "raw": r.raw, "text": text,
-                                      "fell_back": r.fellBack, "reason": r.reason ?? NSNull(),
-                                      "polished": r.polished ?? NSNull(), "model": r.model ?? NSNull(),
+                                      "fell_back": entry.fellBack, "reason": entry.reason ?? NSNull(),
+                                      "polished": entry.polished ?? NSNull(), "model": entry.model ?? NSNull(),
                                       "insert": result.rawValue, "polish_tried": take.polishTried, "asr_text": r.asrText,
                                       "terms": terms, "context_used": r.contextUsed, "asr_model": r.asrModel ?? NSNull(),
                                       "biased": r.biased, "repaired": r.repaired, "fitted": fitted,

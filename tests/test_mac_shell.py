@@ -138,7 +138,34 @@ class AppWiring(unittest.TestCase):
         stream = self.src("Capture/Dictation/DictationStream.swift")
 
         def body(name):
-            return stream.split(f"func {name}(", 1)[1].split("\n    }", 1)[0]
+            start = stream.index(f"func {name}(")
+            j = stream.index("{", start)
+            depth, in_str, esc = 0, False, False
+            while j < len(stream):
+                ch = stream[j]
+                if in_str:
+                    if esc:
+                        esc = False
+                    elif ch == "\\":
+                        esc = True
+                    elif ch == '"':
+                        in_str = False
+                    j += 1
+                    continue
+                if ch == "/" and stream[j:j + 2] == "//":
+                    nl = stream.find("\n", j)
+                    j = len(stream) if nl == -1 else nl + 1
+                    continue
+                if ch == '"':
+                    in_str = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return stream[start:j + 1]
+                j += 1
+            raise AssertionError(f"unterminated func {name}")
 
         # A whole-take recogniser and a second transcript used to force a separate Light request.
         self.assertNotIn("AtKeyUp", body("preparePolish"))
@@ -147,11 +174,26 @@ class AppWiring(unittest.TestCase):
             self.assertIn("preparePolish(", body(entry))
         for route in ("whole", "assemble"):
             self.assertIn("deferLight(second: second)", body(route))
-        self.assertIn('ctx["second"] = sec', body("structure"))
-        self.assertEqual(body("structure").count("context: lightContext"), 2)
-        # A combined success has no Light model. Team Cloud must use the model saved in history.
+        for route in ("cloudWhole", "assemble"):
+            self.assertIn("unpolishedWhole = r", body(route))
+        skip_body = body("skipPolish")
+        self.assertEqual(skip_body.count('"dictation_polish_skipped"'), 2)
+        struct_body = body("structure")
+        self.assertIn("onlyForLists)", struct_body)
+        self.assertIn('ctx["second"] = sec', struct_body)
+        self.assertIn("localFallback: !cloudAuto && !light", struct_body)
+        self.assertEqual(struct_body.count("context: lightContext"), 2)
+        self.assertEqual(struct_body.count("guard !cancelled, !lock.locked({ skipped }) else { return }"), 2)
+        self.assertIn('r.recordLight(l ?? ["fell_back": true, "reason": "error"]', struct_body)
+        self.assertIn("fellBackParts = nil", body("recordLight"))
+        # A combined success has no Light model. Team Cloud and telemetry must use the model saved in history.
         takes = self.src("Capture/Dictation/DictationTakes.swift")
         self.assertRegex(takes, r'entry\.model \?\? r\.model.*finalizePayload\["polish_model"\]')
+        self.assertIn('"fell_back": entry.fellBack, "reason": entry.reason ?? NSNull()', takes)
+        self.assertIn('"polished": entry.polished ?? NSNull(), "model": entry.model ?? NSNull()', takes)
+        captures = self.src("Capture/Captures.swift")
+        self.assertIn("(effectiveStyle == .structured || pick.list) ? (r.structureModel ?? r.model) : r.model", captures)
+        self.assertIn('"structure_ms": r.timing["structure_ms"] ?? -1', captures)
 
     def test_organisers_stop_with_the_app_and_one_per_recording(self):
         app = self.src("App/AppDelegate.swift")

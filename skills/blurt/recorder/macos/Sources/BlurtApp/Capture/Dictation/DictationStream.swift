@@ -236,6 +236,7 @@ final class DictationStream {
             model = reply["model"] as? String
             reason = reply["reason"] as? String
             fellBack = reply["fell_back"] as? Bool == true
+            fellBackParts = nil
             polishCloudError = reply["cloud_error"] as? String
             repaired += reply["repaired"] as? [String] ?? []
             timing["load_ms", default: 0] += reply["load_ms"] as? Int ?? 0
@@ -440,7 +441,10 @@ final class DictationStream {
     /// answer, when it comes, is dropped. The take falls back the way a refused polish does (reason "skipped").
     func skipPolish() {
         let ready = lock.locked { skipped = true; return unpolishedWhole }
-        if let ready { return deliver(ready) }
+        if let ready {
+            emit(["event": "dictation_polish_skipped", "id": self.id])
+            return deliver(ready)
+        }
         // The cloud answer is still being assembled. whole() checks skipped before asking for polish.
         if opt.wholeAtKeyUp { return }
         asrQ.async {
@@ -1299,14 +1303,14 @@ final class DictationStream {
         // Auto asks the pass only whether there is a list: in the cloud it gets the polish's own limit, and when the
         // cloud is slower than that Light's text is typed (a 4.6 s wait for a one-sentence take, v1.0.4) — no second
         // wait for the local model
-        let (light, sec) = lock.locked { (lightSkipped, deferredSecond) }
+        let (light, sec, onlyLists) = lock.locked { (lightSkipped, deferredSecond, onlyForLists) }
         var ctx = lock.locked { context }?.payload ?? [:]
         var structureCloud = currentCloud
         if structureCloud != nil, !opt.recent.isEmpty { ctx["recent"] = opt.recent }
         if light, let sec, !sec.isEmpty { ctx["second"] = sec }
         if opt.stage == "preview", structureCloud != nil { structureCloud?["stage"] = "preview" }
         // A failed combined call comes back here for Light. Otherwise the server would first run both local passes.
-        let cloudAuto = onlyForLists && structureCloud != nil
+        let cloudAuto = onlyLists && structureCloud != nil
         let timeout = cloudAuto ? DictationCloud.requestBudget(chars: r.text.count) : opt.structureTimeout
         let lightContext = light && !ctx.isEmpty ? ctx : nil
         let s = Dictation.structure(r.text, timeout: timeout, loadBudget: opt.loadBudget, vocab: opt.vocab, cloud: structureCloud,
@@ -1326,10 +1330,11 @@ final class DictationStream {
             let start = CACurrentMediaTime()
             let l = Dictation.polish(r.text, timeout: opt.polishTimeout, loadBudget: opt.loadBudget, vocab: opt.vocab,
                                      context: lightContext, variant: opt.variant, cloud: structureCloud)
+            guard !cancelled, !lock.locked({ skipped }) else { return }
             let elapsed = Int((CACurrentMediaTime() - start) * 1000)
             r.timing["polish_ms", default: 0] += elapsed
             if let all = r.timing["polish_ms_all"] { r.timing["polish_ms_all"] = all + elapsed }
-            if let l { r.recordLight(l, elapsed: elapsed) }
+            r.recordLight(l ?? ["fell_back": true, "reason": "error"], elapsed: elapsed)
         }
         r.timing["structure_ms"] = ms
         r.timing["total_ms"] = Int((CACurrentMediaTime() - keyUp) * 1000)
@@ -1375,7 +1380,9 @@ final class DictationStream {
             // no model: the whole recording would only fail the same way
             if failed.asrCode == "model_missing" { return failure(.noModel, segments: ps.count) }
             let secs = us.compactMap { u in lock.locked { u.second } }
-            return whole(ps.count, second: secs.count == us.count ? DictationStitch.joinPieces(secs, pauses: gaps) : nil)
+            let r = whole(ps.count, second: secs.count == us.count ? DictationStitch.joinPieces(secs, pauses: gaps) : nil)
+            if r.asrError == nil { lock.locked { if lightSkipped { unpolishedWhole = r } } }
+            return r
         }
         let raw = DictationStitch.joinPieces(us.map(\.raw), pauses: gaps)
         let heard = DictationStitch.joinPieces(us.map(\.asrText), pauses: gaps)

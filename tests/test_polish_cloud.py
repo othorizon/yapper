@@ -377,6 +377,39 @@ def test_combined_short_take_never_calls_cloud(api):
     assert not api.seen
 
 
+def test_team_combined_failure_skips_local_fallback_when_disabled(api, monkeypatch):
+    eng = polish.Engine()
+
+    def no_local(*a, **k):
+        raise AssertionError("local fallback must not run for combined structure_light")
+
+    monkeypatch.setattr(eng, "_light", no_local)
+    monkeypatch.setattr(eng, "_structure", no_local)
+    raw = "我们明天下午开会讨论一下方案"
+    ctx = {"app": "Slack", "second": "我们明天下午开会讨论方案"}
+    team_cfg = {
+        "provider": "team",
+        "base_url": api.url + "/api/v1/proxy",
+        "model": "deepseek-v4.1-flash",
+        "protocol": "openai",
+        "key": "sk-test",
+    }
+
+    api.status = 502
+    failed = eng.structure(raw, terms=[], context=ctx, cloud=team_cfg, variant="chat", local_fallback=False, light=True)
+    assert failed["fell_back"] and failed["reason"] == "cloud_server" and failed["text"] == raw
+    assert len(api.seen) == 1
+    assert api.seen[-1]["body"]["mode"] == "structure_light"
+    assert api.seen[-1]["body"]["context"]["second"] == ctx["second"]
+
+    api.status = 200
+    api.team_reply = {"ok": True, "text": raw, "raw": raw, "polished": "短了", "fell_back": True,
+                      "reason": "shrunk", "model": "deepseek-v4.1-flash"}
+    refused = eng.structure(raw, terms=[], context=ctx, cloud=team_cfg, variant="chat", local_fallback=False, light=True)
+    assert refused["fell_back"] and refused["reason"] == "cloud_shrunk" and refused["text"] == raw
+    assert len(api.seen) == 2
+
+
 # ------------------------------------------------------------------ dictation's translate (docs/design/dictation-translate.md)
 @pytest.mark.parametrize("src,out,target,why", [
     ("在本地安装一下这个版本，我来测试一下。", "Install this version locally and I'll test it.", "en", None),
