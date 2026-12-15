@@ -180,7 +180,8 @@ class TeamUnifiedASRTests(unittest.TestCase):
         self.assertTrue(req["content_type"].startswith("multipart/form-data; boundary="))
 
         f = req["fields"]
-        self.assertEqual(f["model"], "qwen-audio-3.1-asr-flash")
+        self.assertNotIn("model", f)  # Team Server owns ASR model selection
+        self.assertEqual(ds.model, "qwen-audio-3.1-asr-flash")  # updated from server response
         self.assertNotIn("language", f)  # omitted when "auto"
         self.assertEqual(f["stage"], "final")
         self.assertEqual(f["take_id"], "d-20261206-120000-abcd")

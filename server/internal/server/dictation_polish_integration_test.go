@@ -474,7 +474,7 @@ func TestStructureLevelPreferencesAndRouting(t *testing.T) {
 		t.Fatalf("expected 400 for invalid request structure_level, got %d", resp.StatusCode)
 	}
 
-	// 6. Admin updates default_structure_high -> allowed immediately and routed for high tier.
+	// 6. Admin updates default_structure_high -> routed immediately, and stale client-supplied model is ignored without 403.
 	resp, provOut := doJSON(http.MethodPut, "/api/v1/admin/provider", adminJWT, map[string]any{
 		"base_url":               mockDashScope.URL,
 		"default_asr":            "qwen3-asr-flash",
@@ -489,11 +489,20 @@ func TestStructureLevelPreferencesAndRouting(t *testing.T) {
 	upstreamReply = "这批丝带每卷是 15 米，裁的时候从打结那头开始量。"
 	mu.Unlock()
 	resp, out = doJSON(http.MethodPost, "/api/v1/dictation/polish", bobJWT, map[string]any{
-		"mode": "structure_light",
-		"text": "这批丝带每卷是15厘米，15米，裁的时候从打结那头开始量。",
+		"mode":  "structure_light",
+		"model": "stale-removed-client-model",
+		"text":  "这批丝带每卷是15厘米，15米，裁的时候从打结那头开始量。",
 	})
 	if resp.StatusCode != http.StatusOK || out["model"] != "qwen3.8-max-custom" {
-		t.Fatalf("expected custom admin structure_high model, got %d %v", resp.StatusCode, out)
+		t.Fatalf("expected custom admin structure_high model ignoring stale client model, got %d %v", resp.StatusCode, out)
+	}
+	resp, out = doJSON(http.MethodPost, "/api/v1/dictation/polish", bobJWT, map[string]any{
+		"mode":  "light",
+		"model": "stale-removed-client-model",
+		"text":  "这批丝带每卷是15厘米，15米，裁的时候从打结那头开始量。",
+	})
+	if resp.StatusCode != http.StatusOK || out["model"] != "deepseek-v4.1-flash" {
+		t.Fatalf("expected light mode to ignore stale client model and use default_text, got %d %v", resp.StatusCode, out)
 	}
 
 	// 7. Archival records actual polish_model, prompt_version, and structure_level.

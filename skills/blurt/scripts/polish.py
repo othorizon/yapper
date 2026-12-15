@@ -1798,13 +1798,13 @@ def cloud_translate(text: str, target: str, cloud: dict, timeout: float | None =
     req_timeout = timeout or (CLOUD_TIMEOUT + CLOUD_PER_CHAR * len(text) * 2)
     if cfg["provider"] == "team":
         r = polish_cloud.team_polish(cfg, "translate", text, req_timeout, target=target, spoken=spoken, check=check)
-        model_id = r.get("model") or cfg.get("translate_model") or cfg["model"]
+        model_id = r.get("model") or cfg.get("translate_model") or cfg.get("model") or ""
         out = {
             "ok": True,
             "text": r.get("text", text),
             "ms": int(r.get("ms") or 0),
             "cloud": True,
-            "model": "team:" + str(model_id),
+            "model": ("team:" + str(model_id)) if model_id else "team",
             "usage": {k: v for k, v in (r.get("usage") or {}).items() if isinstance(v, (int, float))},
         }
         if r.get("prompt_version"):
@@ -1855,8 +1855,8 @@ def cloud_polish(text: str, terms: list | None, context: dict | str | None, vari
         except polish_cloud.CloudError as e:
             res.update(fell_back=True, reason="cloud_" + e.code, error=str(e)[:200])
             return {**res, "ms": int((time.perf_counter() - t0) * 1000)}
-        model_id = r.get("model") or cfg["model"]
-        res["model"] = "team:" + str(model_id)
+        model_id = r.get("model") or cfg.get("model") or ""
+        res["model"] = ("team:" + str(model_id)) if model_id else "team"
         res["usage"] = {k: v for k, v in (r.get("usage") or {}).items() if isinstance(v, (int, float))}
         res["polished"] = r.get("polished")
         res["terms"] = list(r.get("terms") or [])

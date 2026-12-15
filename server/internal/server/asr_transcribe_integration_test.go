@@ -304,9 +304,9 @@ func TestUnifiedASRTranscribeAndArchival(t *testing.T) {
 			}
 		}
 		resp, out = postASRTranscribe(t, ts.URL, bobJWT, makeWAVForTest(1, 16000), map[string]string{
-			"model":          "qwen3-asr-flash",
-			"stage":          "chunk",
-			"context_before": priorField,
+			"model":           "qwen3-asr-flash",
+			"stage":           "chunk",
+			"context_before":  priorField,
 			"use_cloud_vocab": "false",
 		})
 		if resp.StatusCode != 200 || out["text"] != "" || out["echo"] != true || out["retried"] != true {
@@ -336,10 +336,20 @@ func TestUnifiedASRTranscribeAndArchival(t *testing.T) {
 	})
 
 	// -----------------------------------------------------------------
-	// Scenario 2: qwen-audio-3.1-asr-flash native upstream call
+	// Scenario 2: qwen-audio-3.1-asr-flash native upstream call (controlled via admin default_asr)
 	// -----------------------------------------------------------------
 	t.Run("native_qwen_audio_protocol", func(t *testing.T) {
 		resetCalls()
+		if resp, body := doJSON("PUT", "/api/v1/admin/provider", adminJWT, map[string]any{
+			"default_asr": "qwen-audio-3.1-asr-flash",
+		}); resp.StatusCode != 200 {
+			t.Fatalf("switch default_asr to native failed: %d %v", resp.StatusCode, body)
+		}
+		t.Cleanup(func() {
+			_, _ = doJSON("PUT", "/api/v1/admin/provider", adminJWT, map[string]any{
+				"default_asr": "qwen3-asr-flash",
+			})
+		})
 		upstreamHandler = func(r *http.Request, raw []byte, req map[string]any) (int, map[string]any) {
 			return 200, map[string]any{
 				"output": map[string]any{"text": "原生接口识别成功"},
@@ -349,7 +359,6 @@ func TestUnifiedASRTranscribeAndArchival(t *testing.T) {
 
 		longBefore := strings.Repeat("前", 450) + "结尾标记"
 		resp, out := postASRTranscribe(t, ts.URL, bobJWT, makeWAVForTest(3, 48000), map[string]string{
-			"model":          "qwen-audio-3.1-asr-flash",
 			"language":       "zh",
 			"stage":          "chunk",
 			"take_id":        "take-native-1",
@@ -670,10 +679,19 @@ func TestUnifiedASRTranscribeAndArchival(t *testing.T) {
 			t.Fatalf("missing audio: got %d %v, want 400 bad_request", resp.StatusCode, errBody)
 		}
 
-		// Disallowed model -> 403 model_not_allowed
-		resp, errBody = postASRTranscribe(t, ts.URL, bobJWT, makeWAVForTest(1, 16000), map[string]string{"model": "not-an-enabled-model"})
-		if resp.StatusCode != http.StatusForbidden || errBody["code"] != "model_not_allowed" {
-			t.Fatalf("disallowed model: got %d %v, want 403 model_not_allowed", resp.StatusCode, errBody)
+		// Legacy client sending a stale/unknown model is ignored and routed to server default_asr (no 403)
+		upstreamHandler = func(r *http.Request, raw []byte, req map[string]any) (int, map[string]any) {
+			return 200, map[string]any{
+				"choices": []map[string]any{{"message": map[string]any{"content": "忽略旧模型名"}}},
+				"usage":   map[string]any{"seconds": 1.0},
+			}
+		}
+		resp, staleBody := postASRTranscribe(t, ts.URL, bobJWT, makeWAVForTest(1, 16000), map[string]string{
+			"model": "not-an-enabled-model",
+			"stage": "chunk",
+		})
+		if resp.StatusCode != http.StatusOK || staleBody["model"] != "qwen3-asr-flash" || staleBody["text"] != "忽略旧模型名" {
+			t.Fatalf("legacy stale model: got %d %v, want 200 routed to qwen3-asr-flash", resp.StatusCode, staleBody)
 		}
 
 		// Upstream 401/402/403 must NEVER leak as Yapper's own auth/quota; mapped to 503 provider_error

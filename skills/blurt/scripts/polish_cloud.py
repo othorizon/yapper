@@ -144,7 +144,10 @@ def settings(cloud: dict | None) -> dict:
     for meta_k in ("polish_url", "take_id", "source_type", "stage", "job", "app_name", "app_bundle", "project_id"):
         if c.get(meta_k):
             out[meta_k] = str(c[meta_k])
-    if not out["base_url"] or not out["model"] or not out["key"]:
+    if out["provider"] == "team":
+        if not out["base_url"] or not out["key"]:
+            raise CloudError("cloud polish is not set up (base URL and key)", "config")
+    elif not out["base_url"] or not out["model"] or not out["key"]:
         raise CloudError("cloud polish is not set up (base URL, model and key)", "config")
     if out["protocol"] not in ("openai", "anthropic"):
         raise CloudError(f"unknown protocol {out['protocol']}", "config")
@@ -230,7 +233,10 @@ def request(cfg: dict, msgs: list[dict], max_tokens: int) -> tuple[str, dict, di
         return url, body, headers
     url = base + "/chat/completions"
     host = base.split("//", 1)[-1].split("/", 1)[0]
-    body = {"model": cfg["model"], "messages": msgs, "stream": False}
+    body = {"messages": msgs, "stream": False}
+    # Team Cloud routes exclusively by server-side ProviderSettings; only BYOK sends a model id.
+    if cfg.get("provider") != "team":
+        body["model"] = cfg["model"]
     # OpenAI's reasoning models take max_completion_tokens (and refuse max_tokens)
     body["max_completion_tokens" if host == "api.openai.com" else "max_tokens"] = max_tokens
     if not bare:
@@ -291,6 +297,8 @@ def complete(cfg: dict, msgs: list[dict], timeout: float, max_tokens: int, allow
     if not text.strip() and not allow_empty:
         raise CloudError("empty answer", "empty")
     result = {"text": text, "usage": j.get("usage") or {}, "ms": int((time.perf_counter() - t0) * 1000)}
+    if j.get("model"):
+        result["model"] = j["model"]
     if cfg.get("cloud_vocabulary"):
         result["words"] = j.get("yapper_vocabulary") or []
     return result
@@ -321,14 +329,12 @@ def team_polish(
     check: bool = False,
     vocabulary: list[str] | None = None,
 ) -> dict:
-    """Invoke the Team Server's `POST /api/v1/dictation/polish` endpoint (server owns prompts, vocab, clean & guard)."""
+    """Invoke the Team Server's `POST /api/v1/dictation/polish` endpoint (server owns model, prompts, vocab, clean & guard)."""
     _ensure_system_certs()
     url = team_polish_url(cfg)
-    model = cfg["translate_model"] if mode == "translate" and cfg.get("translate_model") else cfg["model"]
     body: dict = {
         "mode": mode,
         "text": text,
-        "model": model,
         "use_cloud_vocab": True,
     }
     if variant:
@@ -446,7 +452,7 @@ def check(cloud: dict, timeout: float = 15, job: str | None = None) -> dict:
         cfg = settings(cloud)
         if job not in ("polish", "translate", "vision"):
             r = complete(cfg, [{"role": "user", "content": "Reply with: OK"}], timeout, 16, allow_empty=True)
-            return {"ok": True, "ms": r["ms"], "model": cfg["model"]}
+            return {"ok": True, "ms": r["ms"], "model": r.get("model") or cfg["model"]}
         msgs, budget = check_messages(job, cfg["protocol"])
         try:
             r = complete(cfg, msgs, max(timeout, 30), budget)
@@ -459,7 +465,7 @@ def check(cloud: dict, timeout: float = 15, job: str | None = None) -> dict:
             raise
         if job == "vision" and CHECK_IMAGE_TEXT not in r["text"]:
             return {"ok": False, "code": "vision", "error": "the answer doesn't say what the picture says"}
-        return {"ok": True, "ms": r["ms"], "model": cfg["model"]}
+        return {"ok": True, "ms": r["ms"], "model": r.get("model") or cfg["model"]}
     except CloudError as e:
         return {"ok": False, "code": e.code, "error": str(e)}
 

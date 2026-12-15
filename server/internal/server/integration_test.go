@@ -298,7 +298,7 @@ func TestEndToEndTeamServer(t *testing.T) {
 	}
 
 	resp, polOut := doJSON("POST", "/api/v1/proxy/chat/completions", bobJWT, map[string]any{
-		"model": "deepseek-v4.1-flash",
+		"model": "stale-legacy-model-ignored-by-server",
 		"messages": []map[string]any{
 			{"role": "user", "content": "嗯 我们 明天 下午 三点 开会"},
 		},

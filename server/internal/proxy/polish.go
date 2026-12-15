@@ -30,7 +30,6 @@ const (
 type dictationPolishRequest struct {
 	Mode           string                 `json:"mode"` // light | structure | structure_light | translate
 	Text           string                 `json:"text"`
-	Model          string                 `json:"model,omitempty"`
 	StructureLevel string                 `json:"structure_level,omitempty"` // standard | high (overrides user preference)
 	Variant        string                 `json:"variant,omitempty"`         // chat | terminal | code | prose
 	Context        *prompts.PolishContext `json:"context,omitempty"`
@@ -95,11 +94,7 @@ func (s *Service) handleDictationPolish(w http.ResponseWriter, r *http.Request) 
 	}
 
 	structured := mode == "structure" || mode == "structure_light"
-	model := resolvePolishModel(req.Model, prov, structured, structureLevel)
-	if !prov.IsModelAllowed(model) {
-		httpx.WriteError(w, http.StatusForbidden, "model_not_allowed", "requested polish model is not enabled by team admin")
-		return
-	}
+	model := resolvePolishModel(prov, structured, structureLevel)
 
 	promptVersion := prompts.PromptVersionFor(mode, structureLevel)
 	raw := strings.TrimSpace(req.Text)
@@ -351,28 +346,20 @@ func (s *Service) handleDictationPolish(w http.ResponseWriter, r *http.Request) 
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
-// resolvePolishModel selects the upstream model for a dictation polish call.
-// For structured modes at the "high" tier, both omitted model fields and legacy clients
-// forwarding the team's default text model route to DefaultStructureHigh.
-func resolvePolishModel(requested string, prov *users.ProviderSettings, structured bool, structureLevel string) string {
-	defaultText := strings.TrimSpace(prov.DefaultText)
-	if defaultText == "" {
-		defaultText = "deepseek-v4.1-flash"
-	}
-	model := strings.TrimSpace(requested)
+// resolvePolishModel selects the upstream model strictly from server-side ProviderSettings
+// based on mode and structureLevel. Any legacy client-supplied model field is ignored so
+// admin model switches take effect immediately without 403 errors.
+func resolvePolishModel(prov *users.ProviderSettings, structured bool, structureLevel string) string {
 	if structured && structureLevel == users.StructureLevelHigh {
-		if model == "" || model == defaultText {
-			if high := strings.TrimSpace(prov.DefaultStructureHigh); high != "" {
-				return high
-			}
-			return "qwen3.8-max"
+		if high := strings.TrimSpace(prov.DefaultStructureHigh); high != "" {
+			return high
 		}
-		return model
+		return "qwen3.8-max"
 	}
-	if model == "" {
+	if defaultText := strings.TrimSpace(prov.DefaultText); defaultText != "" {
 		return defaultText
 	}
-	return model
+	return "deepseek-v4.1-flash"
 }
 
 func buildPolishVocabHint(raw string, ctx *prompts.PolishContext) string {

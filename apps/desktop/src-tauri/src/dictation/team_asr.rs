@@ -391,10 +391,10 @@ fn make_boundary() -> String {
 }
 
 /// Pure-Rust RFC 2046 `multipart/form-data` encoder for `POST /api/v1/asr/transcribe`.
+/// Team Server owns ASR model selection, so no `model` field is encoded.
 pub fn encode_multipart(
     boundary: &str,
     wav_bytes: &[u8],
-    model: Option<&str>,
     language: Option<&str>,
     stage: &str,
     source_type: &str,
@@ -421,9 +421,6 @@ pub fn encode_multipart(
         out.extend_from_slice(b"\r\n");
     };
 
-    if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
-        push_field("model", m);
-    }
     if let Some(l) = language.map(str::trim).filter(|l| !l.is_empty() && *l != "auto") {
         push_field("language", l);
     }
@@ -485,12 +482,10 @@ async fn post_chunk(
     let mut refreshed_401 = false;
     let mut retried_5xx = false;
     loop {
-        let model = configured_model();
         let boundary = make_boundary();
         let body = encode_multipart(
             &boundary,
             wav_bytes,
-            model.as_deref(),
             language,
             stage,
             source_type,
@@ -1004,7 +999,6 @@ mod tests {
         let body = encode_multipart(
             "TESTBOUNDARY",
             &wav,
-            Some("qwen3-asr-flash"),
             Some("zh"),
             "chunk",
             "dictation",
@@ -1012,7 +1006,7 @@ mod tests {
         );
         let s = String::from_utf8_lossy(&body);
         assert!(s.starts_with("--TESTBOUNDARY\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n"));
-        assert!(s.contains("name=\"model\"\r\n\r\nqwen3-asr-flash\r\n"));
+        assert!(!s.contains("name=\"model\""));
         assert!(s.contains("name=\"language\"\r\n\r\nzh\r\n"));
         assert!(s.contains("name=\"stage\"\r\n\r\nchunk\r\n"));
         assert!(s.contains("name=\"take_id\"\r\n\r\nd-20261206-120000-abcd\r\n"));
@@ -1030,7 +1024,6 @@ mod tests {
         let min_body = encode_multipart(
             "MINB",
             &wav,
-            None,
             Some("auto"),
             "final",
             "voice_memo",
@@ -1082,7 +1075,6 @@ mod tests {
         let preview_body = encode_multipart(
             "PREVB",
             &wav,
-            Some("qwen3-asr-flash"),
             None,
             "preview",
             "dictation",

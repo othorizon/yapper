@@ -86,7 +86,6 @@ func (s *Service) handleASRTranscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	model := strings.TrimSpace(r.FormValue("model"))
 	language := strings.TrimSpace(r.FormValue("language"))
 	if strings.EqualFold(language, "auto") {
 		language = ""
@@ -124,15 +123,10 @@ func (s *Service) handleASRTranscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Always use the server-configured default ASR model; ignore any legacy client-supplied "model" field.
+	model := strings.TrimSpace(prov.DefaultASR)
 	if model == "" {
-		model = strings.TrimSpace(prov.DefaultASR)
-		if model == "" {
-			model = "qwen3-asr-flash"
-		}
-	}
-	if !prov.IsModelAllowed(model) {
-		httpx.WriteError(w, http.StatusForbidden, "model_not_allowed", "requested ASR model is not enabled by team admin")
-		return
+		model = "qwen3-asr-flash"
 	}
 
 	fieldCtx := joinNonEmptyLines(appName, contextHint, contextPrior, contextBefore)

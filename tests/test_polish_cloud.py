@@ -108,7 +108,6 @@ def test_team_polish_delegates_prompts_and_vocab_to_server_endpoint(api):
     team_cfg = {
         "provider": "team",
         "base_url": api.url + "/api/v1/proxy",
-        "model": "deepseek-v4.1-flash",
         "protocol": "openai",
         "key": "sk-test",
         "take_id": "d-1",
@@ -119,6 +118,7 @@ def test_team_polish_delegates_prompts_and_vocab_to_server_endpoint(api):
                                   variant="code", cloud=team_cfg, local_fallback=False, light=True)
     assert len(api.seen) == 1
     assert not r["fell_back"] and r["text"] == "Please open the LookEE project." and r["prompt_version"] == "2026-12-15.1"
+    assert r["model"] == "team:deepseek-v4.1-flash"
     seen = api.seen[-1]
     assert seen["path"] == "/api/v1/dictation/polish"
     assert seen["headers"]["authorization"] == "Bearer sk-test"
@@ -129,9 +129,9 @@ def test_team_polish_delegates_prompts_and_vocab_to_server_endpoint(api):
     assert body["use_cloud_vocab"] is True
     assert body["take_id"] == "d-1" and body["app_name"] == "Cursor" and body["project_id"] == "01PROJ"
     assert body["context"]["second"] == "Please open the LookEE project"
-    assert "messages" not in body and "vocabulary" not in body
+    assert "model" not in body and "messages" not in body and "vocabulary" not in body
 
-    # Team translate also routes to /api/v1/dictation/polish with mode="translate".
+    # Team translate also routes to /api/v1/dictation/polish with mode="translate" and no client model field.
     api.reply = "Please open the LookEE project."
     tr = polish.Engine().translate("请打开 LookEE 项目", "en", cloud=team_cfg, spoken=True, check=True)
     assert not tr["fell_back"] and tr["text"] == "Please open the LookEE project."
@@ -139,6 +139,15 @@ def test_team_polish_delegates_prompts_and_vocab_to_server_endpoint(api):
     assert seen_tr["path"] == "/api/v1/dictation/polish"
     assert seen_tr["body"]["mode"] == "translate" and seen_tr["body"]["target"] == "en"
     assert seen_tr["body"]["spoken"] is True and seen_tr["body"]["check"] is True
+    assert "model" not in seen_tr["body"]
+
+    # Team proxy (/api/v1/proxy/chat/completions, e.g. vision) also omits "model" while BYOK keeps it.
+    C.complete(C.settings(team_cfg), [{"role": "user", "content": "read"}], 5, 50)
+    assert api.seen[-1]["path"] == "/api/v1/proxy/chat/completions"
+    assert "model" not in api.seen[-1]["body"]
+    byok_cfg = cloud(api)
+    C.complete(C.settings(byok_cfg), [{"role": "user", "content": "read"}], 5, 50)
+    assert api.seen[-1]["body"]["model"] == byok_cfg["model"]
 
     # Server guard fallback propagates cleanly with cloud_ prefix.
     api.team_reply = {"ok": True, "text": raw, "raw": raw, "polished": "short", "fell_back": True, "reason": "shrunk", "model": "deepseek-v4.1-flash"}

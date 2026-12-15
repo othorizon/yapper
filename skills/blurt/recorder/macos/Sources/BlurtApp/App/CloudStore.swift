@@ -239,17 +239,15 @@ enum CloudStore {
     static func payload(_ job: CloudJob, takeID: String? = nil, sourceType: String? = nil, stage: String? = nil,
                         appName: String? = nil, appBundle: String? = nil, projectID: String? = nil) -> [String: Any]? {
         if let team = TeamAuthStore.currentCredentials() {
-            let model = teamModel(job, from: team)
+            // Team Server owns model selection (default_text / default_structure_high / default_vision);
+            // never send a client-cached model field in Team Cloud requests.
             var out: [String: Any] = [
                 "provider": "team",
                 "service": "team",
                 "base_url": "\(team.serverURL)/api/v1/proxy",
                 "polish_url": "\(team.serverURL)/api/v1/dictation/polish",
-                "model": model,
                 "protocol": "openai",
                 "key": team.accessToken,
-                "translate_model": team.defaults.translate,
-                "vision_model": team.defaults.vision,
                 "job": job.rawValue,
             ]
             if let takeID, !takeID.isEmpty { out["take_id"] = takeID }

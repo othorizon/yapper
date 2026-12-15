@@ -276,27 +276,50 @@ func TestResolvePolishModel(t *testing.T) {
 	}
 	cases := []struct {
 		name       string
-		requested  string
 		structured bool
 		level      string
 		want       string
 	}{
-		{"light default standard", "", false, "standard", "deepseek-v4.1-flash"},
-		{"light ignores high tier", "", false, "high", "deepseek-v4.1-flash"},
-		{"light with legacy default_text ignores high tier", "deepseek-v4.1-flash", false, "high", "deepseek-v4.1-flash"},
-		{"structured standard default", "", true, "standard", "deepseek-v4.1-flash"},
-		{"structured high omitted model", "", true, "high", "qwen3.8-max"},
-		{"structured high legacy client forwarding default_text", "deepseek-v4.1-flash", true, "high", "qwen3.8-max"},
-		{"structured high explicit high model", "qwen3.8-max", true, "high", "qwen3.8-max"},
-		{"structured high explicit custom model preserved", "qwen3.8-plus", true, "high", "qwen3.8-plus"},
+		{"light standard", false, "standard", "deepseek-v4.1-flash"},
+		{"light ignores high tier", false, "high", "deepseek-v4.1-flash"},
+		{"structured standard", true, "standard", "deepseek-v4.1-flash"},
+		{"structured high", true, "high", "qwen3.8-max"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := resolvePolishModel(tc.requested, prov, tc.structured, tc.level); got != tc.want {
-				t.Fatalf("resolvePolishModel(%q, structured=%v, level=%q) = %q, want %q",
-					tc.requested, tc.structured, tc.level, got, tc.want)
+			if got := resolvePolishModel(prov, tc.structured, tc.level); got != tc.want {
+				t.Fatalf("resolvePolishModel(structured=%v, level=%q) = %q, want %q",
+					tc.structured, tc.level, got, tc.want)
 			}
 		})
+	}
+	// Empty settings fall back cleanly.
+	empty := &users.ProviderSettings{}
+	if got := resolvePolishModel(empty, false, "standard"); got != "deepseek-v4.1-flash" {
+		t.Fatalf("fallback standard = %q, want deepseek-v4.1-flash", got)
+	}
+	if got := resolvePolishModel(empty, true, "high"); got != "qwen3.8-max" {
+		t.Fatalf("fallback high = %q, want qwen3.8-max", got)
+	}
+}
+
+func TestResolveChatProxyModel(t *testing.T) {
+	prov := &users.ProviderSettings{
+		DefaultText:   "deepseek-v4.1-flash",
+		DefaultVision: "qwen3.6-flash",
+	}
+	if got := resolveChatProxyModel(prov, false); got != "deepseek-v4.1-flash" {
+		t.Fatalf("text model = %q, want deepseek-v4.1-flash", got)
+	}
+	if got := resolveChatProxyModel(prov, true); got != "qwen3.6-flash" {
+		t.Fatalf("vision model = %q, want qwen3.6-flash", got)
+	}
+	empty := &users.ProviderSettings{}
+	if got := resolveChatProxyModel(empty, false); got != "deepseek-v4.1-flash" {
+		t.Fatalf("fallback text = %q", got)
+	}
+	if got := resolveChatProxyModel(empty, true); got != "qwen3.6-flash" {
+		t.Fatalf("fallback vision = %q", got)
 	}
 }
 
