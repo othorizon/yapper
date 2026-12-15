@@ -186,14 +186,17 @@ class AppWiring(unittest.TestCase):
         self.assertEqual(struct_body.count("guard !cancelled, !lock.locked({ skipped }) else { return }"), 2)
         self.assertIn('r.recordLight(l ?? ["fell_back": true, "reason": "error"]', struct_body)
         self.assertIn("fellBackParts = nil", body("recordLight"))
+        self.assertIn("self.skipped && self.unpolishedWhole == nil && !self.units.isEmpty && !self.units.contains(where: \\.asrFailed)", body("finish"))
         # A combined success has no Light model. Team Cloud and telemetry must use the model saved in history.
         takes = self.src("Capture/Dictation/DictationTakes.swift")
         self.assertRegex(takes, r'entry\.model \?\? r\.model.*finalizePayload\["polish_model"\]')
         self.assertIn('"fell_back": entry.fellBack, "reason": entry.reason ?? NSNull()', takes)
         self.assertIn('"polished": entry.polished ?? NSNull(), "model": entry.model ?? NSNull()', takes)
         captures = self.src("Capture/Captures.swift")
-        self.assertIn("(effectiveStyle == .structured || pick.list) ? (r.structureModel ?? r.model) : r.model", captures)
+        self.assertIn("let usedStructured = (effectiveStyle == .structured || pick.list) && r.structureModel != nil && r.structured != nil", captures)
+        self.assertIn("let polishModel = usedStructured ? r.structureModel : r.model", captures)
         self.assertIn('"structure_ms": r.timing["structure_ms"] ?? -1', captures)
+        self.assertIn('"fell_back": fellBack, "reason": reason ?? NSNull()', captures)
 
     def test_organisers_stop_with_the_app_and_one_per_recording(self):
         app = self.src("App/AppDelegate.swift")

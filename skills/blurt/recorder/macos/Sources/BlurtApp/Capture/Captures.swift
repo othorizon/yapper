@@ -416,7 +416,10 @@ final class Snapper {
                 }
                 let pick = effectiveStyle.pick(light: r.text, structured: r.structured)
                 let picked = pick.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                let polishModel = (effectiveStyle == .structured || pick.list) ? (r.structureModel ?? r.model) : r.model
+                let usedStructured = (effectiveStyle == .structured || pick.list) && r.structureModel != nil && r.structured != nil
+                let polishModel = usedStructured ? r.structureModel : r.model
+                let fellBack = usedStructured ? false : r.fellBack
+                let reason = usedStructured ? nil : r.reason
                 let failed = r.asrError != nil
                 let text: String? = failed ? nil : picked
                 if let self = self, take == self.wordsTake[key] ?? 0 {
@@ -444,7 +447,7 @@ final class Snapper {
                       "ms": Int((CACurrentMediaTime() - t0) * 1000), "asr_ms": r.timing["asr_ms"] ?? -1,
                       "polish_ms": r.timing["polish_ms"] ?? -1, "structure_ms": r.timing["structure_ms"] ?? -1,
                       "polished": polishModel != nil,
-                      "fell_back": r.fellBack, "reason": r.reason ?? NSNull()])
+                      "fell_back": fellBack, "reason": reason ?? NSNull()])
                 guard let self = self else { return }
                 self.wordsArrived(s, text, key: key, take: take, via: "stream", why: r.asrError?.code)
             }

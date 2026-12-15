@@ -1138,6 +1138,11 @@ final class DictationStream {
                 var r = self.opt.wholeAtKeyUp ? self.cloudWhole() : self.assemble()
                 if structure, !r.empty, !self.cancelled, !self.lock.locked({ self.skipped }) { self.structure(&r) }
                 if let j = translate, !r.empty, !self.cancelled, !self.lock.locked({ self.skipped }) { self.translate(&r, j) }
+                guard !self.cancelled else { return }
+                if !self.opt.wholeAtKeyUp,
+                   self.lock.locked({ self.skipped && self.unpolishedWhole == nil && !self.units.isEmpty && !self.units.contains(where: \.asrFailed) }) {
+                    return
+                }
                 self.deliver(r)
             }
         }
