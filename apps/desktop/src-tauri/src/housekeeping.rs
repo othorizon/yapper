@@ -1208,20 +1208,60 @@ fn vp_request(state: &AppState, req: Value, cli: &[&str], secs: u64) -> Option<V
 
 /// A profile deleted elsewhere (or never made): the switch can't stay on.
 fn vp_apply(r: &Value) -> Value {
+    vp_apply_with(r, || {
+        if settings::read_config().pointer("/record/dictation/only_my_voice") == Some(&json!(true)) {
+            set_config(&["record", "dictation", "only_my_voice"], None);
+        }
+    })
+}
+
+fn vp_apply_with(r: &Value, clear_switch: impl FnOnce()) -> Value {
     let enrolled = r["enrolled"].as_bool().unwrap_or(false);
-    if !enrolled && settings::read_config().pointer("/record/dictation/only_my_voice") == Some(&json!(true)) {
-        set_config(&["record", "dictation", "only_my_voice"], None);
+    if !enrolled {
+        clear_switch();
     }
     json!({"enrolled": enrolled, "stale": r["stale"].as_bool().unwrap_or(false), "model_ready": r["model_ready"].as_bool().unwrap_or(false)})
+}
+
+/// Fast path for `voiceprint_status`: when neither `asr-serve` is running nor a local `voiceprint.json` exists,
+/// skip spawning Python/uv (just opening Settings → Dictation on a fresh PC must not trigger `uv` resolution),
+/// while still running `vp_apply` (clearing any stale `only_my_voice` switch) and reporting `recording`.
+fn vp_status_with(
+    server_running: bool,
+    has_profile: bool,
+    recording: bool,
+    fetch: impl FnOnce() -> Option<Value>,
+    clear_switch: impl FnOnce(),
+) -> Value {
+    let r = if !server_running && !has_profile {
+        json!({})
+    } else {
+        fetch()
+            .filter(|r| r["ok"] == true)
+            .unwrap_or_else(|| json!({}))
+    };
+    let mut v = vp_apply_with(&r, clear_switch);
+    v["recording"] = json!(recording);
+    v
 }
 
 /// {enrolled, stale, model_ready, recording}
 #[tauri::command(async)]
 pub fn voiceprint_status(state: tauri::State<'_, AppState>) -> Value {
-    let r = vp_request(&state, json!({"cmd": "vp_status"}), &["status"], 30).filter(|r| r["ok"] == true).unwrap_or_else(|| json!({}));
-    let mut v = vp_apply(&r);
-    v["recording"] = json!(VP_TAKE.lock().unwrap().is_some());
-    v
+    let server_running = crate::dictation::server::running(crate::dictation::server::ASR);
+    let has_profile = crate::dictation::voiceprint::profile_path().is_file();
+    let recording = VP_TAKE.lock().unwrap().is_some();
+    vp_status_with(
+        server_running,
+        has_profile,
+        recording,
+        || vp_request(&state, json!({"cmd": "vp_status"}), &["status"], 30),
+        || {
+            if settings::read_config().pointer("/record/dictation/only_my_voice") == Some(&json!(true)) {
+                set_config(&["record", "dictation", "only_my_voice"], None);
+            }
+        },
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -2007,5 +2047,76 @@ mod tests {
             "wake during launch delay caused an immediate duplicate check"
         );
         handle.abort();
+    }
+
+    #[test]
+    fn voiceprint_status_skips_python_without_server_or_profile() {
+        let mut fetched = false;
+        let mut cleared = false;
+        let v = vp_status_with(
+            false,
+            false,
+            true,
+            || {
+                fetched = true;
+                Some(json!({"ok": true, "enrolled": true, "stale": false, "model_ready": true}))
+            },
+            || {
+                cleared = true;
+            },
+        );
+        assert!(!fetched, "must not spawn Python/uv when no server and no profile exist");
+        assert!(cleared, "must still run vp_apply cleanup when unenrolled");
+        assert_eq!(
+            v,
+            json!({"enrolled": false, "stale": false, "model_ready": false, "recording": true})
+        );
+    }
+
+    #[test]
+    fn voiceprint_status_queries_when_profile_or_server_exists() {
+        // Local profile exists without warm server: queries CLI/server and keeps switch when enrolled.
+        let mut fetched = false;
+        let mut cleared = false;
+        let v = vp_status_with(
+            false,
+            true,
+            false,
+            || {
+                fetched = true;
+                Some(json!({"ok": true, "enrolled": true, "stale": false, "model_ready": true}))
+            },
+            || {
+                cleared = true;
+            },
+        );
+        assert!(fetched);
+        assert!(!cleared);
+        assert_eq!(
+            v,
+            json!({"enrolled": true, "stale": false, "model_ready": true, "recording": false})
+        );
+
+        // Warm server running without profile: still queries warm server (no process spawn) and clears switch.
+        let mut fetched_warm = false;
+        let mut cleared_warm = false;
+        let v_warm = vp_status_with(
+            true,
+            false,
+            false,
+            || {
+                fetched_warm = true;
+                Some(json!({"ok": true, "enrolled": false, "stale": true, "model_ready": true}))
+            },
+            || {
+                cleared_warm = true;
+            },
+        );
+        assert!(fetched_warm);
+        assert!(cleared_warm);
+        assert_eq!(
+            v_warm,
+            json!({"enrolled": false, "stale": true, "model_ready": true, "recording": false})
+        );
     }
 }
