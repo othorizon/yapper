@@ -347,6 +347,8 @@ Redesigned Structured (`SYSTEM_STRUCTURE`, `STRUCTURE_EXAMPLES`, `SYSTEM_STRUCTU
 
 ### 3.11 Model-first cloud polish (2026-12-14; distilled 2026-12-15)
 
+Full optimization record and benchmark breakdown: [dictation-polish-2026-12-15.md](dictation-polish-2026-12-15.md).
+
 Bundle `2026-12-15.1` distills the model-first `v5b` (`2026-12-14.1`) instructions and examples for Light,
 Structured and combined `structure_light` into concise, uniform English prompts with 6 / 7 / 8 general-purpose
 few-shot examples. The first `Dictation: ` header marks the start of speech. Questions, instructions and any
