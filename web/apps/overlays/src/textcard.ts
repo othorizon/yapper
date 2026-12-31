@@ -3,7 +3,7 @@
 // closes it now, Copy on the right. It goes by itself 10 s after it shows — not while the pointer is over it (then 10 s after it leaves); Esc closes it
 // only while the pointer is over it (Rust holds Esc then, never otherwise: an Esc meant for the app in front is never
 // taken). The window never takes the focus. Params: text, lang, g (card generation). → `blurt://action` textcard.size {h} / .pointer
-// {inside} / .copy / .close {why: esc | close_button | timeout}; ← `blurt://note` {op: 'text', text} (a new text in its
+// {inside} / .hover / .copy / .close {why: esc | close_button | timeout}; ← `blurt://note` {op: 'text', text} (a new text in its
 // place), {op: 'close'}.
 import { iconSvg } from '@blurt/icons/core';
 import { EV, connect, params, ready, t } from './host';
@@ -72,6 +72,10 @@ function pointed(on: boolean) {
 }
 card.addEventListener('pointerenter', () => pointed(true));
 card.addEventListener('pointerleave', () => pointed(false));
+// Keep the native timeout paused only while this page is responding.
+window.setInterval(() => {
+  if (inside && !closed) send('textcard.hover');
+}, 2000);
 copy.addEventListener('click', () => {
   send('textcard.copy');
   // "Copied" with the ok check for a moment, then Copy again

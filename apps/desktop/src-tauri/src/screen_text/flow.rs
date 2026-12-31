@@ -552,6 +552,9 @@ fn open_card(app: &AppHandle, text: &str, at: blurt_capture::Region, cfg: &overl
                         active = Instant::now();
                         last = (f64::NAN, f64::NAN);
                     }
+                    // A stationary cursor can outlive a crashed renderer. Only the
+                    // live page can confirm the card is still being read.
+                    Some("textcard.hover") if inside => active = Instant::now(),
                     Some("textcard.copy") => {
                         let text = CARD.lock().unwrap().as_ref().filter(|c| c.gen == gen).map(|c| c.text.clone());
                         if let Some(t) = text {
@@ -586,11 +589,6 @@ fn open_card(app: &AppHandle, text: &str, at: blurt_capture::Region, cfg: &overl
             }
             let (Ok(c), Ok(o), Ok(k)) = (a.cursor_position(), win.outer_position(), win.scale_factor()) else { continue };
             let at = (((c.x - o.x as f64) / k).round(), ((c.y - o.y as f64) / k).round());
-            if inside && win.outer_size().is_ok_and(|s| {
-                (0.0..s.width as f64).contains(&(c.x - o.x as f64)) && (0.0..s.height as f64).contains(&(c.y - o.y as f64))
-            }) {
-                active = Instant::now();
-            }
             if at != last {
                 last = at;
                 let _ = win.emit_to(label, overlay::ev::NOTE, json!({"op": "cursor", "x": at.0, "y": at.1}));
@@ -662,7 +660,11 @@ fn text_card_lifetime() {
 
     let mut context = tauri::generate_context!();
     context.config_mut().build.dev_url = None;
-    let app = tauri::Builder::default().any_thread().build(context).unwrap();
+    let app = tauri::Builder::default()
+        .any_thread()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .build(context)
+        .unwrap();
     let a = app.handle().clone();
     let task = std::thread::spawn(move || {
         let label = Kind::TextCard.label();
@@ -674,7 +676,7 @@ fn text_card_lifetime() {
             (gen, a.get_webview_window(label).unwrap())
         };
         let send = |gen: u64, action: &str| {
-            a.emit(overlay::ev::ACTION, json!({"label": label, "g": gen, "action": action, "h": 84})).unwrap();
+            a.emit(overlay::ev::ACTION, json!({"label": label, "g": gen, "action": action, "h": 84, "inside": true})).unwrap();
         };
         let second = Duration::from_secs(1);
         let (first, win) = open();
@@ -691,7 +693,11 @@ fn text_card_lifetime() {
         send(first, "textcard.close");
         std::thread::sleep(Duration::from_millis(500));
         assert!(win.is_visible().unwrap(), "an old close dismissed the replacement");
-        // No close from the new page. The native timeout must clean up both the window and its state.
+        // The page stops answering mid-hover. A stationary pointer must not keep the window alive.
+        win.set_cursor_position(tauri::PhysicalPosition::new(80, 20)).unwrap();
+        send(next, "textcard.pointer");
+        wait_for(second, || CARD.lock().unwrap().as_ref().is_some_and(|c| c.esc));
+        send(next, "textcard.hover");
         wait_for(CARD_TIMEOUT + second, || a.get_webview_window(label).is_none() && CARD.lock().unwrap().is_none());
     });
     let handle = app.handle().clone();

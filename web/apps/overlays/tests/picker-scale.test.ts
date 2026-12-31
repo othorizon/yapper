@@ -17,6 +17,13 @@ describe('Windows picker and snap preview', () => {
     expect(picker.fromNative(css)).toEqual(css);
   });
 
+  it.each([2, 2.5])('keeps the crop and the preview aligned on a 200%% display with page DPR %s', (dpr) => {
+    const drag = { x: 550 / dpr, y: 300 / dpr, w: 500 / dpr, h: 240 / dpr };
+    const logical = overlayRects('2', dpr).toNative(drag);
+    expect(logical).toEqual({ x: 275, y: 150, w: 250, h: 120 });
+    expect(overlayRects('2', dpr).fromNative(logical)).toEqual(drag);
+  });
+
   it('maps the same native selection into a note with a different page scale', () => {
     const picker = overlayRects('1.5', 1.25);
     const note = overlayRects('1.5', 1);
