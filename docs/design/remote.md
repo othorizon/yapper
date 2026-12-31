@@ -653,7 +653,8 @@ the picture uses what it has. A growing round trip, a full socket, too much on t
 Wi-Fi says nothing) bring it down at once, to a little under what's getting through, then it waits to see the effect. It doesn't climb back past 90 %
 of where trouble began for 30 s. A rate that fell used to stay where it fell for as long as the screen was read, since it climbs only on a rate
 in use; now a still picture's resends go half as fast again while there is room above the rate, and if all of that arrives calmly the rate
-goes to nine tenths of how fast they went (2026-11-11, [remote-realtime.md §8](remote-realtime.md)). Each frame gets at least 30 kbit: with less to spend there are fewer frames, because text matters more than motion.
+goes to nine tenths of how fast they went (2026-11-11, [remote-realtime.md §8](remote-realtime.md)). The Rust host computes that
+rate only when the resends cover at least 0.3 s. Each frame gets at least 30 kbit: with less to spend there are fewer frames, because text matters more than motion.
 Over the relay's stream the Mac stops sending once more than 1.5 s of picture is on its way, because keys go the same way and mustn't wait behind it,
 and doesn't answer a keyframe request while one is in that stream. If the phone gets nothing for 6 s, those bytes went down a dead path: it starts
 over from a keyframe. On a direct path keyframes go in paced batches at twice the rate, since one lost piece costs the whole frame. After 45 s
