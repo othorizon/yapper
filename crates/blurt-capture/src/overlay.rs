@@ -234,6 +234,10 @@ pub fn open<R: Runtime>(
     }
     let scale = monitor_containing(app, &at).map(|m| m.scale_factor()).unwrap_or(1.0);
     let mut p: BTreeMap<&str, String> = params;
+    #[cfg(windows)]
+    if kind == Kind::TextCard {
+        p.insert("nativeScale", scale.to_string());
+    }
     if let Some(l) = &cfg.lang {
         p.entry("lang").or_insert_with(|| l.clone());
     }

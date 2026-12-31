@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { overlayRects } from '../src/geom';
+import { cssToLogicalScale, overlayRects } from '../src/geom';
 
 describe('Windows picker and snap preview', () => {
   const css = { x: 440, y: 240, w: 400, h: 192 };
@@ -36,5 +36,14 @@ describe('Windows picker and snap preview', () => {
     expect(picker.toNative(css)).toEqual(css);
     expect(picker.fromNative(null)).toBeNull();
     expect(picker.toNative(null)).toBeNull();
+  });
+
+  it('maps native card hits to CSS pixels with 200% display and 125% text scaling', () => {
+    const scale = cssToLogicalScale('2', 2.5);
+    // The card starts at 39.6 CSS pixels and Copy spans [249.3, 303.6).
+    expect(45 / scale).toBeLessThan(39.6);
+    expect(346 / scale).toBeGreaterThan(249.3);
+    expect(346 / scale).toBeLessThan(303.6);
+    expect((86 + 34) * scale).toBe(150);
   });
 });

@@ -6,6 +6,7 @@
 // {inside} / .hover / .copy / .close {why: esc | close_button | timeout}; ← `blurt://note` {op: 'text', text} (a new text in its
 // place), {op: 'close'}.
 import { iconSvg } from '@blurt/icons/core';
+import { cssToLogicalScale } from './geom';
 import { EV, connect, params, ready, t } from './host';
 
 const host = await connect('textcard');
@@ -15,6 +16,8 @@ const copy = document.querySelector<HTMLButtonElement>('.copy')!;
 const closeButton = document.querySelector<HTMLButtonElement>('.close')!;
 const row = document.querySelector<HTMLElement>('.row')!;
 const SECONDS = 10;
+// Windows accessibility text sizing also scales WebView2, independently of the monitor DPI.
+const scale = cssToLogicalScale(params.get('nativeScale'), devicePixelRatio);
 let inside = false;
 let timer = 0;
 let copiedTimer = 0;
@@ -38,7 +41,7 @@ function set(s: string) {
   card.classList.add('inline');
   if (text.scrollHeight > 22 + 1) card.classList.remove('inline');
   fade();
-  send('textcard.size', { h: Math.ceil(card.getBoundingClientRect().height) + 34 });
+  send('textcard.size', { h: Math.ceil((card.getBoundingClientRect().height + 34) * scale) });
   later();
 }
 
@@ -93,7 +96,9 @@ await host.on<{ op: string; text?: string; x?: number; y?: number }>(EV.note, (o
   // the pointer as Rust sees it (the window gets no pointer events before a click on Windows)
   if (op.op === 'cursor' && op.x !== undefined && op.y !== undefined) {
     const r = card.getBoundingClientRect();
-    pointed(op.x >= r.left && op.x < r.right && op.y >= r.top && op.y < r.bottom);
+    const x = op.x / scale;
+    const y = op.y / scale;
+    pointed(x >= r.left && x < r.right && y >= r.top && y < r.bottom);
     return;
   }
   if (op.op === 'text' && op.text) {
