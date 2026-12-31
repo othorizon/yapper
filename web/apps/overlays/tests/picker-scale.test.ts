@@ -1,0 +1,33 @@
+import { describe, expect, it } from 'vitest';
+import { overlayRects } from '../src/geom';
+
+describe('Windows picker and snap preview', () => {
+  const css = { x: 440, y: 240, w: 400, h: 192 };
+  const pixels = { x: 550, y: 300, w: 500, h: 240 };
+
+  it('maps a drag to the physical crop when WebView2 is at 125% on a 100% display', () => {
+    const picker = overlayRects('1', 1.25);
+    expect(picker.toNative(css)).toEqual(pixels);
+    expect(picker.fromNative(pixels)).toEqual(css);
+  });
+
+  it('does not double-scale when the display and the page are both at 125%', () => {
+    const picker = overlayRects('1.25', 1.25);
+    expect(picker.toNative(css)).toEqual(css);
+    expect(picker.fromNative(css)).toEqual(css);
+  });
+
+  it('maps the same native selection into a note with a different page scale', () => {
+    const picker = overlayRects('1.5', 1.25);
+    const note = overlayRects('1.5', 1);
+    const preview = note.fromNative(picker.toNative(css))!;
+    for (const k of ['x', 'y', 'w', 'h'] as const) expect(preview[k]).toBeCloseTo(pixels[k], 8);
+  });
+
+  it('leaves other platforms, browser previews and cancellation alone', () => {
+    const picker = overlayRects(null, 2);
+    expect(picker.toNative(css)).toEqual(css);
+    expect(picker.fromNative(null)).toBeNull();
+    expect(picker.toNative(null)).toBeNull();
+  });
+});

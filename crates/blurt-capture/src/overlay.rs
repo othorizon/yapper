@@ -21,7 +21,7 @@
 //! |---|---|---|
 //! | `blurt://island` | Rust → island | an island op (`state`, `cards`, `card`, `pull`, `toast`, `switcher`, `peek`, `level`) |
 //! | `blurt://action` | overlay → Rust | `{label, action, …}` (island: record / snap / voice / pause / … / `card.assign` …) |
-//! | `blurt://picked` | picker → Rust | `{label, rect: {x,y,w,h} \| null}` in the window's CSS px |
+//! | `blurt://picked` | picker → Rust | `{label, rect: {x,y,w,h} \| null}` in monitor-relative logical px |
 //! | `blurt://hit-rects` | island → Rust | `{label, rects: [{x,y,w,h}]}` where it takes the mouse |
 //! | `blurt://note-done` | note → Rust | `{label, n, text \| null}`; a fresh snap's note: its whole outcome (note.ts `SnapDone`) |
 //! | `blurt://note` | Rust → a snap's note | a note op (`shot`, `voice`, `level`, `speech`, `live`, `ended`, `words`, `commit`, `failed`) |
@@ -358,7 +358,7 @@ pub fn pick_region<R: Runtime>(app: &AppHandle<R>, cfg: &OverlayConfig, last: Op
     Ok(pick_region_with(app, cfg, last, purpose, false)?.map(|(r, _)| r))
 }
 
-/// The CSS rect (px of a window at `origin` with `scale`) of a desktop region.
+/// Monitor-relative logical rect. On Windows the page also receives `nativeScale` to map these units to CSS px.
 fn css_of(r: &Region, origin: (i32, i32), scale: f64) -> [f64; 4] {
     let f = |v: f64| (v * 10.0).round() / 10.0;
     [f((r.x - origin.0) as f64 / scale), f((r.y - origin.1) as f64 / scale), f(r.w as f64 / scale), f(r.h as f64 / scale)]
@@ -398,8 +398,10 @@ pub fn pick_region_with<R: Runtime>(
         Purpose::Translate => "translate",
     };
     params.insert("purpose", p.to_string());
+    #[cfg(windows)]
+    params.insert("nativeScale", scale.to_string());
     if let Some(l) = last.and_then(|l| l.intersect(&mr)) {
-        params.insert("last", css_of(&l, (mr.x, mr.y), scale).map(|v| format!("{v:.0}")).join(","));
+        params.insert("last", css_of(&l, (mr.x, mr.y), scale).map(|v| v.to_string()).join(","));
     }
     params.insert("work", css_of(&work, (mr.x, mr.y), scale).map(|v| v.to_string()).join(","));
     if let Some(h) = HOOKS.get() {
@@ -436,6 +438,8 @@ pub fn pick_region_with<R: Runtime>(
     let rect = rx.recv().ok().flatten();
     app.unlisten(id);
     let origin = w.inner_position().map(|p| (p.x, p.y)).unwrap_or((mr.x, mr.y));
+    // Windows: the picker converted CSS px back to the monitor scale sent at open.
+    #[cfg(not(windows))]
     let scale = w.scale_factor().unwrap_or(scale);
     let picked = rect
         .map(|r| Region::from_css(r, origin, scale))
@@ -721,7 +725,7 @@ impl<R: Runtime> Drop for Island<R> {
 /// A fresh snap's note (the Mac's InkStage + NoteBubble in place): one window over the monitor holding `sel` (physical
 /// px), its page `note.html?mode=snap` — the picture frozen at `sel`, the pen on it, the bubble docked beside it. The
 /// window takes the keys. `params`: n, src, place, projects, voice, hint, first, g (see note.ts); `sel` and `work` are
-/// added here in the window's CSS px. Talk to it with [`ev::NOTE`] (`emit_to(Kind::Note.label(), …)`) and
+/// added here in monitor-relative logical px. Talk to it with [`ev::NOTE`] (`emit_to(Kind::Note.label(), …)`) and
 /// [`listen_from`] (`ev::NOTE_DONE`, `ev::ACTION`, `ev::READY`).
 pub fn snap_note<R: Runtime>(
     app: &AppHandle<R>,
@@ -740,6 +744,8 @@ pub fn snap_note<R: Runtime>(
         .unwrap_or(mon_r);
     // the stage lies where the picker did (`cover`): its frozen picture is drawn where it was taken
     let mr = cover(mon_r, work);
+    #[cfg(windows)]
+    params.insert("nativeScale", scale.to_string());
     params.insert("mode", "snap".into());
     params.insert("sel", css_of(&sel, (mr.x, mr.y), scale).map(|v| v.to_string()).join(","));
     params.insert("work", css_of(&work, (mr.x, mr.y), scale).map(|v| v.to_string()).join(","));
