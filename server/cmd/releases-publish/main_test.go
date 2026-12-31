@@ -268,6 +268,28 @@ func TestPublishOrderAndManifests(t *testing.T) {
 	}
 }
 
+func TestStableWindowsReleaseKeepsMacBuild(t *testing.T) {
+	store := newMemStore()
+	const key = "prod/releases/stable/latest.json"
+	store.objects[key] = []byte(`{"schema":1,"channel":"stable","updated_at":"2026-12-01T00:00:00Z","platforms":{"macos":"202612010000","windows":"202612010000"}}`)
+
+	dir := t.TempDir()
+	write(t, dir, "Yapper_1.9.1_x64-setup.exe", "exe")
+	write(t, dir, "Yapper_1.9.1_x64-setup.exe.sig", "dGF1cmk=")
+	write(t, dir, "Yapper_1.9.1_x64_en-US.msi", "msi")
+	code, _, errOut := runWith(t, store, credEnv, "--channel", "stable", "--version", "1.9.1", "--build", "202612311200", "--commit", "abc", dir)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	latest, err := releases.ParseLatest(store.objects[key])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if latest.Platforms["windows"] != "202612311200" || latest.Platforms["macos"] != "202612010000" {
+		t.Fatalf("unexpected stable builds: %+v", latest.Platforms)
+	}
+}
+
 func TestPublishMergesLatestForThisRunsPlatformsOnly(t *testing.T) {
 	store := newMemStore()
 	R := "prod/releases/dev"
