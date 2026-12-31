@@ -45,3 +45,20 @@ export function parseRect(s: string | null): CssRect | null {
   const v = s.split(',').map(Number);
   return v.length === 4 && v.every(Number.isFinite) ? { x: v[0], y: v[1], w: v[2], h: v[3] } : null;
 }
+
+/** Rust sends monitor-relative logical pixels. WebView2 can use a different
+ *  number of physical pixels per CSS pixel (zoom or a display change). Keep
+ *  fractional edges until Rust rounds them in physical desktop coordinates. */
+export function cssToLogicalScale(nativeScale: string | null, pageScale: number) {
+  const dpi = Number(nativeScale);
+  return dpi > 0 && pageScale > 0 ? pageScale / dpi : 1;
+}
+
+export function overlayRects(nativeScale: string | null, pageScale: number) {
+  const ratio = cssToLogicalScale(nativeScale, pageScale);
+  const scale = (r: CssRect, k: number) => ({ x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k });
+  return {
+    toNative: (r: CssRect | null) => r && scale(r, ratio),
+    fromNative: (r: CssRect | null) => r && scale(r, 1 / ratio),
+  };
+}

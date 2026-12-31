@@ -168,8 +168,10 @@ CI (GitHub Actions secrets):
   runs succeed without the private key; CI turns it on via `--config '{"bundle":{"createUpdaterArtifacts":true}}'` when the key is set.
 - The `RELEASES_OSS_*` values above.
 
-`release.yml` publishes to `stable` on `v*` tags or `publish_release=true` after building both platforms (warning and skipping OSS publish if
-signing or OSS secrets are missing). `dev-build.yml` always builds apps on channel `dev` so dev builds never offer themselves `stable` updates,
+`release.yml` publishes both desktop platforms to `stable` on `v*` tag pushes. A manual run with `publish_release=true` selects
+`all` (default), `windows` or `macos`. A single-platform run skips Docker and passes only that platform's artifacts to the publisher,
+so the other platform's pointer stays unchanged. Missing OSS credentials or any selected platform's update signature cause a warning
+and skip the OSS upload. `dev-build.yml` always builds apps on channel `dev` so dev builds never offer themselves `stable` updates,
 and publishes to `dev` only when `publish_updates=true` (failing if required secrets are missing).
 Both refuse to publish a Mac build whose designated requirement differs from `scripts/macos-release/expected-requirement.txt` ([workflow](../release/workflow.md#pinned-macos-signing-identity)).
 

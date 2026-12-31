@@ -13,12 +13,17 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
+      platform:
+        description: "Release target (all includes the server image)"
+        type: choice
+        options: [all, windows, macos]
+        default: all
       version:
         description: "Version override (e.g. 1.3.0). Defaults to Info.plist / tag."
         required: false
         default: ""
       publish_release:
-        description: "Publish artifacts to GitHub Release & push Docker image to GHCR"
+        description: "Publish selected installers and stable updates (all also pushes the server image)"
         required: false
         type: boolean
         default: false
@@ -33,6 +38,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      platform: ${{ inputs.platform || 'all' }}
+      artifact_pattern: ${{ steps.meta.outputs.artifact_pattern }}
       version: ${{ steps.meta.outputs.version }}
       build_num: ${{ steps.meta.outputs.build_num }}
     steps:
@@ -46,7 +53,15 @@ jobs:
         id: meta
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          PLATFORM: ${{ inputs.platform || 'all' }}
         run: |
+          case "$PLATFORM" in
+            all)     pattern='Yapper-*' ;;
+            windows) pattern='Yapper-Windows' ;;
+            macos)   pattern='Yapper-macOS' ;;
+            *) echo "::error::Unknown release platform"; exit 1 ;;
+          esac
+          echo "artifact_pattern=$pattern" >> "$GITHUB_OUTPUT"
           VERSION="${INPUT_VERSION#v}"
           if [ -z "$VERSION" ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF#refs/tags/v}"
@@ -57,10 +72,11 @@ jobs:
           BUILD_NUM=$(date -u +%Y%m%d%H%M)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "build_num=$BUILD_NUM" >> "$GITHUB_OUTPUT"
-          echo "Resolved Yapper release version=$VERSION build=$BUILD_NUM channel=stable"
+          echo "Resolved Yapper release version=$VERSION build=$BUILD_NUM channel=stable platform=$PLATFORM"
 
   macos:
     name: macOS (Universal DMG)
+    if: needs.meta.outputs.platform == 'all' || needs.meta.outputs.platform == 'macos'
     needs: [meta]
     runs-on: macos-15
     timeout-minutes: 45
@@ -226,6 +242,7 @@ jobs:
 
   windows:
     name: Windows (NSIS + MSI)
+    if: needs.meta.outputs.platform == 'all' || needs.meta.outputs.platform == 'windows'
     needs: [meta]
     runs-on: windows-latest
     timeout-minutes: 50
@@ -341,10 +358,12 @@ jobs:
 
   docker:
     name: Server Docker Image (GHCR)
+    needs: [meta]
+    if: needs.meta.outputs.platform == 'all'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      SHOULD_PUSH: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true }}
+      SHOULD_PUSH: ${{ github.event_name == 'push' || inputs.publish_release == true }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -367,6 +386,9 @@ jobs:
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
             type=raw,value=${{ inputs.version }},enable=${{ inputs.version != '' }}
             type=sha,prefix=sha-
+      - name: Resolve build timestamp
+        id: build-meta
+        run: echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
       - name: Build and push server image
         uses: docker/build-push-action@v6
         with:
@@ -375,19 +397,28 @@ jobs:
           push: ${{ env.SHOULD_PUSH == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            GIT_COMMIT=${{ github.sha }}
+            BUILD_TIME=${{ steps.build-meta.outputs.build_time }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
   publish:
     name: Publish GitHub Release
     needs: [meta, macos, windows, docker]
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'push' || inputs.publish_release == true) &&
+      needs.meta.result == 'success' &&
+      (needs.macos.result == 'success' || needs.meta.outputs.platform == 'windows') &&
+      (needs.windows.result == 'success' || needs.meta.outputs.platform == 'macos') &&
+      (needs.docker.result == 'success' || needs.meta.outputs.platform != 'all')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: Yapper-*
+          pattern: ${{ needs.meta.outputs.artifact_pattern }}
           path: release-assets
           merge-multiple: true
       - name: Verify release files
@@ -396,6 +427,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', needs.meta.outputs.version) }}
+          target_commitish: ${{ github.sha }}
           generate_release_notes: true
           files: |
             release-assets/*.dmg
@@ -406,7 +438,12 @@ jobs:
   publish-updates:
     name: Publish Updates (OSS)
     needs: [meta, macos, windows]
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'push' || inputs.publish_release == true) &&
+      needs.meta.result == 'success' &&
+      (needs.macos.result == 'success' || needs.meta.outputs.platform == 'windows') &&
+      (needs.windows.result == 'success' || needs.meta.outputs.platform == 'macos')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # releases-publish reads, merges and rewrites <channel>/latest.json: one publish per channel at a time
@@ -422,8 +459,7 @@ jobs:
           RELEASES_OSS_ACCESS_KEY_ID: ${{ secrets.RELEASES_OSS_ACCESS_KEY_ID }}
           RELEASES_OSS_ACCESS_KEY_SECRET: ${{ secrets.RELEASES_OSS_ACCESS_KEY_SECRET }}
           RELEASES_OSS_PREFIX: ${{ secrets.RELEASES_OSS_PREFIX }}
-          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          PLATFORM: ${{ needs.meta.outputs.platform }}
           MACOS_SIGNED: ${{ needs.macos.outputs.sparkle_signed }}
           MACOS_IDENTITY_OK: ${{ needs.macos.outputs.identity_ok }}
           WINDOWS_SIGNED: ${{ needs.windows.outputs.tauri_signed }}
@@ -436,9 +472,7 @@ jobs:
             RELEASES_OSS_BUCKET \
             RELEASES_OSS_ACCESS_KEY_ID \
             RELEASES_OSS_ACCESS_KEY_SECRET \
-            RELEASES_OSS_PREFIX \
-            SPARKLE_ED_PRIVATE_KEY \
-            TAURI_SIGNING_PRIVATE_KEY; do
+            RELEASES_OSS_PREFIX; do
             if [ -z "${!var}" ]; then
               MISSING+=("$var")
             fi
@@ -448,12 +482,14 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ "$MACOS_SIGNED" != "true" ] || [ "$WINDOWS_SIGNED" != "true" ]; then
+          # Each build reports whether its own signing key produced an update signature.
+          if { [ "$PLATFORM" != windows ] && [ "$MACOS_SIGNED" != true ]; } ||
+             { [ "$PLATFORM" != macos ] && [ "$WINDOWS_SIGNED" != true ]; }; then
             echo "::warning::Skipping OSS update publish because platform artifacts were built without update signatures (macos=$MACOS_SIGNED, windows=$WINDOWS_SIGNED)."
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ "$MACOS_IDENTITY_OK" != "true" ]; then
+          if [ "$PLATFORM" != windows ] && [ "$MACOS_IDENTITY_OK" != "true" ]; then
             echo "::error::The macOS app's designated requirement wasn't confirmed against scripts/macos-release/expected-requirement.txt; refusing to publish updates."
             exit 1
           fi
@@ -474,7 +510,7 @@ jobs:
         if: steps.prereq.outputs.ready == 'true'
         uses: actions/download-artifact@v4
         with:
-          pattern: Yapper-*
+          pattern: ${{ needs.meta.outputs.artifact_pattern }}
           path: ${{ runner.temp }}/release-artifacts
           merge-multiple: true
 

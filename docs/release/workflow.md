@@ -63,9 +63,27 @@ After merging into `main`, publish an official release via **[`release.yml`](../
   git tag v1.3.0
   git push origin v1.3.0
   ```
-- **Manual dispatch**: Run **Actions → Release → Run workflow** on `main` with `publish_release = true` (and optional `version`).
+- **Manual dispatch**: Run **Actions → Release → Run workflow** on `main`. Choose `platform`, enter the new version and set
+  `publish_release = true`. Leave it off to build artifacts without publishing.
 
-This builds (with one shared UTC `YYYYMMDDHHMM` build number per run, channel `stable`) and publishes:
+| Trigger | Desktop installers and stable updates | Server image |
+|---|---|---|
+| Push a `v*` tag or select `all` (default) | macOS and Windows | Yes |
+| Select `windows` | Windows NSIS and MSI | No |
+| Select `macos` | macOS Universal DMG | No |
+
+For a Windows-only patch, dispatch the workflow directly on the merged commit via `main`.
+Use an unused version. Pushing a tag yourself would start a full release.
+
+```bash
+gh workflow run release.yml --ref main -f platform=windows -f version=1.9.1 -f publish_release=true
+```
+
+The workflow creates the GitHub Release at the selected commit. For a single platform, only its artifacts are
+downloaded for publication, only its update signature is required, and the other platform keeps its previous
+`stable/latest.json` build. Check the GitHub assets and the publisher's final line in the OSS job.
+
+A full release uses one shared UTC `YYYYMMDDHHMM` build number per run on channel `stable` and publishes:
 - macOS Universal DMG + `.sha256` to GitHub Releases
 - Windows NSIS (`.exe`) + MSI (`.msi`) + `.sha256` to GitHub Releases
 - Server Docker image to `ghcr.io/<owner>/yapper-server`

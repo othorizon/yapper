@@ -1,5 +1,5 @@
 // The area picker (the Mac's Picker.swift; docs/design/windows-parity/snap-and-note.md §5–6): a transparent window over
-// one monitor. Emits {rect} in this window's CSS px (Rust maps it to the desktop), or null when cancelled.
+// one monitor. Emits {rect} in monitor-relative logical px (Rust maps it to the desktop), or null when cancelled.
 //  • snap (purpose=screenshot): like ⌘⇧4 — letting go of a drag takes the shot; a click takes the window under the
 //    pointer (`wins`, the visible top-level windows, top first); F the whole screen, L the last area. Taken, the dim
 //    stays (frozen) until the note's stage is up and Rust closes this window.
@@ -9,7 +9,7 @@
 // Keys: Esc cancels (Shift+Esc clears the selection), Enter / Space confirm, F, L, ? the key legend, arrows nudge 1 px
 // (Shift 10). Double-click inside the selection confirms.
 import { iconSvg } from '@blurt/icons/core';
-import { contains, parseRect } from './geom';
+import { contains, overlayRects, parseRect } from './geom';
 import { EV, connect, params, ready, t, type CssRect } from './host';
 
 const host = await connect('picker');
@@ -28,19 +28,20 @@ const asked = params.get('purpose');
 const purpose = asked === 'screenshot' || asked === 'text' || asked === 'translate' ? asked : 'record';
 const textMode = purpose === 'text' || purpose === 'translate';
 const snapMode = purpose !== 'record';
-const last = parseRect(params.get('last'));
+const coords = overlayRects(params.get('nativeScale'), devicePixelRatio);
+const last = coords.fromNative(parseRect(params.get('last')));
 /** the visible windows under this one, top first (Windows: Rust lists them); absent: no window picking (Linux) */
 const wins: CssRect[] | null = (() => {
   const raw = params.get('wins');
   if (raw === null) return null;
   try {
-    return (JSON.parse(raw) as number[][]).filter((r) => r.length === 4).map(([x, y, w, h]) => ({ x, y, w, h }));
+    return (JSON.parse(raw) as number[][]).filter((r) => r.length === 4).map(([x, y, w, h]) => coords.fromNative({ x, y, w, h })!);
   } catch {
     return [];
   }
 })();
 /** the work area (minus the taskbar), CSS px of this window */
-const work = parseRect(params.get('work'));
+const work = coords.fromNative(parseRect(params.get('work')));
 /** the first few pickers (snap.rs hint_budget): the full key legend, and the hovered window's "Click to snap this
     window" — the label keeps its own budget, so ? (the legend off) never takes the one cue a click needs */
 const firstUses = params.get('legend') !== '0';
@@ -209,7 +210,7 @@ function finish(r: CssRect | null) {
     frozen = true;
     render();
   }
-  void host.emit(EV.picked, { rect: r });
+  void host.emit(EV.picked, { rect: coords.toNative(r) });
   if (host.host === 'browser') document.body.dataset.picked = JSON.stringify(r);
 }
 

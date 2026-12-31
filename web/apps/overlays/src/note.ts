@@ -7,7 +7,7 @@
 // place; nothing ends it by itself — ↩ / Done / a click outside the picture commit it, Esc clears what was typed and
 // then discards the snap (with Undo), Tab takes the grey words (or opens the place list), typing over them replaces
 // them, Ctrl+1–4 / Ctrl+0 set its type. The keys are notecore.ts `noteAction` (BlurtCore NoteKeys).
-// Params: sel, work (CSS px of this window), n, src, place, projects (JSON), voice (listen | busy | nomic), hint
+// Params: sel, work (monitor-relative logical px), n, src, place, projects (JSON), voice (listen | busy | nomic), hint
 // (the stage's pen hint), first (the list's keys), lang, platform. Rust → `blurt://note` ops (NoteOp); ← `blurt://action`
 // {action: 'note.mic', keep} (Tab / typing stop the mic) and `blurt://note-done` (SnapDone).
 //
@@ -37,7 +37,7 @@ import {
   type PlaceRef,
   type Pt,
 } from './notecore';
-import { parseRect } from './geom';
+import { overlayRects, parseRect } from './geom';
 import { projectColor } from './projectlook';
 
 const host = await connect('note');
@@ -252,9 +252,10 @@ function snapNote() {
   stage.hidden = editMode;
   const hasPic = !editMode || !!params.get('src');
   const pv = previewSize(Number(params.get('pw') ?? 1600), Number(params.get('ph') ?? 1000));
+  const coords = overlayRects(params.get('nativeScale'), devicePixelRatio);
   const sel: CssRect = editMode
     ? { x: 0, y: 0, ...pv }
-    : (parseRect(params.get('sel')) ?? { x: innerWidth * 0.25, y: innerHeight * 0.2, w: innerWidth * 0.4, h: innerHeight * 0.4 });
+    : (coords.fromNative(parseRect(params.get('sel'))) ?? { x: innerWidth * 0.25, y: innerHeight * 0.2, w: innerWidth * 0.4, h: innerHeight * 0.4 });
   if (editMode) {
     // the picture goes into the bubble, above the words; a voice card has none
     hole.classList.add('pic');
@@ -262,7 +263,7 @@ function snapNote() {
     card.insertBefore(hole, card.querySelector('.row'));
     document.body.classList.add('edit');
   }
-  const work: CssRect = parseRect(params.get('work')) ?? { x: 0, y: 0, w: innerWidth, h: innerHeight };
+  const work: CssRect = coords.fromNative(parseRect(params.get('work'))) ?? { x: 0, y: 0, w: innerWidth, h: innerHeight };
   const projects: PlaceRef[] = (() => {
     try {
       return JSON.parse(params.get('projects') ?? '[]') as PlaceRef[];

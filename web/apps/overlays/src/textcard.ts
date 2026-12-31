@@ -2,10 +2,11 @@
 // again — only when it went nowhere but the clipboard (flow.rs, paste_policy::screen_text::shows_card). × on the left
 // closes it now, Copy on the right. It goes by itself 10 s after it shows — not while the pointer is over it (then 10 s after it leaves); Esc closes it
 // only while the pointer is over it (Rust holds Esc then, never otherwise: an Esc meant for the app in front is never
-// taken). The window never takes the focus. Params: text, lang. → `blurt://action` textcard.size {h} / .pointer
-// {inside} / .copy / .close {why: esc | close_button | timeout}; ← `blurt://note` {op: 'text', text} (a new text in its
+// taken). The window never takes the focus. Params: text, lang, g (card generation). → `blurt://action` textcard.size {h} / .pointer
+// {inside} / .hover / .copy / .close {why: esc | close_button | timeout}; ← `blurt://note` {op: 'text', text} (a new text in its
 // place), {op: 'close'}.
 import { iconSvg } from '@blurt/icons/core';
+import { cssToLogicalScale } from './geom';
 import { EV, connect, params, ready, t } from './host';
 
 const host = await connect('textcard');
@@ -15,12 +16,14 @@ const copy = document.querySelector<HTMLButtonElement>('.copy')!;
 const closeButton = document.querySelector<HTMLButtonElement>('.close')!;
 const row = document.querySelector<HTMLElement>('.row')!;
 const SECONDS = 10;
+// Windows accessibility text sizing also scales WebView2, independently of the monitor DPI.
+const scale = cssToLogicalScale(params.get('nativeScale'), devicePixelRatio);
 let inside = false;
 let timer = 0;
 let copiedTimer = 0;
 let closed = false;
 
-const send = (action: string, p: Record<string, unknown> = {}) => void host.emit(EV.action, { action, ...p });
+const send = (action: string, p: Record<string, unknown> = {}) => void host.emit(EV.action, { action, g: Number(params.get('g')), ...p });
 
 function resetButton() {
   copy.textContent = t('capture.text.card.copy');
@@ -38,7 +41,7 @@ function set(s: string) {
   card.classList.add('inline');
   if (text.scrollHeight > 22 + 1) card.classList.remove('inline');
   fade();
-  send('textcard.size', { h: Math.ceil(card.getBoundingClientRect().height) + 34 });
+  send('textcard.size', { h: Math.ceil((card.getBoundingClientRect().height + 34) * scale) });
   later();
 }
 
@@ -55,6 +58,7 @@ function later() {
 
 function close(why: string) {
   if (closed) return;
+  pointed(false);
   closed = true;
   clearTimeout(timer);
   card.classList.add('gone');
@@ -63,7 +67,7 @@ function close(why: string) {
 
 text.addEventListener('scroll', fade);
 function pointed(on: boolean) {
-  if (on === inside) return;
+  if (closed || on === inside) return;
   inside = on;
   card.classList.toggle('hover', on);
   send('textcard.pointer', { inside: on });
@@ -71,6 +75,10 @@ function pointed(on: boolean) {
 }
 card.addEventListener('pointerenter', () => pointed(true));
 card.addEventListener('pointerleave', () => pointed(false));
+// Keep the native timeout paused only while this page is responding.
+window.setInterval(() => {
+  if (inside && !closed) send('textcard.hover');
+}, 2000);
 copy.addEventListener('click', () => {
   send('textcard.copy');
   // "Copied" with the ok check for a moment, then Copy again
@@ -84,11 +92,13 @@ closeButton.title = t('capture.text.card.close');
 closeButton.setAttribute('aria-label', t('capture.text.card.close'));
 closeButton.addEventListener('click', () => close('close_button'));
 card.setAttribute('aria-label', t('capture.text.card.ax'));
-void host.on<{ op: string; text?: string; x?: number; y?: number }>(EV.note, (op) => {
+await host.on<{ op: string; text?: string; x?: number; y?: number }>(EV.note, (op) => {
   // the pointer as Rust sees it (the window gets no pointer events before a click on Windows)
   if (op.op === 'cursor' && op.x !== undefined && op.y !== undefined) {
     const r = card.getBoundingClientRect();
-    pointed(op.x >= r.left && op.x < r.right && op.y >= r.top && op.y < r.bottom);
+    const x = op.x / scale;
+    const y = op.y / scale;
+    pointed(x >= r.left && x < r.right && y >= r.top && y < r.bottom);
     return;
   }
   if (op.op === 'text' && op.text) {

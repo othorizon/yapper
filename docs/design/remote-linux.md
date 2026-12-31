@@ -26,7 +26,8 @@ Decisions, and why:
 
 - **libpipewire directly, not `pipewiresrc`.** Only the stream carries the pointer (cursor metadata: position and
   bitmap, because the cursor isn't drawn into the frames) and video damage. GStreamer's source passes on neither. Buffers
-  are SHM (MemFd/MemPtr), never DMA-BUF: the crop is cut on the CPU anyway.
+  are SHM (MemFd/MemPtr), never DMA-BUF: the crop is cut on the CPU anyway. The host divides the pointer coordinates
+  by the frame width and height. If either dimension is zero, it reports no position.
 - **A mirror of the monitor, and the crop cut from it.** GNOME sends a frame only when something changes. A new crop on a
   still screen has no frame to come from, so it's cut from the copy. Each frame copies only its damaged rectangles in.
   A cut identical to the last one isn't encoded: a change outside the phone's view, or a pointer-only update, costs
