@@ -459,7 +459,7 @@ struct CardState {
     gen: u64,
     text: String,
     esc: bool,
-    listener: Option<tauri::EventId>,
+    listener: tauri::EventId,
 }
 
 const CARD_W: f64 = 400.0;
@@ -485,78 +485,137 @@ fn show_card(app: &AppHandle, text: &str) {
     // under the island — and under the hanging cards while they are down (the island page says where they end)
     let top = island::below_cards(app).unwrap_or(isl.y + (42.0 * scale) as i32);
     let at = blurt_capture::Region::new(isl.x + isl.w as i32 / 2 - w as i32 / 2, top, w, (120.0 * scale) as u32);
-    let mut params = std::collections::BTreeMap::new();
-    params.insert("text", text.to_string());
-    let cfg = capture::overlay_config();
-    let Ok(win) = overlay::open(app, Kind::TextCard, &cfg, at, params) else { return };
-    let a = app.clone();
-    let id = overlay::listen_from(app, overlay::ev::ACTION, label, move |v| card_action(&a, &v));
+    open_card(app, text, at, &capture::overlay_config());
+}
+
+/// The page normally fades out after 10 s. Also retire a window whose page never
+/// starts, or whose close message never arrives (#39).
+const CARD_TIMEOUT: Duration = Duration::from_secs(12);
+
+fn open_card(app: &AppHandle, text: &str, at: blurt_capture::Region, cfg: &overlay::OverlayConfig) {
+    let label = Kind::TextCard.label();
     static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let gen = GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let mut params = std::collections::BTreeMap::new();
+    params.insert("text", text.to_string());
+    params.insert("g", gen.to_string());
+    // A fast page can send its first size before open returns. Queue it for the
+    // window's worker, and never deliver a previous page's close to this card.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let id = overlay::listen_from(app, overlay::ev::ACTION, label, move |v| {
+        if v["g"].as_u64() == Some(gen) {
+            let _ = tx.send(v);
+        }
+    });
+    let Ok(win) = overlay::open(app, Kind::TextCard, cfg, at, params) else {
+        app.unlisten(id);
+        return;
+    };
+    *CARD.lock().unwrap() = Some(CardState { gen, text: text.to_string(), esc: false, listener: id });
     {
         let a = app.clone();
         win.on_window_event(move |e| {
-            if matches!(e, tauri::WindowEvent::Destroyed) && CARD.lock().unwrap().as_ref().is_some_and(|c| c.gen == gen) {
-                card_gone(&a);
+            if matches!(e, tauri::WindowEvent::Destroyed) {
+                card_gone(&a, Some(gen));
             }
         });
     }
-    *CARD.lock().unwrap() = Some(CardState { gen, text: text.to_string(), esc: false, listener: Some(id) });
-    // where the pointer is, over the card's window (CSS px of it): a window that never takes the focus gets no
-    // pointerenter until it's clicked on Windows — the card's 10 s hold under the pointer reads this instead
     let a = app.clone();
     std::thread::spawn(move || {
         let mut last = (f64::NAN, f64::NAN);
-        while CARD.lock().unwrap().as_ref().is_some_and(|c| c.gen == gen) {
-            std::thread::sleep(Duration::from_millis(100));
-            let Some(w) = a.get_webview_window(label) else { break };
-            let (Ok(c), Ok(o), Ok(k)) = (a.cursor_position(), w.outer_position(), w.scale_factor()) else { continue };
+        let mut shown = false;
+        let mut inside = false;
+        let mut active = Instant::now();
+        // A non-activating window may get no pointerenter on Windows until clicked.
+        // Keep feeding the page the pointer, even while clicks go through it.
+        let tick = Duration::from_millis(if cfg!(windows) { 33 } else { 100 });
+        loop {
+            let event = rx.recv_timeout(tick);
+            if !CARD.lock().unwrap().as_ref().is_some_and(|c| c.gen == gen) {
+                return;
+            }
+            if let Ok(v) = event {
+                match v["action"].as_str() {
+                    Some("textcard.size") => {
+                        let Some(h) = v["h"].as_f64().filter(|h| *h > 34.0) else { continue };
+                        if win.set_size(tauri::LogicalSize::new(CARD_W + 2.0 * SHADOW_ROOM, h)).is_err() {
+                            break;
+                        }
+                        if !shown {
+                            #[cfg(windows)]
+                            let _ = win.set_ignore_cursor_events(true);
+                            if win.show().is_err() {
+                                break;
+                            }
+                            shown = true;
+                        }
+                        active = Instant::now();
+                        last = (f64::NAN, f64::NAN);
+                    }
+                    Some("textcard.copy") => {
+                        let text = CARD.lock().unwrap().as_ref().filter(|c| c.gen == gen).map(|c| c.text.clone());
+                        if let Some(t) = text {
+                            ins::set_text(&t);
+                        }
+                    }
+                    Some("textcard.pointer") if shown => {
+                        inside = v["inside"] == true;
+                        #[cfg(windows)]
+                        let _ = win.set_ignore_cursor_events(!inside);
+                        hold_esc(&a, gen, inside);
+                        active = Instant::now();
+                    }
+                    Some("textcard.close") => {
+                        // Release the mouse and Esc at the start of the fade. Only
+                        // destroy this window, even if its label has been reused.
+                        if shown {
+                            let _ = win.set_ignore_cursor_events(true);
+                            hold_esc(&a, gen, false);
+                            std::thread::sleep(Duration::from_millis(320));
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if active.elapsed() >= CARD_TIMEOUT {
+                break;
+            }
+            if !shown {
+                continue;
+            }
+            let (Ok(c), Ok(o), Ok(k)) = (a.cursor_position(), win.outer_position(), win.scale_factor()) else { continue };
             let at = (((c.x - o.x as f64) / k).round(), ((c.y - o.y as f64) / k).round());
+            if inside && win.outer_size().is_ok_and(|s| {
+                (0.0..s.width as f64).contains(&(c.x - o.x as f64)) && (0.0..s.height as f64).contains(&(c.y - o.y as f64))
+            }) {
+                active = Instant::now();
+            }
             if at != last {
                 last = at;
-                let _ = a.emit_to(label, overlay::ev::NOTE, json!({"op": "cursor", "x": at.0, "y": at.1}));
+                let _ = win.emit_to(label, overlay::ev::NOTE, json!({"op": "cursor", "x": at.0, "y": at.1}));
             }
         }
+        if CARD.lock().unwrap().as_ref().is_some_and(|c| c.gen == gen) {
+            let _ = win.hide();
+            let _ = win.destroy();
+        }
+        card_gone(&a, Some(gen));
     });
-}
-
-fn card_action(app: &AppHandle, v: &Value) {
-    let label = Kind::TextCard.label();
-    match v["action"].as_str() {
-        Some("textcard.size") => {
-            if let (Some(h), Some(w)) = (v["h"].as_f64(), app.get_webview_window(label)) {
-                let _ = w.set_size(tauri::LogicalSize::new(CARD_W + 2.0 * SHADOW_ROOM, h.max(40.0)));
-            }
-        }
-        Some("textcard.copy") => {
-            if let Some(t) = CARD.lock().unwrap().as_ref().map(|c| c.text.clone()) {
-                ins::set_text(&t);
-            }
-        }
-        Some("textcard.pointer") => hold_esc(app, v["inside"] == true),
-        Some("textcard.close") => {
-            // (after its fade)
-            let a = app.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(320));
-                if let Some(w) = a.get_webview_window(Kind::TextCard.label()) {
-                    let _ = w.destroy();
-                }
-            });
-        }
-        _ => {}
-    }
 }
 
 /// Esc is a system-wide key only while the pointer is over the card (an Esc meant for the app in front is never
 /// taken otherwise).
-fn hold_esc(app: &AppHandle, on: bool) {
+fn hold_esc(app: &AppHandle, gen: u64, on: bool) {
     let mut g = CARD.lock().unwrap();
     let Some(c) = g.as_mut() else { return };
-    if c.esc == on {
+    if c.gen != gen || c.esc == on {
         return;
     }
     c.esc = on;
+    // Shortcut registration waits for the main thread, which can itself be
+    // handling Destroyed and waiting for CARD.
+    drop(g);
     let gs = app.global_shortcut();
     if on {
         let _ = gs.on_shortcut("Escape", |app, _sc, ev| {
@@ -569,12 +628,13 @@ fn hold_esc(app: &AppHandle, on: bool) {
     }
 }
 
-fn card_gone(app: &AppHandle) {
-    hold_esc(app, false);
-    if let Some(c) = CARD.lock().unwrap().take() {
-        if let Some(id) = c.listener {
-            app.unlisten(id);
+fn card_gone(app: &AppHandle, gen: Option<u64>) {
+    let card = CARD.lock().unwrap().take_if(|c| gen.is_none_or(|g| g == c.gen));
+    if let Some(c) = card {
+        if c.esc {
+            let _ = app.global_shortcut().unregister("Escape");
         }
+        app.unlisten(c.listener);
     }
 }
 
@@ -583,5 +643,63 @@ fn close_card(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(Kind::TextCard.label()) {
         let _ = w.destroy();
     }
-    card_gone(app);
+    card_gone(app, None);
+}
+
+/// Run with a desktop (Linux: xvfb-run -a cargo test --lib text_card_lifetime -- --ignored).
+/// A real overlay with a missing page, then the events a working page would send.
+#[cfg(test)]
+#[test]
+#[ignore = "requires a desktop and a Tauri event loop"]
+fn text_card_lifetime() {
+    fn wait_for(limit: Duration, condition: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !condition() {
+            assert!(start.elapsed() < limit, "card did not reach the expected state");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    let mut context = tauri::generate_context!();
+    context.config_mut().build.dev_url = None;
+    let app = tauri::Builder::default().any_thread().build(context).unwrap();
+    let a = app.handle().clone();
+    let task = std::thread::spawn(move || {
+        let label = Kind::TextCard.label();
+        let cfg = overlay::OverlayConfig { base: "missing/".into(), ..Default::default() };
+        let at = blurt_capture::Region::new(544, 46, 448, 120);
+        let open = || {
+            open_card(&a, "test", at, &cfg);
+            let gen = CARD.lock().unwrap().as_ref().unwrap().gen;
+            (gen, a.get_webview_window(label).unwrap())
+        };
+        let send = |gen: u64, action: &str| {
+            a.emit(overlay::ev::ACTION, json!({"label": label, "g": gen, "action": action, "h": 84})).unwrap();
+        };
+        let second = Duration::from_secs(1);
+        let (first, win) = open();
+        assert!(!win.is_visible().unwrap(), "unrendered card covers the desktop");
+        send(first, "textcard.size");
+        wait_for(second, || win.is_visible().unwrap());
+        send(first, "textcard.close");
+        close_card(&a);
+        wait_for(second, || a.get_webview_window(label).is_none());
+
+        let (next, win) = open();
+        send(next, "textcard.size");
+        wait_for(second, || win.is_visible().unwrap());
+        send(first, "textcard.close");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(win.is_visible().unwrap(), "an old close dismissed the replacement");
+        // No close from the new page. The native timeout must clean up both the window and its state.
+        wait_for(CARD_TIMEOUT + second, || a.get_webview_window(label).is_none() && CARD.lock().unwrap().is_none());
+    });
+    let handle = app.handle().clone();
+    let done = std::thread::spawn(move || {
+        let result = task.join();
+        handle.exit(0);
+        result
+    });
+    app.run_return(|_, _| {});
+    done.join().unwrap().unwrap();
 }

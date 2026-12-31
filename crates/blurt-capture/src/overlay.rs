@@ -221,6 +221,7 @@ fn monitor_containing<R: Runtime>(app: &AppHandle<R>, r: &Region) -> Option<Moni
 }
 
 /// Opens (or replaces) one overlay window covering `at` (physical px), hidden until placed, then shown.
+/// A TextCard stays hidden until its page reports a measured size (screen_text/flow.rs).
 pub fn open<R: Runtime>(
     app: &AppHandle<R>,
     kind: Kind,
@@ -270,7 +271,9 @@ pub fn open<R: Runtime>(
     let w = w.build()?;
     w.set_position(PhysicalPosition::new(at.x, at.y))?;
     w.set_size(PhysicalSize::new(at.w, at.h))?;
-    w.show()?;
+    if kind != Kind::TextCard {
+        w.show()?;
+    }
     if keys {
         take_keys(&w);
     }
